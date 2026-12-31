@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -189,6 +190,63 @@ class CloudWatchTest {
     }
 
     @Test
+    @DisplayName("GetMetricData returns the newest datapoint first unless ScanBy is TimestampAscending")
+    void testGetMetricDataScanBy() {
+        String namespace = "JavaTestScanBy/" + UUID.randomUUID();
+        Instant older = Instant.now().truncatedTo(ChronoUnit.MINUTES).minus(10, ChronoUnit.MINUTES);
+        Instant newer = older.plus(1, ChronoUnit.MINUTES);
+        cloudWatchClient.putMetricData(request -> request
+                .namespace(namespace)
+                .metricData(
+                        datum -> datum.metricName("Depth").value(1.0).timestamp(older),
+                        datum -> datum.metricName("Depth").value(2.0).timestamp(newer)));
+        GetMetricDataRequest byDefault = GetMetricDataRequest.builder()
+                .startTime(older)
+                .endTime(newer.plus(1, ChronoUnit.MINUTES))
+                .metricDataQueries(query -> query.id("depth").metricStat(stat -> stat
+                        .metric(metric -> metric.namespace(namespace).metricName("Depth"))
+                        .period(60)
+                        .stat("Sum")))
+                .build();
+
+        MetricDataResult newestFirst = cloudWatchClient.getMetricData(byDefault).metricDataResults().get(0);
+        assertThat(newestFirst.timestamps()).containsExactly(newer, older);
+        assertThat(newestFirst.values()).containsExactly(2.0, 1.0);
+
+        MetricDataResult oldestFirst = cloudWatchClient.getMetricData(
+                byDefault.toBuilder().scanBy(ScanBy.TIMESTAMP_ASCENDING).build()).metricDataResults().get(0);
+        assertThat(oldestFirst.timestamps()).containsExactly(older, newer);
+        assertThat(oldestFirst.values()).containsExactly(1.0, 2.0);
+    }
+
+    @Test
+    @DisplayName("The GetMetricData paginator returns every datapoint once with MaxDatapoints")
+    void testGetMetricDataPaginator() {
+        String namespace = "JavaTestPaging/" + UUID.randomUUID();
+        Instant older = Instant.now().truncatedTo(ChronoUnit.MINUTES).minus(10, ChronoUnit.MINUTES);
+        Instant newer = older.plus(1, ChronoUnit.MINUTES);
+        cloudWatchClient.putMetricData(request -> request
+                .namespace(namespace)
+                .metricData(
+                        datum -> datum.metricName("Depth").value(1.0).timestamp(older),
+                        datum -> datum.metricName("Depth").value(2.0).timestamp(newer)));
+
+        List<GetMetricDataResponse> pages = cloudWatchClient.getMetricDataPaginator(request -> request
+                .startTime(older)
+                .endTime(newer.plus(1, ChronoUnit.MINUTES))
+                .maxDatapoints(1)
+                .metricDataQueries(query -> query.id("depth").metricStat(stat -> stat
+                        .metric(metric -> metric.namespace(namespace).metricName("Depth"))
+                        .period(60)
+                        .stat("Sum")))).stream().limit(3).toList();
+
+        assertThat(pages).extracting(page -> page.metricDataResults().get(0).values())
+                .containsExactly(List.of(2.0), List.of(1.0));
+        assertThat(pages).extracting(page -> page.metricDataResults().get(0).statusCode())
+                .containsExactly(StatusCode.PARTIAL_DATA, StatusCode.COMPLETE);
+    }
+
+    @Test
     @DisplayName("PutMetricData stores datums nested under EntityMetricData")
     void testPutMetricDataWithEntityMetricData() {
         String namespace = "JavaTestEntityMetricData";
@@ -243,7 +301,8 @@ class CloudWatchTest {
         assertThatThrownBy(() -> cloudWatchClient.putMetricData(request -> request
                 .namespace(namespace)
                 .entityMetricData(entityMetricData -> entityMetricData
-                        .metricData(MetricDatum.builder().value(1.0).build()))))
+                        .metricData(MetricDatum.builder().value(1.0).build()))
+                .strictEntityValidation(false)))
                 .isInstanceOf(MissingRequiredParameterException.class)
                 .satisfies(e -> assertThat(((MissingRequiredParameterException) e).awsErrorDetails().errorCode())
                         .isEqualTo("MissingParameter"));
@@ -292,6 +351,40 @@ class CloudWatchTest {
                     .endDate(Instant.parse("2026-10-26T16:21:49.500Z"))))
                     .isInstanceOf(InvalidParameterValueException.class)
                     .hasMessageContaining("must be before end date");
+        } finally {
+            cloudWatchClient.deleteAlarms(request -> request.alarmNames(alarmName));
+        }
+    }
+
+    @Test
+    @DisplayName("SetAlarmState ALARM is visible in DescribeAlarms and records one StateUpdate")
+    void testSetAlarmStateAlarmRecordsStateUpdate() {
+        // Action dispatch is not observable through the SDK, so this asserts the state and history only.
+        String alarmName = "java-forced-" + System.currentTimeMillis();
+        cloudWatchClient.putMetricAlarm(request -> request
+                .alarmName(alarmName)
+                .metricName("Depth")
+                .namespace("JavaTestForced")
+                .statistic(Statistic.MAXIMUM)
+                .period(60)
+                .evaluationPeriods(1)
+                .threshold(1.0)
+                .comparisonOperator(ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD)
+                .treatMissingData("ignore"));
+        try {
+            for (int i = 0; i < 2; i++) {
+                cloudWatchClient.setAlarmState(request -> request
+                        .alarmName(alarmName).stateValue(StateValue.ALARM).stateReason("manual"));
+            }
+
+            assertThat(cloudWatchClient.describeAlarms(request -> request.alarmNames(alarmName))
+                    .metricAlarms()).singleElement()
+                    .extracting(a -> a.stateValue()).isEqualTo(StateValue.ALARM);
+            assertThat(cloudWatchClient.describeAlarmHistory(request -> request
+                    .alarmName(alarmName).historyItemType(HistoryItemType.STATE_UPDATE)).alarmHistoryItems())
+                    .extracting(AlarmHistoryItem::historySummary)
+                    .filteredOn("Alarm updated from INSUFFICIENT_DATA to ALARM"::equals)
+                    .hasSize(1);
         } finally {
             cloudWatchClient.deleteAlarms(request -> request.alarmNames(alarmName));
         }

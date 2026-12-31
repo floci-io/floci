@@ -3,6 +3,7 @@ package io.floci.aws.services.ses;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsQueryBooleans;
+import io.floci.aws.core.common.AwsQueryLists;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -48,6 +49,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
 /**
@@ -787,8 +789,10 @@ public class SesQueryHandler {
             if (!destinations.withDestination().contains(i)) {
                 violations.add(SmithyValidationErrors.notNullWithoutValue("destinations." + i + ".member.destination"));
             }
-            addMessageTagViolations(params, "Destinations.member." + i + ".ReplacementTags",
-                    "destinations." + i + ".member.replacementTags", violations);
+            for (String destPrefix : destinations.prefixes().getOrDefault(i, List.of())) {
+                addMessageTagViolations(params, destPrefix + ".ReplacementTags",
+                        "destinations." + i + ".member.replacementTags", violations);
+            }
         }
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationError(violations);
@@ -808,8 +812,9 @@ public class SesQueryHandler {
                     "At least one destination is required.", 400);
         }
         // AWS counts the destinations before it looks the template up (probe-confirmed). The list
-        // runs to its highest index, so counting that index first also bounds the scan below.
-        SesService.requireBulkDestinationCount(lastIndex);
+        // runs to its highest index, each index one member after the validation above unless the
+        // request spells it twice (Destinations.1 beside Destinations.member.1), when both count.
+        SesService.requireBulkDestinationCount(Math.max(lastIndex, destinations.members()));
         // Probe-confirmed for an absent and an empty value; where it falls among the checks above
         // is unprobed.
         if (defaultDataRaw == null || defaultDataRaw.isEmpty()) {
@@ -818,8 +823,7 @@ public class SesQueryHandler {
         JsonNode defaultTemplateData = templateDataObject(defaultDataRaw);
         List<MessageTag> defaultEmailTags = readMessageTags(params, "DefaultTags");
         List<BulkEmailEntry> entries = new ArrayList<>();
-        for (int i = 1; i <= lastIndex; i++) {
-            String destPrefix = "Destinations.member." + i;
+        for (String destPrefix : destinations.prefixes().values().stream().flatMap(List::stream).toList()) {
             List<String> to = extractMembers(params, destPrefix + ".Destination.ToAddresses");
             List<String> cc = extractMembers(params, destPrefix + ".Destination.CcAddresses");
             List<String> bcc = extractMembers(params, destPrefix + ".Destination.BccAddresses");
@@ -908,7 +912,7 @@ public class SesQueryHandler {
                .end("ReputationOptions");
         }
         if (attrs.contains("trackingOptions") && cs.getTrackingOptions() != null
-                && cs.getTrackingOptions().getCustomRedirectDomain() != null) {
+                && cs.getTrackingOptions().hasRedirectDomain()) {
             xml.start("TrackingOptions")
                 .elem("CustomRedirectDomain", cs.getTrackingOptions().getCustomRedirectDomain())
                .end("TrackingOptions");
@@ -1176,57 +1180,28 @@ public class SesQueryHandler {
                 "ReorderReceiptRuleSet", AwsNamespaces.SES)).build();
     }
 
-    // Probed boundary of the RuleNames index grammar: 214748369 is the largest index the parser
-    // accepts (larger is MalformedInput "Index N is illegal"), found by bisection; it is near but
-    // not at Integer.MAX_VALUE / 10, so it is pinned as a literal rather than derived.
-    private static final int MAX_RULE_NAMES_INDEX = 214748369;
-    private static final int MAX_RULE_NAMES_INDEX_SKIP = 10;
-
     /**
-     * Parses the ReorderReceiptRuleSet RuleNames flattened string list with the probed AWS
-     * grammar, which differs from the receipt-action struct list: an index gap is padded with
-     * empty members (up to a skip of {@value MAX_RULE_NAMES_INDEX_SKIP}, counted from the
-     * previous index, or from 1 for a leading gap), which then fail the ruleNames Smithy
-     * constraint downstream; a larger gap, index 0, a leading-zero spelling, a non-numeric
-     * token, and an index beyond {@value MAX_RULE_NAMES_INDEX} are each their own probed
-     * MalformedInput. A repeated index keeps its first value.
+     * The ReorderReceiptRuleSet RuleNames list, with an empty name at each index the request skipped, which then
+     * fails the ruleNames constraint. After the index checks of {@link AwsQueryLists#byPosition}, a key whose index is
+     * no number and then an index spelled with a leading zero are each their own MalformedInput. A repeated index
+     * keeps its first value.
      */
     private List<String> parseReorderRuleNames(MultivaluedMap<String, String> params) {
         String prefix = "RuleNames.member.";
-        Map<Integer, String> byIndex = new TreeMap<>();
-        for (String key : params.keySet()) {
-            if (!key.startsWith(prefix)) {
-                continue;
-            }
-            String token = key.substring(prefix.length());
-            if (token.isEmpty() || !token.chars().allMatch(c -> c >= '0' && c <= '9')) {
-                throw new AwsException("MalformedInput", "Start of list found where not expected", 400);
-            }
-            if ("0".equals(token)) {
-                throw new AwsException("MalformedInput", "0 is not a valid index", 400);
-            }
-            if (token.charAt(0) == '0') {
-                throw new AwsException("MalformedInput", "Value found where not expected", 400);
-            }
-            if (token.length() > 9 || Integer.parseInt(token) > MAX_RULE_NAMES_INDEX) {
-                throw new AwsException("MalformedInput", "Index " + token + " is illegal", 400);
-            }
-            byIndex.putIfAbsent(Integer.parseInt(token), getParam(params, key));
+        List<String> keys = params.keySet().stream().filter(key -> key.startsWith(prefix)).toList();
+        List<AwsQueryLists.IndexedMember> positions =
+                AwsQueryLists.byPosition(AwsQueryLists.members(keys, "RuleNames", null));
+        List<String> indexes = keys.stream().map(key -> key.substring(prefix.length())).toList();
+        if (indexes.stream().anyMatch(index -> index.isEmpty()
+                || !index.chars().allMatch(c -> '0' <= c && c <= '9'))) {
+            throw new AwsException("MalformedInput", "Start of list found where not expected", 400);
+        }
+        if (indexes.stream().anyMatch(index -> index.charAt(0) == '0')) {
+            throw new AwsException("MalformedInput", "Value found where not expected", 400);
         }
         List<String> names = new ArrayList<>();
-        int previous = 0;
-        for (Map.Entry<Integer, String> member : byIndex.entrySet()) {
-            int index = member.getKey();
-            int skip = index - Math.max(previous, 1);
-            if (skip > MAX_RULE_NAMES_INDEX_SKIP) {
-                throw new AwsException("MalformedInput", String.format(Locale.ROOT,
-                        "Excessively sparse input would skip %,d list elements", skip), 400);
-            }
-            while (names.size() < index - 1) {
-                names.add("");
-            }
-            names.add(member.getValue());
-            previous = index;
+        for (AwsQueryLists.IndexedMember member : positions) {
+            names.add(member == null ? "" : getParam(params, member.prefix()));
         }
         return names;
     }
@@ -1652,28 +1627,48 @@ public class SesQueryHandler {
     // Bounds the violation list in the same way; a tag past it is read only up to the first gap.
     private static final int MAX_VALIDATED_TAG_INDEX = 1000;
 
-    /** The highest {@code Destinations.member.N}, and the Ns that carry a {@code Destination}. */
-    private record BulkDestinationIndexes(int last, Set<Integer> withDestination) {}
+    /**
+     * The highest index of a bulk send's {@code Destinations}, the indexes that carry a {@code Destination}, and the
+     * prefix each member's fields arrive under, by index, in order.
+     */
+    private record BulkDestinationIndexes(int last, Set<Integer> withDestination,
+                                          Map<Integer, List<String>> prefixes) {
+        int members() {
+            return prefixes.values().stream().mapToInt(List::size).sum();
+        }
+    }
 
+    /**
+     * A bulk send's {@code Destinations}, read as every Query list is ({@link AwsQueryLists#keysByMember}), the
+     * reading the IAM filter gives {@code ses:Recipients}, so the send goes to the recipients its policy was weighed
+     * on. SES's Query reader refuses an index of 0, then one spelled with a leading zero, each with its own
+     * MalformedInput ahead of the model validation (probe-confirmed on ReorderReceiptRuleSet's RuleNames), rather than
+     * passing over the member.
+     */
     private static BulkDestinationIndexes bulkDestinationIndexes(MultivaluedMap<String, String> params) {
-        String prefix = "Destinations.member.";
+        Map<String, List<String>> members = AwsQueryLists.keysByMember(params.keySet(), "Destinations");
+        List<String> indexes = members.keySet().stream()
+                .map(prefix -> prefix.substring(prefix.lastIndexOf('.') + 1))
+                .toList();
+        if (indexes.stream().anyMatch(index -> index.chars().allMatch(c -> c == '0'))) {
+            throw new AwsException("MalformedInput", "0 is not a valid index", 400);
+        }
+        if (indexes.stream().anyMatch(index -> index.charAt(0) == '0')) {
+            throw new AwsException("MalformedInput", "Value found where not expected", 400);
+        }
         int last = 0;
         Set<Integer> withDestination = new HashSet<>();
-        for (String key : params.keySet()) {
-            if (!key.startsWith(prefix)) {
-                continue;
-            }
-            int dot = key.indexOf('.', prefix.length());
-            int index = memberIndex(dot < 0 ? key.substring(prefix.length()) : key.substring(prefix.length(), dot));
-            if (index == 0) {
-                continue;
-            }
+        Map<Integer, List<String>> prefixes = new TreeMap<>();
+        for (Map.Entry<String, List<String>> member : members.entrySet()) {
+            String prefix = member.getKey();
+            int index = memberIndex(prefix.substring(prefix.lastIndexOf('.') + 1));
             last = Math.max(last, index);
-            if (dot >= 0 && key.startsWith(".Destination.", dot)) {
+            prefixes.computeIfAbsent(index, ignored -> new ArrayList<>()).add(prefix);
+            if (member.getValue().stream().anyMatch(key -> key.startsWith(prefix + ".Destination."))) {
                 withDestination.add(index);
             }
         }
-        return new BulkDestinationIndexes(last, withDestination);
+        return new BulkDestinationIndexes(last, withDestination, prefixes);
     }
 
     // 0 for a token that is not a member index; one too long for an int is past any limit.
@@ -1684,14 +1679,16 @@ public class SesQueryHandler {
         return token.length() > 9 ? Integer.MAX_VALUE : Integer.parseInt(token);
     }
 
+    // Every member of the list, in the order its indexes read, with no stop at a gap, as a Query list
+    // is read (AwsQueryLists) and as the IAM filter reads the same list for its condition keys: a raw
+    // send whose Destinations skip member 1 is sent to them, not to its message's header recipients.
     private List<String> extractMembers(MultivaluedMap<String, String> params, String prefix) {
-        List<String> members = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String value = getParam(params, prefix + ".member." + i);
-            if (value == null) break;
-            members.add(value);
-        }
-        return members;
+        Pattern keys = AwsQueryLists.memberKeys(prefix, null);
+        return new ArrayList<>(params.keySet().stream()
+                .filter(key -> keys.matcher(key).matches())
+                .sorted(Comparator.comparingInt(AwsQueryLists::memberIndex))
+                .map(key -> getParam(params, key))
+                .toList());
     }
 
     /**

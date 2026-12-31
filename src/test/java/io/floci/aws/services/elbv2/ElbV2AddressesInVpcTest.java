@@ -3,7 +3,6 @@ package io.floci.aws.services.elbv2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.DnsAnswer;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcAddressRelays;
 import io.floci.aws.services.ec2.VpcRelayFixture;
@@ -11,6 +10,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -89,6 +89,28 @@ class ElbV2AddressesInVpcTest {
         assertEquals(List.of("10.0.1.20", "10.0.1.21"), addresses.addresses(lb, null));
         assertEquals(List.of(), forwardsOf(lb, "subnet-a"));
         verify(fixture.builder, times(2)).withEntrypoint(List.of("tail"));
+    }
+
+    /**
+     * With a Docker host override configured, a node still relays to Floci's address on the network it shares with
+     * Floci: the listener's socket isn't published, so the override's host doesn't lead to it.
+     */
+    @Test
+    void aNodeRelaysToFlocisAddressOnItsNetworkWhateverTheDockerHostOverride() {
+        DockerHostResolver hostResolver = mock(DockerHostResolver.class);
+        when(hostResolver.resolveOn(any())).thenReturn("floci.example.lan");
+        when(hostResolver.attachedAddressOn("floci-net")).thenReturn(Optional.of("172.18.0.2"));
+        when(fixture.containerBuilder.resolveDockerNetwork(Optional.empty())).thenReturn(Optional.of("floci-net"));
+        ElbV2LoadBalancerAddresses withOverride = new ElbV2LoadBalancerAddresses(config,
+                new RegionResolver(REGION, ACCOUNT), hostResolver,
+                fixture.relays(ElbV2LoadBalancerAddresses.SERVICE, null), fixture.placements);
+        service = newService(withOverride);
+        LoadBalancer lb = createLoadBalancer("web", "network");
+
+        createListener(lb, "TCP", 15008);
+
+        assertEquals(List.of("172.18.0.2", "172.18.0.2"), fixture.placements.all().stream()
+                .map(placement -> placement.relay().targetHost()).toList());
     }
 
     @Test
@@ -243,6 +265,27 @@ class ElbV2AddressesInVpcTest {
 
         assertEquals(List.of(new VpcAddressRelays.Forward(8080, dedicatedPorts.get(served.getListenerArn()))),
                 forwardsOf(lb, "subnet-a"));
+    }
+
+    @Test
+    void replacingTheCertificateRestoresAnUnservedTlsListenerOnEachNode() {
+        LoadBalancer lb = createLoadBalancer("saved", "network");
+        Listener listener = service.createListener(REGION, lb.getLoadBalancerArn(), "TLS", 8443, null,
+                List.of("old"), List.of(), List.of(), Map.of());
+        String arn = listener.getListenerArn();
+        // Older versions could persist a TLS listener without a default certificate.
+        listener.setDefaultCertificate(null);
+        addresses.stopManagedContainers();
+        doAnswer(call -> listener.getDefaultCertificate() == null ? -1 : dedicatedPorts.get(arn))
+                .when(dataPlane).dedicatedPort(eq(arn), any());
+        service.restorePersistedRuntime();
+        assertEquals(List.of(), forwardsOf(lb, "subnet-a"));
+
+        service.modifyListener(REGION, arn, null, null, null, List.of("replacement"), null, null);
+
+        for (String subnet : SUBNETS) {
+            assertEquals(List.of(new VpcAddressRelays.Forward(8443, dedicatedPorts.get(arn))), forwardsOf(lb, subnet));
+        }
     }
 
     @Test

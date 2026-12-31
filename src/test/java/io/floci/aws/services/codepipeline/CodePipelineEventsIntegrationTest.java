@@ -18,16 +18,16 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * End-to-end proof that pipeline executions emit {@code aws.codepipeline} events onto the
@@ -203,15 +203,10 @@ class CodePipelineEventsIntegrationTest {
             .extract().path("pipelineExecutionId");
 
         String queueUrl = sqsService.getQueueUrl("cp-approval-it-q", REGION);
-        JsonNode envelope = null;
-        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(10);
-        while (envelope == null && System.currentTimeMillis() < deadline) {
-            for (Message message : sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION)) {
-                envelope = mapper.readTree(message.getBody());
-            }
-            TimeUnit.MILLISECONDS.sleep(100);
-        }
-        assertNotNull(envelope, "No approval notification reached the topic");
+        List<Message> notifications = await("approval notification on " + queueUrl).atMost(Duration.ofSeconds(10))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(100))
+                .until(() -> sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION), batch -> !batch.isEmpty());
+        JsonNode envelope = mapper.readTree(notifications.getLast().getBody());
         String subject = envelope.path("Subject").asString();
         assertEquals(100, subject.length());
         assertTrue(subject.startsWith("APPROVAL NEEDED: AWS CodePipeline approval-it-"));
@@ -242,19 +237,21 @@ class CodePipelineEventsIntegrationTest {
             .statusCode(200);
     }
 
-    private JsonNode awaitEvent(String detailType, String state) throws Exception {
-        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(10);
+    private JsonNode awaitEvent(String detailType, String state) {
         String queueUrl = sqsService.getQueueUrl("cp-events-it", REGION);
-        while (System.currentTimeMillis() < deadline) {
-            for (Message message : sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION)) {
-                JsonNode event = mapper.readTree(message.getBody());
-                if (detailType.equals(event.path("detail-type").asString())
-                        && state.equals(event.path("detail").path("state").asString())) {
-                    return event;
-                }
+        return await(detailType + " event with state " + state).atMost(Duration.ofSeconds(10))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(100))
+                .until(() -> receiveEvent(queueUrl, detailType, state), notNullValue());
+    }
+
+    private JsonNode receiveEvent(String queueUrl, String detailType, String state) {
+        for (Message message : sqsService.receiveMessage(queueUrl, 10, 30, 0, REGION)) {
+            JsonNode event = mapper.readTree(message.getBody());
+            if (detailType.equals(event.path("detail-type").asString())
+                    && state.equals(event.path("detail").path("state").asString())) {
+                return event;
             }
-            TimeUnit.MILLISECONDS.sleep(100);
         }
-        return fail("No " + detailType + " event with state " + state + " arrived on the queue");
+        return null;
     }
 }

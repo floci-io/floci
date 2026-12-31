@@ -1,0 +1,14 @@
+version=3
+subject=CN=Floci Local CA
+issuer=CN=Floci Local CA
+signatureAlgorithm=SHA512withRSA 1.2.840.113549.1.1.13
+key=RSA 2048 e=65537
+notAfter=2050-12-31T23:59:59Z
+extension=2.5.29.14
+extension=2.5.29.35
+extension=2.5.29.15 critical
+extension=2.5.29.19 critical
+keyUsage=0 2 5 6
+basicConstraints=2147483647
+extendedKeyUsage=null
+aki.keyIdentifier=true issuer=false serial=false

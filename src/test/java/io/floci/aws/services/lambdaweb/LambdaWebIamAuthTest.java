@@ -2,6 +2,7 @@ package io.floci.aws.services.lambdaweb;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
@@ -22,7 +23,6 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,7 +31,6 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -53,6 +52,8 @@ class LambdaWebIamAuthTest {
     private static final String USER_SECRET = "user-secret";
     private static final String SESSION_KEY = "ASIASESSIONKEY000001";
     private static final String DISTRIBUTION_ARN = "arn:aws:cloudfront::" + ACCOUNT + ":distribution/E2EXAMPLE";
+    // A documentation address (RFC 5737).
+    private static final String CLIENT = "198.51.100.7";
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final IamService iamService = mock(IamService.class);
@@ -152,21 +153,6 @@ class LambdaWebIamAuthTest {
         assertFalse(allows(signer().sigV4a("*").sign("GET", HOST, "/").withHeader("X-Amz-Content-SHA256", null)));
         assertFalse(allows(signer().sigV4a("*").signedAt(Instant.now().minus(Duration.ofMinutes(6)))
                 .sign("GET", HOST, "/")));
-    }
-
-    @Test
-    void aRegionSetIsCommaSeparatedPatternsWhereOnlyAStarIsAWildcard() {
-        for (String covering : List.of("*", "**", "us-*", "*-west-2", "us-*-2", "u*-w*-2", "us-west-2*", "US-WEST-2",
-                "us-east-1,us-west-2", "us-west-2, us-east-1", "eu-*,us-west-*")) {
-            assertTrue(LambdaWebIamAuth.regionSetCovers(covering, "us-west-2"), covering);
-        }
-        for (String other : Arrays.asList(null, "", "us-east-1", "us-east-*", "us-west-?", "us-west", "us-west-2a",
-                "aws-global", "us-west-2;us-east-1", "us-east-1, us-west-2", "us-west-2,", ",us-west-2")) {
-            assertFalse(LambdaWebIamAuth.regionSetCovers(other, "us-west-2"), other);
-        }
-        String manyStars = "*".repeat(5000) + "Z";
-        assertFalse(assertTimeoutPreemptively(Duration.ofSeconds(1),
-                () -> LambdaWebIamAuth.regionSetCovers(manyStars, "us-west-2")));
     }
 
     @Test
@@ -299,6 +285,19 @@ class LambdaWebIamAuthTest {
     }
 
     @Test
+    void underEnforcementTheConnectionGivesTheSourceIpAndSecureTransportKeys() {
+        enforceFor(ACCOUNT);
+        function.policy = connectionPolicy("IpAddress", "aws:SourceIp", CLIENT + "/32");
+        assertTrue(allowsUserOver(new RequestConnection(CLIENT, false, Map.of())));
+        assertFalse(allowsUserOver(new RequestConnection("127.0.0.1", false, Map.of())));
+        assertFalse(allowsUserOver(null), "a check made off a request has no address");
+
+        function.policy = connectionPolicy("Bool", "aws:SecureTransport", "true");
+        assertTrue(allowsUserOver(new RequestConnection(CLIENT, true, Map.of())));
+        assertFalse(allowsUserOver(new RequestConnection(CLIENT, false, Map.of())));
+    }
+
+    @Test
     void theTestKeyIsNotEvaluated() {
         enforceFor(ACCOUNT);
         assertTrue(allows(signer().sign("GET", HOST, "/")));
@@ -358,7 +357,7 @@ class LambdaWebIamAuthTest {
 
     private boolean allowsCloudFront(Map<String, String> signature, String host, String servingRegion) {
         MultiMap headers = MultiMap.caseInsensitiveMultiMap().add("Host", host).addAll(signature);
-        return iamAuth.allows(new Inbound("POST", "/", null, headers, MultiMap.caseInsensitiveMultiMap()),
+        return iamAuth.allows(new Inbound("POST", "/", null, headers, MultiMap.caseInsensitiveMultiMap(), null),
                 new WebFunctionTarget(ACCOUNT, "us-east-1", function, endpoint, servingRegion));
     }
 
@@ -390,6 +389,21 @@ class LambdaWebIamAuthTest {
         return allows(signer().credentials(USER_KEY, USER_SECRET, null).sign("GET", HOST, "/"));
     }
 
+    private boolean allowsUserOver(RequestConnection connection) {
+        when(iamService.resolveCallerContext(eq(USER_KEY), any(Instant.class)))
+                .thenReturn(CallerContext.of(List.of()));
+        return allows(signer().credentials(USER_KEY, USER_SECRET, null).sign("GET", HOST, "/"), HOST, "us-east-1",
+                connection);
+    }
+
+    private static String connectionPolicy(String operator, String conditionKey, String conditionValue) {
+        return """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:user/caller"},
+                 "Action":"lambda:InvokeWebFunctionEndpoint","Resource":"%s",
+                 "Condition":{"%s":{"%s":"%s"}}}]}"""
+                .formatted(ACCOUNT, ENDPOINT_ARN, operator, conditionKey, conditionValue);
+    }
+
     private static String resourcePolicy(String effect, String callerAccount) {
         return """
                 {"Version":"2012-10-17","Statement":[{"Effect":"%s","Principal":{"AWS":"arn:aws:iam::%s:user/caller"},
@@ -419,6 +433,11 @@ class LambdaWebIamAuthTest {
     }
 
     private boolean allows(LambdaWebRequestSigner.Signed signed, String host, String servingRegion) {
+        return allows(signed, host, servingRegion, null);
+    }
+
+    private boolean allows(LambdaWebRequestSigner.Signed signed, String host, String servingRegion,
+                           RequestConnection connection) {
         String pathAndQuery = signed.pathAndQuery();
         int question = pathAndQuery.indexOf('?');
         String path = question < 0 ? pathAndQuery : pathAndQuery.substring(0, question);
@@ -431,7 +450,7 @@ class LambdaWebIamAuthTest {
         } catch (IllegalArgumentException expected) {
             // The data plane keeps going with no parameters when the query does not decode.
         }
-        return iamAuth.allows(new Inbound(signed.method(), path, query, headers, params),
+        return iamAuth.allows(new Inbound(signed.method(), path, query, headers, params, connection),
                 new WebFunctionTarget(ACCOUNT, "us-east-1", function, endpoint, servingRegion));
     }
 }

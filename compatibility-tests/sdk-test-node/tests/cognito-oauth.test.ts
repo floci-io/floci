@@ -208,7 +208,7 @@ describe('Cognito OAuth', () => {
 
   it('should list resource servers', async () => {
     const response = await cognito.send(
-      new ListResourceServersCommand({ UserPoolId: poolId, MaxResults: 60 })
+      new ListResourceServersCommand({ UserPoolId: poolId, MaxResults: 50 })
     );
     expect(
       response.ResourceServers?.some((s) => s.Identifier === resourceServerId)

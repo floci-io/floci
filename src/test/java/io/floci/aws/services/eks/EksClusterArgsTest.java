@@ -146,6 +146,8 @@ class EksClusterArgsTest {
             "authentication-token-webhook-config-file",
             "authentication-token-webhook-version",
             "authentication-token-webhook-cache-ttl",
+            "authorization-webhook-config-file",
+            "authorization-webhook-version",
             "service-account-issuer",
             "service-account-key-file",
             "service-account-signing-key-file",
@@ -169,6 +171,18 @@ class EksClusterArgsTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
+            "floci:kube-controller-manager-arg:service-account-private-key-file=/custom/key",
+            "floci:controller-manager-arg:serviceAccountPrivateKeyFile=/custom/key"
+    })
+    void rejectsCollidingKubeControllerManagerArguments(String tag) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> EksClusterArgs.parseAndValidateClusterArgs(Map.of(tag, "true"), "demo"));
+        assertTrue(e.getMessage().contains("collides with Floci-managed kube-controller-manager argument"),
+                e.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
             "storage-backend",
             "etcd-servers",
             "authorization-mode",
@@ -176,6 +190,7 @@ class EksClusterArgsTest {
             "authorization-mode+=AlwaysAllow",
             "authorization-mode-=AlwaysAllow",
             "authorization-mode+",
+            "authorization-config=/custom/authz.yaml",
             "storage-backend=etcd3",
             "storage-backend+=etcd3",
             "etcd-servers=https://127.0.0.1:2379"

@@ -1,11 +1,16 @@
 package io.floci.aws.services.networkfirewall;
 
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -14,14 +19,19 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 
 @ApplicationScoped
@@ -30,6 +40,7 @@ public class NetworkFirewallService {
     private static final String NOT_FOUND_MESSAGE =
             "No object with the provided name or resource identifier was found";
     private static final int MAX_TAGS_PER_RESOURCE = 50;
+    private static final int TAG_PAGE_SIZE = 100;
     private static final Pattern TAGGABLE_RESOURCE =
             Pattern.compile("(firewall|firewall-policy|stateless-rulegroup|stateful-rulegroup)/.+");
     private static final int AVAILABILITY_ZONES_PER_REGION = 6;
@@ -49,14 +60,22 @@ public class NetworkFirewallService {
     private static final Set<String> FIREWALL_POLICY_UPDATE_FIELDS =
             Set.of("Description", "EncryptionConfiguration");
 
+    /** What {@code DescribeRuleGroupMetadata} returns of a rule group's response. */
+    private static final List<String> RULE_GROUP_METADATA =
+            List.of("RuleGroupArn", "RuleGroupName", "Description", "Type", "Capacity", "LastModifiedTime");
+    private static final List<String> FIREWALL_METADATA =
+            List.of("FirewallArn", "FirewallPolicyArn", "Description", "TransitGatewayAttachmentId");
+
     private final ObjectMapper objectMapper;
     private final StorageBackend<String, ObjectNode> ruleGroups;
     private final StorageBackend<String, ObjectNode> firewallPolicies;
     private final StorageBackend<String, ObjectNode> firewalls;
     private final StorageBackend<String, ObjectNode> loggingConfigurations;
+    private final NetworkFirewallResourcePolicies resourcePolicies;
+    private final Clock clock;
 
     @Inject
-    public NetworkFirewallService(ObjectMapper objectMapper, StorageFactory storageFactory) {
+    public NetworkFirewallService(ObjectMapper objectMapper, StorageFactory storageFactory, Clock clock) {
         this(objectMapper,
                 storageFactory.create("networkfirewall", "network-firewall-rule-groups.json",
                         new TypeReference<Map<String, ObjectNode>>() {}),
@@ -65,19 +84,26 @@ public class NetworkFirewallService {
                 storageFactory.create("networkfirewall", "network-firewall-firewalls.json",
                         new TypeReference<Map<String, ObjectNode>>() {}),
                 storageFactory.create("networkfirewall", "network-firewall-logging.json",
-                        new TypeReference<Map<String, ObjectNode>>() {}));
+                        new TypeReference<Map<String, ObjectNode>>() {}),
+                new NetworkFirewallResourcePolicies(
+                        storageFactory.create("networkfirewall", "network-firewall-resource-policies.json",
+                                new TypeReference<Map<String, String>>() {}), objectMapper), clock);
     }
 
     NetworkFirewallService(ObjectMapper objectMapper,
                            StorageBackend<String, ObjectNode> ruleGroups,
                            StorageBackend<String, ObjectNode> firewallPolicies,
                            StorageBackend<String, ObjectNode> firewalls,
-                           StorageBackend<String, ObjectNode> loggingConfigurations) {
+                           StorageBackend<String, ObjectNode> loggingConfigurations,
+                           NetworkFirewallResourcePolicies resourcePolicies,
+                           Clock clock) {
         this.objectMapper = objectMapper;
         this.ruleGroups = ruleGroups;
         this.firewallPolicies = firewallPolicies;
         this.firewalls = firewalls;
         this.loggingConfigurations = loggingConfigurations;
+        this.resourcePolicies = resourcePolicies;
+        this.clock = clock;
     }
 
     /** @see #updateRuleGroup for why this is synchronized. */
@@ -137,6 +163,98 @@ public class NetworkFirewallService {
     public synchronized ObjectNode deleteRuleGroup(String arn, String name, String region) {
         deleteRequired(ruleGroups, arn, name, "RuleGroup", region);
         return objectMapper.createObjectNode();
+    }
+
+    /** The rule group without its rules, as {@code DescribeRuleGroupMetadata} returns it. */
+    public ObjectNode describeRuleGroupMetadata(String arn, String name, String region) {
+        ObjectNode stored = require(ruleGroups, arn, name, "RuleGroup", "ResourceArn", "ResourceName", region);
+        JsonNode response = stored.path("RuleGroupResponse");
+        ObjectNode metadata = objectMapper.createObjectNode();
+        for (String member : RULE_GROUP_METADATA) {
+            if (response.hasNonNull(member)) {
+                metadata.set(member, response.get(member).deepCopy());
+            }
+        }
+        JsonNode options = stored.path("RuleGroup").path("StatefulRuleOptions");
+        if (options.isObject()) {
+            metadata.set("StatefulRuleOptions", options.deepCopy());
+        }
+        return metadata;
+    }
+
+    /**
+     * Those of the sid, msg and metadata of each rule of a stateful rule group that its
+     * {@code SummaryConfiguration} selects. A group that selects none has an empty summary.
+     */
+    public ObjectNode describeRuleGroupSummary(String arn, String name, String type, String region) {
+        ObjectNode stored = require(ruleGroups, arn, name, "RuleGroup", "ResourceArn", "ResourceName", region);
+        JsonNode response = stored.path("RuleGroupResponse");
+        if ("STATELESS".equals(type) || "STATELESS".equals(textOrNull(response, "Type"))) {
+            throw new AwsException("InvalidRequestException",
+                    "A summary is available for stateful rule groups only.", 400);
+        }
+        ObjectNode result = objectMapper.createObjectNode();
+        result.put("RuleGroupName", textOrNull(response, "RuleGroupName"));
+        if (response.hasNonNull("Description")) {
+            result.put("Description", textOrNull(response, "Description"));
+        }
+        JsonNode selected = response.path("SummaryConfiguration").path("RuleOptions");
+        JsonNode source = stored.path("RuleGroup").path("RulesSource");
+        String rules = textOrNull(response, "Rules");
+        ArrayNode summaries = result.putObject("Summary").putArray("RuleSummaries");
+        if (!selected.isEmpty()) {
+            SuricataRuleSummaries.add(summaries, rules != null ? rules : textOrNull(source, "RulesString"),
+                    source.path("StatefulRules"), Set.copyOf(JsonNodes.asTexts(selected)));
+        }
+        return result;
+    }
+
+    public ObjectNode describeFirewallMetadata(String arn, String region) {
+        ObjectNode firewall = require(firewalls, arn, null, "Firewall", "FirewallArn", "FirewallName", region);
+        ObjectNode status = (ObjectNode) firewallResponse(firewall, region).path("FirewallStatus");
+        ObjectNode metadata = objectMapper.createObjectNode();
+        for (String member : FIREWALL_METADATA) {
+            if (firewall.hasNonNull(member)) {
+                metadata.set(member, firewall.get(member).deepCopy());
+            }
+        }
+        metadata.set("Status", status.path("Status"));
+        ObjectNode zones = metadata.putObject("SupportedAvailabilityZones");
+        Map<String, String> addressTypes = new HashMap<>();
+        for (JsonNode mapping : firewall.path("SubnetMappings")) {
+            addressTypes.put(textOrNull(mapping, "SubnetId"), textOrNull(mapping, "IPAddressType"));
+        }
+        for (Map.Entry<String, JsonNode> zone : status.path("SyncStates").properties()) {
+            String type = addressTypes.get(textOrNull(zone.getValue().path("Attachment"), "SubnetId"));
+            zones.putObject(zone.getKey()).put("IPAddressType", type == null ? "IPV4" : type);
+        }
+        return metadata;
+    }
+
+    public synchronized ObjectNode putResourcePolicy(String resourceArn, String policy, String region) {
+        requireResource(resourceArn, region);
+        resourcePolicies.put(resourceArn, policy);
+        return objectMapper.createObjectNode();
+    }
+
+    public ObjectNode describeResourcePolicy(String resourceArn, String region) {
+        requireResource(resourceArn, region);
+        return objectMapper.createObjectNode().put("Policy",
+                resourcePolicies.get(resourceArn).orElseThrow(NetworkFirewallService::notFound));
+    }
+
+    public synchronized ObjectNode deleteResourcePolicy(String resourceArn, String region) {
+        describeResourcePolicy(resourceArn, region);
+        resourcePolicies.delete(resourceArn);
+        return objectMapper.createObjectNode();
+    }
+
+    /** Refuses an ARN that names no rule group, firewall policy or firewall of the Region. */
+    private void requireResource(String arn, String region) {
+        if (!inRegion(arn, region)
+                || Stream.of(ruleGroups, firewallPolicies, firewalls).noneMatch(store -> store.get(arn).isPresent())) {
+            throw notFound();
+        }
     }
 
     public ObjectNode listRuleGroups(String type, String region) {
@@ -226,7 +344,8 @@ public class NetworkFirewallService {
             "UpdateSubnetChangeProtection", "SubnetChangeProtection",
             "UpdateFirewallPolicyChangeProtection", "FirewallPolicyChangeProtection",
             "UpdateAvailabilityZoneChangeProtection", "AvailabilityZoneChangeProtection",
-            "UpdateFirewallAnalysisSettings", "EnabledAnalysisTypes");
+            "UpdateFirewallAnalysisSettings", "EnabledAnalysisTypes",
+            "UpdateFirewallEncryptionConfiguration", "EncryptionConfiguration");
 
     /**
      * Botocore documents omission as removal for UpdateFirewallDescription alone:
@@ -288,6 +407,7 @@ public class NetworkFirewallService {
         }
         ObjectNode response = firewallResponse(existing, region);
         firewalls.delete(firewallArn);
+        resourcePolicies.delete(firewallArn);
         loggingConfigurations.delete(firewallArn);
         return response;
     }
@@ -589,19 +709,81 @@ public class NetworkFirewallService {
         }
     }
 
-    // shortcut: no MaxResults/NextToken, the full tag list is returned; no pagination helper exists in this service.
-    public synchronized ObjectNode listTagsForResource(String arn, String region) {
+    /**
+     * One page of the tags the ARN names, paged on the tag key. The bounds a request must respect are
+     * the modeled ones, which {@link NetworkFirewallRequestShapes} answers before this runs; what is
+     * left here is {@code InvalidRequestException} for a token this listing did not mint. A resource
+     * holds at most {@value #MAX_TAGS_PER_RESOURCE} tags, so only a {@code MaxResults} below that cuts
+     * a page.
+     */
+    public synchronized ObjectNode listTagsForResource(String arn, Integer maxResults, String nextToken,
+                                                       String region) {
         requireResourceArn(arn, region);
-        ObjectNode result = objectMapper.createObjectNode();
-        ArrayNode tags = result.putArray("Tags");
+        ArrayNode held = null;
         for (StorageBackend<String, ObjectNode> store : List.of(ruleGroups, firewallPolicies, firewalls)) {
             ObjectNode stored = store.get(arn).orElse(null);
             if (stored != null) {
-                tags.addAll((ArrayNode) tagHolder(stored).withArray("Tags").deepCopy());
-                return result;
+                held = (ArrayNode) tagHolder(stored).withArray("Tags").deepCopy();
+                break;
             }
         }
-        throw notFound();
+        if (held == null) {
+            throw notFound();
+        }
+        // The cursor carries the occurrence within its key, not just the key: a create request can
+        // repeat a tag key (checkCreateTags validates each tag but not the set, while TagResource
+        // collapses repeats through removeKey), and Pagination resumes strictly after the cursor, so
+        // a key-only cursor would let a page ending on the first "k0" skip past the second one.
+        Map<String, Integer> seen = new LinkedHashMap<>();
+        List<Map.Entry<JsonNode, String>> entries = new ArrayList<>();
+        held.forEach(tag -> {
+            String key = JsonNodes.asText(tag.path("Key"));
+            entries.add(Map.entry(tag, key + "#" + seen.merge(key, 1, Integer::sum)));
+        });
+        PaginatedResult<Map.Entry<JsonNode, String>> page = Pagination.paginate(entries,
+                Map.Entry::getValue, tagPageSize(maxResults), nextToken, "ListTagsForResource:" + arn,
+                token -> new AwsException("InvalidRequestException", "Invalid pagination token.", 400));
+        ObjectNode result = objectMapper.createObjectNode();
+        ArrayNode tags = result.putArray("Tags");
+        page.items().forEach(entry -> tags.add(entry.getKey()));
+        if (page.nextToken() != null) {
+            result.put("NextToken", page.nextToken());
+        }
+        return result;
+    }
+
+    /**
+     * {@code MaxResults} as a page size. The modeled 0 to 100 is what
+     * {@link NetworkFirewallRequestShapes} holds the member to; what is settled here is the reading AWS
+     * gives the two ends the model cannot express, an absent member and a {@code MaxResults} of 0 each
+     * asking for a whole page, which the pager's shared bound of at least 1 would otherwise refuse.
+     */
+    private static int tagPageSize(Integer maxResults) {
+        return maxResults == null || maxResults == 0 ? TAG_PAGE_SIZE : maxResults;
+    }
+
+    /**
+     * The tags Network Firewall keeps on the firewall, firewall policy or rule group {@code arn} names, in the account
+     * and Region the ARN names, as {@link #listTagsForResource} lists them; none for an ARN naming nothing it keeps
+     * tags on. IAM reads them for an {@code aws:ResourceTag} condition, so the read leaves the stores as they are.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (AwsArnUtils.resourceIfArnFor(arn, "network-firewall")
+                .filter(resource -> TAGGABLE_RESOURCE.matcher(resource).matches()).isEmpty()) {
+            return Map.of();
+        }
+        String accountId = AwsArnUtils.parse(arn).accountId();
+        for (StorageBackend<String, ObjectNode> store : List.of(ruleGroups, firewallPolicies, firewalls)) {
+            Optional<ObjectNode> stored = AccountAwareStorageBackend.readInAccount(store, accountId, arn);
+            if (stored.isPresent()) {
+                Map<String, String> tags = new LinkedHashMap<>();
+                for (JsonNode tag : tagHolder(stored.get()).path("Tags")) {
+                    tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value"), ""));
+                }
+                return tags;
+            }
+        }
+        return Map.of();
     }
 
     private ObjectNode mutateTags(String arn, String region, Consumer<ArrayNode> change) {
@@ -665,6 +847,7 @@ public class NetworkFirewallService {
         responseInfo.put(nameField, name);
         responseInfo.put("ResourceArn", resourceArn);
         responseInfo.put("ResourceName", name);
+        putModifiedNow(responseInfo);
         ObjectNode stored = objectMapper.createObjectNode();
         if (body != null && !body.isMissingNode()) {
             stored.set(requestBodyField, body.deepCopy());
@@ -722,8 +905,13 @@ public class NetworkFirewallService {
                 response.set(field, value.deepCopy());
             }
         }
+        putModifiedNow(response);
         replacement.put("UpdateToken", UUID.randomUUID().toString());
         return replacement;
+    }
+
+    private void putModifiedNow(ObjectNode response) {
+        response.put("LastModifiedTime", EpochSeconds.fromInstant(clock.instant()));
     }
 
     private ObjectNode describeNamed(StorageBackend<String, ObjectNode> store, String arn, String name,
@@ -784,7 +972,7 @@ public class NetworkFirewallService {
             }
         } else {
             for (int index = 0; index < AVAILABILITY_ZONES_PER_REGION; index++) {
-                String availabilityZone = region + (char) ('a' + index);
+                String availabilityZone = AvailabilityZones.name(region, index + 1);
                 String subnetId = "subnet-" + deterministicHex(
                         JsonNodes.asText(firewall.path("FirewallArn")) + "|subnet|" + availabilityZone, 17);
                 addAttachment(syncStates, availabilityZone, subnetId, JsonNodes.asText(firewall.path("FirewallArn")));
@@ -858,6 +1046,7 @@ public class NetworkFirewallService {
                                 String region) {
         ObjectNode stored = require(store, arn, name, kind, "ResourceArn", "ResourceName", region);
         store.delete(resourceArn(stored));
+        resourcePolicies.delete(resourceArn(stored));
     }
 
     private String resourceArn(JsonNode stored) {

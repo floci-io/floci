@@ -405,6 +405,16 @@ class ChoiceOperatorsTest {
         assertFalse(validate(j("{'Variable':'$.a','StringMatches':'a\\\\q','Next':'X'}")).isEmpty());
     }
 
+    @Test
+    void stringMatches_starMatchesLineTerminators() throws Exception {
+        // '*' matches zero or more characters, line terminators included (an error Cause often spans lines)
+        assertTrue(eval(j("{'Variable':'$.a','StringMatches':'*Timeout*'}"),
+                "{\"a\":\"Task failed\\nTimeout after 30 seconds\\n\"}"));
+        assertTrue(eval(j("{'Variable':'$.a','StringMatches':'foo*baz'}"), "{\"a\":\"foo\\r\\nbaz\"}"));
+        assertTrue(eval(j("{'Variable':'$.a','StringMatches':'a*b'}"), "{\"a\":\"a\\u2028b\"}"));
+        assertFalse(eval(j("{'Variable':'$.a','StringMatches':'foo*baz'}"), "{\"a\":\"foo\\nbar\"}"));
+    }
+
     // ──────────────────────────── Reference-path & Assign validation ────────────────────────────
 
     @Test

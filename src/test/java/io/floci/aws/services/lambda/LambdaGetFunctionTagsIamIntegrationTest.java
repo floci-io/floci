@@ -5,14 +5,13 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.GetFunctionResponse;
@@ -48,11 +47,9 @@ class LambdaGetFunctionTagsIamIntegrationTest {
         String name = "tagged-" + UUID.randomUUID().toString().substring(0, 8);
         String function = "arn:aws:lambda:" + REGION.id() + ":" + ACCOUNT + ":function:" + name;
         try (LambdaClient owner = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, REGION, endpoint)) {
-            owner.createFunction(r -> r.functionName(name).runtime("nodejs22.x").handler("index.handler")
-                    .role(AwsArnUtils.Arn.global("aws", "iam", ACCOUNT, "role/tags").toString())
-                    .code(code -> code.zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip(
-                            "exports.handler = async () => 'ok';"))))
-                    .tags(Map.of("team", "blue")));
+            LambdaFunctionFixtures.createNodeJsFunction(owner, name,
+                    AwsArnUtils.Arn.global("aws", "iam", ACCOUNT, "role/tags").toString(),
+                    LambdaFunctionFixtures.OK_HANDLER, r -> r.tags(Map.of("team", "blue")));
             cleanup.register(() -> owner.deleteFunction(r -> r.functionName(name)));
             assertEquals(Map.of("team", "blue"), owner.getFunction(r -> r.functionName(name)).tags());
         }

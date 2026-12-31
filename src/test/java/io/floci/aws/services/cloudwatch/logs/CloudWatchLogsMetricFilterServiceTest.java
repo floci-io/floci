@@ -2,11 +2,11 @@ package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import io.floci.aws.services.cloudwatch.logs.model.MetricTransformation;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -364,8 +364,12 @@ class CloudWatchLogsMetricFilterServiceTest {
     void describeRejectsWhatTheApiRejects() {
         rejected(() -> service.describeMetricFilters("/missing", null, null, null, null, null, REGION),
                 "ResourceNotFoundException");
-        rejected(() -> service.describeMetricFilters(GROUP, null, null, null, null, 0, REGION), "InvalidParameterException");
-        rejected(() -> service.describeMetricFilters(GROUP, null, null, null, null, 51, REGION), "InvalidParameterException");
+        AwsException tooSmall = rejected(() -> service.describeMetricFilters(GROUP, null, null, null, null, 0,
+                REGION), "InvalidParameterException");
+        AwsException tooLarge = rejected(() -> service.describeMetricFilters(GROUP, null, null, null, null, 51,
+                REGION), "InvalidParameterException");
+        assertEquals("limit must be between 1 and 50.", tooSmall.getMessage());
+        assertEquals("limit must be between 1 and 50.", tooLarge.getMessage());
         rejected(() -> service.describeMetricFilters(GROUP, null, null, null, "garbage", null, REGION),
                 "InvalidParameterException");
         rejected(() -> service.describeMetricFilters(GROUP, null, null, null, "99", null, REGION),
@@ -404,6 +408,18 @@ class CloudWatchLogsMetricFilterServiceTest {
                 service.describeMetricFilters(GROUP, null, null, null, second.nextToken(), 2, REGION);
         assertEquals(List.of("f4"), names(last.metricFilters()));
         assertNull(last.nextToken());
+    }
+
+    @Test
+    void describeWithOmittedLimitStillDefaultsToFifty() {
+        for (int i = 0; i < 51; i++) {
+            service.putMetricFilter(errorCounter(GROUP, "filter-" + i), REGION);
+        }
+
+        CloudWatchLogsMetricFilterService.DescribeMetricFiltersResult page =
+                service.describeMetricFilters(GROUP, null, null, null, null, null, REGION);
+        assertEquals(50, page.metricFilters().size());
+        assertNotNull(page.nextToken());
     }
 
     private static List<String> names(List<MetricFilter> filters) {

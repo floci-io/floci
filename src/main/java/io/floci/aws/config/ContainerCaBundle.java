@@ -1,8 +1,6 @@
 package io.floci.aws.config;
 
-import org.bouncycastle.cert.X509CertificateHolder;
-import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
-import org.bouncycastle.openssl.PEMParser;
+import io.floci.aws.core.common.Pem;
 import org.jboss.logging.Logger;
 
 import javax.net.ssl.SSLContext;
@@ -11,7 +9,6 @@ import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.StringReader;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -62,6 +59,9 @@ public final class ContainerCaBundle {
     public static final String JAVA_TRUST_STORE_PATH = CONTAINER_DIR + "/" + JAVA_TRUST_STORE_FILE_NAME;
 
     private static final String JAVA_TOOL_OPTIONS = "JAVA_TOOL_OPTIONS";
+    // The variables a JVM reads options from, in the order it reads them; a later one's option wins.
+    private static final List<String> JVM_OPTION_VARIABLES = List.of(JAVA_TOOL_OPTIONS, "JDK_JAVA_OPTIONS",
+            "_JAVA_OPTIONS");
 
     /**
      * The JVM option that makes a JVM trust what the trust store at {@link #JAVA_TRUST_STORE_PATH} holds: its
@@ -98,7 +98,7 @@ public final class ContainerCaBundle {
      *                                  public roots would cut containers off from public HTTPS
      */
     public static Path write(Path tlsDir, Path trustAnchorFile) throws IOException, GeneralSecurityException {
-        List<X509Certificate> anchors = parseCertificates(Files.readString(trustAnchorFile));
+        List<X509Certificate> anchors = Pem.certificatesIn(Files.readString(trustAnchorFile));
         if (anchors.isEmpty()) {
             throw new IllegalArgumentException(trustAnchorFile + " holds no certificate");
         }
@@ -175,7 +175,7 @@ public final class ContainerCaBundle {
      */
     public static String certificatePem(String pem) throws IOException, GeneralSecurityException {
         StringBuilder certificates = new StringBuilder();
-        for (X509Certificate certificate : parseCertificates(pem)) {
+        for (X509Certificate certificate : Pem.certificatesIn(pem)) {
             certificates.append(toPem(certificate));
         }
         return certificates.toString();
@@ -210,13 +210,54 @@ public final class ContainerCaBundle {
      * without a value), so a value from a function or task definition always wins.
      */
     public static List<String> appendEnv(List<String> env) {
+        return appendEnv(env, CONTAINER_DIR);
+    }
+
+    public static List<String> appendEnv(List<String> env, String directory) {
         List<String> merged = new ArrayList<>(env == null ? List.of() : env);
         for (String key : ENV_KEYS) {
             if (merged.stream().noneMatch(entry -> entry.equals(key) || entry.startsWith(key + "="))) {
-                merged.add(key + "=" + CONTAINER_PATH);
+                merged.add(key + "=" + directory + "/" + FILE_NAME);
             }
         }
         return merged;
+    }
+
+    /**
+     * Whether a container with {@code env} names a trust store of its own, which then replaces the bundle: it sets
+     * one of the bundle's variables, which {@link #appendEnv} leaves to it, or the JVM options it gets name a
+     * {@code javax.net.ssl.trustStore}. A JVM reads {@code JAVA_TOOL_OPTIONS} first, Floci's option at its head, and
+     * {@code JDK_JAVA_OPTIONS} and {@code _JAVA_OPTIONS} after it, so a trust store any of them names wins. Each of
+     * those the container does not set is its image's, from {@code imageEnv}, as Docker merges them.
+     */
+    public static boolean namesOwnTrustStore(List<String> env, List<String> imageEnv) {
+        for (String entry : env == null ? List.<String>of() : env) {
+            for (String key : ENV_KEYS) {
+                if (entry.equals(key) || entry.startsWith(key + "=")) {
+                    return true;
+                }
+            }
+        }
+        for (String variable : JVM_OPTION_VARIABLES) {
+            Optional<String> options = lastValue(env, variable).or(() -> lastValue(imageEnv, variable));
+            if (options.filter(value -> value.contains("-Djavax.net.ssl.trustStore=")).isPresent()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The value of the last entry env gives variable, the one a container gets: empty for a bare key.
+    private static Optional<String> lastValue(List<String> env, String variable) {
+        String value = null;
+        for (String entry : env == null ? List.<String>of() : env) {
+            if (entry.equals(variable)) {
+                value = "";
+            } else if (entry.startsWith(variable + "=")) {
+                value = entry.substring(variable.length() + 1);
+            }
+        }
+        return Optional.ofNullable(value);
     }
 
     /**
@@ -225,11 +266,16 @@ public final class ContainerCaBundle {
      * which a container's value replaces. Options after Floci's win, so a trust store they name replaces it.
      */
     public static List<String> appendJavaTrustEnv(List<String> env, List<String> imageEnv) {
+        return appendJavaTrustEnv(env, imageEnv, CONTAINER_DIR);
+    }
+
+    public static List<String> appendJavaTrustEnv(List<String> env, List<String> imageEnv, String directory) {
+        String option = "-Djavax.net.ssl.trustStore=" + directory + "/" + JAVA_TRUST_STORE_FILE_NAME;
         List<String> merged = new ArrayList<>(env);
         boolean set = false;
         for (int i = 0; i < merged.size(); i++) {
             if (isJavaToolOptions(merged.get(i))) {
-                merged.set(i, javaToolOptionsAfterFloci(merged.get(i)));
+                merged.set(i, javaToolOptionsAfterFloci(merged.get(i), option));
                 set = true;
             }
         }
@@ -238,7 +284,7 @@ public final class ContainerCaBundle {
             merged.add(javaToolOptionsAfterFloci(imageEnv.stream()
                     .filter(ContainerCaBundle::isJavaToolOptions)
                     .reduce((earlier, later) -> later)
-                    .orElse(JAVA_TOOL_OPTIONS)));
+                    .orElse(JAVA_TOOL_OPTIONS), option));
         }
         return merged;
     }
@@ -248,10 +294,10 @@ public final class ContainerCaBundle {
     }
 
     // The JAVA_TOOL_OPTIONS entry with Floci's option ahead of the options in entry, which a bare key gives none.
-    private static String javaToolOptionsAfterFloci(String entry) {
+    private static String javaToolOptionsAfterFloci(String entry, String option) {
         String options = entry.length() > JAVA_TOOL_OPTIONS.length()
                 ? entry.substring(JAVA_TOOL_OPTIONS.length() + 1) : "";
-        return JAVA_TOOL_OPTIONS + "=" + JAVA_TRUST_OPTIONS + (options.isBlank() ? "" : " " + options);
+        return JAVA_TOOL_OPTIONS + "=" + option + (options.isBlank() ? "" : " " + options);
     }
 
     /**
@@ -268,11 +314,19 @@ public final class ContainerCaBundle {
      * and a bundle that cannot be read leaves the JVM's roots in its place.
      */
     public static Optional<SSLContext> sslContext(EmulatorConfig config) {
+        return trustManagers(config).map(ContainerCaBundle::sslContext);
+    }
+
+    /**
+     * The trust managers of {@link #sslContext(EmulatorConfig)}, for a client that takes those instead of an SSL
+     * context, as a Vert.x one does. Empty when that context is.
+     */
+    public static Optional<TrustManager[]> trustManagers(EmulatorConfig config) {
         Optional<Path> bundle = hostPath(config);
         Optional<Path> extraCas = extraCaFile(config);
         if (extraCas.isPresent()) {
             try {
-                return Optional.of(sslContext(trustStore(outboundTrustAnchors(bundle.orElse(null), extraCas.get()))));
+                return Optional.of(trustManagers(trustStore(outboundTrustAnchors(bundle.orElse(null), extraCas.get()))));
             } catch (IOException | GeneralSecurityException e) {
                 LOG.warnv(e, "Cannot read the extra CAs in {0}; outbound HTTPS from Floci does not trust them",
                         extraCas.get());
@@ -282,7 +336,7 @@ public final class ContainerCaBundle {
             return Optional.empty();
         }
         try {
-            return Optional.of(sslContext(bundle.get()));
+            return Optional.of(trustManagers(bundle.get()));
         } catch (IOException | GeneralSecurityException e) {
             LOG.warnv(e, "Cannot read {0}; Floci''s own HTTPS clients trust the JVM''s roots only", bundle.get());
             return Optional.empty();
@@ -345,7 +399,7 @@ public final class ContainerCaBundle {
      *                              trust nothing, public endpoints included
      */
     public static SSLContext sslContext(Path bundle) throws IOException, GeneralSecurityException {
-        return sslContext(trustStore(bundle));
+        return sslContext(trustManagers(bundle));
     }
 
     /** The trust managers of {@link #sslContext(Path)}, over exactly the certificates in {@code bundle}. */
@@ -353,11 +407,15 @@ public final class ContainerCaBundle {
         return trustManagers(trustStore(bundle));
     }
 
-    /** An SSL context that trusts exactly the entries of {@code trustStore}. */
-    private static SSLContext sslContext(KeyStore trustStore) throws GeneralSecurityException {
-        SSLContext context = SSLContext.getInstance("TLS");
-        context.init(null, trustManagers(trustStore), null);
-        return context;
+    /** An SSL context over {@code trustManagers}. */
+    public static SSLContext sslContext(TrustManager[] trustManagers) {
+        try {
+            SSLContext context = SSLContext.getInstance("TLS");
+            context.init(null, trustManagers, null);
+            return context;
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("Cannot create a TLS context", e);
+        }
     }
 
     /** The trust managers over exactly the entries of {@code trustStore}. */
@@ -378,7 +436,7 @@ public final class ContainerCaBundle {
      * @throws CertificateException when {@code file} holds no certificate
      */
     static List<X509Certificate> certificates(Path file) throws IOException, GeneralSecurityException {
-        List<X509Certificate> certificates = parseCertificates(Files.readString(file));
+        List<X509Certificate> certificates = Pem.certificatesIn(Files.readString(file));
         if (certificates.isEmpty()) {
             throw new CertificateException(file + " holds no certificate");
         }
@@ -420,20 +478,6 @@ public final class ContainerCaBundle {
             }
         }
         return roots;
-    }
-
-    /** The certificates in a PEM text, in order; keys and any other PEM object are skipped. */
-    private static List<X509Certificate> parseCertificates(String pem) throws IOException, GeneralSecurityException {
-        List<X509Certificate> certificates = new ArrayList<>();
-        JcaX509CertificateConverter converter = new JcaX509CertificateConverter();
-        try (PEMParser parser = new PEMParser(new StringReader(pem))) {
-            for (Object object = parser.readObject(); object != null; object = parser.readObject()) {
-                if (object instanceof X509CertificateHolder holder) {
-                    certificates.add(converter.getCertificate(holder));
-                }
-            }
-        }
-        return certificates;
     }
 
     private static String toPem(X509Certificate certificate) throws CertificateEncodingException {

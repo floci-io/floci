@@ -184,6 +184,55 @@ class RedshiftDataAuditTest {
     }
 
     @Test
+    void anAutoCommitBatchLogsTheUserChangesOfEveryEntryThatCommitted() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            Connection connection = fixture.mockSuccessfulBackend();
+            when(connection.prepareStatement(" SELECT broken")).thenThrow(new SQLException("broken", "42P01"));
+            ObjectNode request = fixture.request("unused").put("ExecutionMode", "AUTO_COMMIT");
+            request.remove("Sql");
+            request.putArray("Sqls").add("CREATE USER before").add("CREATE USER discarded; SELECT broken")
+                    .add("CREATE USER after");
+            ObjectNode response = fixture.service.batchExecuteStatement(request, "us-east-1");
+            assertEquals("Failed SubQueries: [2]", fixture.service.describeStatement(fixture.mapper.createObjectNode()
+                    .put("Id", response.path("Id").asString())).path("Error").asString());
+            assertEquals(List.of("before", "after"), fixture.loggedUsers());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CREATE USER kept", "CREATE USER kept; COMMIT"})
+    void anAutoCommitBatchCanBeCancelledBetweenItsCommits(String committed) throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            Connection connection = fixture.mockSuccessfulBackend();
+            PreparedStatement waiting = mock(PreparedStatement.class);
+            CountDownLatch running = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            when(connection.prepareStatement("SELECT 2")).thenReturn(waiting);
+            when(waiting.execute()).thenAnswer(invocation -> {
+                running.countDown();
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+                throw new SQLException("canceling statement due to user request", "57014");
+            });
+            ObjectNode request = fixture.request("unused").put("ExecutionMode", "AUTO_COMMIT");
+            request.remove("Sql");
+            request.remove("WaitTimeSeconds");
+            request.putArray("Sqls").add(committed).add("SELECT 2").add("CREATE USER never_run");
+            ObjectNode identifier = fixture.mapper.createObjectNode().put("Id",
+                    fixture.service.batchExecuteStatement(request, "us-east-1").path("Id").asString());
+            try {
+                assertTrue(running.await(5, TimeUnit.SECONDS));
+                assertTrue(fixture.service.cancelStatement(identifier).path("Status").asBoolean());
+            } finally {
+                release.countDown();
+            }
+            Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertEquals("ABORTED",
+                    fixture.service.describeStatement(identifier).path("Status").asString()));
+            assertEquals(2, fixture.service.describeStatement(identifier).path("SubStatements").size());
+            assertEquals(List.of("kept"), fixture.loggedUsers());
+        }
+    }
+
+    @Test
     void commitBeforeAnErrorInsideTheSameEntryRetainsCommittedAuditRecords() throws Exception {
         try (Fixture fixture = new Fixture()) {
             Connection connection = fixture.mockSuccessfulBackend();
@@ -312,7 +361,7 @@ class RedshiftDataAuditTest {
             cluster.setLoggingDestinationType("cloudwatch");
             cluster.setUserActivityLoggingEnabled(true);
             RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-            when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+            when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                     "arn:aws:redshift:us-east-1:000000000000:cluster:warehouse", "localhost", 5439,
                     "analytics", "admin", "password", null, cluster, "analyst"));
             CloudWatchLogsService logs = mock(CloudWatchLogsService.class);

@@ -1,8 +1,8 @@
 package io.floci.aws.services.ecs;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.ecs.model.ContainerInstance;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;

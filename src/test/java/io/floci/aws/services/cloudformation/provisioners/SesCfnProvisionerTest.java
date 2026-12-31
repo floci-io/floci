@@ -10,6 +10,7 @@ import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesService;
 import io.floci.aws.services.ses.model.ConfigurationSet;
 import io.floci.aws.services.ses.model.Identity;
+import io.floci.aws.services.ses.model.MessageThreading;
 import io.floci.aws.services.ses.model.SuppressionOptions;
 import io.floci.aws.services.ses.model.Tag;
 import io.floci.aws.services.ses.model.TrackingOptions;
@@ -797,6 +798,44 @@ class SesCfnProvisionerTest {
         verify(configurationSets, never()).setVdmOptions(any(), any(), any());
         assertEquals("[\"owner\"]", resource.getAttributes().get("__FlociSesConfigurationSetTagKeys"));
         assertTrue(resource.getAttributes().containsKey("__FlociSesUpdateSnapshot"));
+    }
+
+    @Test
+    void messageThreadingSetOutsideTheStackIsNoTrackingChange() throws Exception {
+        ConfigurationSet live = new ConfigurationSet("delivery");
+        TrackingOptions tracking = new TrackingOptions();
+        tracking.setCustomRedirectDomain("track.example.com");
+        tracking.setMessageThreading(new MessageThreading("DISABLED", null, null, null));
+        live.setTrackingOptions(tracking);
+        when(configurationSets.get("delivery", "us-east-1")).thenReturn(live);
+        JsonNode template = props("""
+                {"Name":"delivery","TrackingOptions":{"CustomRedirectDomain":"track.example.com"}}
+                """);
+        StackResource resource = configurationSetResource("delivery");
+
+        provisioner.provision(resource, template, configurationSetUpdateContext("delivery", template));
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(ses, never()).setConfigurationSetTrackingOptions(any(), any(), any());
+        verify(configurationSets, never()).replaceTrackingOptions(any(), any(), any());
+    }
+
+    @Test
+    void rollingBackTrackingOptionsLeavesMessageThreadingToTheService() throws Exception {
+        ConfigurationSet live = new ConfigurationSet("delivery");
+        when(configurationSets.get("delivery", "us-east-1")).thenReturn(live);
+        StackResource resource = configurationSetResource("delivery");
+        provisioner.provision(resource, props("""
+                {"Name":"delivery","TrackingOptions":{"CustomRedirectDomain":"track.example.com"}}
+                """), configurationSetUpdateContext("delivery", props("{\"Name\":\"delivery\"}")));
+        TrackingOptions outside = new TrackingOptions();
+        outside.setMessageThreading(new MessageThreading("DISABLED", null, null, null));
+        live.setTrackingOptions(outside);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(configurationSets).replaceTrackingOptions("delivery", null, "us-east-1");
+        assertEquals("DISABLED", live.getTrackingOptions().getMessageThreading().status());
     }
 
     @Test

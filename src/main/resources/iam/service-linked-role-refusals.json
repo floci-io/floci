@@ -1,0 +1,101 @@
+{
+  "_source": {
+    "suite": "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral/iam",
+    "checks": [
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/iam/check_create_role_reserved_service_role_path_and_name.py",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/iam/check_service_linked_role_immutability_rejected.py",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/iam/check_service_linked_role_unmodifiable_enforced.py",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/iam/check_service_linked_role_attach_policy_rejected.py",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/iam/check_service_linked_role_trust_policy_immutable_rejected.py",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/iam/check_delete_permissions_boundary_service_linked_role_rejected.py"
+    ],
+    "fetcher": "tools/aws/fetch_iam_slr_refusals.py",
+    "botocore": "botocore 1.44.22 (installed package)",
+    "retrieved": "2026-12-12",
+    "note": "Each refusal AWS's fidelity checks of IAM around service-linked roles assert, verified against real AWS: the operation, its code with the HTTP status botocore's IAM model gives it, and the message, each value in it written as the request member it is ({RoleName}). A refusal with 'when' is about that member beginning with 'prefix'."
+  },
+  "refusals": [
+    {
+      "operation": "AttachRolePolicy",
+      "code": "UnmodifiableEntity",
+      "status": 400,
+      "message": "Cannot perform the operation on the protected role '{RoleName}' - this role is only modifiable by AWS",
+      "checks": [
+        "service-linked-role-attach-policy-rejected"
+      ]
+    },
+    {
+      "operation": "CreateRole",
+      "code": "InvalidInput",
+      "status": 400,
+      "message": "Paths beginning with '/aws-service-role' are reserved for AWS Service Linked Roles",
+      "when": {
+        "member": "Path",
+        "prefix": "/aws-service-role"
+      },
+      "checks": [
+        "create-role-reserved-service-role-path-and-name"
+      ]
+    },
+    {
+      "operation": "CreateRole",
+      "code": "InvalidInput",
+      "status": 400,
+      "message": "Role name prefix AWSServiceRoleFor can only be used for AWS Service Linked Roles",
+      "when": {
+        "member": "RoleName",
+        "prefix": "AWSServiceRoleFor"
+      },
+      "checks": [
+        "create-role-reserved-service-role-path-and-name"
+      ]
+    },
+    {
+      "operation": "DeleteRole",
+      "code": "UnmodifiableEntity",
+      "status": 400,
+      "message": "Cannot perform the operation on the protected role '{RoleName}' - this role is only modifiable by AWS",
+      "checks": [
+        "service-linked-role-immutability-rejected",
+        "service-linked-role-unmodifiable-enforced"
+      ]
+    },
+    {
+      "operation": "DeleteRolePermissionsBoundary",
+      "code": "UnmodifiableEntity",
+      "status": 400,
+      "message": "Cannot perform the operation on the protected role '{RoleName}' - this role is only modifiable by AWS",
+      "checks": [
+        "delete-permissions-boundary-service-linked-role-rejected",
+        "service-linked-role-unmodifiable-enforced"
+      ]
+    },
+    {
+      "operation": "GetRole",
+      "code": "NoSuchEntity",
+      "status": 404,
+      "message": "The role with name {RoleName} cannot be found.",
+      "checks": [
+        "service-linked-role-unmodifiable-enforced"
+      ]
+    },
+    {
+      "operation": "PutRolePolicy",
+      "code": "UnmodifiableEntity",
+      "status": 400,
+      "message": "Cannot perform the operation on the protected role '{RoleName}' - this role is only modifiable by AWS",
+      "checks": [
+        "service-linked-role-attach-policy-rejected"
+      ]
+    },
+    {
+      "operation": "UpdateAssumeRolePolicy",
+      "code": "UnmodifiableEntity",
+      "status": 400,
+      "message": "Cannot perform the operation on the protected role '{RoleName}' - this role is only modifiable by AWS",
+      "checks": [
+        "service-linked-role-trust-policy-immutable-rejected"
+      ]
+    }
+  ]
+}

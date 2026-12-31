@@ -4,6 +4,7 @@ import io.floci.aws.services.appsync.GraphqlSidecarClient;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -56,6 +57,15 @@ class SidecarSchemaCompilerTest {
     }
 
     @Test
+    void scalarNamedImplementsDoesNotHideTheNextDeclaration() {
+        String sdl = "scalar implements\nscalar AWSURL\ntype Query { link: AWSURL }";
+        assertEquals(1, count(compiler.withDirectivesAndScalars(sdl), "scalar AWSURL"));
+        assertEquals("scalar AWSURL", compiler.typeDefinitions(sdl).get("AWSURL"));
+        String object = "type Page implements type { id: ID }";
+        assertEquals(Map.of("Page", object), compiler.typeDefinitions(object));
+    }
+
+    @Test
     void commaBetweenScalarKeywordAndNameIsIgnored() {
         String sdl = "scalar, AWSDateTime\ntype Query { time: AWSDateTime }";
 
@@ -64,6 +74,20 @@ class SidecarSchemaCompilerTest {
 
         assertEquals(0, count(injected, "scalar AWSDateTime"));
         assertTrue(prepared.endsWith(sdl));
+    }
+
+    @Test
+    void typeDefinitionsUseOnlyTopLevelDeclarationsAndKeepExtensions() {
+        String query = "type Root { search(filter: Filter = {text: \"} type Fake {\"}): Result }";
+        String extension = "extend type Root { count: Int }";
+        String sdl = "schema { query: Root } # type Hidden {\n" + query
+                + " \"type Ignored {\" input Filter { text: String } enum Flag { type scalar } "
+                + "union Result = Book | Film type Book { title: String } type Film { title: String } " + extension;
+
+        assertEquals(Map.of("Root", query + "\n" + extension,
+                "Filter", "\"type Ignored {\" input Filter { text: String }", "Flag", "enum Flag { type scalar }",
+                "Result", "union Result = Book | Film", "Book", "type Book { title: String }",
+                "Film", "type Film { title: String }"), compiler.typeDefinitions(sdl));
     }
 
     private static int count(String value, String literal) {

@@ -8,7 +8,9 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Supplies the resource-based policy documents that apply to a given (credentialScope, resourceArn).
@@ -63,15 +65,16 @@ public interface ResourcePolicyProvider {
     /**
      * What a provider supplies for a resource whose policy is attached to it: {@code document}, with the resource as
      * the {@code Resource} of each statement that names none ({@link #withResource}), owned by the account the ARN
-     * names; nothing when the resource has no policy ({@code document} null or blank), whose owner
-     * {@link ResourcePolicyProviders#ownerAccount} then reads from the ARN all the same.
+     * names. A resource with no policy ({@code document} null or blank) is still that account's, with no document:
+     * a request of another account on it is decided across accounts, where its absent policy grants nothing, as one on
+     * a resource whose policy grants it nothing is. Nothing for an ARN naming no account.
      */
     static List<ResourcePolicy> attached(ObjectMapper objectMapper, String resourceArn, String document) {
+        String owner = AwsArnUtils.parse(resourceArn).accountId();
         if (document == null || document.isBlank()) {
-            return List.of();
+            return AccountResolver.isAccountId(owner) ? List.of(new ResourcePolicy(null, owner)) : List.of();
         }
-        return List.of(new ResourcePolicy(withResource(objectMapper, document, resourceArn),
-                AwsArnUtils.parse(resourceArn).accountId()));
+        return List.of(new ResourcePolicy(withResource(objectMapper, document, resourceArn), owner));
     }
 
     /**
@@ -104,5 +107,75 @@ public interface ResourcePolicyProvider {
      */
     default String resolveResourceArn(String credentialScope, String resourceArn) {
         return resourceArn;
+    }
+
+    /**
+     * As {@link #resolveResourceArn(String, String)}, for a request checked as {@code action}: a provider whose service
+     * reaches a resource another account holds by the name a request gives for some actions alone returns it as that
+     * account's for those (an AMP workspace, which a caller the workspace's policy names reaches by its id for the
+     * actions that policy gives). The default is the two-argument resolution.
+     *
+     * @param action the action being checked, e.g. "aps:QueryMetrics"; null when none is
+     */
+    default String resolveResourceArn(String credentialScope, String action, String resourceArn) {
+        return resolveResourceArn(credentialScope, resourceArn);
+    }
+
+    /**
+     * The Region the resource lives in, as this service keeps it, for a resource whose ARN names none (an S3
+     * bucket's). The default is null, a service that does not know it.
+     *
+     * @param credentialScope the signing credential scope, e.g. "s3"
+     * @param resourceArn the resource ARN built from the request
+     * @return the resource's Region, or null
+     */
+    default String resourceRegion(String credentialScope, String resourceArn) {
+        return null;
+    }
+
+    /**
+     * The principals the grants this service keeps let make the request for {@code action} on
+     * {@code resourceArn}, as the service decides a grant applies to the request: {@code context} holds
+     * the request's condition keys, and {@code request} reads its JSON body, null when it is not known. The
+     * body is read only when a service asks for it, so a request no grant is decided by, such as an S3
+     * upload, is never buffered for it. None by default, for a service that keeps no grants.
+     *
+     * @param resourceArn the resource the request is decided on, or {@code *} when it names none
+     * @param action      the action the request is decided for, e.g. "kms:Decrypt"
+     * @param context     the request's condition keys
+     * @param request     reads the request's JSON body, which may be null; or null itself
+     * @return the grantee principals, as each grant names it
+     */
+    default List<String> grantees(String resourceArn, String action, Map<String, List<String>> context,
+                                  Supplier<JsonNode> request) {
+        return List.of();
+    }
+
+    /**
+     * Told that the grants allowed a caller of {@code account} the request for {@code action} on
+     * {@code resourceArn}, which the resource's policies alone did not allow, so the request rests on them. Nothing
+     * by default, for a service that keeps no grant whose answer can change before the request acts.
+     *
+     * @param resourceArn the resource the request is decided on
+     * @param action      the action the request is decided for
+     * @param account     the account of the caller
+     */
+    default void decidedByGrants(String resourceArn, String action, String account) {
+    }
+
+    /**
+     * Whether a setting this service keeps on {@code resourceArn} refuses {@code action} to an IAM principal of
+     * {@code account} outright, as an explicit Deny in the resource's policy does, whatever its policies and grants
+     * allow: S3's {@code RestrictPublicBuckets} on a bucket whose policy is public, which "blocks all cross-account
+     * access" to it, and any denial from which "is explicit". An AWS service principal's call is decided apart and
+     * never reaches this. False by default, for a service that keeps no such setting.
+     *
+     * @param resourceArn the resource the request is decided on
+     * @param action      the action the request is decided for, e.g. "s3:GetObject"
+     * @param account     the account of the caller
+     * @return whether the request is refused explicitly
+     */
+    default boolean refuses(String resourceArn, String action, String account) {
+        return false;
     }
 }

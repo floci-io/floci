@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -12,6 +13,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition;
+import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
+import software.amazon.awssdk.services.dynamodb.model.KeySchemaElement;
+import software.amazon.awssdk.services.dynamodb.model.KeyType;
+import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -29,6 +38,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -84,7 +94,8 @@ class DynamoDbIntegrationTest {
                 {
                     "TableName": "TestTable",
                     "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
-                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}]
+                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                    "BillingMode": "PAY_PER_REQUEST"
                 }
                 """)
         .when()
@@ -344,17 +355,17 @@ class DynamoDbIntegrationTest {
     }
 
     @Test
-    void createTableWithAes256SseOmitsKmsMasterKeyArn() {
+    void createTableWithKmsSseTypeReportsKmsMasterKeyArn() {
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
             .contentType(DYNAMODB_CONTENT_TYPE)
             .body("""
                 {
-                    "TableName": "Aes256SseTable",
+                    "TableName": "KmsSseTypeTable",
                     "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
                     "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
                     "BillingMode": "PAY_PER_REQUEST",
-                    "SSESpecification": {"Enabled": true, "SSEType": "AES256"}
+                    "SSESpecification": {"Enabled": true, "SSEType": "KMS"}
                 }
                 """)
         .when()
@@ -362,28 +373,28 @@ class DynamoDbIntegrationTest {
         .then()
             .statusCode(200)
             .body("TableDescription.SSEDescription.Status", equalTo("ENABLED"))
-            .body("TableDescription.SSEDescription.SSEType", equalTo("AES256"))
-            .body("TableDescription.SSEDescription.KMSMasterKeyArn", nullValue());
+            .body("TableDescription.SSEDescription.SSEType", equalTo("KMS"))
+            .body("TableDescription.SSEDescription.KMSMasterKeyArn", notNullValue());
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DescribeTable")
             .contentType(DYNAMODB_CONTENT_TYPE)
             .body("""
-                {"TableName": "Aes256SseTable"}
+                {"TableName": "KmsSseTypeTable"}
                 """)
         .when()
             .post("/")
         .then()
             .statusCode(200)
             .body("Table.SSEDescription.Status", equalTo("ENABLED"))
-            .body("Table.SSEDescription.SSEType", equalTo("AES256"))
-            .body("Table.SSEDescription.KMSMasterKeyArn", nullValue());
+            .body("Table.SSEDescription.SSEType", equalTo("KMS"))
+            .body("Table.SSEDescription.KMSMasterKeyArn", notNullValue());
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DeleteTable")
             .contentType(DYNAMODB_CONTENT_TYPE)
             .body("""
-                {"TableName": "Aes256SseTable"}
+                {"TableName": "KmsSseTypeTable"}
                 """)
         .when()
             .post("/")
@@ -713,9 +724,9 @@ class DynamoDbIntegrationTest {
                     }}]
                 }
                 """, "2 validation errors detected: Value '' at 'globalSecondaryIndexUpdates.1.member.create.indexName' "
-                + "failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+; "
+                + "failed to satisfy constraint: Member must have length greater than or equal to 3; "
                 + "Value '' at 'globalSecondaryIndexUpdates.1.member.create.indexName' "
-                + "failed to satisfy constraint: Member must have length greater than or equal to 3");
+                + "failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+");
 
         assertIndexNameRejected("UpdateTable", """
                 {
@@ -824,7 +835,8 @@ class DynamoDbIntegrationTest {
                             ],
                             "Projection": {"ProjectionType": "KEYS_ONLY"}
                         }
-                    ]
+                    ],
+                    "BillingMode": "PAY_PER_REQUEST"
                 }
                 """)
         .when()
@@ -1278,8 +1290,7 @@ class DynamoDbIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
-            .body("message", equalTo("1 validation error detected: Value at 'RequestItems' failed to satisfy "
-                    + "constraint: Member must have length greater than or equal to 1"));
+            .body("message", equalTo("The requestItems parameter is required for BatchWriteItem"));
     }
 
     @Test
@@ -1909,30 +1920,38 @@ class DynamoDbIntegrationTest {
             .body("Table.GlobalSecondaryIndexes", nullValue());
     }
 
-    /**
-     * AWS DynamoDB DeleteTable returns the table description with its current status (ACTIVE)
-     * at the time of the call. The transition to DELETING happens asynchronously after the response.
-     *
-     * @see <a href="https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_DeleteTable.html">DeleteTable API Reference</a>
-     */
     @Test
     @Order(26)
-    void deleteTableReturnsActiveStatus() {
+    void deleteTableAnswersWithoutTheSchemaOrIndexes() {
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
             .contentType(DYNAMODB_CONTENT_TYPE)
             .body("""
                 {
                     "TableName": "DeleteStatusTestTable",
-                    "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}],
-                    "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}]
+                    "BillingMode": "PAY_PER_REQUEST",
+                    "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}],
+                    "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"},
+                                             {"AttributeName": "sk", "AttributeType": "S"},
+                                             {"AttributeName": "g", "AttributeType": "S"}],
+                    "GlobalSecondaryIndexes": [{"IndexName": "gsi1", "KeySchema": [{"AttributeName": "g", "KeyType": "HASH"}],
+                                                "Projection": {"ProjectionType": "ALL"}}],
+                    "LocalSecondaryIndexes": [{"IndexName": "lsi1",
+                                               "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"},
+                                                             {"AttributeName": "g", "KeyType": "RANGE"}],
+                                               "Projection": {"ProjectionType": "ALL"}}],
+                    "VectorIndexes": [{"IndexName": "vec1", "VectorAttribute": {"AttributeName": "emb"},
+                                       "Projection": {"ProjectionType": "ALL"}, "Dimensions": 3,
+                                       "DistanceFunction": "COSINE"}],
+                    "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "KEYS_ONLY"}
                 }
                 """)
         .when()
             .post("/")
         .then()
             .statusCode(200)
-            .body("TableDescription.TableStatus", equalTo("ACTIVE"));
+            .body("TableDescription.TableStatus", equalTo("ACTIVE"))
+            .body("TableDescription.VectorIndexes.size()", equalTo(1));
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DeleteTable")
@@ -1944,7 +1963,19 @@ class DynamoDbIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("TableDescription.TableStatus", equalTo("ACTIVE"));
+            .body("TableDescription.TableStatus", equalTo("DELETING"))
+            .body("TableDescription.TableName", equalTo("DeleteStatusTestTable"))
+            .body("TableDescription.TableId", notNullValue())
+            .body("TableDescription.BillingModeSummary.BillingMode", equalTo("PAY_PER_REQUEST"))
+            .body("TableDescription.StreamSpecification.StreamViewType", equalTo("KEYS_ONLY"))
+            .body("TableDescription.LatestStreamArn", notNullValue())
+            .body("TableDescription", not(hasKey("KeySchema")))
+            .body("TableDescription", not(hasKey("AttributeDefinitions")))
+            .body("TableDescription", not(hasKey("CreationDateTime")))
+            .body("TableDescription", not(hasKey("WarmThroughput")))
+            .body("TableDescription", not(hasKey("GlobalSecondaryIndexes")))
+            .body("TableDescription", not(hasKey("LocalSecondaryIndexes")))
+            .body("TableDescription", not(hasKey("VectorIndexes")));
     }
 
     @Test
@@ -2003,7 +2034,7 @@ class DynamoDbIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("TableDescription.TableStatus", equalTo("ACTIVE"));
+            .body("TableDescription.TableStatus", equalTo("DELETING"));
 
         // Verify it's gone
         given()
@@ -3921,7 +3952,7 @@ given()
     @Test
     void unsupportedOperation() {
         given()
-            .header("X-Amz-Target", "DynamoDB_20120810.DescribeGlobalTableSettings")
+            .header("X-Amz-Target", "DynamoDB_20120810.NoSuchOperation")
             .contentType(DYNAMODB_CONTENT_TYPE)
             .body("{}")
         .when()
@@ -4085,7 +4116,9 @@ given()
         .when().post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ValidationException"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("Resource cannot be deleted as it is currently protected against deletion. "
+                    + "Disable deletion protection first."));
 
         // UpdateTable to disable deletion protection
         given()
@@ -4983,8 +5016,7 @@ given()
         .then()
             .statusCode(400)
             .body("__type", containsString("ValidationException"))
-            .body("message", equalTo("Value provided in ExpressionAttributeValues "
-                    + "unused in expressions: keys: {:unused}"));
+            .body("message", equalTo("ExpressionAttributeValues can only be specified when using expressions"));
 
         // Only the unused entries are reported: #used is referenced, #a and #b are not.
         given()
@@ -6120,15 +6152,39 @@ given()
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            Scan         | {"TableName": "EmptyReadExpressionTable", "FilterExpression": ""} | Invalid FilterExpression: The expression can not be empty;
+            Query        | {"TableName": "EmptyReadExpressionTable", "KeyConditionExpression": "pk = :pk", "ExpressionAttributeValues": {":pk": {"S": "a"}}, "FilterExpression": ""} | Invalid FilterExpression: The expression can not be empty;
+            GetItem      | {"TableName": "EmptyReadExpressionTable", "Key": {"pk": {"S": "a"}}, "ProjectionExpression": ""} | Invalid ProjectionExpression: The expression can not be empty;
+            BatchGetItem | {"RequestItems": {"EmptyReadExpressionTable": {"Keys": [{"pk": {"S": "a"}}], "ProjectionExpression": ""}}} | Invalid ProjectionExpression: The expression can not be empty;
+            """)
+    void readsRefuseAnEmptyFilterOrProjectionExpression(String operation, String body, String message) {
+        createOnDemandTableForGsiUpdates("EmptyReadExpressionTable");
+        try {
+            given()
+                .header("X-Amz-Target", "DynamoDB_20120810." + operation)
+                .contentType(DYNAMODB_CONTENT_TYPE)
+                .body(body)
+            .when().post("/")
+            .then()
+                .statusCode(400)
+                .body("__type", containsString("ValidationException"))
+                .body("message", equalTo(message));
+        } finally {
+            deleteTable("EmptyReadExpressionTable");
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
             DeleteItem | {"TableName": "Missing", "Key": {"pk": {"S": "a"}}, "ReturnValues": "ALL_NEW"} | 1 validation error detected: ReturnValues can only be ALL_OLD or NONE
-            PutItem    | {"TableName": "bad!name", "Item": {"pk": {"S": "a"}}, "ReturnValues": "BOGUS", "ReturnConsumedCapacity": "BOGUS"} | 3 validation errors detected: Value 'bad!name' at 'tableName' failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+; Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]; Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]
+            PutItem    | {"TableName": "bad!name", "Item": {"pk": {"S": "a"}}, "ReturnValues": "BOGUS", "ReturnConsumedCapacity": "BOGUS"} | 3 validation errors detected: Value 'bad!name' at 'tableName' failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+; Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]; Failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]
             PutItem    | {"TableName": "Missing", "Item": {"pk": {"S": "a"}}, "ConditionExpression": "attribute_exists(pk)", "ExpressionAttributeNames": {}, "ExpressionAttributeValues": {}} | 1 validation error detected: ExpressionAttributeNames must not be empty
             DeleteItem | {"TableName": "Missing", "Key": {"pk": {"S": "a"}}, "ExpressionAttributeValues": {":v": {"S": "x"}}} | 1 validation error detected: ExpressionAttributeValues can only be specified when using expressions
             DeleteItem | {"TableName": "Missing", "Key": {"pk": {"S": "a"}}, "ConditionExpression": ""} | 1 validation error detected: Invalid ConditionExpression: The expression can not be empty;
             BatchGetItem   | {"RequestItems": {"bad!name": {"Keys": [{"pk": {"S": "a"}}]}}, "ReturnConsumedCapacity": "BOGUS"} | 2 validation errors detected: Value '{"bad!name":{"Keys":[{"pk":{"S":"a"}}]}}' at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must have length less than or equal to 255, Member must have length greater than or equal to 3, Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+]; Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]
             BatchGetItem   | {"RequestItems": {"Missing": {"Keys": []}}} | 1 validation error detected: Value at 'RequestItems.Missing.member.Keys' failed to satisfy constraint: Member must have length greater than or equal to 1
             BatchWriteItem | {"RequestItems": {"Missing": [{"PutRequest": {"Item": {"pk": {"S": "x"}}}}]}, "ReturnConsumedCapacity": "BOGUS", "ReturnItemCollectionMetrics": "BOGUS2"} | 2 validation errors detected: Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]; Value 'BOGUS2' at 'returnItemCollectionMetrics' failed to satisfy constraint: Member must satisfy enum value set: [SIZE, NONE]
-            BatchWriteItem | {"RequestItems": {"bad!name": [{"PutRequest": {"Item": {"pk": {"S": "x"}}}}]}} | 1 validation error detected: Value '{"bad!name":[{"PutRequest":{"Item":{"pk":{"S":"x"}}}}]}' at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must have length less than or equal to 255, Member must have length greater than or equal to 3, Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+]
+            BatchWriteItem | {"RequestItems": {"bad!name": [{"PutRequest": {"Item": {"pk": {"S": "x"}}}}]}} | 1 validation error detected: Value '{bad!name=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=x, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must have length less than or equal to 255, Member must have length greater than or equal to 3, Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+]
             """)
     void itemAndBatchCallsReportTheirNewerChecksInsideTheEnvelope(String operation, String body, String message) {
         given()
@@ -6245,7 +6301,8 @@ given()
         .then()
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
-            .body("message", equalTo("You cannot create or delete index while updating table IOPS"));
+            .body("message", equalTo("One or more parameter values were invalid: You cannot create or delete index "
+                    + "while updating table IOPS"));
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DescribeTable")
@@ -6417,8 +6474,7 @@ given()
     }
 
     @Test
-    void gsiCreationWithTableOnDemandThroughputFailsAndLeavesLimitsUnchanged() {
-        // Catches: an index create applied together with new table-level OnDemandThroughput limits
+    void gsiCreationWithTableOnDemandThroughputAppliesBoth() {
         String tableName = "GsiCreateOnDemandTable";
         createOnDemandTableForGsiUpdates(tableName);
 
@@ -6438,9 +6494,7 @@ given()
         .when()
             .post("/")
         .then()
-            .statusCode(400)
-            .body("__type", equalTo("ValidationException"))
-            .body("message", equalTo("You cannot create or delete index while updating table IOPS"));
+            .statusCode(200);
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DescribeTable")
@@ -6452,8 +6506,9 @@ given()
             .post("/")
         .then()
             .statusCode(200)
-            .body("Table.GlobalSecondaryIndexes", nullValue())
-            .body("Table.OnDemandThroughput", nullValue());
+            .body("Table.GlobalSecondaryIndexes.IndexName", equalTo(List.of("GsiOne")))
+            .body("Table.OnDemandThroughput.MaxReadRequestUnits", equalTo(100))
+            .body("Table.OnDemandThroughput.MaxWriteRequestUnits", equalTo(100));
 
         deleteTable(tableName);
     }
@@ -6482,7 +6537,8 @@ given()
         .then()
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
-            .body("message", equalTo("You cannot create or delete index while updating table IOPS"));
+            .body("message", equalTo("One or more parameter values were invalid: You cannot create or delete index "
+                    + "while updating table IOPS"));
 
         deleteTable(tableName);
     }
@@ -6503,5 +6559,24 @@ given()
             .post("/")
         .then()
             .statusCode(200);
+    }
+
+    @Test
+    void createTableWithoutBillingModeOrThroughputLeavesNoTable() {
+        try (DynamoDbClient client = AwsTestClients.create(DynamoDbClient.builder(), "test", Region.US_EAST_1)) {
+            String tableName = "no-throughput-table";
+
+            DynamoDbException refused = assertThrows(DynamoDbException.class, () -> client.createTable(r -> r
+                    .tableName(tableName)
+                    .keySchema(KeySchemaElement.builder().attributeName("pk").keyType(KeyType.HASH).build())
+                    .attributeDefinitions(AttributeDefinition.builder()
+                            .attributeName("pk").attributeType(ScalarAttributeType.S).build())));
+
+            assertEquals("ValidationException", refused.awsErrorDetails().errorCode());
+            assertEquals("One or more parameter values were invalid: ReadCapacityUnits and WriteCapacityUnits "
+                    + "must both be specified when BillingMode is PROVISIONED",
+                    refused.awsErrorDetails().errorMessage());
+            assertThrows(ResourceNotFoundException.class, () -> client.describeTable(r -> r.tableName(tableName)));
+        }
     }
 }

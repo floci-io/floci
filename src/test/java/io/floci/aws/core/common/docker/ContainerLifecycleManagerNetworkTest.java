@@ -27,6 +27,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -46,6 +47,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -370,6 +372,21 @@ class ContainerLifecycleManagerNetworkTest {
         assertEquals(new EndpointInfo("localhost", 55037), info.getEndpoint(5432));
     }
 
+    // Catches: a native Floci dialing localhost for a port bound on one LAN address, where nothing answers.
+    @Test
+    void createAndStartDialsAPortPublishedOnOneAddressAtThatAddress() {
+        when(dockerClient.startContainerCmd("container-id")).thenReturn(mock(StartContainerCmd.class));
+        Ports published = new Ports();
+        published.bind(ExposedPort.tcp(5432), Ports.Binding.bindIpAndPort("192.168.1.20", 55037));
+        NetworkSettings networks = mock(NetworkSettings.class);
+        when(networks.getPorts()).thenReturn(published);
+        when(inspectOf("container-id").getNetworkSettings()).thenReturn(networks);
+
+        ContainerInfo info = manager().createAndStart(spec(null, Map.of(5432, 0), List.of(5432)));
+
+        assertEquals(new EndpointInfo("192.168.1.20", 55037), info.getEndpoint(5432));
+    }
+
     @Test
     void createAndStartDoesNotConnectHostNetworkAfterStart() {
         when(dockerClient.startContainerCmd("container-id")).thenReturn(mock(StartContainerCmd.class));
@@ -587,6 +604,36 @@ class ContainerLifecycleManagerNetworkTest {
         manager().ensureNetwork("emr-j-1-hdfs", Map.of());
 
         verify(dockerClient, never()).createNetworkCmd();
+    }
+
+    @Test
+    void ensureNetworkUsesTheNetworkAnotherCallerMadeBetweenItsLookAndItsCreate() {
+        InspectNetworkCmd inspect = mock(InspectNetworkCmd.class, RETURNS_SELF);
+        when(dockerClient.inspectNetworkCmd()).thenReturn(inspect);
+        when(inspect.exec()).thenThrow(new NotFoundException("missing")).thenReturn(new Network());
+        CreateNetworkCmd create = mock(CreateNetworkCmd.class, RETURNS_SELF);
+        when(dockerClient.createNetworkCmd()).thenReturn(create);
+        when(create.exec()).thenThrow(new ConflictException("network with name emr-j-1-hdfs already exists"));
+
+        manager().ensureNetwork("emr-j-1-hdfs", Map.of());
+
+        verify(create).exec();
+        verify(inspect, times(2)).exec();
+    }
+
+    @Test
+    void ensureNetworkThrowsAConflictWhereDockerStillHasNoNetworkOfThatName() {
+        InspectNetworkCmd inspect = mock(InspectNetworkCmd.class, RETURNS_SELF);
+        when(dockerClient.inspectNetworkCmd()).thenReturn(inspect);
+        when(inspect.exec()).thenThrow(new NotFoundException("missing"));
+        CreateNetworkCmd create = mock(CreateNetworkCmd.class, RETURNS_SELF);
+        when(dockerClient.createNetworkCmd()).thenReturn(create);
+        ConflictException conflict = new ConflictException("refused");
+        when(create.exec()).thenThrow(conflict);
+
+        ContainerLifecycleManager manager = manager();
+        assertSame(conflict, assertThrows(ConflictException.class,
+                () -> manager.ensureNetwork("emr-j-1-hdfs", Map.of())));
     }
 
     @Test

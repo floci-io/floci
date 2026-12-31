@@ -1,11 +1,13 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBackend;
 
 import java.util.Optional;
 import java.util.function.Function;
+
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
 
 /**
  * The job registry IAM's report generators keep: Access Advisor's service last accessed jobs and
@@ -35,17 +37,10 @@ final class IamJobStore<T> {
         if (id == null || id.isBlank()) {
             return Optional.empty();
         }
-        if (jobs instanceof AccountAwareStorageBackend<T> aware) {
-            return aware.getForAccount(accountId, id);
-        }
-        return jobs.get(id);
+        return getInAccount(jobs, accountId, id);
     }
 
     void put(String accountId, T job) {
-        if (jobs instanceof AccountAwareStorageBackend<T> aware) {
-            aware.putForAccount(accountId, jobId.apply(job), job);
-        } else {
-            jobs.put(jobId.apply(job), job);
-        }
+        putInAccount(jobs, accountId, jobId.apply(job), job);
     }
 }

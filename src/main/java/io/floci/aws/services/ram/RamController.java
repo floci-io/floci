@@ -9,7 +9,6 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.ram.model.PrincipalAssociation;
 import io.floci.aws.services.ram.model.ResourceShare;
@@ -80,11 +79,8 @@ public class RamController {
     public Response enableSharingWithAwsOrganization() {
         String callerAccountId = regionResolver.getAccountId();
         organizationsService.enableAWSServiceAccess(callerAccountId, ServicePrincipals.of("ram"));
-        String ramRoleName = ServiceLinkedRoles.roleName(ServicePrincipals.of("ram")).orElseThrow();
-        if (iamService.findRole(callerAccountId, ramRoleName).isEmpty()) {
-            iamService.createServiceLinkedRole(ServicePrincipals.of("ram"), null,
-                    "Allows AWS Resource Access Manager to access AWS Organizations on your behalf.");
-        }
+        iamService.ensureServiceLinkedRole(ServicePrincipals.of("ram"), null,
+                "Allows AWS Resource Access Manager to access AWS Organizations on your behalf.");
         ObjectNode response = objectMapper.createObjectNode();
         response.put("returnValue", service.enableSharingWithAwsOrganization(regionResolver.getAccountId()));
         return Response.ok(response).build();
@@ -103,7 +99,8 @@ public class RamController {
                 stringList(request.path("resourceArns")),
                 allowExternalPrincipals,
                 regionResolver.resolveRegion(headers),
-                regionResolver.getAccountId());
+                regionResolver.getAccountId(),
+                tagMap(request.path("tags")));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("resourceShare", shareNode(share));
@@ -313,9 +310,7 @@ public class RamController {
     @Consumes(MediaType.WILDCARD)
     public Response tagResource(String body) {
         JsonNode request = readTree(body);
-        Map<String, String> tags = new LinkedHashMap<>();
-        request.path("tags").forEach(tag -> tags.put(JsonNodes.asText(tag.path("key")), JsonNodes.asText(tag.path("value"))));
-        service.tagResource(JsonNodes.asText(request.path("resourceShareArn")), tags,
+        service.tagResource(JsonNodes.asText(request.path("resourceShareArn")), tagMap(request.path("tags")),
                 regionResolver.getAccountId(), regionResolver.getRegion());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -487,6 +482,22 @@ public class RamController {
             throw new AwsException("SerializationException",
                     "The request could not be parsed as valid JSON.", 400);
         }
+    }
+
+    /**
+     * The {@code [{"key": ..., "value": ...}]} tag list of a RAM request. Every tag must have a key; the
+     * value may be empty, and a missing or null value is empty.
+     */
+    private static Map<String, String> tagMap(JsonNode node) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        for (JsonNode tag : node) {
+            String key = JsonNodes.asText(tag.path("key"), "");
+            if (key.isEmpty()) {
+                throw new AwsException("InvalidParameterException", "Every tag must have a key.", 400);
+            }
+            tags.put(key, JsonNodes.asText(tag.path("value"), ""));
+        }
+        return tags;
     }
 
     private static List<String> stringList(JsonNode node) {

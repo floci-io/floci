@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
@@ -19,6 +20,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.net.ServerSSLOptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -633,7 +635,7 @@ class ElbV2ListenerOwnershipTest {
         private volatile int failNextListenPort = -1;
 
         private Fixture(Registry registry) {
-            plane = new ElbV2DataPlane(registry);
+            plane = new ElbV2DataPlane(registry, new ProxyPeerAddresses());
             plane.config = mock(EmulatorConfig.class);
             EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
             EmulatorConfig.ElbV2ServiceConfig config = mock(EmulatorConfig.ElbV2ServiceConfig.class);
@@ -706,6 +708,7 @@ class ElbV2ListenerOwnershipTest {
 
         private void serves(int port, String body) {
             HttpServerRequest request = mock(HttpServerRequest.class);
+            when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
             HttpServerResponse response = mock(HttpServerResponse.class);
             when(request.getHeader("Host")).thenReturn(HOST);
             when(request.response()).thenReturn(response);

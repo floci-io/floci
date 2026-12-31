@@ -160,8 +160,10 @@ public class TransferHandler {
             throw new AwsException("InvalidRequestException", "Role is required.", 400);
         }
 
+        String sshPublicKeyBody = textOrNull(req, "SshPublicKeyBody");
+        List<String> sshPublicKeyBodies = sshPublicKeyBody != null ? List.of(sshPublicKeyBody) : List.of();
         User user = service.createUser(serverId, region, userName, role, homeDirectory,
-                homeDirectoryType, mappings, tags);
+                homeDirectoryType, mappings, tags, sshPublicKeyBodies);
 
         ObjectNode resp = objectMapper.createObjectNode();
         resp.put("ServerId", serverId);
@@ -306,6 +308,9 @@ public class TransferHandler {
         if (s.getEndpointDetails() != null) {
             ObjectNode endpointDetails = objectMapper.valueToTree(s.getEndpointDetails());
             endpointDetails.remove("SecurityGroupIds");
+            if (s.getVpcEndpointId() != null) {
+                endpointDetails.put("VpcEndpointId", s.getVpcEndpointId());
+            }
             node.set("EndpointDetails", endpointDetails);
         }
         if (s.getIdentityProviderDetails() != null) {

@@ -6,7 +6,15 @@ import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
-import io.floci.aws.services.apigatewayv2.model.*;
+import io.floci.aws.services.apigatewayv2.model.Api;
+import io.floci.aws.services.apigatewayv2.model.Authorizer;
+import io.floci.aws.services.apigatewayv2.model.Deployment;
+import io.floci.aws.services.apigatewayv2.model.Integration;
+import io.floci.aws.services.apigatewayv2.model.IntegrationResponse;
+import io.floci.aws.services.apigatewayv2.model.Model;
+import io.floci.aws.services.apigatewayv2.model.Route;
+import io.floci.aws.services.apigatewayv2.model.RouteResponse;
+import io.floci.aws.services.apigatewayv2.model.Stage;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -52,6 +60,7 @@ public class ApiGatewayV2JsonHandler {
                 case "GetRoutes" -> handleGetRoutes(request, region);
                 case "UpdateRoute" -> handleUpdateRoute(request, region);
                 case "DeleteRoute" -> handleDeleteRoute(request, region);
+                case "DeleteRouteRequestParameter" -> handleDeleteRouteRequestParameter(request, region);
                 case "CreateIntegration" -> handleCreateIntegration(request, region);
                 case "GetIntegration" -> handleGetIntegration(request, region);
                 case "GetIntegrations" -> handleGetIntegrations(request, region);
@@ -65,6 +74,9 @@ public class ApiGatewayV2JsonHandler {
                 case "GetStage" -> handleGetStage(request, region);
                 case "GetStages" -> handleGetStages(request, region);
                 case "DeleteStage" -> handleDeleteStage(request, region);
+                case "DeleteAccessLogSettings" -> handleDeleteAccessLogSettings(request, region);
+                case "DeleteRouteSettings" -> handleDeleteRouteSettings(request, region);
+                case "ResetAuthorizersCache" -> handleResetAuthorizersCache(request, region);
                 case "UpdateStage" -> handleUpdateStage(request, region);
                 case "CreateDeployment" -> handleCreateDeployment(request, region);
                 case "GetDeployment" -> handleGetDeployment(request, region);
@@ -229,6 +241,12 @@ public class ApiGatewayV2JsonHandler {
         return Response.noContent().build();
     }
 
+    private Response handleDeleteRouteRequestParameter(JsonNode request, String region) {
+        service.deleteRouteRequestParameter(region, JsonNodes.asText(request.path("ApiId")),
+                JsonNodes.asText(request.path("RouteId")), JsonNodes.asText(request.path("RequestParameterKey")));
+        return Response.noContent().build();
+    }
+
     private Response handleUpdateRoute(JsonNode request, String region) {
         String apiId = JsonNodes.asText(request.path("ApiId"));
         String routeId = JsonNodes.asText(request.path("RouteId"));
@@ -311,6 +329,24 @@ public class ApiGatewayV2JsonHandler {
         ArrayNode items = root.putArray("Items");
         stages.forEach(s -> items.add(toStageNode(s)));
         return Response.ok(root.toString()).build();
+    }
+
+    private Response handleDeleteAccessLogSettings(JsonNode request, String region) {
+        service.deleteAccessLogSettings(region, JsonNodes.asText(request.path("ApiId")),
+                JsonNodes.asText(request.path("StageName")));
+        return Response.noContent().build();
+    }
+
+    private Response handleDeleteRouteSettings(JsonNode request, String region) {
+        service.deleteRouteSettings(region, JsonNodes.asText(request.path("ApiId")),
+                JsonNodes.asText(request.path("StageName")), JsonNodes.asText(request.path("RouteKey")));
+        return Response.noContent().build();
+    }
+
+    private Response handleResetAuthorizersCache(JsonNode request, String region) {
+        service.resetAuthorizersCache(region, JsonNodes.asText(request.path("ApiId")),
+                JsonNodes.asText(request.path("StageName")));
+        return Response.ok("{}").build();
     }
 
     private Response handleDeleteStage(JsonNode request, String region) {
@@ -659,7 +695,25 @@ public class ApiGatewayV2JsonHandler {
         if (r.getRouteResponseSelectionExpression() != null) {
             node.put("RouteResponseSelectionExpression", r.getRouteResponseSelectionExpression());
         }
+        putRequestParameters(node, "RequestParameters", "Required", r);
         return node;
+    }
+
+    /**
+     * Adds the request parameters a route declares, if any, to its response as {@code member}. REST and JSON 1.1 only
+     * case the names differently.
+     */
+    public static void putRequestParameters(ObjectNode node, String member, String requiredMember, Route route) {
+        if (route.getRequestParameters() == null) {
+            return;
+        }
+        ObjectNode parameters = node.putObject(member);
+        route.getRequestParameters().forEach((key, constraints) -> {
+            ObjectNode constraint = parameters.putObject(key);
+            if (constraints.required() != null) {
+                constraint.put(requiredMember, constraints.required());
+            }
+        });
     }
 
     private ObjectNode toIntegrationNode(Integration i) {
@@ -674,6 +728,12 @@ public class ApiGatewayV2JsonHandler {
         }
         if (i.getConnectionType() != null) node.put("ConnectionType", i.getConnectionType());
         if (i.getConnectionId() != null) node.put("ConnectionId", i.getConnectionId());
+        if (i.getPassthroughBehavior() != null) {
+            node.put("PassthroughBehavior", i.getPassthroughBehavior());
+        }
+        if (i.getContentHandlingStrategy() != null) {
+            node.put("ContentHandlingStrategy", i.getContentHandlingStrategy());
+        }
         if (i.getTlsConfig() != null) {
             ObjectNode tlsConfig = node.putObject("TlsConfig");
             if (i.getTlsConfig().getServerNameToVerify() != null) {

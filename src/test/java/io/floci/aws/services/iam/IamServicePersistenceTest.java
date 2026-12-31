@@ -4,9 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Totp;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccountPasswordPolicy;
 import io.floci.aws.services.iam.model.IamGroup;
@@ -17,6 +14,10 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.iam.model.OpenIDConnectProvider;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.iam.model.VirtualMfaDevice;
+import io.floci.aws.testing.IamTestPolicies;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
@@ -192,6 +193,28 @@ class IamServicePersistenceTest {
         IamService restarted = newService(dir);
 
         assertTrue(restarted.findSecretKey(accessKeyId, "legacy-session-token").isEmpty());
+    }
+
+    /**
+     * Floci gives a policy managed by AWS a new unique ID at each start, and an account's policy keeps its own. An ARN
+     * that named no policy allows nothing, also once one is created under it.
+     */
+    @Test
+    void aSessionKeepsItsManagedPoliciesAfterRestart(@TempDir Path dir) {
+        String account = "000000000000";
+        String readOnly = "arn:aws:iam::aws:policy/AmazonSSMReadOnlyAccess";
+        IamService first = newService(dir);
+        String role = first.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 0, null).getArn();
+        IamPolicy own = first.createPolicy("own", "/", null, IamTestPolicies.policyDocument("own"), null);
+        first.registerSession("ASIAMANAGED", "secret", "token", role, Instant.now().plusSeconds(3600), null, account);
+        first.recordManagedSessionPolicies("ASIAMANAGED",
+                List.of(readOnly, "arn:aws:iam::" + account + ":policy/later", own.getArn()));
+
+        IamService restarted = newService(dir);
+        restarted.createPolicy("later", "/", null, IamTestPolicies.policyDocument("later"), null);
+        assertEquals(List.of(first.getPolicyVersion(readOnly, first.getPolicy(readOnly).getDefaultVersionId())
+                        .getDocument(), "{\"Version\":\"2012-10-17\",\"Statement\":[]}", own.getDefaultDocument()),
+                restarted.resolveCallerContext("ASIAMANAGED").sessionPolicyDocuments());
     }
 
     @Test

@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -480,6 +481,33 @@ class CodeArtifactMavenUpstreamRepositoryImporterTest {
                 .when(service).requireContainerBackedVersionDownloadable(OWNER, REGION, DOMAIN, UPSTREAM, "maven",
                         NAMESPACE, PACKAGE_NAME, "3.0", UPSTREAM_REPO_ID);
         assertFalse(captured.value.test("3.0"));
+    }
+
+    /**
+     * A version the upstream marked Unlisted is still downloadable there, but its metadata leaves it out (the User
+     * Guide's "is not included in the list of versions returned to package managers"), so it is not merged here.
+     */
+    @Test
+    void metadataVersionAllowedLeavesOutAVersionTheUpstreamUnlisted() {
+        byte[] metadataBytes = METADATA_WITH_ONE_VERSION;
+        String metadataGav = "com/example/widget/maven-metadata.xml";
+        when(reposilite.fetchArtifactStreamed(UPSTREAM_REPO_ID, metadataGav)).thenAnswer(invocation ->
+                Optional.of(new ReposiliteSidecarClient.StreamedArtifact(
+                        new ByteArrayInputStream(metadataBytes), metadataBytes.length, "text/xml")));
+        when(service.containerBackedVersionsLeftOffPackageLists(OWNER, REGION, DOMAIN, UPSTREAM, "maven", NAMESPACE,
+                PACKAGE_NAME)).thenReturn(Set.of("2.0"));
+        CapturedPredicate captured = new CapturedPredicate();
+        when(service.mergeMavenMetadataUnderPackageFence(eq(REGION), eq(DOMAIN), eq(OWNER), eq(REPOSITORY),
+                eq(NAMESPACE), eq(PACKAGE_NAME), eq(42L), eq(reposilite), eq(REPO_ID), eq(metadataBytes), any(),
+                eq(true))).thenAnswer(invocation -> {
+                    captured.value = invocation.getArgument(10);
+                    return true;
+                });
+
+        importer.tryImport(REGION, DOMAIN, OWNER, REPOSITORY, REPO_ID, metadataGav);
+
+        assertTrue(captured.value.test(VERSION));
+        assertFalse(captured.value.test("2.0"));
     }
 
     /**

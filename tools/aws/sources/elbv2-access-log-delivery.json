@@ -1,0 +1,123 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/enable-access-logging.html"
+    ],
+    "fetcher": "tools/aws/fetch_elbv2_access_log_delivery.py",
+    "retrieved": "2026-12-19",
+    "note": "Each statement of the Application Load Balancers guide's access log bucket policies that allows a service principal, with the sentence before the policy, and the accounts the legacy policy grants, by the Region name the guide gives, with the sentence opening the list."
+  },
+  "policies": [
+    {
+      "sentence": "This policy grants permissions to the log delivery service.",
+      "service": "logdelivery.elasticloadbalancing.amazonaws.com",
+      "action": "s3:PutObject"
+    },
+    {
+      "sentence": "The following policy grants permissions to the specified log delivery service. Use this policy for load balancers in Outposts Zones.",
+      "service": "logdelivery.elb.amazonaws.com",
+      "action": "s3:PutObject"
+    }
+  ],
+  "legacyAccounts": {
+    "sentence": "here are the IDs of the Elastic Load Balancing accounts to specify in Principal in the legacy policy.",
+    "accounts": [
+      {
+        "region": "US East (N. Virginia)",
+        "account": "127311923021"
+      },
+      {
+        "region": "US East (Ohio)",
+        "account": "033677994240"
+      },
+      {
+        "region": "US West (N. California)",
+        "account": "027434742980"
+      },
+      {
+        "region": "US West (Oregon)",
+        "account": "797873946194"
+      },
+      {
+        "region": "Africa (Cape Town)",
+        "account": "098369216593"
+      },
+      {
+        "region": "Asia Pacific (Hong Kong)",
+        "account": "754344448648"
+      },
+      {
+        "region": "Asia Pacific (Jakarta)",
+        "account": "589379963580"
+      },
+      {
+        "region": "Asia Pacific (Mumbai)",
+        "account": "718504428378"
+      },
+      {
+        "region": "Asia Pacific (Osaka)",
+        "account": "383597477331"
+      },
+      {
+        "region": "Asia Pacific (Seoul)",
+        "account": "600734575887"
+      },
+      {
+        "region": "Asia Pacific (Singapore)",
+        "account": "114774131450"
+      },
+      {
+        "region": "Asia Pacific (Sydney)",
+        "account": "783225319266"
+      },
+      {
+        "region": "Asia Pacific (Tokyo)",
+        "account": "582318560864"
+      },
+      {
+        "region": "Canada (Central)",
+        "account": "985666609251"
+      },
+      {
+        "region": "Europe (Frankfurt)",
+        "account": "054676820928"
+      },
+      {
+        "region": "Europe (Ireland)",
+        "account": "156460612806"
+      },
+      {
+        "region": "Europe (London)",
+        "account": "652711504416"
+      },
+      {
+        "region": "Europe (Milan)",
+        "account": "635631232127"
+      },
+      {
+        "region": "Europe (Paris)",
+        "account": "009996457667"
+      },
+      {
+        "region": "Europe (Stockholm)",
+        "account": "897822967062"
+      },
+      {
+        "region": "Middle East (Bahrain)",
+        "account": "076674570225"
+      },
+      {
+        "region": "South America (S\u00e3o Paulo)",
+        "account": "507241528517"
+      },
+      {
+        "region": "AWS GovCloud (US-East)",
+        "account": "190560391635"
+      },
+      {
+        "region": "AWS GovCloud (US-West)",
+        "account": "048591011584"
+      }
+    ]
+  }
+}

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
@@ -359,7 +360,7 @@ class FirehoseExtendedS3IntegrationTest {
     // on real AWS (https://github.com/floci-io/floci/issues/1857).
 
     private static final String SUFFIX_REGEX =
-            "-1-\\d{4}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+            "-1-\\d{4}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-\\d{2}-" + UUID_PATTERN;
     private static final String TIME_PREFIX_REGEX = "\\d{4}/\\d{2}/\\d{2}/\\d{2}/";
 
     @Test

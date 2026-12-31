@@ -4,7 +4,10 @@ import io.floci.aws.core.common.vtl.VtlUtilFunctions;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.*;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 public class AppSyncUtil {

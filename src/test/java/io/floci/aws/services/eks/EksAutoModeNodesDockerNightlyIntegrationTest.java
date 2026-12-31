@@ -2,7 +2,6 @@ package io.floci.aws.services.eks;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Tag;
@@ -11,11 +10,10 @@ import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.ComputeConfig;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.EksTestNode;
-import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.RdsMockProfile;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -30,21 +28,16 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * EKS Auto Mode compute on a real k3s node: a pod that asks for the {@code general-purpose} pool's nodes, which the
- * cluster's own node isn't, is unschedulable, so a pass launches an instance for it, tagged as Auto Mode tags its
- * instances, with the node role's instance profile. Once it has joined, as an instance launched with EKS bootstrap
- * user data does, its node gets the pool's labels and the pod is scheduled on it. Turning compute off terminates
- * the instance and takes its node out, and deleting the cluster deletes the profile. A node whose pod is gone is
- * removed once it has been empty for its pool's consolidateAfter. Each pass is called directly,
- * one at a time with the reconciler's own interval, which makes the same choices; the join EKS makes on the
- * instance's launch, from its user data, is made here, as the instance isn't launched through a request.
+ * EKS Auto Mode on a real k3s node with Floci's bundled, workerless AL2023 image catalog. The NodePool API server
+ * validates its lifetime limit. A pod selecting the general-purpose pool stays Pending because no image can register
+ * a worker, while a pod without that selector can use the shared cluster node. A legacy synthetic node retains an
+ * operator taint on replay and cannot receive even a pod tolerating all taints. Compute passes are invoked directly.
  */
 @QuarkusTest
 @TestProfile(RdsMockProfile.class)
@@ -72,9 +65,6 @@ class EksAutoModeNodesDockerNightlyIntegrationTest {
 
     @Inject
     EksService eksService;
-
-    @Inject
-    MutableClock clock;
 
     private Cluster cluster;
     private String role;
@@ -190,12 +180,56 @@ class EksAutoModeNodesDockerNightlyIntegrationTest {
     }
 
     /**
-     * Applies a pool that must be refused, returning the messages the API server refuses it with, one for each field
-     * error, without the value an older API server names ({@code "object": }) before a rule's message.
+     * The NodeClass kind refuses an {@code ephemeralStorage} outside Auto Mode's limits with the patterns and bounds
+     * AWS's NodeClass kind has (measured on an Auto Mode cluster in us-east-1): a size above 59000Gi, of 0, in a unit
+     * other than Gi, G, Ti and T or with a fraction; IOPS below 3000; throughput below 125. Values within them are
+     * accepted (AWS's kind takes up to 80000 IOPS and 2000 MiB/s), and a NodeClass without {@code ephemeralStorage} is
+     * stored with Auto Mode's 80Gi, 3000 and 125.
      */
+    @Test
+    void aNodeClassOutsideAutoModesStorageLimitsIsRefused() {
+        EksTestNode node = clusterWithAnUnschedulablePod("10.74");
+        String size = "spec.ephemeralStorage.size in body should match '^((?:[1-9][0-9]{0,3}|[1-4][0-9]{4}|[5][0-8]"
+                + "[0-9]{3}|59000)Gi|(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|[6][0-3][0-9]{3}|64000)G|([1-9]||[1-5][0-7]|58)"
+                + "Ti|([1-9]||[1-5][0-9]|6[0-3]|64)T)$'";
+
+        for (String tooLarge : List.of("60000Gi", "0Gi", "80Mi", "4Ei", "1.5Ti")) {
+            assertEquals(List.of(size), refusal(node, nodeClass("big", "{size: " + tooLarge + "}")), tooLarge);
+        }
+        assertEquals(List.of("100: spec.ephemeralStorage.iops in body should be greater than or equal to 3000"),
+                refusal(node, nodeClass("slow", "{iops: 100}")));
+        assertEquals(List.of("10: spec.ephemeralStorage.throughput in body should be greater than or equal to 125"),
+                refusal(node, nodeClass("narrow", "{throughput: 10}")));
+        node.apply(nodeClass("fast", "{size: 64T, iops: 20000, throughput: 2000}"));
+        node.apply(nodeClass("defaulted", null));
+        assertEquals("80Gi 3000 125", node.kubectlOutput("get", "nodeclass", "defaulted", "-o",
+                "jsonpath={.spec.ephemeralStorage.size} {.spec.ephemeralStorage.iops} "
+                        + "{.spec.ephemeralStorage.throughput}"));
+    }
+
+    private String nodeClass(String name, String ephemeralStorage) {
+        return """
+                apiVersion: eks.amazonaws.com/v1
+                kind: NodeClass
+                metadata:
+                  name: %s
+                spec:
+                  role: %s
+                  subnetSelectorTerms: [{id: %s}]%s""".formatted(name, role, subnet,
+                ephemeralStorage == null ? "" : "\n  ephemeralStorage: " + ephemeralStorage);
+    }
+
     private static List<String> refusal(EksTestNode node, String name, String lifetime) {
+        return refusal(node, pool(name, lifetime));
+    }
+
+    /**
+     * Applies a manifest that must be refused, returning the messages the API server refuses it with, one for each
+     * field error, without the value an older API server names ({@code "object": }) before a rule's message.
+     */
+    private static List<String> refusal(EksTestNode node, String manifest) {
         ContainerExec.Result result = node.exec("sh", "-c", "cat << 'EOF' | kubectl apply -f -\n"
-                + pool(name, lifetime) + "\nEOF");
+                + manifest + "\nEOF");
         assertEquals(1, result.exitCode(), result::summary);
         String marker = "Invalid value: ";
         return result.stderr().lines().filter(line -> line.contains(marker)).map(line -> {
@@ -204,128 +238,67 @@ class EksAutoModeNodesDockerNightlyIntegrationTest {
         }).toList();
     }
 
+    /** The bundled AL2023 image has no kubelet, so a pool-selected pod has no eligible Auto Mode worker. */
     @Test
-    void anUnschedulablePodGetsANodeOfItsPoolWhichGoesWithCompute() {
+    void aWorkerlessRecommendedImageLeavesPoolPodPendingAndTheClusterNodeAvailable() {
         EksTestNode node = clusterWithAnUnschedulablePod("10.71");
 
         RequestScopes.runAs(ACCOUNT, REGION, () -> compute.reconcile(cluster, REGION));
 
-        List<Instance> launched = RequestScopes.callAs(ACCOUNT, REGION, () -> compute.instancesOf(cluster, REGION, "pending", "running"));
-        assertEquals(1, launched.size());
-        Instance instance = launched.getFirst();
-        assertEquals(subnet, instance.getSubnetId());
-        Map<String, String> tags = instance.getTags().stream().collect(Collectors.toMap(Tag::getKey, Tag::getValue));
-        // Tagged as AWS tags an Auto Mode instance (measured), with no tag naming its NodeClaim.
-        String claim = EksAutoModeNodeClaims.name("general-purpose", instance.getInstanceId());
-        assertEquals(Map.of("eks:eks-cluster-name", cluster.getName(), "aws:eks:cluster-name", cluster.getName(),
-                "eks:kubernetes-node-pool-name", "general-purpose", "eks:kubernetes-node-class-name", "default",
-                "kubernetes.io/cluster/" + cluster.getName(), "owned", "aws:ec2:managed-launch", "eks-auto"), tags);
-        InstanceProfile profile = RequestScopes.callAs(ACCOUNT, REGION, () -> iam.listInstanceProfiles(
-                "/eks/" + REGION + "/" + cluster.getName() + "/")).getFirst();
-        assertEquals(List.of(role), profile.getRoleNames());
-        assertEquals(profile.getArn(), instance.getIamInstanceProfileArn());
-        // Its NodeClaim, launched, owned by the pool.
-        assertEquals("True NodePool general-purpose", node.kubectlOutput("get", "nodeclaim", claim, "-o",
-                "jsonpath={.status.conditions[?(@.type==\"Launched\")].status} "
-                        + "{.metadata.ownerReferences[0].kind} {.metadata.labels.karpenter\\.sh/nodepool}"));
-        // A second pass while the node hasn't joined launches no other.
-        RequestScopes.runAs(ACCOUNT, REGION, () -> compute.reconcile(cluster, REGION));
-        assertEquals(1, RequestScopes.callAs(ACCOUNT, REGION, () -> compute.instancesOf(cluster, REGION, "pending", "running")).size());
+        assertEquals(List.of(), RequestScopes.callAs(ACCOUNT, REGION,
+                () -> compute.instancesOf(cluster, REGION, "pending", "running")));
+        assertEquals("Unschedulable", node.kubectlOutput("get", "pod", "web", "-o",
+                "jsonpath={.status.conditions[?(@.type==\"PodScheduled\")].reason}"));
 
-        RequestScopes.runAs(ACCOUNT, REGION, () -> eksClusterManager.joinInstance(cluster, instance));
-        RequestScopes.runAs(ACCOUNT, REGION, () -> compute.reconcile(cluster, REGION));
-        // The pod is still unschedulable until the scheduler tries it again, but the joined node has room for it.
-        assertEquals(1, RequestScopes.callAs(ACCOUNT, REGION, () -> compute.instancesOf(cluster, REGION, "pending", "running")).size());
-
-        // Named by its instance ID, as AWS names Auto Mode's nodes, with its hostname label the same.
-        String nodeName = eksClusterManager.deriveInstanceNodeName(instance, REGION);
-        assertEquals(instance.getInstanceId(), nodeName);
-        assertEquals("general-purpose auto " + instance.getInstanceType() + " " + nodeName, node.kubectlOutput("get",
-                "node", nodeName, "-o", "jsonpath={.metadata.labels.karpenter\\.sh/nodepool} "
-                        + "{.metadata.labels.eks\\.amazonaws\\.com/compute-type} "
-                        + "{.metadata.labels.node\\.kubernetes\\.io/instance-type} "
-                        + "{.metadata.labels.kubernetes\\.io/hostname}"));
-        await("the pod is scheduled on the new node").atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofSeconds(2))
-                .ignoreExceptions().until(() -> nodeName.equals(node.kubectlOutput("get", "pod", "web",
-                        "-o", "jsonpath={.spec.nodeName}")));
-        // The NodeClaim says its node joined, as its node is.
-        await("the NodeClaim is ready").atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofSeconds(2))
-                .ignoreExceptions().until(() -> {
-                    RequestScopes.runAs(ACCOUNT, REGION, () -> compute.reconcile(cluster, REGION));
-                    return (nodeName + " True").equals(node.kubectlOutput("get", "nodeclaim", claim, "-o",
-                            "jsonpath={.status.nodeName} {.status.conditions[?(@.type==\"Ready\")].status}"));
-                });
-
-        cluster.setComputeConfig(new ComputeConfig(false, List.of(), null));
-        RequestScopes.runAs(ACCOUNT, REGION, () -> compute.removeNodes(cluster, REGION));
-
-        assertEquals(List.of(), RequestScopes.callAs(ACCOUNT, REGION, () -> compute.instancesOf(cluster, REGION, "pending", "running")));
-        await("the node is gone").atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofSeconds(2))
-                .ignoreExceptions().until(() -> node.kubectl("get", "node", nodeName).exitCode() != 0);
-        await("the NodeClaim is gone").atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofSeconds(2))
-                .ignoreExceptions().until(() -> node.kubectl("get", "nodeclaim", claim).exitCode() != 0);
-
-        // DeleteCluster runs the Auto Mode cleanups, compute's among them.
-        Cluster deleted = cluster;
-        cluster = null;
-        RequestScopes.runAs(ACCOUNT, REGION, () -> eksService.deleteCluster(deleted.getName()));
-        assertEquals(List.of(), RequestScopes.callAs(ACCOUNT, REGION, () -> iam.listInstanceProfiles(
-                "/eks/" + REGION + "/" + deleted.getName() + "/")));
+        // The pool selector is what keeps web Pending; ordinary pods may use the shared k3s node.
+        node.kubectl("run", "fallback", "--image=rancher/mirrored-pause:3.6", "--restart=Never");
+        await("the ordinary pod is scheduled on the cluster node").atMost(Duration.ofSeconds(60))
+                .pollInterval(Duration.ofSeconds(2)).ignoreExceptions()
+                .until(() -> !node.kubectlOutput("get", "pod", "fallback", "-o",
+                        "jsonpath={.spec.nodeName}").isBlank());
+        assertEquals(List.of(), RequestScopes.callAs(ACCOUNT, REGION,
+                () -> compute.instancesOf(cluster, REGION, "pending", "running")));
     }
 
-    /**
-     * As Auto Mode consolidates: once the pod is gone and its node has run no workload for the pool's
-     * consolidateAfter, the node is removed and its instance terminated.
-     */
     @Test
-    void aNodeLeftEmptyGoesAfterItsPoolsConsolidateAfter() {
+    void aReplayedSyntheticNodeRetainsOperatorTaintsAndOffersNoPodSlots() {
         EksTestNode node = clusterWithAnUnschedulablePod("10.72");
-        RequestScopes.runAs(ACCOUNT, REGION, () -> compute.reconcile(cluster, REGION));
-        Instance instance = RequestScopes.callAs(ACCOUNT, REGION,
-                () -> compute.instancesOf(cluster, REGION, "pending", "running")).getFirst();
+        Instance instance = new Instance();
+        instance.setInstanceId("i-synthetic-" + UUID.randomUUID().toString().substring(0, 8));
+        instance.setRegion(REGION);
+        instance.setImageId("ami-0abcdef1234567891");
+        instance.setInstanceType("t3.medium");
+        instance.setArchitecture("x86_64");
+        instance.setPrivateIpAddress("10.72.1.80");
+        instance.setTags(List.of(new Tag(EksAutoModeCompute.MANAGED_LAUNCH_TAG, EksAutoModeCompute.MANAGED_LAUNCH)));
         RequestScopes.runAs(ACCOUNT, REGION, () -> eksClusterManager.joinInstance(cluster, instance));
-        String nodeName = eksClusterManager.deriveInstanceNodeName(instance, REGION);
-        await("the pod is scheduled on the new node").atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofSeconds(2))
-                .ignoreExceptions().until(() -> {
-                    RequestScopes.runAs(ACCOUNT, REGION, () -> compute.reconcile(cluster, REGION));
-                    return nodeName.equals(node.kubectlOutput("get", "pod", "web", "-o", "jsonpath={.spec.nodeName}"));
-                });
-        // Its Lease is renewed as a kubelet renews it, as EksService renews it every 10 seconds, so the node lifecycle
-        // controller keeps it Ready: without it the node is marked Unknown once the controller's grace has passed,
-        // its pod is evicted, and, not Ready, it uses up its pool's disruption budget, so the empty node below would
-        // never go.
-        RequestScopes.runAs(ACCOUNT, REGION, () -> eksClusterManager.renewRegisteredNodes(cluster));
-        String lease = "jsonpath={.spec.holderIdentity} {.spec.leaseDurationSeconds} "
-                + "{.metadata.ownerReferences[0].kind} {.metadata.ownerReferences[0].name}";
-        assertEquals(nodeName + " 40 Node " + nodeName, node.kubectlOutput("get", "lease", "-n", "kube-node-lease",
-                nodeName, "-o", lease));
-        String renewed = node.kubectlOutput("get", "lease", "-n", "kube-node-lease", nodeName, "-o",
-                "jsonpath={.spec.renewTime}");
-        // Each renewal writes a renewTime of its own, to the microsecond.
-        RequestScopes.runAs(ACCOUNT, REGION, () -> eksClusterManager.renewRegisteredNodes(cluster));
-        assertNotEquals(renewed, node.kubectlOutput("get", "lease", "-n", "kube-node-lease", nodeName, "-o",
-                "jsonpath={.spec.renewTime}"));
-        assertEquals("True", node.kubectlOutput("get", "node", nodeName, "-o",
-                "jsonpath={.status.conditions[?(@.type==\"Ready\")].status}"));
-        node.kubectl("patch", "nodepool", "general-purpose", "--type=merge",
-                "-p", "{\"spec\":{\"disruption\":{\"consolidateAfter\":\"2s\"}}}");
-        // Running its workload, the node stays.
-        RequestScopes.runAs(ACCOUNT, REGION, () -> compute.reconcile(cluster, REGION));
-        assertEquals(1, RequestScopes.callAs(ACCOUNT, REGION,
-                () -> compute.instancesOf(cluster, REGION, "pending", "running")).size());
+        String name = eksClusterManager.deriveInstanceNodeName(instance, REGION);
+        try {
+            ContainerExec.Result tainted = node.kubectl("taint", "node", name, "operator.example/hold:NoSchedule");
+            assertEquals(0, tainted.exitCode(), tainted::summary);
 
-        ContainerExec.Result deleted = node.kubectl("delete", "pod", "web", "--grace-period=0", "--force");
-        assertEquals(0, deleted.exitCode(), deleted::summary);
-        RequestScopes.runAs(ACCOUNT, REGION, () -> compute.reconcile(cluster, REGION));
-        clock.advance(Duration.ofSeconds(2));
+            eksClusterManager.registerAllJoinedNodes(cluster, cluster.getContainerId());
 
-        await("the empty node is removed").atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofSeconds(2))
-                .ignoreExceptions().until(() -> {
-                    RequestScopes.runAs(ACCOUNT, REGION, () -> compute.reconcile(cluster, REGION));
-                    return RequestScopes.callAs(ACCOUNT, REGION,
-                            () -> compute.instancesOf(cluster, REGION, "pending", "running")).isEmpty();
-                });
-        await("the node is gone").atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofSeconds(2))
-                .ignoreExceptions().until(() -> node.kubectl("get", "node", nodeName).exitCode() != 0);
+            String taints = node.kubectlOutput("get", "node", name, "-o", "jsonpath={.spec.taints[*].key}");
+            assertTrue(taints.contains("operator.example/hold"), taints);
+            assertTrue(taints.contains("io.floci.eks/no-kubelet"), taints);
+            assertEquals("True true", node.kubectlOutput("get", "node", name, "-o",
+                    "jsonpath={.status.conditions[?(@.type==\"Ready\")].status} {.spec.unschedulable}"));
+            assertEquals("110 0", node.kubectlOutput("get", "node", name, "-o",
+                    "jsonpath={.status.capacity.pods} {.status.allocatable.pods}"));
+
+            String overrides = "{\"spec\":{\"nodeSelector\":{\"kubernetes.io/hostname\":\"" + name
+                    + "\"},\"tolerations\":[{\"operator\":\"Exists\"}]}}";
+            ContainerExec.Result created = node.kubectl("run", "tolerant", "--image=rancher/mirrored-pause:3.6",
+                    "--restart=Never", "--overrides=" + overrides);
+            assertEquals(0, created.exitCode(), created::summary);
+            await("the tolerant pod is refused by the workerless node").atMost(Duration.ofSeconds(60))
+                    .pollInterval(Duration.ofSeconds(2)).ignoreExceptions().until(() -> "Unschedulable".equals(
+                            node.kubectlOutput("get", "pod", "tolerant", "-o",
+                                    "jsonpath={.status.conditions[?(@.type==\"PodScheduled\")].reason}")));
+            assertEquals("", node.kubectlOutput("get", "pod", "tolerant", "-o", "jsonpath={.spec.nodeName}"));
+        } finally {
+            RequestScopes.runAs(ACCOUNT, REGION, () -> eksClusterManager.removeJoinedNode(cluster, instance));
+        }
     }
 }

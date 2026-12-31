@@ -13,6 +13,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eks.EksClient;
 import software.amazon.awssdk.services.eks.model.AccessScopeType;
+import software.amazon.awssdk.services.eks.model.AssociatedAccessPolicy;
 import software.amazon.awssdk.services.eks.model.EksException;
 
 import java.net.URI;
@@ -29,7 +30,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * CreateAccessEntry with its {@code principalArn}, {@code type}, {@code kubernetesGroups} and {@code username} as
  * {@code eks:principalArn}, {@code eks:accessEntryType}, {@code eks:kubernetesGroups} and {@code eks:username}, and an
  * AssociateAccessPolicy with its {@code policyArn} and each namespace of its scope as {@code eks:policyArn} and
- * {@code eks:namespaces}, a member the request leaves out naming nothing.
+ * {@code eks:namespaces}, a member the request leaves out naming nothing, a DisassociateAccessPolicy with the
+ * {@code policyArn} its path carries as {@code eks:policyArn}, and a request on an access entry with what the entry
+ * records, or on its cluster's entries where the cluster holds none for the principal.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -94,6 +97,83 @@ class EksAccessEntryConditionsIntegrationTest {
             denied(() -> f.client.associateAccessPolicy(r -> r.clusterName(f.cluster).principalArn(principal)
                     .policyArn(VIEW).accessScope(s -> s.type(AccessScopeType.CLUSTER))));
             f.associate(principal, VIEW, "team-a");
+        }
+    }
+
+    /** DisassociateAccessPolicy carries its {@code policyArn} in its path, which {@code eks:policyArn} is read from. */
+    @Test
+    void anAccessPolicyIsDisassociatedOnlyAsThePolicyArnInItsPathAllows() {
+        try (Fixture f = new Fixture()) {
+            String principal = f.role("disassociated");
+            f.admin.createAccessEntry(r -> r.clusterName(f.cluster).principalArn(principal));
+            f.admin.associateAccessPolicy(r -> r.clusterName(f.cluster).principalArn(principal).policyArn(VIEW)
+                    .accessScope(s -> s.type(AccessScopeType.CLUSTER)));
+            f.admin.associateAccessPolicy(r -> r.clusterName(f.cluster).principalArn(principal).policyArn(ADMIN)
+                    .accessScope(s -> s.type(AccessScopeType.CLUSTER)));
+            f.policy("""
+                    {"Effect":"Allow","Action":"eks:DisassociateAccessPolicy","Resource":"*",
+                     "Condition":{"ArnEquals":{"eks:policyArn":"%s"}}}""".formatted(VIEW));
+            denied(() -> f.client.disassociateAccessPolicy(r -> r.clusterName(f.cluster).principalArn(principal)
+                    .policyArn(ADMIN)));
+            f.client.disassociateAccessPolicy(r -> r.clusterName(f.cluster).principalArn(principal).policyArn(VIEW));
+            assertEquals(List.of(ADMIN), f.admin.listAssociatedAccessPolicies(r -> r.clusterName(f.cluster)
+                    .principalArn(principal)).associatedAccessPolicies().stream()
+                    .map(AssociatedAccessPolicy::policyArn).toList());
+        }
+    }
+
+    /**
+     * An access entry a request names by its cluster and its principal, which names one entry of the cluster, is
+     * checked as the entry EKS holds: on its own ARN, and with the keys the Service Reference gives an access entry
+     * read from what it records, its type, cluster, groups, principal and username.
+     */
+    @Test
+    void anAccessEntryIsCheckedOnItsOwnArnAndWithWhatItRecords() {
+        try (Fixture f = new Fixture()) {
+            String viewer = f.role("viewer");
+            String admin = f.role("admin");
+            String viewerEntry = f.admin.createAccessEntry(r -> r.clusterName(f.cluster).principalArn(viewer)
+                    .type("STANDARD").username("viewer").kubernetesGroups("viewers")).accessEntry().accessEntryArn();
+            f.admin.createAccessEntry(r -> r.clusterName(f.cluster).principalArn(admin).type("STANDARD")
+                    .username("admin").kubernetesGroups("admins"));
+            f.policy("""
+                    {"Effect":"Allow","Action":"eks:DescribeAccessEntry","Resource":"%s"}""".formatted(viewerEntry));
+            f.client.describeAccessEntry(r -> r.clusterName(f.cluster).principalArn(viewer));
+            denied(() -> f.client.describeAccessEntry(r -> r.clusterName(f.cluster).principalArn(admin)));
+
+            f.policy("""
+                    {"Effect":"Allow","Action":"eks:ListAssociatedAccessPolicies","Resource":"*","Condition":{
+                     "StringEquals":{"eks:username":"viewer","eks:accessEntryType":"STANDARD","eks:clusterName":"%s"},
+                     "ForAllValues:StringEquals":{"eks:kubernetesGroups":["viewers"]},
+                     "Null":{"eks:kubernetesGroups":"false"}}}""".formatted(f.cluster));
+            f.client.listAssociatedAccessPolicies(r -> r.clusterName(f.cluster).principalArn(viewer));
+            denied(() -> f.client.listAssociatedAccessPolicies(r -> r.clusterName(f.cluster).principalArn(admin)));
+
+            f.policy("""
+                    {"Effect":"Allow","Action":"eks:DeleteAccessEntry","Resource":"*"},
+                    {"Effect":"Deny","Action":"eks:DeleteAccessEntry","Resource":"*",
+                     "Condition":{"ArnEquals":{"eks:principalArn":"%s"}}}""".formatted(admin));
+            denied(() -> f.client.deleteAccessEntry(r -> r.clusterName(f.cluster).principalArn(admin)));
+            f.client.deleteAccessEntry(r -> r.clusterName(f.cluster).principalArn(viewer));
+        }
+    }
+
+    /**
+     * A request naming an entry its cluster holds none of is checked on the cluster's entries, so a policy on them lets
+     * it reach the handler, which answers that the entry is not found.
+     */
+    @Test
+    void aMissingAccessEntryIsCheckedOnItsClustersEntries() {
+        try (Fixture f = new Fixture()) {
+            String nobody = f.role("nobody");
+            f.policy("""
+                    {"Effect":"Allow","Action":"eks:DescribeAccessEntry",
+                     "Resource":"arn:aws:eks:us-east-1:%s:access-entry/%s/*"}""".formatted(ACCOUNT, f.cluster));
+            EksException error = assertThrows(EksException.class,
+                    () -> f.client.describeAccessEntry(r -> r.clusterName(f.cluster).principalArn(nobody)));
+            assertEquals(404, error.statusCode());
+            assertEquals("ResourceNotFoundException", error.awsErrorDetails().errorCode());
+            denied(() -> f.client.describeAccessEntry(r -> r.clusterName(f.cluster + "-other").principalArn(nobody)));
         }
     }
 

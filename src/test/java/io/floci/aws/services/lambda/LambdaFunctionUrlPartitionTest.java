@@ -5,13 +5,13 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaUrlConfig;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -52,6 +52,7 @@ class LambdaFunctionUrlPartitionTest {
                 .thenAnswer(invocation -> AccountAwareStorageBackend.inMemory(ACCOUNT));
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
+        when(config.services().lambda().defaultMemoryMb()).thenReturn(LambdaFunction.MIN_MEMORY_MB);
         service = new LambdaService(new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>()),
                 new WarmPool(), new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(),
                 config, new RegionResolver("us-east-1", ACCOUNT), storageFactory);

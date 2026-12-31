@@ -6,7 +6,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
@@ -16,6 +15,7 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
+import io.floci.core.lifecycle.Resettable;
 import io.vertx.core.Vertx;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -46,6 +46,7 @@ public class KinesisEventSourcePoller implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(KinesisEventSourcePoller.class);
     private static final String BATCH_INFO_NAME = "KinesisBatchInfo";
+    private static final String STREAM = "stream";
 
     private final Vertx vertx;
     private final KinesisService kinesisService;
@@ -109,7 +110,7 @@ public class KinesisEventSourcePoller implements Resettable {
     public void startPersistedPollers() {
         List<EventSourceMapping> esms = esmStore.listAll();
         for (EventSourceMapping esm : esms) {
-            if (esm.isEnabled() && esm.getEventSourceArn().contains(":kinesis:")) {
+            if (esm.isEnabled() && AwsArnUtils.isArnFor(esm.getEventSourceArn(), "kinesis")) {
                 startPolling(esm);
             }
         }
@@ -262,7 +263,7 @@ public class KinesisEventSourcePoller implements Resettable {
             // A throttled batch is retried until it is older than MaximumRecordAgeInSeconds, as on AWS.
             if (stillActive(esm) && StreamBatchFailures.maximumRecordAgeExceeded(
                     esm, matched.get(0).getApproximateArrivalTimestamp(), clock.getAsLong())) {
-                discard(esm, shardId, batchKey, matched, new InvokeResult(429, null, null, null, null),
+                discard(esm, fn, shardId, batchKey, matched, new InvokeResult(429, null, null, null, null),
                         retryCounts.getOrDefault(batchKey, 0), StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED,
                         newestFetchedSeq);
                 return;
@@ -305,7 +306,7 @@ public class KinesisEventSourcePoller implements Resettable {
         int invokeCount = retryCounts.getOrDefault(retryKey, 0) + 1;
         Optional<String> discardCondition = discardCondition(esm, failed, invokeCount, now);
         if (discardCondition.isPresent()) {
-            discard(esm, shardId, retryKey, failed, invokeResult, invokeCount, discardCondition.get(),
+            discard(esm, fn, shardId, retryKey, failed, invokeResult, invokeCount, discardCondition.get(),
                     newestFetchedSeq);
         } else {
             scheduleRetry(esm, shardId, retryKey, failed.size(), invokeResult, invokeCount, now);
@@ -317,12 +318,13 @@ public class KinesisEventSourcePoller implements Resettable {
      * send can be slow, so the mapping is checked again under the monitor that stopPolling, a reset
      * and shutdown take: a mapping stopped meanwhile keeps no state and is not written back.
      */
-    private void discard(EventSourceMapping esm, String shardId, String stateKey, List<KinesisRecord> discarded,
-                         InvokeResult invokeResult, int invokeCount, String condition, String newestFetchedSeq) {
+    private void discard(EventSourceMapping esm, LambdaFunction fn, String shardId, String stateKey,
+                         List<KinesisRecord> discarded, InvokeResult invokeResult, int invokeCount, String condition,
+                         String newestFetchedSeq) {
         LOG.warnv("Kinesis ESM {0}: {1} after {2} invocation(s), discarding {3} record(s) of shard {4}",
                 esm.getUuid(), condition, invokeCount, discarded.size(), shardId);
-        batchFailures.sendToOnFailureDestination(esm, discardedBatch(esm, shardId, discarded), invokeResult,
-                invokeCount, condition);
+        batchFailures.sendToOnFailureDestination(esm, fn.getRole(), discardedBatch(esm, shardId, discarded),
+                invokeResult, invokeCount, condition);
         synchronized (this) {
             if (stillActive(esm)) {
                 clearBatchState(stateKey);
@@ -557,11 +559,11 @@ public class KinesisEventSourcePoller implements Resettable {
      * malformed ARN names no stream rather than a real one.
      */
     static String streamNameFromArn(String arn) {
-        int streamIdx = arn.indexOf(":stream/");
-        if (streamIdx < 0) {
-            return arn.substring(arn.lastIndexOf("/") + 1);
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!STREAM.equals(parsed.resourceType())) {
+            return parsed.resource().indexOf('/') < 0 ? arn : parsed.resourceId();
         }
-        String after = arn.substring(streamIdx + ":stream/".length());
+        String after = parsed.resource().substring(STREAM.length() + 1);
         int consumer = after.indexOf("/consumer/");
         return consumer >= 0 ? after.substring(0, consumer) : after;
     }

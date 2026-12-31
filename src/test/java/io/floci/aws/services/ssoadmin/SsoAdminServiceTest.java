@@ -3,8 +3,6 @@ package io.floci.aws.services.ssoadmin;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.identitystore.IdentityStoreService;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
@@ -25,6 +23,8 @@ import io.floci.aws.services.ssoadmin.model.SsoApplication;
 import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import io.floci.aws.services.ssoadmin.model.TrustedTokenIssuer;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -63,6 +63,7 @@ class SsoAdminServiceTest {
     private InMemoryStorage<String, ApplicationAuthenticationMethod> applicationAuthenticationMethods;
     private InMemoryStorage<String, ApplicationGrant> applicationGrants;
     private InMemoryStorage<String, SsoInstance> instances;
+    private InMemoryStorage<String, PermissionSetProvisioning> provisionings;
     private int instanceScans;
 
     @BeforeEach
@@ -73,6 +74,7 @@ class SsoAdminServiceTest {
         applicationAccessScopes = new InMemoryStorage<>();
         applicationAuthenticationMethods = new InMemoryStorage<>();
         applicationGrants = new InMemoryStorage<>();
+        provisionings = new InMemoryStorage<>();
         instances = new InMemoryStorage<>() {
             @Override
             public List<SsoInstance> scan(Predicate<String> keyFilter) {
@@ -85,7 +87,7 @@ class SsoAdminServiceTest {
                 new InMemoryStorage<String, Assignment>(),
                 new InMemoryStorage<String, AssignmentOperation>(),
                 new InMemoryStorage<String, AssignmentDeletionOperation>(),
-                new InMemoryStorage<String, PermissionSetProvisioning>(),
+                provisionings,
                 new InMemoryStorage<String, PermissionSetProvisioningOperation>(),
                 new InMemoryStorage<String, RegionMetadata>(),
                 new InMemoryStorage<String, SsoApplication>(),
@@ -813,31 +815,22 @@ class SsoAdminServiceTest {
     }
 
     @Test
-    void iamActorPolicyAllowsWildcardAndAccountRootWithExplicitDenyPrecedence() {
+    void theActorPolicyIsTheApplicationsOwnAndOnlyOfTheVersionAwsTakes() {
         SsoApplication application = createApplication("Actor Policy App", "actor-policy-app-token");
-        String key = SsoAdminService.applicationAuthenticationMethodKey(application.applicationArn(), "IAM");
-        ObjectNode method = mapper.createObjectNode();
-        ObjectNode policy = method.putObject("Iam").putObject("ActorPolicy");
-        policy.put("Version", "2012-10-17");
-        ObjectNode allow = policy.putArray("Statement").addObject();
-        allow.put("Effect", "Allow");
-        allow.put("Principal", "*");
-        allow.put("Action", "sso-oauth:CreateTokenWithIAM");
-        allow.put("Resource", "*");
-        applicationAuthenticationMethods.put(key,
-                new ApplicationAuthenticationMethod(application.applicationArn(), "IAM", method));
-        assertTrue(service.iamActorPolicyAllows(application.applicationArn(), ACCOUNT_ID));
+        String arn = application.applicationArn();
+        assertTrue(service.iamActorPolicy(arn).isEmpty());
 
-        ObjectNode deny = policy.withArray("Statement").addObject();
-        deny.put("Effect", "Deny");
-        deny.putObject("Principal").put("AWS", "arn:aws:iam::" + ACCOUNT_ID + ":root");
-        deny.put("Action", "sso-oauth:CreateTokenWithIAM");
-        deny.put("Resource", "*");
-        applicationAuthenticationMethods.put(key,
-                new ApplicationAuthenticationMethod(application.applicationArn(), "IAM", method.deepCopy()));
-        assertFalse(service.iamActorPolicyAllows(application.applicationArn(), ACCOUNT_ID));
-        assertTrue(service.iamActorPolicyAllows(application.applicationArn(), "999999999999"));
+        String key = SsoAdminService.applicationAuthenticationMethodKey(arn, "IAM");
+        ObjectNode method = mapper.createObjectNode();
+        ObjectNode policy = method.putObject("Iam").putObject("ActorPolicy").put("Version", "2012-10-17");
+        applicationAuthenticationMethods.put(key, new ApplicationAuthenticationMethod(arn, "IAM", method));
+        assertEquals("{\"Version\":\"2012-10-17\"}", service.iamActorPolicy(arn).orElseThrow());
+
+        policy.put("Version", "2008-10-17");
+        applicationAuthenticationMethods.put(key, new ApplicationAuthenticationMethod(arn, "IAM", method));
+        assertTrue(service.iamActorPolicy(arn).isEmpty());
     }
+
     @Test
     void deleteApplicationAuthenticationMethodDeletesIamMethodAndValidatesType() {
         SsoApplication application = createApplication("Authentication App", "authentication-app-token");
@@ -1646,6 +1639,29 @@ class SsoAdminServiceTest {
                 () -> accountInstanceService.listAssignmentsForPrincipal(accountInstanceRequest, ACCOUNT_ID));
     }
 
+    /**
+     * A change to a permission set marks its provisionings stale and keeps the role ID a record stored before roles
+     * carried the mark holds, so a later startup can still mark that role.
+     */
+    @Test
+    void markingAProvisioningStaleKeepsTheLegacyRoleId() {
+        PermissionSet permissionSet = createPermissionSet("StaleLegacy");
+        String key = permissionSet.arn() + "::" + ACCOUNT_ID;
+        String roleArn = "arn:aws:iam::" + ACCOUNT_ID
+                + ":role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_StaleLegacy_0123456789abcdef";
+        provisionings.put(key, new PermissionSetProvisioning(permissionSet.arn(), ACCOUNT_ID,
+                "LATEST_PERMISSION_SET_PROVISIONED", roleArn, "role-id"));
+
+        ObjectNode update = mapper.createObjectNode();
+        update.put("InstanceArn", service.getInstanceArn());
+        update.put("PermissionSetArn", permissionSet.arn());
+        update.put("Description", "changed");
+        service.updatePermissionSet(update);
+
+        assertEquals(new PermissionSetProvisioning(permissionSet.arn(), ACCOUNT_ID,
+                "LATEST_PERMISSION_SET_NOT_PROVISIONED", roleArn, "role-id"), provisionings.get(key).orElseThrow());
+    }
+
     @Test
     void provisionPermissionSetSupportsSingleAndAllProvisionedAccounts() {
         PermissionSet permissionSet = createPermissionSet("ProvisionAdmins");
@@ -2090,6 +2106,15 @@ class SsoAdminServiceTest {
         assertEquals(IdentityStoreAccess.FULL, service.identityStoreAccess("d-1234567890", "410987654321"));
         assertEquals(Optional.of(ACCOUNT_ID), service.identityStoreOwner(store));
         assertEquals(Optional.empty(), service.identityStoreOwner("d-1234567890"));
+        for (String reader : List.of(ACCOUNT_ID, member, delegated)) {
+            assertEquals(List.of(store), service.instancesWithReadableIdentityStore(reader).stream()
+                    .map(SsoInstance::identityStoreId).toList());
+        }
+        assertEquals(List.of(), service.instancesWithReadableIdentityStore("410987654321"));
+        assertEquals("arn:aws:identitystore::" + ACCOUNT_ID + ":identitystore/" + store,
+                service.identityStoreArn(store, member, "us-east-1"));
+        assertEquals("arn:aws-cn:identitystore::" + member + ":identitystore/d-1234567890",
+                service.identityStoreArn("d-1234567890", member, "cn-north-1"));
     }
 
     @Test

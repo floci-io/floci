@@ -17,6 +17,7 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -371,6 +372,54 @@ class ApiGatewayExecuteControllerTest {
 
     private static InvokeResult proxyPayload(String payloadJson) {
         return new InvokeResult(200, null, payloadJson.getBytes(StandardCharsets.UTF_8), null, "req-1");
+    }
+
+    @Test
+    void buildProxyResponseAnswersTheDefaultContentTypeWhenTheChosenOneHoldsALineBreak() {
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
+        try (Response response = controller.buildProxyResponse(proxyPayload("""
+                {"statusCode":200,"headers":{"Content-Type":"text/plain\\r\\nX-Injected: yes"},"body":"hi"}
+                """), false)) {
+            assertEquals(200, response.getStatus());
+            assertEquals(List.of("application/json"), response.getStringHeaders().get("Content-Type"));
+        }
+    }
+
+    @Test
+    void buildProxyResponseAnswersTheHttpApiDefaultContentTypeWhenTheChosenOneHoldsAControlCharacter() {
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
+        try (Response response = controller.buildProxyResponse(proxyPayload("""
+                {"statusCode":200,"multiValueHeaders":{"content-type":["text/html\\u0001"]},"body":"hi"}
+                """), true, false)) {
+            assertEquals(MediaType.valueOf("text/plain; charset=utf-8"), response.getMediaType());
+        }
+    }
+
+    @Test
+    void buildProxyResponseTakesTheHeadersContentTypeWhenTheMultiValueOneHoldsALineBreak() {
+        ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
+        try (Response response = controller.buildProxyResponse(proxyPayload("""
+                {"statusCode":200,"multiValueHeaders":{"Content-Type":["text/plain\\r\\nX-Injected: yes"]},
+                 "headers":{"Content-Type":"text/csv"},"body":"a,b"}
+                """), false)) {
+            assertEquals(List.of("text/csv"), response.getStringHeaders().get("Content-Type"));
+        }
+    }
+
+    @Test
+    void responseContentTypeTakesTheFirstCandidateThatCanBeSent() {
+        assertEquals("text/plain", ApiGatewayExecuteController.responseContentType("text/plain", "text/html"));
+        assertEquals("text/html", ApiGatewayExecuteController.responseContentType(null, "text/html"));
+        assertEquals("text/html",
+                ApiGatewayExecuteController.responseContentType("text/plain\r\nX-Injected: yes", "text/html"));
+    }
+
+    @Test
+    void responseContentTypeAnswersJsonWhenNoCandidateCanBeSent() {
+        assertEquals(MediaType.APPLICATION_JSON,
+                ApiGatewayExecuteController.responseContentType("text/plain\r\nX-Injected: yes", "text/html\u0001"));
+        assertEquals(MediaType.APPLICATION_JSON, ApiGatewayExecuteController.responseContentType(null, "text/html\n"));
+        assertEquals(MediaType.APPLICATION_JSON, ApiGatewayExecuteController.responseContentType((String) null));
     }
 
     @Test
@@ -736,6 +785,7 @@ class ApiGatewayExecuteControllerTest {
     }
 
     @Test
+    @ResourceLock(Resources.GLOBAL)
     void requestTimeUsesEnglishMonthUnderNonEnglishDefaultLocale() {
         // The formatter is built at class initialisation, so switching the default locale here
         // cannot reach it: pinning its locale is what keeps the month ASCII on any machine.
@@ -751,6 +801,7 @@ class ApiGatewayExecuteControllerTest {
     }
 
     @Test
+    @ResourceLock(Resources.GLOBAL)
     void v2ProxyEventTimeIsEnglishUtcUnderNonUtcHost() throws Exception {
         ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         assertEnglishUtcTimeUnderNonUtcHost(() -> controller.buildV2ProxyEvent("GET", "/items", "GET /items",
@@ -801,6 +852,7 @@ class ApiGatewayExecuteControllerTest {
     }
 
     @Test
+    @ResourceLock(Resources.GLOBAL)
     void v2RequestAuthorizerEventTimeIsEnglishUtcUnderNonUtcHost() throws Exception {
         ApiGatewayExecuteController controller = controller(JacksonConfig.jsonMapper());
         assertEnglishUtcTimeUnderNonUtcHost(() -> controller.buildRequestAuthorizerEventV2("GET", "/items",

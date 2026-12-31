@@ -5,9 +5,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.kinesisanalytics.container.FlinkContainerManager;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,7 +33,10 @@ class KinesisAnalyticsV2JsonHandlerTest {
 
     @BeforeEach
     void setUp() {
-        handler = new KinesisAnalyticsV2JsonHandler(mockModeService(), MAPPER);
+        KinesisAnalyticsV2Service service = mockModeService();
+        handler = new KinesisAnalyticsV2JsonHandler(service,
+                new ApplicationConfigurations(service, Mockito.mock(Ec2Service.class),
+                        new RegionResolver(REGION, "000000000000")), MAPPER);
     }
 
     private ObjectNode entity(Response response) {

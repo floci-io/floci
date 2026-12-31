@@ -5,16 +5,26 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.net.Socket;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ElastiCacheAuthProxyTest {
+
+    /** A mock validator whose {@code admits} runs its steps, {@code validate} and {@code authorizes}, as stubbed. */
+    private static SigV4Validator sigV4Validator() {
+        SigV4Validator validator = mock(SigV4Validator.class);
+        when(validator.admits(any(), any(), any(), any(), any(), any())).thenCallRealMethod();
+        return validator;
+    }
 
     @Test
     void selectorsFailClosedBeforeChangingBackendCredentials() {
@@ -34,7 +44,7 @@ class ElastiCacheAuthProxyTest {
         when(members.memberAuthMode("app")).thenReturn(AuthMode.PASSWORD);
         when(members.memberAuthMode("default")).thenReturn(AuthMode.NO_AUTH);
         ElastiCacheAuthProxy proxy = new ElastiCacheAuthProxy("grp-users", AuthMode.PASSWORD, "127.0.0.1", 6379,
-                members, mock(SigV4Validator.class));
+                members, sigV4Validator());
 
         assertTrue(proxy.signsInWithIam("iam-user"));
         assertFalse(proxy.signsInWithIam("app"));
@@ -43,9 +53,9 @@ class ElastiCacheAuthProxyTest {
 
         ElastiCacheAuthProxy.PasswordValidator withoutMembers = mock(ElastiCacheAuthProxy.PasswordValidator.class);
         assertTrue(new ElastiCacheAuthProxy("grp-iam", AuthMode.IAM, "127.0.0.1", 6379, withoutMembers,
-                mock(SigV4Validator.class)).signsInWithIam(null));
+                sigV4Validator()).signsInWithIam(null));
         assertFalse(new ElastiCacheAuthProxy("grp-token", AuthMode.PASSWORD, "127.0.0.1", 6379, withoutMembers,
-                mock(SigV4Validator.class)).signsInWithIam(null));
+                sigV4Validator()).signsInWithIam(null));
     }
 
     @Test
@@ -54,16 +64,16 @@ class ElastiCacheAuthProxyTest {
         when(openDefault.hasMembers()).thenReturn(true);
         when(openDefault.memberAuthMode("default")).thenReturn(AuthMode.NO_AUTH);
         ElastiCacheAuthProxy usersWithOpenDefault = new ElastiCacheAuthProxy("grp-open-default", AuthMode.NO_AUTH,
-                "127.0.0.1", 6379, openDefault, mock(SigV4Validator.class));
+                "127.0.0.1", 6379, openDefault, sigV4Validator());
         assertFalse(usersWithOpenDefault.authRequired());
         assertTrue(usersWithOpenDefault.checksCredentials(),
                 "a session of the open default user can still sign in as another user");
 
         ElastiCacheAuthProxy.PasswordValidator withoutMembers = mock(ElastiCacheAuthProxy.PasswordValidator.class);
         assertTrue(new ElastiCacheAuthProxy("grp-token", AuthMode.PASSWORD, "127.0.0.1", 6379, withoutMembers,
-                mock(SigV4Validator.class)).checksCredentials());
+                sigV4Validator()).checksCredentials());
         assertFalse(new ElastiCacheAuthProxy("grp-open", AuthMode.NO_AUTH, "127.0.0.1", 6379, withoutMembers,
-                mock(SigV4Validator.class)).checksCredentials(), "a cache without auth answers AUTH itself");
+                sigV4Validator()).checksCredentials(), "a cache without auth answers AUTH itself");
     }
 
     @Test
@@ -81,7 +91,7 @@ class ElastiCacheAuthProxyTest {
             }
         };
         ElastiCacheAuthProxy proxy = new ElastiCacheAuthProxy("grp-live", AuthMode.IAM, "127.0.0.1", 6379,
-                passwordValidator, mock(SigV4Validator.class));
+                passwordValidator, sigV4Validator());
 
         assertTrue(proxy.authRequired(), "the mode the proxy started with applies until the cache reports one");
 
@@ -91,7 +101,7 @@ class ElastiCacheAuthProxyTest {
 
     @Test
     void groupWithIamAuthModeAuthenticatesPasswordUserWhenAssociated() {
-        SigV4Validator sigV4Validator = mock(SigV4Validator.class);
+        SigV4Validator sigV4Validator = sigV4Validator();
         ElastiCacheAuthProxy.PasswordValidator passwordValidator = new ElastiCacheAuthProxy.PasswordValidator() {
             @Override
             public boolean validatePassword(String username, String password) {
@@ -113,16 +123,17 @@ class ElastiCacheAuthProxyTest {
         ElastiCacheAuthProxy proxy = new ElastiCacheAuthProxy("grp-1", AuthMode.IAM, "127.0.0.1", 6379,
                 passwordValidator, sigV4Validator);
 
-        assertTrue(proxy.authenticate("app-user", "app-pass"),
+        assertTrue(proxy.authenticate("app-user", "app-pass", null),
                 "password user must authenticate even if replication group mode is IAM");
-        assertFalse(proxy.authenticate("app-user", "wrong-pass"));
-        assertFalse(proxy.authenticate("outsider", "any-pass"));
+        assertFalse(proxy.authenticate("app-user", "wrong-pass", null));
+        assertFalse(proxy.authenticate("outsider", "any-pass", null));
     }
 
     @Test
     void groupWithPasswordAuthModeAuthenticatesIamUserWhenAssociated() {
-        SigV4Validator sigV4Validator = mock(SigV4Validator.class);
+        SigV4Validator sigV4Validator = sigV4Validator();
         when(sigV4Validator.validate("valid-sigv4", "grp-2", "iam-user", null)).thenReturn(true);
+        when(sigV4Validator.authorizes(eq("valid-sigv4"), any(), any())).thenReturn(true);
         when(sigV4Validator.validate("bad-sigv4", "grp-2", "iam-user", null)).thenReturn(false);
 
         ElastiCacheAuthProxy.PasswordValidator passwordValidator = new ElastiCacheAuthProxy.PasswordValidator() {
@@ -146,14 +157,14 @@ class ElastiCacheAuthProxyTest {
         ElastiCacheAuthProxy proxy = new ElastiCacheAuthProxy("grp-2", AuthMode.PASSWORD, "127.0.0.1", 6379,
                 passwordValidator, sigV4Validator);
 
-        assertTrue(proxy.authenticate("iam-user", "valid-sigv4"),
+        assertTrue(proxy.authenticate("iam-user", "valid-sigv4", null),
                 "IAM user must authenticate with SigV4 token even if replication group mode is PASSWORD");
-        assertFalse(proxy.authenticate("iam-user", "bad-sigv4"));
+        assertFalse(proxy.authenticate("iam-user", "bad-sigv4", null));
     }
 
     @Test
     void groupWithIamAuthModeAuthenticatesNoAuthUserWhenAssociated() {
-        SigV4Validator sigV4Validator = mock(SigV4Validator.class);
+        SigV4Validator sigV4Validator = sigV4Validator();
         ElastiCacheAuthProxy.PasswordValidator passwordValidator = new ElastiCacheAuthProxy.PasswordValidator() {
             @Override
             public boolean validatePassword(String username, String password) {
@@ -174,13 +185,13 @@ class ElastiCacheAuthProxyTest {
         ElastiCacheAuthProxy proxy = new ElastiCacheAuthProxy("grp-nopass", AuthMode.IAM, "127.0.0.1", 6379,
                 passwordValidator, sigV4Validator);
 
-        assertTrue(proxy.authenticate("nopass-user", "any-password"));
-        assertTrue(proxy.authenticate("nopass-user", ""));
+        assertTrue(proxy.authenticate("nopass-user", "any-password", null));
+        assertTrue(proxy.authenticate("nopass-user", "", null));
     }
 
     @Test
     void singleArgAuthFallsBackToDefaultMemberOrAuthToken() {
-        SigV4Validator sigV4Validator = mock(SigV4Validator.class);
+        SigV4Validator sigV4Validator = sigV4Validator();
         ElastiCacheAuthProxy.PasswordValidator passwordValidator = new ElastiCacheAuthProxy.PasswordValidator() {
             @Override
             public boolean validatePassword(String username, String password) {
@@ -204,14 +215,15 @@ class ElastiCacheAuthProxyTest {
         ElastiCacheAuthProxy proxy = new ElastiCacheAuthProxy("grp-3", AuthMode.IAM, "127.0.0.1", 6379,
                 passwordValidator, sigV4Validator);
 
-        assertTrue(proxy.authenticate(null, "def-pass"), "single-arg AUTH matches member named default");
-        assertFalse(proxy.authenticate(null, "wrong-pass"));
+        assertTrue(proxy.authenticate(null, "def-pass", null), "single-arg AUTH matches member named default");
+        assertFalse(proxy.authenticate(null, "wrong-pass", null));
     }
 
     @Test
     void groupWithMembersNormalizesEmptyUsernameToDefaultForIamValidation() {
-        SigV4Validator sigV4Validator = mock(SigV4Validator.class);
+        SigV4Validator sigV4Validator = sigV4Validator();
         when(sigV4Validator.validate("valid-sigv4", "grp-empty", "default", null)).thenReturn(true);
+        when(sigV4Validator.authorizes(eq("valid-sigv4"), any(), any())).thenReturn(true);
 
         ElastiCacheAuthProxy.PasswordValidator passwordValidator = new ElastiCacheAuthProxy.PasswordValidator() {
             @Override
@@ -233,14 +245,15 @@ class ElastiCacheAuthProxyTest {
         ElastiCacheAuthProxy proxy = new ElastiCacheAuthProxy("grp-empty", AuthMode.IAM, "127.0.0.1", 6379,
                 passwordValidator, sigV4Validator);
 
-        assertTrue(proxy.authenticate("", "valid-sigv4"),
+        assertTrue(proxy.authenticate("", "valid-sigv4", null),
                 "AUTH \"\" <token> must validate against the default member's IAM token, not an empty username");
     }
 
     @Test
     void groupWithNoMembersRequiresDefaultUserForSingleArgIamAuth() {
-        SigV4Validator sigV4Validator = mock(SigV4Validator.class);
+        SigV4Validator sigV4Validator = sigV4Validator();
         when(sigV4Validator.validate("valid-sigv4", "grp-legacy-iam", "default", null)).thenReturn(true);
+        when(sigV4Validator.authorizes(eq("valid-sigv4"), any(), any())).thenReturn(true);
 
         ElastiCacheAuthProxy.PasswordValidator passwordValidator = new ElastiCacheAuthProxy.PasswordValidator() {
             @Override
@@ -257,14 +270,15 @@ class ElastiCacheAuthProxyTest {
         ElastiCacheAuthProxy proxy = new ElastiCacheAuthProxy("grp-legacy-iam", AuthMode.IAM, "127.0.0.1", 6379,
                 passwordValidator, sigV4Validator);
 
-        assertTrue(proxy.authenticate(null, "valid-sigv4"),
+        assertTrue(proxy.authenticate(null, "valid-sigv4", null),
                 "single-arg AUTH on an unassociated IAM cache must validate the token's User against default");
     }
 
     @Test
     void groupWithNoMembersPreservesLegacyIamAndAuthTokenBehaviour() {
-        SigV4Validator sigV4Validator = mock(SigV4Validator.class);
+        SigV4Validator sigV4Validator = sigV4Validator();
         when(sigV4Validator.validate("valid-sigv4", "grp-4", "anyone", null)).thenReturn(true);
+        when(sigV4Validator.authorizes(eq("valid-sigv4"), any(), any())).thenReturn(true);
 
         ElastiCacheAuthProxy.PasswordValidator passwordValidator = new ElastiCacheAuthProxy.PasswordValidator() {
             @Override
@@ -280,18 +294,18 @@ class ElastiCacheAuthProxyTest {
 
         ElastiCacheAuthProxy iamProxy = new ElastiCacheAuthProxy("grp-4", AuthMode.IAM, "127.0.0.1", 6379,
                 passwordValidator, sigV4Validator);
-        assertTrue(iamProxy.authenticate("anyone", "valid-sigv4"),
+        assertTrue(iamProxy.authenticate("anyone", "valid-sigv4", null),
                 "unassociated IAM cache admits any valid IAM user");
 
         ElastiCacheAuthProxy passProxy = new ElastiCacheAuthProxy("grp-5", AuthMode.PASSWORD, "127.0.0.1", 6379,
                 passwordValidator, sigV4Validator);
-        assertTrue(passProxy.authenticate(null, "group-token"),
+        assertTrue(passProxy.authenticate(null, "group-token", null),
                 "unassociated password cache admits group auth token");
     }
 
     @Test
     void authRequiredDependsOnDefaultMemberAuthModeWhenClusterHasMembers() {
-        SigV4Validator sigV4Validator = mock(SigV4Validator.class);
+        SigV4Validator sigV4Validator = sigV4Validator();
 
         ElastiCacheAuthProxy.PasswordValidator validatorNoAuthDefault = new ElastiCacheAuthProxy.PasswordValidator() {
             @Override
@@ -379,7 +393,7 @@ class ElastiCacheAuthProxyTest {
 
     @Test
     void explicitDefaultUserAuthenticatesWithGroupAuthTokenWhenGroupHasMembers() {
-        SigV4Validator sigV4Validator = mock(SigV4Validator.class);
+        SigV4Validator sigV4Validator = sigV4Validator();
         ElastiCacheAuthProxy.PasswordValidator validator = new ElastiCacheAuthProxy.PasswordValidator() {
             @Override
             public boolean validatePassword(String username, String password) {
@@ -402,18 +416,18 @@ class ElastiCacheAuthProxyTest {
         ElastiCacheAuthProxy proxy = new ElastiCacheAuthProxy("grp-token-members", AuthMode.PASSWORD,
                 "127.0.0.1", 6379, validator, sigV4Validator);
 
-        assertTrue(proxy.authenticate("default", "group-secret-token"),
+        assertTrue(proxy.authenticate("default", "group-secret-token", null),
                 "AUTH default <token> must authenticate with group auth token even when group has members");
-        assertTrue(proxy.authenticate("", "group-secret-token"),
+        assertTrue(proxy.authenticate("", "group-secret-token", null),
                 "AUTH \"\" <token> must authenticate with group auth token");
-        assertTrue(proxy.authenticate(null, "group-secret-token"),
+        assertTrue(proxy.authenticate(null, "group-secret-token", null),
                 "AUTH <token> must authenticate with group auth token");
-        assertFalse(proxy.authenticate("default", "wrong-token"));
+        assertFalse(proxy.authenticate("default", "wrong-token", null));
     }
 
     @Test
     void authRequiredIsTrueWhenGroupHasMembersWithoutDefaultMember() {
-        SigV4Validator sigV4Validator = mock(SigV4Validator.class);
+        SigV4Validator sigV4Validator = sigV4Validator();
         ElastiCacheAuthProxy.PasswordValidator validatorWithoutDefault = new ElastiCacheAuthProxy.PasswordValidator() {
             @Override
             public boolean validatePassword(String username, String password) {
@@ -439,7 +453,7 @@ class ElastiCacheAuthProxyTest {
 
     @Test
     void authRequiredIsTrueWhenDefaultMemberIsDisabled() {
-        SigV4Validator sigV4Validator = mock(SigV4Validator.class);
+        SigV4Validator sigV4Validator = sigV4Validator();
         ElastiCacheAuthProxy.PasswordValidator validatorWithDisabledDefault = new ElastiCacheAuthProxy.PasswordValidator() {
             @Override
             public boolean validatePassword(String username, String password) {
@@ -466,21 +480,65 @@ class ElastiCacheAuthProxyTest {
 
         assertTrue(proxy.authRequired(),
                 "authRequired must be true when default member is disabled, keeping auth required");
-        assertFalse(proxy.authenticate("default", "any-pass"),
+        assertFalse(proxy.authenticate("default", "any-pass", null),
                 "AUTH default <pass> must fail when default user is disabled");
-        assertFalse(proxy.authenticate(null, "any-pass"),
+        assertFalse(proxy.authenticate(null, "any-pass", null),
                 "AUTH <pass> must fail when default user is disabled");
-        assertFalse(proxy.authenticate("", "any-pass"),
+        assertFalse(proxy.authenticate("", "any-pass", null),
                 "AUTH \"\" <pass> must fail when default user is disabled");
-        assertTrue(proxy.authenticate("app-user", "secret-123"),
+        assertTrue(proxy.authenticate("app-user", "secret-123", null),
                 "Configured password user must be able to authenticate");
+    }
+
+    /**
+     * "The IAM identity needs an associated policy to grant the elasticache:Connect action to the ElastiCache cache and
+     * ElastiCache user": a token with a valid signature signs in only when its signer may connect, from where the
+     * connection comes from, to the resources the cache names for the user it signs in as.
+     */
+    @Test
+    void iamTokenSignsInOnlyWhenItsSignerMayConnectToTheCacheAndUser() {
+        SigV4Validator sigV4Validator = sigV4Validator();
+        when(sigV4Validator.validate("valid-sigv4", "grp-connect", "iam-user", null)).thenReturn(true);
+        List<String> resources = List.of("arn:aws:elasticache:us-east-1:000000000000:replicationgroup:grp-connect",
+                "arn:aws:elasticache:us-east-1:000000000000:user:iam-user");
+        ElastiCacheAuthProxy.PasswordValidator passwordValidator = new ElastiCacheAuthProxy.PasswordValidator() {
+            @Override
+            public boolean validatePassword(String username, String password) {
+                return false;
+            }
+
+            @Override
+            public boolean hasMembers() {
+                return true;
+            }
+
+            @Override
+            public AuthMode memberAuthMode(String username) {
+                return "iam-user".equals(username) ? AuthMode.IAM : null;
+            }
+
+            @Override
+            public List<String> connectResources(String username) {
+                return resources;
+            }
+        };
+        ElastiCacheAuthProxy proxy = new ElastiCacheAuthProxy("grp-connect", AuthMode.IAM, "127.0.0.1", 6379,
+                passwordValidator, sigV4Validator);
+
+        assertFalse(proxy.authenticate("iam-user", "valid-sigv4", "203.0.113.7"),
+                "a signer refused elasticache:Connect");
+        when(sigV4Validator.authorizes("valid-sigv4", resources, "203.0.113.7")).thenReturn(true);
+        assertTrue(proxy.authenticate("iam-user", "valid-sigv4", "203.0.113.7"));
+        assertFalse(proxy.authenticate("iam-user", "valid-sigv4", "198.51.100.7"),
+                "checked for where it connects from");
     }
 
     @Test
     void iamTokenIsCheckedAgainstTheAccountThatOwnsTheCache() {
-        SigV4Validator sigV4Validator = mock(SigV4Validator.class);
+        SigV4Validator sigV4Validator = sigV4Validator();
         when(sigV4Validator.validate("valid-sigv4", "grp-owned", "iam-user", "111111111111")).thenReturn(true);
         when(sigV4Validator.validate("valid-sigv4", "grp-owned", "default", "111111111111")).thenReturn(true);
+        when(sigV4Validator.authorizes(eq("valid-sigv4"), any(), any())).thenReturn(true);
         ElastiCacheAuthProxy.PasswordValidator passwordValidator = new ElastiCacheAuthProxy.PasswordValidator() {
             @Override
             public boolean validatePassword(String username, String password) {
@@ -506,8 +564,8 @@ class ElastiCacheAuthProxyTest {
         ElastiCacheAuthProxy proxy = new ElastiCacheAuthProxy("grp-owned", AuthMode.IAM, "127.0.0.1", 6379,
                 passwordValidator, sigV4Validator);
 
-        assertTrue(proxy.authenticate("iam-user", "valid-sigv4"));
-        assertTrue(proxy.authenticate(null, "valid-sigv4"));
+        assertTrue(proxy.authenticate("iam-user", "valid-sigv4", null));
+        assertTrue(proxy.authenticate(null, "valid-sigv4", null));
 
         when(sigV4Validator.validate("valid-sigv4", "grp-owned", "anyone", "111111111111")).thenReturn(true);
         ElastiCacheAuthProxy.PasswordValidator withoutMembers = new ElastiCacheAuthProxy.PasswordValidator() {
@@ -524,6 +582,6 @@ class ElastiCacheAuthProxyTest {
         ElastiCacheAuthProxy legacyProxy = new ElastiCacheAuthProxy("grp-owned", AuthMode.IAM, "127.0.0.1", 6379,
                 withoutMembers, sigV4Validator);
 
-        assertTrue(legacyProxy.authenticate("anyone", "valid-sigv4"));
+        assertTrue(legacyProxy.authenticate("anyone", "valid-sigv4", null));
     }
 }

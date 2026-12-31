@@ -24,7 +24,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -210,8 +209,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(r);
         }
-        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
-        boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
+        boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
         switch (r.getResourceType()) {
             case SECURITY_CONFIGURATION -> provisionSecurityConfiguration(r, props, ctx, stub);
             case CLUSTER -> provisionCluster(r, props, ctx, stub);
@@ -220,7 +218,6 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
             case INSTANCE_FLEET -> provisionInstanceFleet(r, props, ctx, stub);
             default -> throw new IllegalStateException("EmrCfnProvisioner cannot provision " + r.getResourceType());
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     private void provisionSecurityConfiguration(StackResource r, JsonNode props, ProvisionContext ctx, boolean stub) {
@@ -245,12 +242,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionCluster(StackResource r, JsonNode props, ProvisionContext ctx, boolean stub) {
         JsonNode template = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(CLUSTER, props);
-        for (String readOnly : CLUSTER_READ_ONLY) {
-            if (template.has(readOnly)) {
-                throw new AwsException("InvalidRequest",
-                        readOnly + " is a ReadOnly property which cannot be specified in the template", 400);
-            }
-        }
+        CfnExceptions.refuseReadOnly(template, CLUSTER_READ_ONLY);
         requireUniqueTaskNames(template.path("Instances"));
         Map<String, String> tags = new LinkedHashMap<>();
         template.path("Tags").forEach(tag -> tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value"))));
@@ -614,9 +606,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         });
         if (tagsTouched) {
             JsonNode tags = snapshot.path("tags");
-            List<String> touched = new ArrayList<>();
-            tags.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
-            reconcileTags(id, touched, CfnRollback.snapshotTags(tags));
+            reconcileTags(id, Ec2Tags.touchedKeys(tags), CfnRollback.snapshotTags(tags));
         }
     }
 
@@ -708,7 +698,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
      */
     private void provisionStep(StackResource r, JsonNode props, ProvisionContext ctx, boolean stub) {
         JsonNode template = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(STEP, props);
-        refuseReadOnly(template, "Id");
+        CfnExceptions.refuseReadOnly(template, List.of("Id"));
         if (ctx.isUpdate() && !stub && !ctx.changes(STEP, props).requiresReplacement()) {
             r.setPhysicalId(ctx.priorPhysicalId());
             r.getAttributes().put("Id", ctx.priorPhysicalId());
@@ -740,7 +730,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
      */
     private void provisionInstanceGroup(StackResource r, JsonNode props, ProvisionContext ctx, boolean stub) {
         JsonNode template = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(INSTANCE_GROUP, props);
-        refuseReadOnly(template, "InstanceGroupId");
+        CfnExceptions.refuseReadOnly(template, List.of("InstanceGroupId"));
         requireTask(template, "InstanceRole");
         String clusterId = JsonNodes.asText(template.path("JobFlowId"));
         JsonNode policy = template.get("AutoScalingPolicy");
@@ -806,7 +796,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
      */
     private void provisionInstanceFleet(StackResource r, JsonNode props, ProvisionContext ctx, boolean stub) {
         JsonNode template = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(INSTANCE_FLEET, props);
-        refuseReadOnly(template, "InstanceFleetId");
+        CfnExceptions.refuseReadOnly(template, List.of("InstanceFleetId"));
         requireTask(template, "InstanceFleetType");
         String clusterId = JsonNodes.asText(template.path("ClusterId"));
         PropertyChanges changes = ctx.isUpdate() && !stub ? ctx.changes(INSTANCE_FLEET, props) : null;
@@ -993,13 +983,6 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private static void refuseReadOnly(JsonNode template, String name) {
-        if (template.has(name)) {
-            throw new AwsException("InvalidRequest",
-                    name + " is a ReadOnly property which cannot be specified in the template", 400);
-        }
-    }
-
     private static AwsException notFound(String type, String id) {
         return new AwsException("NotFound", "Resource of type '" + type + "' with identifier '" + id
                 + "' was not found.", 404);
@@ -1087,7 +1070,7 @@ public class EmrCfnProvisioner implements CfnResourceProvisioner {
             }
             case CLUSTER -> emrService.terminateJobFlows(List.of(physicalId));
             // The schema's delete handler calls nothing: a step stays in its cluster's history.
-            case STEP -> LOG.debugv("EMR step {0} stays in its cluster's history", physicalId);
+            case STEP -> LOG.debugv("EMR step {0} stays in its cluster''s history", physicalId);
             case INSTANCE_GROUP, INSTANCE_FLEET -> {
                 // Reached by id alone for a replaced group or fleet, whose cluster is found by looking.
                 String clusterId = clusterHolding(resourceType, physicalId, region);

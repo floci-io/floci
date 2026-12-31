@@ -58,6 +58,14 @@ class PassedNetworkConnectorsTest {
     }
 
     @Test
+    void theConnectorsARequestNamesLeaveOutTheManagedOnes() {
+        assertEquals(List.of(CONNECTOR + ":2"), PassedNetworkConnectors.named("lambda:RunMicrovm",
+                json("{\"egressNetworkConnectors\":[],\"ingressNetworkConnectors\":[\"" + CONNECTOR + ":2\"]}")));
+        assertEquals(List.of(),
+                PassedNetworkConnectors.named("lambda:RunMicrovm", json("{\"imageIdentifier\":\"i\"}")));
+    }
+
+    @Test
     void anOperationTheTableDoesNotReadPassesNothing() {
         assertEquals(List.of(), PassedNetworkConnectors.of("appsync:CreateDataSource", json("{}"), "us-west-2"));
         assertEquals(List.of(), PassedNetworkConnectors.of("lambda:CreateFunction", json("{}"), "us-west-2"));
@@ -65,9 +73,18 @@ class PassedNetworkConnectorsTest {
 
     @Test
     void aMalformedTableFailsToLoad() {
-        assertThrows(IllegalStateException.class, () -> PassedNetworkConnectors.parse(stream("{\"operations\":{}}")));
         assertThrows(IllegalStateException.class, () -> PassedNetworkConnectors.parse(stream(
-                "{\"operations\":{\"lambda:RunMicrovm\":{\"connectors\":[{\"member\":\"a..b\"}]}}}")));
+                "{\"action\":\"lambda:PassNetworkConnector\",\"operations\":{}}")));
+        assertThrows(IllegalStateException.class, () -> PassedNetworkConnectors.parse(stream(
+                "{\"action\":\"lambda:PassNetworkConnector\","
+                        + "\"operations\":{\"lambda:RunMicrovm\":{\"connectors\":[{\"member\":\"a..b\"}]}}}")));
+        assertThrows(IllegalStateException.class, () -> PassedNetworkConnectors.parse(stream(
+                "{\"operations\":{\"lambda:RunMicrovm\":{\"connectors\":[{\"member\":\"a\"}]}}}")));
+    }
+
+    @Test
+    void theTableNamesTheActionTheCallerNeedsOnEachConnector() {
+        assertEquals("lambda:PassNetworkConnector", PassedNetworkConnectors.action());
     }
 
     private static ByteArrayInputStream stream(String text) {

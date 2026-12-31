@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -94,17 +95,31 @@ class Ec2VpcGatewayAttachmentCfnProvisionerTest {
     }
 
     @Test
-    void updateAttachesTheNewPairBeforeDetachingTheOld() {
+    void updateDetachesTheOldPairBeforeAttachingTheNew() {
         StackResource r = resource();
         r.setPhysicalId("igw|vpc-old|igw-old");
 
         provisioner.provision(r, props("vpc-new", "igw-new", null), ctx());
 
-        // Order matters: a failed attach must leave the previous attachment alone.
+        // Order matters: attach rejects a VPC that still has its old gateway.
         InOrder order = inOrder(ec2);
-        order.verify(ec2).attachInternetGateway(REGION, "igw-new", "vpc-new");
         order.verify(ec2).detachInternetGateway(REGION, "igw-old", "vpc-old");
+        order.verify(ec2).attachInternetGateway(REGION, "igw-new", "vpc-new");
         assertEquals("igw|vpc-new|igw-new", r.getPhysicalId());
+    }
+
+    @Test
+    void failedAttachRestoresTheOldPairAndRethrows() {
+        StackResource r = resource();
+        r.setPhysicalId("igw|vpc-old|igw-old");
+        doThrow(new AwsException("InvalidParameterValue", "boom", 400))
+                .when(ec2).attachInternetGateway(REGION, "igw-new", "vpc-new");
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props("vpc-new", "igw-new", null), ctx()));
+
+        verify(ec2).attachInternetGateway(REGION, "igw-old", "vpc-old");
+        assertEquals("igw|vpc-old|igw-old", r.getPhysicalId());
     }
 
     @Test

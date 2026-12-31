@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.scheduler.SchedulerService;
+import io.floci.aws.services.scheduler.model.SageMakerPipelineParameters;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +21,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -685,6 +687,22 @@ class SchedulerScheduleCfnProvisionerTest {
     }
 
     @Test
+    void aSnapshotOfAnEarlierVersionIsRestored() throws Exception {
+        StackResource resource = resource();
+        provisioner.provision(resource, properties("same", "a"), context(null));
+        resource.getAttributes().put("__FlociSchedulerUpdateSnapshot", """
+                {"region":"us-east-1","request":{"name":"same","groupName":"a","scheduleExpressionTimezone":" ",
+                 "target":{"ecsParameters":{"networkConfiguration":{"awsvpcConfiguration":{"securityGroups":[]}}}}}}
+                """);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(scheduler).updateSchedule(argThat(r -> r.getScheduleExpressionTimezone() == null
+                && r.getTarget().getEcsParameters().getNetworkConfiguration().getAwsvpcConfiguration()
+                        .getSecurityGroups() == null), eq(REGION));
+    }
+
+    @Test
     void failedGroupRollbackDeleteRestoresOriginalAndKeepsDisabledOrphanForCleanup() throws Exception {
         StackResource resource = resource();
         provisioner.provision(resource, properties("same", "a"), context(null));
@@ -1146,9 +1164,31 @@ class SchedulerScheduleCfnProvisionerTest {
     @Test
     void unsupportedTargetParametersAreRejectedInsteadOfDiscarded() throws Exception {
         ObjectNode props = properties("same", "default");
-        ((ObjectNode) props.get("Target")).putObject("KinesisParameters").put("PartitionKey", "key");
+        ((ObjectNode) props.get("Target")).putObject("BatchParameters");
         assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, context(null)));
         verify(scheduler, never()).createSchedule(any(), eq(REGION));
+    }
+
+    @Test
+    void kinesisParametersReachTheSchedule() throws Exception {
+        ObjectNode props = properties("same", "default");
+        ((ObjectNode) props.get("Target")).putObject("KinesisParameters").put("PartitionKey", "key");
+        provisioner.provision(resource(), props, context(null));
+        ArgumentCaptor<ScheduleRequest> request = ArgumentCaptor.forClass(ScheduleRequest.class);
+        verify(scheduler).createSchedule(request.capture(), eq(REGION));
+        assertEquals("key", request.getValue().getTarget().getKinesisParameters().getPartitionKey());
+    }
+
+    @Test
+    void pipelineParametersReachTheSchedule() throws Exception {
+        ObjectNode props = properties("same", "default");
+        ((ObjectNode) props.get("Target")).putObject("SageMakerPipelineParameters")
+                .putArray("PipelineParameterList").addObject().put("Name", "day").put("Value", "mon");
+        provisioner.provision(resource(), props, context(null));
+        ArgumentCaptor<ScheduleRequest> request = ArgumentCaptor.forClass(ScheduleRequest.class);
+        verify(scheduler).createSchedule(request.capture(), eq(REGION));
+        assertEquals(new SageMakerPipelineParameters(List.of(new SageMakerPipelineParameters.Parameter("day", "mon"))),
+                request.getValue().getTarget().getSageMakerPipelineParameters());
     }
 
     @Test
@@ -1246,7 +1286,7 @@ class SchedulerScheduleCfnProvisionerTest {
         String logicalId = "S".repeat(logicalIdLength);
         resource.setLogicalId(logicalId);
         resource.setPhysicalId(logicalId + "-01234567");
-        resource.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + logicalId);
+        resource.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", logicalId));
         return resource;
     }
 

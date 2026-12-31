@@ -19,9 +19,9 @@ import static org.hamcrest.Matchers.startsWith;
 /**
  * Contract coverage for the instant CreateFleet request used by Karpenter's EC2 provider.
  *
- * <p>The test deliberately exercises both the singular EC2 Query wire location name
- * ({@code LaunchTemplateConfig.N}) and the AWS-compatible DryRun exception. No real Docker
- * runtime is required because the test profile runs EC2 in mock mode.</p>
+ * <p>The test exercises the EC2 Query wire name botocore gives the list ({@code LaunchTemplateConfigs.N}), and not
+ * ModifyFleet's ({@code LaunchTemplateConfig.N}), and the AWS-compatible DryRun exception. No real Docker runtime is
+ * required because the test profile runs EC2 in mock mode.</p>
  */
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -59,7 +59,7 @@ class Ec2CreateFleetIntegrationTest {
                     .xmlPath().getString("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
             instanceId = given().header("Authorization", AUTH_HEADER)
                     .formParam("Action", "CreateFleet").formParam("Type", "instant")
-                    .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", templateId)
+                    .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", templateId)
                     .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
                     .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
                     .post("/").then().statusCode(200).extract()
@@ -97,10 +97,10 @@ class Ec2CreateFleetIntegrationTest {
                 .formParam("Action", "CreateFleet")
                 .formParam("Type", "instant")
                 .formParam("DryRun", "true")
-                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", launchTemplateId)
-                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.Version", "1")
-                .formParam("LaunchTemplateConfig.1.Overrides.1.InstanceType", "t3.micro")
-                .formParam("LaunchTemplateConfig.1.Overrides.1.ImageId", CONTRACT_IMAGE_ID)
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", launchTemplateId)
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1")
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro")
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.ImageId", CONTRACT_IMAGE_ID)
                 .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
                 .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
                 .header("Authorization", AUTH_HEADER)
@@ -128,12 +128,12 @@ class Ec2CreateFleetIntegrationTest {
         given()
                 .formParam("Action", "CreateFleet")
                 .formParam("Type", "instant")
-                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", launchTemplateId)
-                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.Version", "1")
-                .formParam("LaunchTemplateConfig.1.Overrides.1.InstanceType", "t3.micro")
-                .formParam("LaunchTemplateConfig.1.Overrides.1.ImageId", CONTRACT_IMAGE_ID)
-                .formParam("LaunchTemplateConfig.1.Overrides.1.SubnetId", Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000"))
-                .formParam("LaunchTemplateConfig.1.Overrides.1.AvailabilityZone", "us-east-1b")
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", launchTemplateId)
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1")
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro")
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.ImageId", CONTRACT_IMAGE_ID)
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.SubnetId", Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000"))
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.AvailabilityZone", "us-east-1b")
                 .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
                 .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
                 .header("Authorization", AUTH_HEADER)
@@ -152,12 +152,12 @@ class Ec2CreateFleetIntegrationTest {
         given()
                 .formParam("Action", "CreateFleet")
                 .formParam("Type", "instant")
-                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId",
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
                         placementLaunchTemplateId)
-                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.Version", "1")
-                .formParam("LaunchTemplateConfig.1.Overrides.1.InstanceType", "t3.micro")
-                .formParam("LaunchTemplateConfig.1.Overrides.1.ImageId", CONTRACT_IMAGE_ID)
-                .formParam("LaunchTemplateConfig.1.Overrides.1.SubnetId", Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000"))
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1")
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro")
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.ImageId", CONTRACT_IMAGE_ID)
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.SubnetId", Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000"))
                 .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
                 .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
                 .header("Authorization", AUTH_HEADER)
@@ -180,13 +180,13 @@ class Ec2CreateFleetIntegrationTest {
         given()
                 .formParam("Action", "CreateFleet")
                 .formParam("Type", "instant")
-                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", launchTemplateId)
-                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.Version", "1")
-                .formParam("LaunchTemplateConfig.1.Overrides.1.InstanceType", "t3.micro")
-                .formParam("LaunchTemplateConfig.1.Overrides.1.ImageId", "ami-rollback-test")
-                .formParam("LaunchTemplateConfig.1.Overrides.2.InstanceType", "t3.micro")
-                .formParam("LaunchTemplateConfig.1.Overrides.2.ImageId", "ami-rollback-test")
-                .formParam("LaunchTemplateConfig.1.Overrides.2.SubnetId", "subnet-does-not-exist")
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", launchTemplateId)
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1")
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro")
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.ImageId", "ami-rollback-test")
+                .formParam("LaunchTemplateConfigs.1.Overrides.2.InstanceType", "t3.micro")
+                .formParam("LaunchTemplateConfigs.1.Overrides.2.ImageId", "ami-rollback-test")
+                .formParam("LaunchTemplateConfigs.1.Overrides.2.SubnetId", "subnet-does-not-exist")
                 .formParam("TargetCapacitySpecification.TotalTargetCapacity", "2")
                 .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
                 .header("Authorization", AUTH_HEADER)
@@ -220,11 +220,11 @@ class Ec2CreateFleetIntegrationTest {
         given()
                 .formParam("Action", "CreateFleet")
                 .formParam("Type", "instant")
-                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", launchTemplateId)
-                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.Version", "1")
-                .formParam("LaunchTemplateConfig.1.Overrides.1.InstanceType", "t3.micro")
-                .formParam("LaunchTemplateConfig.1.Overrides.1.ImageId", CONTRACT_IMAGE_ID)
-                .formParam("LaunchTemplateConfig.1.Overrides.1.AvailabilityZone", "us-east-1b")
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", launchTemplateId)
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1")
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro")
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.ImageId", CONTRACT_IMAGE_ID)
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.AvailabilityZone", "us-east-1b")
                 .formParam("TargetCapacitySpecification.TotalTargetCapacity", "2")
                 .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
                 .header("Authorization", AUTH_HEADER)
@@ -267,8 +267,8 @@ class Ec2CreateFleetIntegrationTest {
         String instanceId = given()
                 .formParam("Action", "CreateFleet")
                 .formParam("Type", "instant")
-                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", templateId)
-                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.Version", "1")
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", templateId)
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1")
                 .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
                 .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
                 .header("Authorization", AUTH_HEADER)
@@ -289,6 +289,94 @@ class Ec2CreateFleetIntegrationTest {
                 .then()
                 .statusCode(200)
                 .body("DescribeVolumesResponse.volumeSet.item.volumeType", equalTo("gp3"));
+    }
+
+    @Test
+    @Order(7)
+    void createFleetOverrideMappingsMergeOverTheLaunchTemplates() {
+        // The template asks for a gp3 root; the override adds a 20 GiB data volume and leaves the root as it is.
+        String templateId = given()
+                .formParam("Action", "CreateLaunchTemplate")
+                .formParam("LaunchTemplateName", "create-fleet-override-mappings")
+                .formParam("LaunchTemplateData.ImageId", "ami-0abcdef1234567890")
+                .formParam("LaunchTemplateData.InstanceType", "t3.micro")
+                .formParam("LaunchTemplateData.BlockDeviceMapping.1.DeviceName", "/dev/xvda")
+                .formParam("LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeType", "gp3")
+                .header("Authorization", AUTH_HEADER)
+                .when()
+                .post("/")
+                .then()
+                .statusCode(200)
+                .extract()
+                .path("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+
+        String instanceId = given()
+                .formParam("Action", "CreateFleet")
+                .formParam("Type", "instant")
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", templateId)
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1")
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.BlockDeviceMapping.1.DeviceName", "/dev/sdf")
+                .formParam("LaunchTemplateConfigs.1.Overrides.1.BlockDeviceMapping.1.Ebs.VolumeSize", "20")
+                .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
+                .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
+                .header("Authorization", AUTH_HEADER)
+                .when()
+                .post("/")
+                .then()
+                .statusCode(200)
+                .extract()
+                .path("CreateFleetResponse.fleetInstanceSet.item.instanceIds.item");
+
+        given()
+                .formParam("Action", "DescribeVolumes")
+                .formParam("Filter.1.Name", "attachment.instance-id")
+                .formParam("Filter.1.Value.1", instanceId)
+                .header("Authorization", AUTH_HEADER)
+                .when()
+                .post("/")
+                .then()
+                .statusCode(200)
+                .body("DescribeVolumesResponse.volumeSet.item.size()", equalTo(2))
+                .body("DescribeVolumesResponse.volumeSet.item.find { it.attachmentSet.item.device == '/dev/xvda' }"
+                        + ".volumeType", equalTo("gp3"))
+                .body("DescribeVolumesResponse.volumeSet.item.find { it.attachmentSet.item.device == '/dev/sdf' }"
+                        + ".size", equalTo("20"));
+    }
+
+    @Test
+    @Order(8)
+    void createFleetReadsNoConfigUnderModifyFleetsListName() {
+        if (launchTemplateId == null) {
+            launchTemplateId = createLaunchTemplate();
+        }
+        String image = "ami-create-fleet-modify-spelling";
+
+        given()
+                .formParam("Action", "CreateFleet")
+                .formParam("Type", "instant")
+                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", launchTemplateId)
+                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.Version", "1")
+                .formParam("LaunchTemplateConfig.1.Overrides.1.InstanceType", "t3.micro")
+                .formParam("LaunchTemplateConfig.1.Overrides.1.ImageId", image)
+                .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
+                .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
+                .header("Authorization", AUTH_HEADER)
+                .when()
+                .post("/")
+                .then()
+                .statusCode(400)
+                .body(containsString("<Code>MissingParameter</Code>"));
+
+        given()
+                .formParam("Action", "DescribeInstances")
+                .formParam("Filter.1.Name", "image-id")
+                .formParam("Filter.1.Value.1", image)
+                .header("Authorization", AUTH_HEADER)
+                .when()
+                .post("/")
+                .then()
+                .statusCode(200)
+                .body("DescribeInstancesResponse.reservationSet.item.instancesSet.item.size()", equalTo(0));
     }
 
     private static String createLaunchTemplate() {

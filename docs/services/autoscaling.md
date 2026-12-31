@@ -10,9 +10,14 @@ Floci implements the EC2 Auto Scaling API — stored-state management for launch
 
 - `arn:aws:autoscaling:<region>:<account>:autoScalingGroup:<uuid>:autoScalingGroupName/<name>`
 - `arn:aws:autoscaling:<region>:<account>:launchConfiguration:<uuid>:launchConfigurationName/<name>`
-- `arn:aws:autoscaling:<region>:<account>:scalingPolicy:<uuid>:autoScalingGroupName/<group>/policyName/<name>`
+- `arn:aws:autoscaling:<region>:<account>:scalingPolicy:<uuid>:autoScalingGroupName/<group>:policyName/<name>`
+- `arn:aws:autoscaling:<region>:<account>:scheduledUpdateGroupAction:<uuid>:autoScalingGroupName/<group>:scheduledActionName/<name>`
 
-## Supported Operations (55 total)
+A scaling policy's or scheduled action's id is minted when it is created and kept when it is
+updated, so a CloudWatch alarm or a stack naming its ARN keeps naming it. One stored before this
+format was used keeps its earlier ARN.
+
+## Supported Operations (62 total)
 
 ### Launch Configurations
 
@@ -26,7 +31,7 @@ Floci implements the EC2 Auto Scaling API — stored-state management for launch
 
 | Operation | Notes |
 |---|---|
-| `CreateAutoScalingGroup` | Creates a group with min/max/desired capacity, AZs, tags, launch configuration, launch template, or mixed instances policy; starts capacity reconciliation loop |
+| `CreateAutoScalingGroup` | Creates a group with min/max/desired capacity, AZs, tags, launch configuration, `InstanceId`, launch template, or mixed instances policy; starts capacity reconciliation loop |
 | `DescribeAutoScalingGroups` | Filtered by name list and by `Filters` (`tag:<key>`, `tag-key`, `tag-value`; values ORed, filters ANDed); `MaxRecords`/`NextToken` paging; includes current instance list with lifecycle state and mixed instances policy shape when configured |
 | `UpdateAutoScalingGroup` | Updates capacity bounds, cooldown, launch source, AZs |
 | `DeleteAutoScalingGroup` | `ForceDelete=true` terminates all instances before deletion, except in an [EKS nodegroup's group](eks.md#auto-scaling-group) |
@@ -35,6 +40,12 @@ Floci implements the EC2 Auto Scaling API — stored-state management for launch
 | `DeleteTags` | Removes named group tags |
 | `EnableMetricsCollection` | Records the named group metrics, or all 20 when none are named, as `EnabledMetrics` on `DescribeAutoScalingGroups`. `Granularity` is required and must be `1Minute`; an unknown metric name raises `ValidationError`. No metrics are published to CloudWatch |
 | `DisableMetricsCollection` | Removes the named metrics from `EnabledMetrics`, or all of them when none are named |
+
+Force-deleting a group sets its minimum, maximum and desired capacity to zero so the reconciler cannot
+launch replacements for terminated members. Each member leaves the load balancers before its termination.
+Floci skips instances that EC2 reports as already gone. If termination fails, Floci attempts to restore the rejected
+in-service member's registrations and keeps the group and its lifecycle hooks for a retry. An explicit
+group update can raise the capacity again.
 
 `CreateAutoScalingGroup` accepts both `subnet-a,subnet-b` and
 `subnet-a, subnet-b` in `VPCZoneIdentifier`. `DescribeAutoScalingGroups` returns the
@@ -99,9 +110,10 @@ EC2 instance can use a default subnet in a different zone.
 | Operation | Notes |
 |---|---|
 | `DescribeAutoScalingInstances` | Returns all ASG-tracked instances with their group name, lifecycle state and health status. Health is in capitals here: `HEALTHY`, as the AWS samples show, and `UNHEALTHY` by the same rule. `DescribeAutoScalingGroups` reports `Healthy` or `Unhealthy` |
-| `SetInstanceHealth` | Updates an instance's health status immediately; accepts but does not enforce the grace-period flag |
+| `SetInstanceHealth` | Marks an instance `Healthy` or `Unhealthy`; the reconciler terminates and replaces an unhealthy `InService` instance within 10 s. During the group's `HealthCheckGracePeriod` marking an instance `Unhealthy` has no effect unless `ShouldRespectGracePeriod` is `false`. See [Replacing Unhealthy Instances](#replacing-unhealthy-instances) |
 | `SetInstanceProtection` | Enables or disables scale-in protection for named instances in a group |
-| `SetDesiredCapacity` | Updates desired count; reconciler handles scale-out / scale-in within 10 s |
+| `SetDesiredCapacity` | Updates desired count; reconciler handles scale-out / scale-in within 10 s. With `HonorCooldown`, a group within its default cooldown answers `ScalingActivityInProgress` and keeps its size |
+| `LaunchInstances` | Launches `RequestedCapacity` instances at once in the zone or subnet the request names, returns their IDs and raises desired capacity by what was launched. A launch EC2 refuses is returned in `Errors` |
 | `AttachInstances` | Attaches existing EC2 instances to a group; sets lifecycle state to `InService`. Refuses the whole batch with `ValidationError` when an instance already belongs to a group |
 | `DetachInstances` | Detaches instances from a group and deregisters them from its target groups; optionally decrements desired capacity |
 | `TerminateInstanceInAutoScalingGroup` | Terminates a specific instance; optionally decrements desired capacity |
@@ -123,6 +135,17 @@ group's `PropagateAtLaunch` tags, which win a key both set, then `aws:autoscalin
 the group's name. `AttachInstances` adds the same group tags and `aws:autoscaling:groupName`,
 overwriting existing tags with the same keys. `DetachInstances` removes only
 `aws:autoscaling:groupName`, and only while it names the group being detached from.
+
+`LaunchInstances` follows the
+[user guide](https://docs.aws.amazon.com/autoscaling/ec2/userguide/launching-instances-synchronous-provisioning.html).
+The group needs a launch template and, with several zones, the request has to name one. A repeat of a
+`ClientToken` within 8 hours gets the first answer and launches nothing, and the same token with other
+parameters is refused with `IdempotentParameterMismatch`. A repeat of a request that was cut short takes over
+the instances it had launched. A group whose `OnDemandPercentageAboveBaseCapacity` is 0 gets Spot Instances
+from this call, while the instances Floci adds to reach desired capacity are always On-Demand. With `retry-with-group-configuration`, a launch
+that fails for lack of capacity raises desired capacity by the whole request, so the reconciler goes on
+trying. `RequestedCapacity` always counts instances, also in a group with a `WeightedCapacity`, because
+Floci does not weigh a group's capacity.
 
 `AttachInstances` does not yet refuse what AWS refuses for the instance's state or zone or for
 the group's `MaxSize`, and does not grow desired capacity by the number of instances attached.
@@ -148,12 +171,52 @@ back, with `The instance <id> is not in InService or Standby.`, AWS's answer for
 detach; Floci does not refuse the other such states yet. Floci does not wait for connection draining and
 does not write the activity's `Details` member.
 
+#### Replacing Unhealthy Instances
+
+The reconciler replaces an `InService` instance that
+[a custom health check](https://docs.aws.amazon.com/autoscaling/ec2/userguide/set-up-a-custom-health-check.html)
+marked `Unhealthy`: it deregisters the instance from the group's load balancers, terminates it, records
+a `Terminating EC2 instance` activity with AWS's cause, `At <time> an instance was taken out of service
+in response to a user health-check.`, and launches a replacement. Scale-in protection makes no
+difference, as on AWS. An instance marked `Healthy` again before the reconciler runs stays in service.
+
+- The grace period starts when the instance enters `InService`: after its launch, after `AttachInstances`
+  and after a return from standby. An instance saved by an older Floci version has no recorded time and
+  counts as past its grace period.
+- With `ReplaceUnhealthy` or `Terminate` suspended, the group goes on listing the instance as `Unhealthy`
+  and replaces it when neither is suspended any more. With `Launch` suspended, the instance is terminated
+  and its replacement waits. Marks set with `SetInstanceHealth` count while `HealthCheck` is suspended.
+- An instance marked in standby stays there and is replaced after it returns to service. A mark on an
+  instance that is still launching is lost: it enters service as `Healthy`.
+
+Floci does not mark instances `Unhealthy` from EC2 status checks or load balancer health checks, and
+runs no termination lifecycle hook before it terminates the instance.
+
 ### Instance Refresh
 
 | Operation | Notes |
 |---|---|
 | `StartInstanceRefresh` | Starts replacement of group instances and returns a refresh ID |
 | `DescribeInstanceRefreshes` | Returns refresh status and progress, with `MaxRecords`/`NextToken` paging |
+| `CancelInstanceRefresh` | Ends the active refresh or rollback. Instances not replaced yet stay `InService`, the new ones stay too, and the group goes back to the launch template it had before the refresh. The refresh is `Cancelling` while a replacement is in flight, unless `WaitForTransitioningInstances` is `false` |
+| `RollbackInstanceRefresh` | Replaces the instances the active refresh launched with ones from the group's previous launch template, then reports `RollbackSuccessful`. As in AWS, the refresh needs a `DesiredConfiguration` and the group a fixed launch template version and an AMI ID |
+
+### Launch Before Terminate
+
+A group replaces an instance by launching first and terminating after when its `InstanceMaintenancePolicy` has a
+`MinHealthyPercentage` of 100 and a `MaxHealthyPercentage` above it. A group with no policy does so when the
+account setting `launchBeforeTerminate` is `enabled`, as if it had 100 and 110. The replaced instance stays until
+its replacement is `InService`, and the group goes above its desired capacity by the maximum percentage, at least
+one instance, even past `MaxSize`. This applies to a member marked with `SetInstanceHealth` and to a `Rolling`
+instance refresh, whose own `Preferences` come first; there, a minimum and maximum both set to 100 launch first
+too, and a minimum alone takes the policy's maximum. While `Launch` is suspended nothing is replaced this way.
+A refresh leaves out an instance moved to standby before its replacement was launched. When it is cancelled, an
+instance whose replacement is already launched is still replaced, in the background with
+`WaitForTransitioningInstances` set to `false`; a rollback keeps the instance and terminates the replacement.
+
+Any other group terminates first and all at once: the percentages of its policy are not followed. An instance that
+no longer runs is always removed before its replacement is launched. Floci does not replace instances for
+`MaxInstanceLifetime` or to rebalance zones, so the setting has no effect there.
 
 ### Instance Refresh Recovery
 
@@ -171,8 +234,8 @@ identity recorded for that attempt even if the group configuration has changed.
 Older attempts without a recorded source use the available EC2 instance metadata
 without assigning the current launch template to the recovered instance.
 
-This does not implement rolling health-percentage limits, checkpoints, rollback,
-or cancellation. Refreshes saved by older versions without replacement ownership
+Beyond launching first, this does not implement rolling health-percentage limits, checkpoints, bake time or
+`AutoRollback`: a refresh rolls back only through `RollbackInstanceRefresh`. Refreshes saved by older versions without replacement ownership
 retain the previous reconciliation behavior. Storage reload coverage does not
 imply an atomic transaction spanning Auto Scaling and EC2 after a process crash.
 
@@ -209,9 +272,21 @@ imply an atomic transaction spanning Auto Scaling and EC2 after a process crash.
 
 | Operation | Notes |
 |---|---|
-| `PutScalingPolicy` | Creates or updates a policy: `SimpleScaling` fields or `TargetTrackingScaling` with predefined metric, target value, and estimated warmup |
-| `DescribePolicies` | Lists policies filtered by group or policy name, including stored target tracking configuration |
-| `DeletePolicy` | Removes a scaling policy |
+| `PutScalingPolicy` | Creates or updates a policy: `SimpleScaling` fields, `StepScaling` with its step adjustments, `TargetTrackingScaling` with predefined metric, target value, and estimated warmup, or `PredictiveScaling` with its configuration; answers `PolicyARN` and an empty `Alarms` list, since Floci creates no CloudWatch alarm for a policy |
+| `DescribePolicies` | Lists policies filtered by group or policy name, including stored target tracking and predictive scaling configuration |
+| `GetPredictiveScalingForecast` | Returns the hourly load and capacity forecast of a predictive scaling policy, `NaN` for an hour with no forecast |
+| `ExecutePolicy` | Applies a simple or step policy to the group's desired capacity, within `MinSize` and `MaxSize`. `HonorCooldown` refuses a simple policy with `ScalingActivityInProgress` during the cooldown of the policy that last changed the capacity, or the group's default when it has none or something else did. A disabled policy is refused |
+| `DeletePolicy` | Removes the scaling policy named by ARN, or by name on the group `AutoScalingGroupName` names, in the request's region |
+
+Predictive scaling policies forecast but don't scale: `ForecastAndScale` changes no capacity. The forecast is made
+from the load metric's CloudWatch data at each request, as
+[Application Auto Scaling](applicationautoscaling.md) makes it, and its values are Floci's own because AWS does not
+publish how it forecasts. It needs 24 hours of data and reaches 48 hours ahead. Floci publishes no
+`AWS/EC2` metric for a group, so that data has to be put, with the dimension `AutoScalingGroupName`. A
+load metric given as a math expression has no values. `UpdateTime` is left out while every value is `NaN`. The rules the
+API reference only describes (one metric specification, a metric pair or a load and a scaling metric,
+`MaxCapacityBuffer` only with `IncreaseMaxCapacity`, the configuration only and always with the
+`PredictiveScaling` type) are refused in Floci's own words.
 
 ### Scheduled Actions
 
@@ -219,7 +294,35 @@ imply an atomic transaction spanning Auto Scaling and EC2 after a process crash.
 |---|---|
 | `PutScheduledUpdateGroupAction` | Creates or updates a schedule: recurrence, time zone, start/end time, capacity bounds |
 | `DescribeScheduledActions` | Lists scheduled actions filtered by group or action name |
-| `DeleteScheduledAction` | Removes a scheduled action |
+| `DeleteScheduledAction` | Removes a scheduled action; an unknown name raises `ValidationError` |
+| `BatchPutScheduledUpdateGroupAction` | Writes up to 50 actions; those refused come back in `FailedScheduledUpdateGroupActions` and the others are stored |
+| `BatchDeleteScheduledAction` | Removes up to 50 actions; unknown names come back in `FailedScheduledActions` |
+
+An action's cron expression, IANA time zone and end time are checked when it is written, two actions of a
+group cannot share a start time, and a group has at most 125 actions. Actions are stored and listed; Floci
+does not run them.
+
+### Notifications
+
+| Operation | Notes |
+|---|---|
+| `PutNotificationConfiguration` | Sets the notification types an SNS topic is told of, replacing that topic's earlier ones, and sends the topic a test message. The topic must exist; a group has at most 10 |
+| `DescribeNotificationConfigurations` | One entry per topic and type, filtered by group name; `MaxRecords`/`NextToken` paging |
+| `DeleteNotificationConfiguration` | Removes a topic from the group |
+
+A group publishes to its topics when the reconciler launches or terminates an instance and when a launch or
+termination fails. Each instance gets a message of its own, with the fields of AWS's messages. A failure that
+repeats with the same error is sent once, as it is recorded once. An instance that stops before it comes into
+service counts as a failed launch. Deleting a group with `ForceDelete` sends
+nothing. The subjects of the two error types (`Auto Scaling: launch error for group "<name>"` and
+`termination error`) are Floci's wording.
+
+Auto Scaling publishes as the group's service-linked role. With IAM enforcement on, a topic of another account
+needs a policy that allows that role `sns:Publish`; without it the topic is refused as an invalid ARN, and a
+topic whose policy changes later gets no more messages. `IncludeManagedResources` has no effect, since Floci has
+no groups with an `Operator`.
+
+`NotificationConfigurations` of an `AWS::AutoScaling::AutoScalingGroup` sets the same topics from a template.
 
 ### Warm Pools
 
@@ -249,6 +352,9 @@ and unknown IDs are ignored. Omitting the filter returns the full matching activ
 | `DescribeAdjustmentTypes` | Returns the four standard adjustment types |
 | `DescribeMetricCollectionTypes` | Returns standard metric and granularity names |
 | `DescribeAutoScalingNotificationTypes` | Returns all notification type names |
+| `DescribeScalingProcessTypes` | Returns the nine scaling process names |
+| `DescribeAccountSettings` | Returns `launchBeforeTerminate`, the only setting AWS documents, `disabled` until it is set |
+| `PutAccountSetting` | Sets `launchBeforeTerminate` to `enabled` or `disabled` for the account's groups in the Region. AWS does not document the refusal of another name or value, so those are in Floci's own words |
 
 ## Suspended Process Reasons
 
@@ -269,7 +375,8 @@ Floci runs a background reconciler (10 s fixed rate) that keeps each group's InS
 
 - **Scale-out**: calls `RunInstances` with the group's launch configuration; new instances are tracked as `Pending` until the EC2 state transitions to `running`, at which point they move to `InService` and are registered with all attached ELB v2 target groups.
 - **Scale-in**: selects InService instances not protected from scale-in, deregisters them from target groups, then calls `TerminateInstances`.
-- Activity records are written on each scale-out and scale-in event.
+- **Unhealthy instances**: terminates InService instances marked `Unhealthy`, including those protected from scale-in, and launches replacements.
+- Activity records are written on each scale-out, scale-in and unhealthy-instance replacement event.
 - **EKS nodegroups**: the group EKS keeps for a managed nodegroup is left alone. Its instance is the cluster's node, which the reconciler never launches, terminates or replaces, so attaching a target group to such a group registers the node at once and detaching it deregisters the node, and operations that would terminate, replace or move the node are refused. See the [EKS nodegroup Auto Scaling group](eks.md#auto-scaling-group).
 
 `SuspendProcesses` pauses desired-capacity scale-out for `Launch` and scale-in for
@@ -283,6 +390,8 @@ reconciliation check.
 New owned refresh replacements also pause for `InstanceRefresh`, `Launch`, or
 `Terminate`, as described above. Explicitly requested termination and stale-instance
 cleanup continue independently.
+Suspending `ReplaceUnhealthy` or `Terminate` pauses
+[replacing unhealthy instances](#replacing-unhealthy-instances).
 Other suspended process names are stored and returned but do not pause their
 associated activities.
 
@@ -304,7 +413,7 @@ encoding for instance attributes and metadata, including compressed and binary
 payloads. Execution still uses decoded text. Older templates that store only
 execution text retain that text through a UTF-8 fallback.
 
-Auto Scaling groups preserve either a launch configuration, a top-level launch template, or a `MixedInstancesPolicy`. These launch sources are mutually exclusive in create/update requests. When a mixed instances policy is supplied, Floci stores and returns:
+Auto Scaling groups preserve either a launch configuration, a top-level launch template, or a `MixedInstancesPolicy`. These launch sources are mutually exclusive in create/update requests. A create request may instead name an EC2 `InstanceId`: Floci makes a launch configuration from that instance, as `CreateLaunchConfiguration` does, and names it after the group. The launch configuration copies the instance's image, instance type, key pair, security groups, user data, instance profile, and public IP setting (`AssociatePublicIpAddress`, from whether the instance was launched with one). When the request names neither `VPCZoneIdentifier` nor `AvailabilityZones`, the group takes the subnet and Availability Zone of the instance; naming either one keeps the request's own placement. Floci refuses the instance with `ValidationError`, before storing the group or its launch configuration, when it is not in the `running` state, when it already belongs to another Auto Scaling group, or when the image it was launched from no longer exists. An unknown instance fails with `InvalidInstanceID.NotFound`, and no launch configuration is left behind. When a mixed instances policy is supplied, Floci stores and returns:
 
 - `LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateId`
 - `LaunchTemplate.LaunchTemplateSpecification.LaunchTemplateName`
@@ -350,7 +459,8 @@ never set a field omits it from the response rather than reporting a default.
 | `AvailabilityZoneDistribution` | `CapacityDistributionStrategy` is one of `balanced-only`, `balanced-best-effort`, `reservations-then-balanced` |
 | `CapacityReservationSpecification` | `CapacityReservationPreference` is one of `capacity-reservations-only`, `capacity-reservations-first`, `none`, `default`. `CapacityReservationTarget` (`CapacityReservationIds`, `CapacityReservationResourceGroupArns`) round-trips, accepts at most one ID or resource group ARN, and is rejected alongside `none`. Each ID is 1 to 255 characters of `[A-Za-z0-9-_/]` and each resource group ARN is 1 to 1600 characters |
 
-Except for `CapacityReservationSpecification`, these fields are stored and reported only.
+Except for `CapacityReservationSpecification` and an `InstanceMaintenancePolicy` that
+[launches before it terminates](#launch-before-terminate), these fields are stored and reported only.
 
 The group capacity reservation preference applies to scale-out and replacement launches.
 `default` or an omitted preference retains the launch template specification. `none` launches

@@ -9,7 +9,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.backup.model.BackupJob;
 import io.floci.aws.services.backup.model.BackupPlan;
@@ -21,6 +20,7 @@ import io.floci.aws.services.backup.model.Lifecycle;
 import io.floci.aws.services.backup.model.RecoveryPoint;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.Startup;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -31,6 +31,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
@@ -52,10 +53,10 @@ public class BackupService {
 
     private static final Logger LOG = Logger.getLogger(BackupService.class);
 
-    private static final List<String> SUPPORTED_RESOURCE_TYPES = List.of(
-            "S3", "RDS", "DynamoDB", "EFS", "EC2", "EBS",
-            "Aurora", "DocumentDB", "Neptune", "FSx", "VirtualMachine"
-    );
+    /** What AWS answers GetSupportedResourceTypes with, and the types DescribeRegionSettings turns on by default. */
+    static final List<String> SUPPORTED_RESOURCE_TYPES = List.of("Aurora", "CloudFormation", "DSQL", "DocumentDB",
+            "DynamoDB", "EBS", "EC2", "EFS", "EKS", "FSx", "Neptune", "RDS", "Redshift", "Redshift Serverless", "S3",
+            "SAP HANA on Amazon EC2", "Storage Gateway", "Timestream", "VirtualMachine");
 
     private final StorageBackend<String, BackupVault>     vaultStore;
     private final StorageBackend<String, BackupPlan>      planStore;
@@ -69,6 +70,7 @@ public class BackupService {
     private final SnsService snsService;
     private final int jobCompletionDelaySeconds;
     private final ObjectMapper objectMapper;
+    private final Clock vaultClock;
 
     // One monitor per account/resource key, so lookups, mutations, and deletion cannot
     // interleave for a given resource. Same shape as
@@ -88,6 +90,12 @@ public class BackupService {
     @Inject
     public BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                          ObjectMapper objectMapper, SnsService snsService) {
+        this(storageFactory, config, regionResolver, objectMapper, snsService, Clock.systemUTC());
+    }
+
+    BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
+                  ObjectMapper objectMapper, SnsService snsService, Clock vaultClock) {
+        this.vaultClock = vaultClock;
         this.vaultStore     = storageFactory.create("backup", "backup-vaults.json",     new TypeReference<>() {});
         this.planStore      = storageFactory.create("backup", "backup-plans.json",      new TypeReference<>() {});
         this.selectionStore = storageFactory.create("backup", "backup-selections.json", new TypeReference<>() {});
@@ -219,7 +227,7 @@ public class BackupService {
             vault.setBackupVaultName(vaultName);
             vault.setBackupVaultArn(regionResolver.buildArn("backup", region, "backup-vault:" + vaultName));
             vault.setEncryptionKeyArn(encryptionKeyArn);
-            long now = Instant.now().getEpochSecond();
+            long now = vaultClock.instant().getEpochSecond();
             vault.setCreationDate(now);
             // Only an air-gapped vault arrives here locked. AWS creates it with a compliance-mode
             // lock whose LockDate is the creation date, so the lock is immutable from the start;
@@ -297,10 +305,8 @@ public class BackupService {
 
     private static <T> PaginatedResult<T> paginate(List<T> items, Function<T, String> cursorOf,
                                                    Integer maxResults, String nextToken, String namespace) {
-        if (maxResults != null && (maxResults < 1 || maxResults > 1000)) {
-            throw new AwsException("InvalidParameterValueException", "maxResults must be between 1 and 1000", 400);
-        }
-        return Pagination.paginate(items, cursorOf, maxResults == null ? 1000 : maxResults, nextToken, namespace,
+        int limit = Pagination.validatePageSize(maxResults, 1000, 1000, "InvalidParameterValueException");
+        return Pagination.paginate(items, cursorOf, limit, nextToken, namespace,
                 token -> new AwsException("InvalidParameterValueException", "Invalid nextToken.", 400));
     }
 
@@ -517,7 +523,7 @@ public class BackupService {
         vault.setMinRetentionDays(minRetentionDays);
         vault.setMaxRetentionDays(maxRetentionDays);
         vault.setLockDate(changeableForDays == null ? null
-                : Instant.now().plus(changeableForDays, ChronoUnit.DAYS).getEpochSecond());
+                : vaultClock.instant().plus(changeableForDays, ChronoUnit.DAYS).getEpochSecond());
         vaultStore.put(vaultKey(region, vaultName), vault);
         LOG.infov("Locked backup vault {0} in {1} ({2})", vaultName, region,
                 changeableForDays == null
@@ -632,9 +638,9 @@ public class BackupService {
      * LockDate must answer TRUE here -- the inverse of this is the defect that made a
      * governance lock permanent.
      */
-    private static boolean lockIsStillChangeable(BackupVault vault) {
+    private boolean lockIsStillChangeable(BackupVault vault) {
         Long lockDate = vault.getLockDate();
-        return lockDate == null || Instant.now().getEpochSecond() < lockDate;
+        return lockDate == null || vaultClock.instant().getEpochSecond() < lockDate;
     }
 
     // ── Plan ───────────────────────────────────────────────────────────────────
@@ -831,20 +837,44 @@ public class BackupService {
                 .filter(j -> regionResolver.inRequestRegion(j.getBackupVaultArn()))
                 .filter(j -> byVaultName == null || byVaultName.equals(j.getBackupVaultName()))
                 .filter(j -> byState == null || byState.equals(j.getState()))
-                .filter(j -> byResourceArn == null || byResourceArn.equals(j.getResourceArn()))
-                .filter(j -> byResourceType == null || byResourceType.equals(j.getResourceType()))
+                .filter(j -> matchesResource(j.getResourceArn(), j.getResourceType(), byResourceArn, byResourceType))
                 .toList();
     }
 
     public PaginatedResult<BackupJob> listBackupJobs(String byVaultName, String byState,
                                                      String byResourceArn, String byResourceType,
+                                                     Instant createdAfter, Instant createdBefore,
+                                                     Instant completeAfter, Instant completeBefore,
                                                      Integer maxResults, String nextToken) {
-        List<BackupJob> jobs = listBackupJobs(byVaultName, byState, byResourceArn, byResourceType);
+        List<BackupJob> jobs = listBackupJobs(byVaultName, byState, byResourceArn, byResourceType).stream()
+                .filter(job -> withinRange(Instant.ofEpochSecond(job.getCreationDate()), createdAfter, createdBefore))
+                .filter(job -> completesWithinRange(job, completeAfter, completeBefore))
+                .toList();
         String namespace = "backup:ListBackupJobs:" + regionResolver.getAccountId() + ":"
                 + regionResolver.getRegion() + ":"
                 + (byVaultName == null ? "all" : byVaultName) + ":" + (byState == null ? "all" : byState)
-                + ":" + (byResourceArn == null ? "all" : byResourceArn) + ":" + (byResourceType == null ? "all" : byResourceType);
+                + ":" + filterScope(byResourceArn) + ":" + filterScope(byResourceType)
+                + ":" + filterScope(createdAfter) + ":" + filterScope(createdBefore)
+                + ":" + filterScope(completeAfter) + ":" + filterScope(completeBefore);
         return paginate(jobs, BackupJob::getBackupJobId, maxResults, nextToken, namespace);
+    }
+
+    /**
+     * Whether a job's completion time falls inside the bounds the request asked for. A job that has
+     * not finished carries no completion time, so a request bounded by completion leaves it out rather
+     * than treating the absence as an instant.
+     */
+    private static boolean completesWithinRange(BackupJob job, Instant completeAfter, Instant completeBefore) {
+        if (completeAfter == null && completeBefore == null) {
+            return true;
+        }
+        return job.getCompletionDate() != null
+                && withinRange(Instant.ofEpochSecond(job.getCompletionDate()), completeAfter, completeBefore);
+    }
+
+    /** Whether an instant falls inside a range whose bounds both include their own endpoint. */
+    private static boolean withinRange(Instant value, Instant after, Instant before) {
+        return (after == null || !value.isBefore(after)) && (before == null || !value.isAfter(before));
     }
 
     // ── Recovery Point ─────────────────────────────────────────────────────────
@@ -867,9 +897,13 @@ public class BackupService {
     }
 
     public PaginatedResult<RecoveryPoint> listRecoveryPointsByBackupVault(String vaultName, String region,
+                                                                          String byResourceArn, String byResourceType,
                                                                           Integer maxResults, String nextToken) {
-        List<RecoveryPoint> points = listRecoveryPointsByBackupVault(vaultName, region);
-        String namespace = "backup:ListRecoveryPointsByBackupVault:" + regionResolver.getAccountId() + ":" + region + ":" + vaultName;
+        List<RecoveryPoint> points = listRecoveryPointsByBackupVault(vaultName, region).stream()
+                .filter(rp -> matchesResource(rp.getResourceArn(), rp.getResourceType(), byResourceArn, byResourceType))
+                .toList();
+        String namespace = "backup:ListRecoveryPointsByBackupVault:" + regionResolver.getAccountId() + ":" + region
+                + ":" + vaultName + ":" + filterScope(byResourceArn) + ":" + filterScope(byResourceType);
         return paginate(points, RecoveryPoint::getRecoveryPointArn, maxResults, nextToken, namespace);
     }
 
@@ -1167,6 +1201,22 @@ public class BackupService {
                 rule.setRuleId(UUID.randomUUID().toString());
             }
         }
+    }
+
+    private static boolean matchesResource(String resourceArn, String resourceType,
+                                           String byResourceArn, String byResourceType) {
+        return (byResourceArn == null || byResourceArn.equals(resourceArn))
+                && (byResourceType == null || byResourceType.equals(resourceType));
+    }
+
+    /** A filter's share of a paging token namespace: an absent filter never equals a present one. */
+    private static String filterScope(String filter) {
+        return filter == null ? "-" : "+" + filter;
+    }
+
+    /** A time bound's share of the same namespace, which two bounds an hour apart must not share. */
+    private static String filterScope(Instant bound) {
+        return bound == null ? "-" : "+" + bound;
     }
 
     private static String inferResourceType(String resourceArn) {

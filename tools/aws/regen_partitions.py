@@ -104,13 +104,26 @@ def load_json(path: Path) -> dict:
         return json.load(handle)
 
 
-def service_model(version_dir: Path) -> Path | None:
-    """A version directory's `service-2.json`, plain as the botocore checkout has it or gzipped
+def service_model(version_dir: Path, file: str = "service-2.json") -> Path | None:
+    """A version directory's `service-2.json`, or another `file` of it, plain as the botocore checkout has it or gzipped
     as the botocore wheel ships it, or None when the directory holds neither."""
-    for name in ("service-2.json", "service-2.json.gz"):
+    for name in (file, file + ".gz"):
         if (version_dir / name).is_file():
             return version_dir / name
     return None
+
+
+def version_dirs(model_dir: Path) -> list[Path]:
+    """A botocore model's directory for each API version holding a service model, oldest first: the
+    last is what current SDKs send."""
+    return sorted(path for path in model_dir.iterdir() if path.is_dir() and service_model(path) is not None)
+
+
+def latest_version(model_dir: Path) -> Path | None:
+    """A botocore model's directory for its latest API version holding a service model, which is
+    what current SDKs send, or None when no version holds one."""
+    versions = version_dirs(model_dir)
+    return versions[-1] if versions else None
 
 
 def ruleset_file(version_dir: Path) -> Path | None:

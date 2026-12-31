@@ -167,6 +167,7 @@ class ResourceGroupsTaggingDiscoveryTest {
                 .name(TestFixtures.uniqueName("tag-discovery-guardrail"))
                 .blockedInputMessaging("Input blocked.")
                 .blockedOutputsMessaging("Output blocked.")
+                .wordPolicyConfig(w -> w.wordsConfig(word -> word.text("blocked")))
                 .tags(software.amazon.awssdk.services.bedrock.model.Tag.builder().key("Run").value(run).build()));
         String arn = created.guardrailArn();
 

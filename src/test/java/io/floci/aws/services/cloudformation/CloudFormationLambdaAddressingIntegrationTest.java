@@ -183,7 +183,7 @@ class CloudFormationLambdaAddressingIntegrationTest {
                 %s,
                     "Ver2": {
                       "Type": "AWS::Lambda::Version",
-                      "Properties": {"FunctionName": {"Ref": "Fn"}}
+                      "Properties": {"FunctionName": {"Ref": "Fn"}, "Description": "second"}
                     },
                     "Live": {
                       "Type": "AWS::Lambda::Alias",
@@ -364,7 +364,7 @@ class CloudFormationLambdaAddressingIntegrationTest {
         CfnRequests.deploy(action, stackName, template, CFN_AUTH, expectedStatus, "CAPABILITY_IAM");
     }
 
-    /** A function, a published version and the alias {@code live}; {@code aliasExtras} is appended to the alias properties. */
+    /** A function, two published versions and the alias {@code live}; {@code aliasExtras} is appended to the alias properties. */
     private static String aliasTemplate(String fnName, String aliasExtras, String routingWeight) {
         return """
                 {
@@ -391,6 +391,11 @@ class CloudFormationLambdaAddressingIntegrationTest {
                       "Type": "AWS::Lambda::Version",
                       "Properties": {"FunctionName": {"Ref": "Fn"}}
                     },
+                    "Ver2": {
+                      "Type": "AWS::Lambda::Version",
+                      "DependsOn": "Ver",
+                      "Properties": {"FunctionName": {"Ref": "Fn"}, "Description": "second"}
+                    },
                     "Live": {
                       "Type": "AWS::Lambda::Alias",
                       "Properties": {
@@ -398,7 +403,7 @@ class CloudFormationLambdaAddressingIntegrationTest {
                         "Name": "live",
                         "FunctionVersion": {"Fn::GetAtt": ["Ver", "Version"]},
                         "RoutingConfig": {"AdditionalVersionWeights": [
-                          {"FunctionVersion": "2", "FunctionWeight": %s}]}%s
+                          {"FunctionVersion": {"Fn::GetAtt": ["Ver2", "Version"]}, "FunctionWeight": %s}]}%s
                       }
                     }
                   }

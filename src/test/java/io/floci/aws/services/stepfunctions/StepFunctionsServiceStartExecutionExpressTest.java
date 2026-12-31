@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
@@ -74,7 +75,8 @@ class StepFunctionsServiceStartExecutionExpressTest {
         executor = mock(AslExecutor.class);
         StepFunctionsService svc =
                 new StepFunctionsService(factory, region, executor, JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
-                mock(StepFunctionsEventPublisher.class));
+                mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class));
 
         StateMachine sm = new StateMachine();
         sm.setStateMachineArn(SM_ARN);
@@ -108,7 +110,7 @@ class StepFunctionsServiceStartExecutionExpressTest {
         // Both are stored under their own key, each carrying its own input; neither shadows the other.
         assertEquals("{\"n\":1}", execStore.get(e1.getExecutionArn()).get().getInput());
         assertEquals("{\"n\":2}", execStore.get(e2.getExecutionArn()).get().getInput());
-        verify(executor, times(2)).executeAsync(any(), any(), any(), any(), any());
+        verify(executor, times(2)).executeAsync(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -120,7 +122,7 @@ class StepFunctionsServiceStartExecutionExpressTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<BiConsumer<Execution, List<HistoryEvent>>> onUpdate =
                 ArgumentCaptor.forClass(BiConsumer.class);
-        verify(executor, times(2)).executeAsync(any(), any(), any(), any(), onUpdate.capture());
+        verify(executor, times(2)).executeAsync(any(), any(), any(), any(), any(), onUpdate.capture());
 
         // Complete the FIRST start exactly as AslExecutor would: mutate its Execution, fire its callback.
         e1.setStatus("SUCCEEDED");
@@ -143,7 +145,7 @@ class StepFunctionsServiceStartExecutionExpressTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<BiConsumer<Execution, List<HistoryEvent>>> onUpdate =
                 ArgumentCaptor.forClass(BiConsumer.class);
-        verify(executor, times(1)).executeAsync(any(), any(), any(), any(), onUpdate.capture());
+        verify(executor, times(1)).executeAsync(any(), any(), any(), any(), any(), onUpdate.capture());
         e1.setStatus("SUCCEEDED");
         onUpdate.getValue().accept(e1, new ArrayList<>());
 
@@ -182,6 +184,6 @@ class StepFunctionsServiceStartExecutionExpressTest {
         assertTrue(errors.isEmpty(), "no EXPRESS same-name start should error: " + errors);
         assertEquals(n, arns.size());
         assertEquals(n, arns.stream().distinct().count(), "every EXPRESS start is its own execution");
-        verify(executor, times(n)).executeAsync(any(), any(), any(), any(), any());
+        verify(executor, times(n)).executeAsync(any(), any(), any(), any(), any(), any());
     }
 }

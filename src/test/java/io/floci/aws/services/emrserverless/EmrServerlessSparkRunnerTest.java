@@ -13,18 +13,21 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.RetryingTarCopier;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
@@ -106,7 +109,15 @@ class EmrServerlessSparkRunnerTest {
     // The same, on its cluster's YARN, with a step's AWS environment for its containers.
     private static final SparkJobRunner.Storage ON_YARN = STORAGE.withYarn("ip-10-0-0-1.ec2.internal",
             "http://floci:4566");
+    // Its primary node, in a network namespace of its own, where what runs reaches Floci as the node does.
+    private static final SparkJobRunner.PrimaryNode PRIMARY_NODE = new SparkJobRunner.PrimaryNode(
+            "floci-aws-emr-j-2AXXXXXXGAPLF-hdfs", "http://floci-on-node:4566");
     private static final List<String> AWS_ENVIRONMENT = List.of("AWS_ACCESS_KEY_ID=ASIASTEP",
+            "AWS_ENDPOINT_URL=http://floci:4566");
+    // The environment of a step whose image has EMR's Flink, added by Floci.
+    private static final Map<String, String> FLINK = Map.of("FLOCI_FLINK", "1");
+    // The AWS environment of a session of a cluster's instance profile's role.
+    private static final List<String> INSTANCE_ENVIRONMENT = List.of("AWS_ACCESS_KEY_ID=ASIAINSTANCE",
             "AWS_ENDPOINT_URL=http://floci:4566");
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
@@ -283,13 +294,20 @@ class EmrServerlessSparkRunnerTest {
         verify(spec).withCmd(EmrServerlessSparkRunner.hiveArguments(step, ENDPOINT, List.of()));
         verify(spec).withNamedVolume("j-1-home", "/home/hadoop");
         verify(spec).withNamedVolume("j-1-mnt", "/mnt");
+        // Its isbusy file is its primary node's.
+        verify(spec).withNamedVolume("j-1-mnt-metricscollector", "/emr/metricscollector");
         // It runs on its cluster's primary node, which its node's files name.
         verify(spec).withEnv("FLOCI_INSTANCE_ROLE", "MASTER");
         verify(spec).withEntrypoint(argThat((List<String> entrypoint) -> entrypoint.get(2).contains(
                 EmrServerlessSparkRunner.NODE_INFO)));
-        // In its cluster's image, which holds Spark too, Hive reads its own Hadoop configuration.
+        // In its cluster's image, which holds Spark too, Hive reads its own Hadoop configuration, with the ssl files
+        // of its cluster's certificates where the run holds them.
         verify(spec).withEntrypoint(argThat((List<String> entrypoint) -> entrypoint.get(2).contains(
-                "if [ -d /etc/hadoop/conf.hive ]; then export HADOOP_CONF_DIR=/etc/hadoop/conf.hive; fi")));
+                "if [ -d /etc/hadoop/conf.hive ]; then\n"
+                        + "  [ ! -f /usr/share/aws/emr/security/conf/ssl-server.xml ] || cp"
+                        + " /usr/share/aws/emr/security/conf/ssl-server.xml"
+                        + " /usr/share/aws/emr/security/conf/ssl-client.xml /etc/hadoop/conf.hive || exit\n"
+                        + "  export HADOOP_CONF_DIR=/etc/hadoop/conf.hive\nfi")));
         verify(spec, never()).withEnv(eq("FLOCI_HADOOP_SITE"), anyString());
         verify(spec, never()).withEnv(eq("FLOCI_MAPRED_SITE"), anyString());
     }
@@ -897,6 +915,31 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aRunOnAClusterWithCertificatesHoldsTheirFilesBeforeItsDriverStarts() {
+        EmrServerlessSparkRunner runner = runner();
+        CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        when(docker.copyArchiveToContainerCmd("driver")).thenReturn(copy);
+        Map<String, String> copied = copiedIn(copy);
+        SparkJobRunner.Storage storage = new SparkJobRunner.Storage("j-1-home", "j-1-mnt").withCertificates(out -> {
+            try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
+                RetryingTarCopier.putEntry(tar, "etc/hadoop/conf/ssl-client.xml", bytes("<configuration/>"), 0644);
+            }
+        });
+
+        runner.run(new SparkJobRunner.Job("emr", "s-1", "123456789012", "eu-west-1", "emr-7.5.0", SPARK, null, null,
+                "floci-network", "arn:aws:iam::123456789012:role/job", Map.of(), List.of("s3://bucket/jobs/app.jar"),
+                null, Duration.ZERO, null, null, Map.of(), List.of(), storage, Map.of(), Map.of(), Map.of(), Map.of(),
+                Map.of(), null), progress);
+
+        // Extracted at the root of the created container.
+        assertEquals(Map.of("etc/hadoop/conf/ssl-client.xml", "<configuration/>"), copied);
+        InOrder order = inOrder(lifecycle, copy);
+        order.verify(lifecycle).create(any());
+        order.verify(copy).withRemotePath("/");
+        order.verify(lifecycle).startCreated(eq("driver"), any());
+    }
+
+    @Test
     void anArchiveThatCannotBeReadFailsTheRunNamingItAndNeverStartsItsDriver() {
         EmrServerlessSparkRunner runner = runner();
         when(s3.headObject("bucket", "envs/missing.tar.gz"))
@@ -1071,6 +1114,19 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aStepOnAClusterWhoseHdfsEncryptsItsBlockTransfersTakesTheCipherItsNodesTake() {
+        SparkJobRunner.Job job = stepJob(Map.of()).onStorage(STORAGE.withHdfsSite(Map.of(
+                "dfs.encrypt.data.transfer", "true", "dfs.encrypt.data.transfer.cipher.suites", "AES/CTR/NoPadding")));
+
+        List<String> spark = EmrServerlessSparkRunner.sparkSubmitArguments(job, "http://floci:4566", List.of());
+        assertTrue(spark.contains("spark.hadoop.dfs.encrypt.data.transfer=true"));
+        assertTrue(spark.contains("spark.hadoop.dfs.encrypt.data.transfer.cipher.suites=AES/CTR/NoPadding"));
+        List<String> hive = EmrServerlessSparkRunner.hiveArguments(job, "http://floci:4566", List.of());
+        assertTrue(hive.contains("dfs.encrypt.data.transfer=true"));
+        assertTrue(hive.contains("dfs.encrypt.data.transfer.cipher.suites=AES/CTR/NoPadding"));
+    }
+
+    @Test
     void aStepOnAClusterWhoseHdfsIsOnItsPrimaryNodeLeavesTheCopiesOfABlockAlone() {
         SparkJobRunner.Job job = stepJob(Map.of()).onStorage(STORAGE);
 
@@ -1166,6 +1222,206 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aServerOnItsClustersPrimaryNodeRunsInTheNodesNamespaceAndIsReachedAtTheNodesBindingOfItsPort() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SparkJobRunner.Job job = commandJob(List.of("/usr/lib/livy/bin/floci-livy-server"), Map.of(),
+                ON_YARN.withPrimaryNode(PRIMARY_NODE)).listeningOn(8998).onPrimaryNode();
+        EmrServerlessSparkRunner runner = runner(builder);
+        primaryNodeRuns();
+        when(lifecycle.resolveEndpoint("c0ffee", 8998, "floci-aws-emr-j-2AXXXXXXGAPLF-hdfs"))
+                .thenReturn(new ContainerLifecycleManager.EndpointInfo("127.0.0.1", 40998));
+        when(awsEnv.sdkBaselineEnv("eu-west-1", Optional.empty(), "http://floci-on-node:4566", Optional.empty(),
+                "123456789012")).thenReturn(List.of("AWS_ENDPOINT_URL=http://floci-on-node:4566"));
+
+        runner.run(job, progress);
+
+        // In the namespace of the node's container, by its id, with none of a network, a name or a port of its own.
+        verify(spec).withNetworkMode("container:c0ffee");
+        verify(spec, never()).withDockerNetwork(any());
+        verify(spec, never()).withEmbeddedDns();
+        verify(spec, never()).withHostDockerInternalOnLinux();
+        verify(spec, never()).withExtraHost(anyString(), anyString());
+        verify(spec, never()).withLoopbackPortBinding(8998, 0);
+        verify(lifecycle, never()).ensureConnected(anyString(), anyString(), anyString(), any());
+        verify(lifecycle, never()).connectToNetwork(anyString(), anyString(), any());
+        // Reached at the node's binding of its port, and its Spark's driver at the node's name.
+        verify(progress).listening("127.0.0.1", 40998);
+        verify(spec).withEnv(eq("FLOCI_SPARK_DEFAULTS"),
+                argThat(file -> file.contains("spark.driver.host ip-10-0-0-1.ec2.internal")
+                        && file.contains("spark.hadoop.fs.s3a.endpoint http://floci-on-node:4566")));
+        // It, and its driver, reach Floci as the node does, the node's resolver being theirs.
+        verify(spec).withEnv(List.of("AWS_ENDPOINT_URL=http://floci-on-node:4566",
+                "PYSPARK_PYTHON=/usr/bin/python3.11"));
+        // Where the node shares the steps' namespace, it runs in a container of its own, as a step does.
+        assertFalse(EmrServerlessSparkRunner.onPrimaryNode(job.onStorage(ON_YARN)));
+    }
+
+    @Test
+    void aHiveServerOnItsClustersPrimaryNodeGetsItsSettingsInAHiveSiteOfItsOwnAsItsSessionsReadThem() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SparkJobRunner.Job job = new SparkJobRunner.Job("emr", "hiveserver2-j-1-1", "123456789012", "eu-west-1",
+                "emr-7.5.0", HIVE, null, null, "floci-network", "arn:aws:iam::123456789012:role/emr-ec2", Map.of(),
+                List.of("--hiveconf", "hive.server2.thrift.port=10010", "--hiveconf", "tez.queue.name=etl"),
+                List.of("/usr/bin/hiveserver2"), Duration.ZERO, null, null, Map.of(), List.of(),
+                ON_YARN.withPrimaryNode(PRIMARY_NODE), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), null)
+                .listeningOn(10010).onPrimaryNode();
+        primaryNodeRuns();
+        when(lifecycle.resolveEndpoint("c0ffee", 10010, "floci-aws-emr-j-2AXXXXXXGAPLF-hdfs"))
+                .thenReturn(new ContainerLifecycleManager.EndpointInfo("127.0.0.1", 41010));
+
+        runner(builder).run(job, progress);
+
+        // HiveServer2 makes only Hive's own --hiveconf settings its sessions', so all of them are in its hive-site,
+        // Floci's, then the cluster's, after the image's, and none is an argument.
+        verify(spec).withCmd(List.of());
+        verify(spec).withEnv(eq("FLOCI_HIVE_SITE"), argThat(site -> site.contains(
+                "<property><name>tez.lib.uris</name><value>file:///usr/lib/tez/,file:///usr/lib/tez/lib/</value>"
+                        + "</property>")
+                && site.contains("<property><name>fs.defaultFS</name>")
+                && site.endsWith("<property><name>hive.server2.thrift.port</name><value>10010</value></property>\n"
+                        + "<property><name>tez.queue.name</name><value>etl</value></property>")));
+        verify(spec).withEntrypoint(argThat((List<String> entrypoint) -> entrypoint.get(2).contains(String.join("\n",
+                // So does a step whose run holds the TLS settings of the cluster's Hive.
+                "if [ -n \"${FLOCI_HIVE_SITE:-}\" ] || [ -f /usr/share/aws/emr/security/conf/hive-ssl.xml ]; then",
+                "  hive_conf=\"${HIVE_CONF_DIR:-/etc/hive/conf}\"",
+                "  mkdir -p /tmp/floci-hive-conf && cp -rL \"$hive_conf/.\" /tmp/floci-hive-conf || exit",
+                // And in tez-site.xml, which its Tez reads last, over the image's, which sets EMR Serverless's own
+                // shuffle service.
+                "  for site in \"$hive_conf/hive-site.xml\" \"${TEZ_CONF_DIR:-/etc/tez/conf}/tez-site.xml\"; do",
+                "    include=; [ ! -f \"$site\" ] || include=\"<xi:include href=\\\"file://$site\\\"/>\"",
+                // Its hive-site after the image's, the TLS settings of the cluster's Hive where its run holds them,
+                // before Floci's and the cluster's, so the cluster's own take their place.
+                "    tls=; [ \"$site\" != \"$hive_conf/hive-site.xml\" ]"
+                        + " || [ ! -f /usr/share/aws/emr/security/conf/hive-ssl.xml ]"
+                        + " || tls=\"<xi:include href=\\\"file:///usr/share/aws/emr/security/conf/"
+                        + "hive-ssl.xml\\\"/>\"",
+                "    printf '%s\\n' '<configuration xmlns:xi=\"http://www.w3.org/2001/XInclude\">' \"$include\""
+                        + " \"$tls\" \"$FLOCI_HIVE_SITE\" '</configuration>'"
+                        + " > /tmp/floci-hive-conf/\"$(basename \"$site\")\" || exit",
+                "  done",
+                "  export HIVE_CONF_DIR=/tmp/floci-hive-conf",
+                "fi"))
+                && List.of("floci", "/usr/bin/hiveserver2").equals(entrypoint.subList(3, entrypoint.size()))));
+        verify(progress).listening("127.0.0.1", 41010);
+    }
+
+    @Test
+    void hiveSettingsBecomeHiveSitePropertiesInTheirOrderEscapedAndAnythingElseIsRefused() {
+        assertEquals("<property><name>a</name><value>x=&lt;1&gt;</value></property>\n"
+                        + "<property><name>tez.dag.recovery.path</name><value></value></property>",
+                EmrServerlessSparkRunner.hiveSite(
+                        List.of("--hiveconf", "a=x=<1>", "--hiveconf", "tez.dag.recovery.path=")));
+        assertEquals("", EmrServerlessSparkRunner.hiveSite(List.of()));
+        for (List<String> arguments : List.of(List.of("-e", "select 1"), List.of("--hiveconf"),
+                List.of("--hiveconf", "=x"), List.of("--hiveconf", "a"))) {
+            assertThrows(IllegalArgumentException.class, () -> EmrServerlessSparkRunner.hiveSite(arguments),
+                    arguments.toString());
+        }
+    }
+
+    @Test
+    void aServerOnItsClustersPrimaryNodeStopsAsTheNodeStopsSoItStartsAgainOnTheNodeInItsPlace() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SparkJobRunner.Job job = commandJob(List.of("/usr/lib/livy/bin/floci-livy-server"), Map.of(),
+                ON_YARN.withPrimaryNode(PRIMARY_NODE)).listeningOn(8998).onPrimaryNode();
+        EmrServerlessSparkRunner runner = runner(builder);
+        primaryNodeRuns();
+        when(lifecycle.resolveEndpoint("c0ffee", 8998, "floci-aws-emr-j-2AXXXXXXGAPLF-hdfs"))
+                .thenReturn(new ContainerLifecycleManager.EndpointInfo("127.0.0.1", 40998));
+        // A driver that would end of itself at its third look.
+        when(docker.inspectContainerCmd("driver").exec().getState().getRunning()).thenReturn(true, true, false);
+        when(lifecycle.probeContainer("c0ffee")).thenReturn(ContainerLiveness.NOT_RUNNING);
+
+        SparkJobRunner.Outcome outcome = runner.run(job, progress);
+
+        // Stopped, not ended of itself, its container going with it.
+        assertEquals(SparkJobRunner.Outcome.halted(), outcome);
+        verify(lifecycle).stopAndRemove(eq("driver"), any(), anyInt());
+    }
+
+    @Test
+    void aServerThatExitedAsItsPrimaryNodeStoppedHasNotEndedOfItself() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SparkJobRunner.Job job = commandJob(List.of("/usr/lib/livy/bin/floci-livy-server"), Map.of(),
+                ON_YARN.withPrimaryNode(PRIMARY_NODE)).listeningOn(8998).onPrimaryNode();
+        EmrServerlessSparkRunner runner = runner(builder);
+        primaryNodeRuns();
+        when(lifecycle.resolveEndpoint("c0ffee", 8998, "floci-aws-emr-j-2AXXXXXXGAPLF-hdfs"))
+                .thenReturn(new ContainerLifecycleManager.EndpointInfo("127.0.0.1", 40998));
+        // Its driver has exited by its first look, its node stopped too.
+        when(docker.inspectContainerCmd("driver").exec().getState().getExitCodeLong()).thenReturn(143L);
+        when(lifecycle.probeContainer("c0ffee")).thenReturn(ContainerLiveness.NOT_RUNNING);
+
+        assertEquals(SparkJobRunner.Outcome.halted(), runner.run(job, progress));
+
+        // With its node running, it ended of itself.
+        when(lifecycle.probeContainer("c0ffee")).thenReturn(ContainerLiveness.RUNNING);
+        assertEquals(SparkJobRunner.Outcome.exitedWith(143), runner.run(job, progress));
+    }
+
+    @Test
+    void aServerWhosePrimaryNodeHasGoneByItsStartStopsWithoutAContainerSoItStartsAgainOnTheNodeInItsPlace() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SparkJobRunner.Job job = commandJob(List.of("/usr/lib/livy/bin/floci-livy-server"), Map.of(),
+                ON_YARN.withPrimaryNode(PRIMARY_NODE)).listeningOn(8998).onPrimaryNode();
+        EmrServerlessSparkRunner runner = runner(builder);
+        when(docker.inspectContainerCmd("floci-aws-emr-j-2AXXXXXXGAPLF-hdfs").exec())
+                .thenThrow(new NotFoundException("No such container"));
+
+        SparkJobRunner.Outcome outcome = runner.run(job, progress);
+
+        assertEquals(SparkJobRunner.Outcome.halted(), outcome);
+        verify(lifecycle, never()).create(any());
+    }
+
+    @Test
+    void aServerWhosePrimaryNodeHasStoppedByItsStartStopsWithoutAContainer() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SparkJobRunner.Job job = commandJob(List.of("/usr/lib/livy/bin/floci-livy-server"), Map.of(),
+                ON_YARN.withPrimaryNode(PRIMARY_NODE)).listeningOn(8998).onPrimaryNode();
+        EmrServerlessSparkRunner runner = runner(builder);
+        // There, but stopped, whose namespace Docker would refuse to start it in.
+        when(docker.inspectContainerCmd("floci-aws-emr-j-2AXXXXXXGAPLF-hdfs").exec().getId()).thenReturn("c0ffee");
+        when(docker.inspectContainerCmd("floci-aws-emr-j-2AXXXXXXGAPLF-hdfs").exec().getState().getRunning())
+                .thenReturn(false);
+
+        assertEquals(SparkJobRunner.Outcome.halted(), runner.run(job, progress));
+        verify(lifecycle, never()).create(any());
+    }
+
+    @Test
+    void aServerWhosePrimaryNodeStopsAsItStartsStopsRatherThanFailingToStart() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SparkJobRunner.Job job = commandJob(List.of("/usr/lib/livy/bin/floci-livy-server"), Map.of(),
+                ON_YARN.withPrimaryNode(PRIMARY_NODE)).listeningOn(8998).onPrimaryNode();
+        EmrServerlessSparkRunner runner = runner(builder);
+        primaryNodeRuns();
+        when(lifecycle.create(any())).thenThrow(new IllegalStateException("cannot join network namespace of a non"
+                + " running container"));
+        when(lifecycle.probeContainer("c0ffee")).thenReturn(ContainerLiveness.NOT_RUNNING);
+
+        assertEquals(SparkJobRunner.Outcome.halted(), runner.run(job, progress));
+
+        // Refused with its node running, it could not start.
+        when(lifecycle.probeContainer("c0ffee")).thenReturn(ContainerLiveness.RUNNING);
+        assertFalse(runner.run(job, progress).stopped());
+    }
+
+    @Test
     void aCommandsOwnSparkSubmitOnItsClustersYarnGetsItsSettingsInItsSparkDefaults() {
         ContainerBuilder builder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
@@ -1226,6 +1482,9 @@ class EmrServerlessSparkRunnerTest {
                 + "<value>ip-10-0-0-1.ec2.internal:10020</value>"), site);
         assertTrue(site.contains("<name>mapreduce.jobhistory.webapp.address</name>"
                 + "<value>ip-10-0-0-1.ec2.internal:19888</value>"), site);
+        // And its HTTPS address, which the job's links take where it serves HTTPS.
+        assertTrue(site.contains("<name>mapreduce.jobhistory.webapp.https.address</name>"
+                + "<value>ip-10-0-0-1.ec2.internal:19890</value>"), site);
     }
 
     @Test
@@ -1250,7 +1509,8 @@ class EmrServerlessSparkRunnerTest {
                 "tez.use.cluster.hadoop-libs</name><value>false",
                 "tez.am.resource.memory.mb</name><value>1024",
                 "tez.task.resource.memory.mb</name><value>768",
-                "tez.runtime.intermediate-output.should-compress</name><value>false")) {
+                "tez.runtime.intermediate-output.should-compress</name><value>false",
+                "tez.dag.recovery.path</name><value>")) {
             assertTrue(site.contains("<name>" + setting + "</value>"), setting + " in " + site);
         }
         // Without Hive's jar or home, which a command's Tez does not run.
@@ -1272,6 +1532,110 @@ class EmrServerlessSparkRunnerTest {
         assertEquals("<property><name>tez.local.mode</name><value>true</value></property>\n"
                 + "<property><name>tez.ignore.lib.uris</name><value>true</value></property>\n"
                 + "<property><name>tez.runtime.optimize.local.fetch</name><value>true</value></property>", site);
+    }
+
+    @Test
+    void aCommandsFlinkOnItsClustersYarnFindsTheNodesHadoopFlocisS3AndTheInstanceProfilesSession() {
+        String site = EmrServerlessSparkRunner.flinkSite(stepJob(Map.of()).onStorage(ON_YARN), "http://floci:4566",
+                INSTANCE_ENVIRONMENT);
+
+        // Flink passes a flink.yarn. key on to YARN, whose default class path is not the nodes' layout.
+        assertEquals(String.join("\n",
+                "flink.yarn.application.classpath: $HADOOP_CONF_DIR,/usr/lib/hadoop-mapreduce/*,"
+                        + "/usr/lib/hadoop-mapreduce/lib/*,/usr/lib/hadoop/*,/usr/lib/hadoop/lib/*,"
+                        + "/usr/lib/hadoop-hdfs/*,/usr/lib/hadoop-hdfs/lib/*,/usr/lib/hadoop-yarn/*,"
+                        + "/usr/lib/hadoop-yarn/lib/*,/usr/lib/hadoop-lzo/lib/*",
+                // Its JobManagers archive their completed jobs where the primary node's history server reads them.
+                "jobmanager.archive.fs.dir: hdfs:///completed-jobs/",
+                "fs.s3a.endpoint: http://floci:4566",
+                "fs.s3a.endpoint.region: eu-west-1",
+                "fs.s3a.path.style.access: true",
+                "fs.s3a.committer.magic.track.commits.in.memory.enabled: true",
+                "fs.s3.impl: org.apache.hadoop.fs.s3a.S3AFileSystem",
+                "fs.AbstractFileSystem.s3.impl: org.apache.hadoop.fs.s3a.S3A",
+                "containerized.master.env.AWS_ACCESS_KEY_ID: ASIAINSTANCE",
+                "containerized.taskmanager.env.AWS_ACCESS_KEY_ID: ASIAINSTANCE",
+                "containerized.master.env.AWS_ENDPOINT_URL: http://floci:4566",
+                "containerized.taskmanager.env.AWS_ENDPOINT_URL: http://floci:4566"), site);
+    }
+
+    @Test
+    void aFlinkCommandsJobManagerAndTaskManagersGetTheClustersInstanceSessionNotTheSteps() {
+        // A detached session keeps them past the step, whose credentials end with it.
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SessionCreds instance = new SessionCreds("ASIAINSTANCE", "secret", "token");
+        when(awsEnv.sdkBaselineEnv("eu-west-1", Optional.empty(), "http://floci:4566", Optional.of(instance),
+                "123456789012")).thenReturn(INSTANCE_ENVIRONMENT);
+        when(awsEnv.sdkBaselineEnv(eq("eu-west-1"), eq(Optional.empty()), eq("http://floci:4566"),
+                argThat(credentials -> credentials.isEmpty()), any())).thenReturn(AWS_ENVIRONMENT);
+
+        runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(),
+                ON_YARN.withInstanceSession(instance), FLINK), progress);
+
+        verify(spec).withEnv(eq("FLOCI_FLINK_SITE"), argThat(site ->
+                site.contains("containerized.master.env.AWS_ACCESS_KEY_ID: ASIAINSTANCE")
+                        && site.contains("containerized.taskmanager.env.AWS_ACCESS_KEY_ID: ASIAINSTANCE")
+                        && !site.contains("ASIASTEP")));
+    }
+
+    @Test
+    void aCommandOnItsClustersYarnGetsItsFlinkSiteWhichItsFlinkConfigurationTakesFirst() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(), ON_YARN, FLINK), progress);
+
+        verify(spec).withEnv(eq("FLOCI_FLINK_SITE"), argThat(site -> site.startsWith(
+                "flink.yarn.application.classpath: $HADOOP_CONF_DIR,/usr/lib/hadoop-mapreduce/*,")));
+        verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(String.join("\n",
+                "if [ -n \"${FLOCI_FLINK_SITE:-}\" ] && [ -d \"${FLINK_CONF_DIR:-/etc/flink/conf}\" ]; then",
+                "  mkdir -p /tmp/floci-flink-conf",
+                "  cp -rL \"${FLINK_CONF_DIR:-/etc/flink/conf}/.\" /tmp/floci-flink-conf 2>/dev/null",
+                "  printf \"\\n%s\\n\" \"$FLOCI_FLINK_SITE\" >> /tmp/floci-flink-conf/flink-conf.yaml"))
+                && entrypoint.get(2).contains("  flink_lines flink-conf.yaml \"${FLOCI_FLINK_CONF:-}\"\n")
+                && entrypoint.get(2).contains("  export FLINK_CONF_DIR=/tmp/floci-flink-conf\nfi")));
+    }
+
+    @Test
+    void aFlinkCommandWithNoInstanceSessionGivesItsJobManagerAndTaskManagersItsOwnEnvironment() {
+        // A step with a runtime role, whose jobs cannot use the cluster's instance profile.
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        when(awsEnv.sdkBaselineEnv(eq("eu-west-1"), eq(Optional.empty()), eq("http://floci:4566"),
+                argThat(credentials -> credentials.isEmpty()), any())).thenReturn(AWS_ENVIRONMENT);
+
+        runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(), ON_YARN, FLINK), progress);
+
+        verify(spec).withEnv(eq("FLOCI_FLINK_SITE"), argThat(site ->
+                site.contains("containerized.master.env.AWS_ACCESS_KEY_ID: ASIASTEP")
+                        && site.contains("containerized.taskmanager.env.AWS_ACCESS_KEY_ID: ASIASTEP")));
+    }
+
+    @Test
+    void aCommandWhereThereIsNoYarnGetsNoFlinkSite() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(), STORAGE, FLINK), progress);
+
+        verify(spec, never()).withEnv(eq("FLOCI_FLINK_SITE"), anyString());
+    }
+
+    @Test
+    void aCommandOnYarnWhoseImageHasNoFlinkOfFlocisGetsNoFlinkSite() {
+        // A Flink a bootstrap action installs, with Floci's off, keeps its own configuration.
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(), ON_YARN), progress);
+
+        verify(spec, never()).withEnv(eq("FLOCI_FLINK_SITE"), anyString());
     }
 
     @Test
@@ -1314,8 +1678,13 @@ class EmrServerlessSparkRunnerTest {
         runner(builder).run(commandJob(List.of("bash", "-c", "hadoop version"), Map.of(), ON_YARN), progress);
 
         verify(spec).withEnv("FLOCI_HADOOP_ROOT", "/usr/lib");
-        verify(spec).withEnv("FLOCI_YARN_SITE",
-                "<property><name>yarn.resourcemanager.hostname</name><value>ip-10-0-0-1.ec2.internal</value></property>");
+        // Its ResourceManager, with its HTTPS address as the nodes have it, which a job's application master gives as
+        // its web proxy's where the cluster's YARN serves HTTPS.
+        verify(spec).withEnv("FLOCI_YARN_SITE", String.join("\n",
+                "<property><name>yarn.resourcemanager.hostname</name>"
+                        + "<value>ip-10-0-0-1.ec2.internal</value></property>",
+                "<property><name>yarn.resourcemanager.webapp.https.address</name>"
+                        + "<value>ip-10-0-0-1.ec2.internal:8088</value></property>"));
         verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(String.join("\n",
                 "  if [ -n \"${FLOCI_YARN_SITE:-}\" ]; then",
                 "    site yarn-site.xml \"$FLOCI_YARN_SITE\"",
@@ -1327,9 +1696,12 @@ class EmrServerlessSparkRunnerTest {
                 && entrypoint.get(2).contains("'export HADOOP_CLASSPATH=\"${HADOOP_CLASSPATH:-}:"
                         + "/usr/share/aws/aws-java-sdk-v2/*:"
                         + "/usr/share/aws/emr/serverless-goodies/lib/emr-serverless-spark-goodies.jar\"'")
-                && entrypoint.get(2).contains("\"exec $r/hadoop/bin/hadoop \\\"\\$@\\\"\" > /tmp/floci-bin/hadoop")
-                && entrypoint.get(2).contains("\"exec /tmp/floci-bin/hadoop jar $r/hadoop-mapreduce/hadoop-streaming.jar"
-                        + " \\\"\\$@\\\"\" > /tmp/floci-bin/hadoop-streaming")));
+                && entrypoint.get(2).contains(
+                        "\"exec $r/hadoop/bin/hadoop \\\"\\$@\\\"\" > /tmp/floci-hadoop/bin/hadoop")
+                && entrypoint.get(2).contains("\"exec /tmp/floci-hadoop/bin/hadoop jar"
+                        + " $r/hadoop-mapreduce/hadoop-streaming.jar \\\"\\$@\\\"\" > /tmp/floci-bin/hadoop-streaming")
+                // Hive's launcher runs bin/hadoop of the folder above the first hadoop on the PATH.
+                && entrypoint.get(2).contains("\n    export PATH=\"/tmp/floci-hadoop/bin:$PATH\"\n  fi\n")));
     }
 
     @Test
@@ -1357,6 +1729,49 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aStepsYarnClientsTakeThePoliciesItsClustersSecurityConfigurationGaveItsYarn() {
+        String site = EmrServerlessSparkRunner.yarnSite(stepJob(Map.of()).onStorage(ON_YARN.withYarnSite(
+                Map.of("yarn.http.policy", "HTTPS_ONLY"))));
+
+        assertEquals(String.join("\n",
+                "<property><name>yarn.resourcemanager.hostname</name>"
+                        + "<value>ip-10-0-0-1.ec2.internal</value></property>",
+                "<property><name>yarn.resourcemanager.webapp.https.address</name>"
+                        + "<value>ip-10-0-0-1.ec2.internal:8088</value></property>",
+                "<property><name>yarn.http.policy</name><value>HTTPS_ONLY</value></property>"), site);
+    }
+
+    @Test
+    void aHiveStepsYarnClientsTakeThePoliciesItsClustersSecurityConfigurationGaveItsYarnAsSettingsOfTheirOwn() {
+        List<String> arguments = EmrServerlessSparkRunner.hiveArguments(hiveJob(List.of("-e", "select 1"))
+                .onStorage(ON_YARN.withYarnSite(Map.of("yarn.http.policy", "HTTPS_ONLY"))), ENDPOINT, AWS_ENVIRONMENT);
+
+        // Its Tez application master runs on them, so it reaches the timeline server over HTTPS.
+        for (String setting : List.of("yarn.resourcemanager.webapp.https.address=ip-10-0-0-1.ec2.internal:8088",
+                "yarn.http.policy=HTTPS_ONLY")) {
+            assertTrue(arguments.contains(setting), setting + " in " + arguments);
+        }
+    }
+
+    @Test
+    void aHiveStepsTezShufflesThroughTezsOwnHandlerWhereItsClustersNodeManagersServeIt() {
+        SparkJobRunner.Storage tezShuffle = ON_YARN.withTezShuffle("tez_shuffle");
+        List<String> own = EmrServerlessSparkRunner.hiveArguments(hiveJob(List.of("-e", "select 1"))
+                .onStorage(tezShuffle), ENDPOINT, AWS_ENVIRONMENT);
+        List<String> mapReduce = EmrServerlessSparkRunner.hiveArguments(hiveJob(List.of("-e", "select 1"))
+                .onStorage(ON_YARN), ENDPOINT, AWS_ENVIRONMENT);
+        String command = EmrServerlessSparkRunner.tezSite(stepJob(Map.of()).onStorage(tezShuffle), AWS_ENVIRONMENT);
+
+        // The later setting wins.
+        assertTrue(own.lastIndexOf("tez.am.shuffle.auxiliary-service.id=tez_shuffle")
+                > own.lastIndexOf("tez.am.shuffle.auxiliary-service.id=mapreduce_shuffle"), own.toString());
+        assertFalse(mapReduce.contains("tez.am.shuffle.auxiliary-service.id=tez_shuffle"), mapReduce.toString());
+        // A command's Tez, Pig's, keeps MapReduce's.
+        assertTrue(command.contains("tez.am.shuffle.auxiliary-service.id</name><value>mapreduce_shuffle"), command);
+        assertFalse(command.contains("tez_shuffle"), command);
+    }
+
+    @Test
     void aHiveStepsTezLogsItsDagsToTheTimelineServerOfItsClusterWhereItsPrimaryNodeRunsOne() {
         List<String> logged = EmrServerlessSparkRunner.hiveArguments(hiveJob(List.of("-e", "select 1"))
                 .onStorage(ON_YARN.withTimelineServer("ip-10-0-0-1.ec2.internal")), ENDPOINT, AWS_ENVIRONMENT);
@@ -1366,7 +1781,9 @@ class EmrServerlessSparkRunnerTest {
         for (String setting : List.of(
                 "tez.history.logging.service.class=org.apache.tez.dag.history.logging.ats.ATSHistoryLoggingService",
                 "yarn.timeline-service.enabled=true",
-                "yarn.timeline-service.hostname=ip-10-0-0-1.ec2.internal")) {
+                "yarn.timeline-service.hostname=ip-10-0-0-1.ec2.internal",
+                // Its HTTPS address, where the cluster's YARN serves HTTPS, as the nodes have it.
+                "yarn.timeline-service.webapp.https.address=ip-10-0-0-1.ec2.internal:8188")) {
             assertTrue(logged.contains(setting), setting + " in " + logged);
             assertFalse(notLogged.contains(setting), setting + " in " + notLogged);
         }
@@ -1398,15 +1815,20 @@ class EmrServerlessSparkRunnerTest {
                 "tez.shuffle.bind-host=0.0.0.0",
                 "tez.lib.uris=file:///usr/lib/tez/,file:///usr/lib/tez/lib/",
                 "tez.use.cluster.hadoop-libs=false",
+                // The node's Hadoop configuration, whose ssl-client.xml trusts the cluster's certificates.
+                "tez.classpath.add-hadoop-conf=true",
                 "tez.am.resource.memory.mb=1024",
                 "hive.tez.container.size=768",
                 // A task's two would never match the one YARN's default scheduler grants.
                 "hive.tez.cpu.vcores=1",
                 "tez.runtime.intermediate-output.should-compress=false",
                 "tez.runtime.intermediate-input.is-compressed=false",
+                // Not the image's folder of the container's own, which the node's application masters would share.
+                "tez.dag.recovery.path=",
                 // The cluster's JobHistory server, for a query whose hive.execution.engine is mr.
                 "mapreduce.jobhistory.address=ip-10-0-0-1.ec2.internal:10020",
-                "mapreduce.jobhistory.webapp.address=ip-10-0-0-1.ec2.internal:19888")) {
+                "mapreduce.jobhistory.webapp.address=ip-10-0-0-1.ec2.internal:19888",
+                "mapreduce.jobhistory.webapp.https.address=ip-10-0-0-1.ec2.internal:19890")) {
             assertTrue(arguments.contains(setting), setting + " in " + arguments);
         }
         assertTrue(arguments.contains("tez.cluster.additional.classpath.prefix=$PWD/*:/usr/lib/hive/lib/hive-exec.jar:"
@@ -1484,6 +1906,26 @@ class EmrServerlessSparkRunnerTest {
                 "  if [ -n \"${FLOCI_HDFS_SITE:-}\" ]; then",
                 "    site hdfs-site.xml \"$FLOCI_HDFS_SITE\"",
                 "  fi"))));
+    }
+
+    @Test
+    void aHadoopCommandOnAClusterWhoseHdfsEncryptsItsBlockTransfersWritesTheCipherInItsHdfsSite() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        Map<String, String> cipher = Map.of("dfs.encrypt.data.transfer.cipher.suites", "AES/CTR/NoPadding");
+
+        runner(builder).run(commandJob(List.of("bash", "-c", "true"), Map.of(),
+                STORAGE.withReplication(2).withHdfsSite(cipher)), progress);
+        runner(builder).run(commandJob(List.of("bash", "-c", "true"), Map.of(), STORAGE.withHdfsSite(cipher)),
+                progress);
+
+        // After the copies, and on a cluster whose primary node holds its HDFS too.
+        verify(spec).withEnv("FLOCI_HDFS_SITE", "<property><name>dfs.replication</name><value>2</value></property>\n"
+                + "<property><name>dfs.encrypt.data.transfer.cipher.suites</name><value>AES/CTR/NoPadding</value>"
+                + "</property>");
+        verify(spec).withEnv("FLOCI_HDFS_SITE", "<property><name>dfs.encrypt.data.transfer.cipher.suites</name>"
+                + "<value>AES/CTR/NoPadding</value></property>");
     }
 
     @Test
@@ -1639,6 +2081,43 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aStepsCommandOnAClusterWithHbaseHasItsHbaseSiteWhereHbaseConfDirNames(@TempDir Path folder) throws Exception {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("bash", "-c", "/usr/lib/phoenix/bin/psql.py q.sql"), Map.of(), STORAGE),
+                progress);
+
+        ArgumentCaptor<List<String>> entrypoint = ArgumentCaptor.captor();
+        verify(spec).withEntrypoint(entrypoint.capture());
+        String script = entrypoint.getValue().get(2);
+        // The wrapper's block that writes it, in a folder of the test's, then what it leaves HBASE_CONF_DIR naming.
+        int start = script.indexOf("if [ -n \"${" + EmrServerlessSparkRunner.HBASE_SITE_VARIABLE + ":-}\" ]; then");
+        assertTrue(start >= 0, script);
+        int end = script.indexOf("\nfi", start) + 3;
+        Path conf = folder.resolve("hbase-conf");
+        String block = script.substring(start, end).replace(EmrServerlessSparkRunner.HBASE_CONF, conf.toString())
+                + "\necho \"conf=${HBASE_CONF_DIR:-}\"";
+        String site = "<property><name>hbase.zookeeper.quorum</name><value>primary</value></property>";
+        ProcessBuilder withSite = new ProcessBuilder("bash", "-c", block);
+        withSite.environment().put(EmrServerlessSparkRunner.HBASE_SITE_VARIABLE, site);
+        withSite.environment().remove("HBASE_CONF_DIR");
+
+        assertEquals(new BootstrapProcess.Result(0, "conf=" + conf + "\n"), BootstrapProcess.run(withSite));
+        assertEquals("<configuration>\n" + site + "\n</configuration>\n",
+                Files.readString(conf.resolve("hbase-site.xml")));
+
+        // On a cluster without HBase, nothing.
+        Path none = folder.resolve("none");
+        ProcessBuilder withoutSite = new ProcessBuilder("bash", "-c", block.replace(conf.toString(), none.toString()));
+        withoutSite.environment().remove(EmrServerlessSparkRunner.HBASE_SITE_VARIABLE);
+        withoutSite.environment().remove("HBASE_CONF_DIR");
+        assertEquals(new BootstrapProcess.Result(0, "conf=\n"), BootstrapProcess.run(withoutSite));
+        assertFalse(Files.exists(none));
+    }
+
+    @Test
     void aStepsCommandFindsASudoThatRunsItsCommandAsItIs(@TempDir Path folder) throws Exception {
         ContainerBuilder builder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
@@ -1677,6 +2156,39 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aStepsCommandFindsAnAwsThatTakesTheImagesCliToFloci(@TempDir Path folder) throws Exception {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("bash", "-c", "aws s3 cp s3://bucket/key /tmp/"), Map.of(), STORAGE),
+                progress);
+
+        ArgumentCaptor<List<String>> entrypoint = ArgumentCaptor.captor();
+        verify(spec).withEntrypoint(entrypoint.capture());
+        String script = entrypoint.getValue().get(2);
+        // The wrapper's lines that write it and make it runnable, in the block they run in, in a folder of the test's.
+        int start = script.indexOf("  cat > /tmp/floci-bin/sudo");
+        assertTrue(start >= 0, script);
+        int end = script.indexOf("\n", script.indexOf("  chmod +x ", start));
+        Path bin = Files.createDirectory(folder.resolve("bin"));
+        Path image = Files.createDirectory(folder.resolve("image"));
+        for (String name : List.of("hdfs", "hadoop-streaming")) {
+            Files.writeString(bin.resolve(name), "");
+        }
+        FakeAwsCli.write(image, "1.18.147");
+        String lines = FakeAwsCli.forHost(script.substring(start, end)
+                .replace("/tmp/floci-bin/", bin + "/"), bin);
+        BootstrapProcess.Result written = BootstrapProcess.run(new ProcessBuilder("bash", "-c",
+                "if true; then\n" + lines + "\nfi").directory(folder.toFile()));
+        assertEquals(0, written.exit(), written.output());
+
+        assertEquals(new BootstrapProcess.Result(0, "--endpoint-url|http://floci:4566|s3|ls|"),
+                BootstrapProcess.run(FakeAwsCli.command(List.of(bin.resolve("aws").toString(), "s3", "ls"),
+                        bin + ":" + image + ":/usr/bin:/bin", "http://floci:4566", folder)));
+    }
+
+    @Test
     void aHiveStepOnAClusterFindsTheSudoAStepHasButAnEmrServerlessHiveRunDoesNot(@TempDir Path folder)
             throws Exception {
         ContainerBuilder builder = mock(ContainerBuilder.class);
@@ -1694,12 +2206,20 @@ class EmrServerlessSparkRunnerTest {
         // Written as root, before hive runs as the image's user, whose shell commands then find it.
         assertTrue(start < script.indexOf("exec setpriv"), script);
         Path bin = folder.resolve("bin");
-        String block = script.substring(start, script.indexOf("\nfi\n", start) + 3)
-                .replace("/tmp/floci-bin", bin.toString());
+        String block = FakeAwsCli.forHost(script.substring(start, script.indexOf("\nfi\n", start) + 3)
+                .replace("/tmp/floci-bin", bin.toString()), bin);
         ProcessBuilder shell = new ProcessBuilder("bash", "-c",
                 block + "\nsudo -u hadoop sh -c 'printf \"%s|\" \"$0\"' ran").directory(folder.toFile());
         shell.environment().put("FLOCI_CLUSTER_STEP", "1");
         assertEquals(new BootstrapProcess.Result(0, "ran|"), BootstrapProcess.run(shell));
+        // Its shell commands find Floci's aws too, which takes the emr-6.x images' CLI to Floci.
+        Path image = Files.createDirectory(folder.resolve("image"));
+        FakeAwsCli.write(image, "1.18.147");
+        ProcessBuilder aws = FakeAwsCli.command(List.of("bash", "-c", block + "\naws s3 ls"),
+                image + ":/usr/bin:/bin", "http://floci:4566", folder);
+        aws.environment().put("FLOCI_CLUSTER_STEP", "1");
+        assertEquals(new BootstrapProcess.Result(0, "--endpoint-url|http://floci:4566|s3|ls|"),
+                BootstrapProcess.run(aws.directory(folder.toFile())));
 
         ContainerBuilder serverlessBuilder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder serverless = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
@@ -2550,15 +3070,29 @@ class EmrServerlessSparkRunnerTest {
                 Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), null);
     }
 
+    // The container of PRIMARY_NODE runs, with the id c0ffee.
+    private void primaryNodeRuns() {
+        when(docker.inspectContainerCmd(PRIMARY_NODE.container()).exec().getId()).thenReturn("c0ffee");
+        when(docker.inspectContainerCmd(PRIMARY_NODE.container()).exec().getState().getRunning()).thenReturn(true);
+    }
+
     private static SparkJobRunner.Job commandJob(List<String> command, Map<String, String> sparkDefaults) {
         return commandJob(command, sparkDefaults, null);
     }
 
     private static SparkJobRunner.Job commandJob(List<String> command, Map<String, String> sparkDefaults,
                                                  SparkJobRunner.Storage storage) {
+        return commandJob(command, sparkDefaults, storage, Map.of());
+    }
+
+    // The same, with these variables in its environment too.
+    private static SparkJobRunner.Job commandJob(List<String> command, Map<String, String> sparkDefaults,
+                                                 SparkJobRunner.Storage storage, Map<String, String> variables) {
+        Map<String, String> environment = new LinkedHashMap<>(Map.of("PYSPARK_PYTHON", "/usr/bin/python3.11"));
+        environment.putAll(variables);
         return new SparkJobRunner.Job("emr", "s-1A2B3C4D5E6F7", "123456789012", "eu-west-1", "emr-7.5.0", SPARK, null,
                 null, "floci-network", "arn:aws:iam::123456789012:role/job", sparkDefaults, List.of(), command,
-                Duration.ZERO, null, null, Map.of("PYSPARK_PYTHON", "/usr/bin/python3.11"), List.of(),
+                Duration.ZERO, null, null, environment, List.of(),
                 storage, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), null);
     }
 

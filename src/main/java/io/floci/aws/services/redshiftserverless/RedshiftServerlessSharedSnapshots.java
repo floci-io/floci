@@ -3,6 +3,7 @@ package io.floci.aws.services.redshiftserverless;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService.CallerArns;
@@ -25,7 +26,7 @@ import java.util.Map;
 @ApplicationScoped
 public class RedshiftServerlessSharedSnapshots {
 
-    static final String GET_ACTION = "redshift-serverless:GetSnapshot";
+    static final String GET_ACTION = IamAuthorizedActions.actionFor("redshift-serverless", "GetSnapshot");
 
     private final RedshiftServerlessResourcePolicyService policies;
     private final IamPolicyEvaluator evaluator;
@@ -75,6 +76,6 @@ public class RedshiftServerlessSharedSnapshots {
                 RequestPrincipal.caller(caller), GET_ACTION, snapshot.getSnapshotArn(), effective);
         // ALLOW_ACCOUNT is a grant to the caller's whole account, which a cross-account policy may give.
         return decision == ResourcePolicyDecision.ALLOW || decision == ResourcePolicyDecision.ALLOW_ACCOUNT
-                || decision == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER;
+                || decision == ResourcePolicyDecision.ALLOW_DIRECT;
     }
 }

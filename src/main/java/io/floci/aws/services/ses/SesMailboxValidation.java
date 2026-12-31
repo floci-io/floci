@@ -1,5 +1,6 @@
 package io.floci.aws.services.ses;
 
+import io.floci.aws.core.common.MimeMessages;
 import io.floci.aws.services.ses.address.SesAddressLength;
 import io.floci.aws.services.ses.address.SesAddressSyntax;
 
@@ -50,7 +51,7 @@ final class SesMailboxValidation {
         if (!SesAddressSyntax.isWellFormed(emailAddress) || SesAddressLength.exceedsLimit(emailAddress)) {
             return MALFORMED;
         }
-        String addrSpec = SesAddressSyntax.addrSpec(emailAddress);
+        String addrSpec = MimeMessages.addrSpec(emailAddress);
         int at = addrSpec.lastIndexOf('@');
         String localPart = addrSpec.substring(0, at);
         String domain = addrSpec.substring(at + 1).toLowerCase(Locale.ROOT);

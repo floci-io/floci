@@ -16,6 +16,7 @@ import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -149,6 +150,24 @@ class IotTopicRuleSqlIntegrationTest {
 
         assertEquals(List.of("{\"client\":\"N/A\",\"account\":\"000000000000\",\"u\":true}"),
                 republished("sqltest/functions-out"));
+    }
+
+    @Test
+    void anAliasedSelectAllNestsThePayloadBesideTheFormattedTimeAndTopicSegmentsOnTheServicePath() {
+        createRule("sqlNestedPayloadRule", "SELECT * AS payload, parse_time(\"yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'\", timestamp()) "
+                + "AS received_at, topic(2) AS device_id, topic(3) AS kind FROM 'sqltest/+/events'", "sqltest/nested-out");
+
+        publish("sqltest/abc/events", "{\"level\": 3}");
+
+        List<String> received = republished("sqltest/nested-out");
+        assertEquals(1, received.size());
+        JsonNode document = objectMapper.readTree(received.getFirst());
+        assertEquals("{\"level\":3}", document.get("payload").toString());
+        assertEquals("abc", document.get("device_id").stringValue());
+        assertEquals("events", document.get("kind").stringValue());
+        String receivedAt = document.get("received_at").stringValue();
+        assertTrue(receivedAt.matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z"), receivedAt);
+        assertFalse(document.has("level"), document.toString());
     }
 
     @Test

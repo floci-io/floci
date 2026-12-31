@@ -47,6 +47,20 @@ public class AmiImageResolver {
                 });
     }
 
+    /**
+     * Whether the catalog image boots systemd or runs a kubelet that registers its node, which only a privileged
+     * instance container can run. An unknown id resolves to the minimal default image, which needs no privilege.
+     */
+    public boolean needsPrivilegedInstance(String imageId) {
+        if (imageId == null || imageId.isBlank()) {
+            return false;
+        }
+        return imageCatalog.findByIdOrAlias(imageId)
+                .map(image -> ResolvedAmiImage.SYSTEMD_RUNTIME.equals(image.guestRuntime)
+                        || Boolean.TRUE.equals(image.kubeletRegistersNode))
+                .orElse(false);
+    }
+
     private ResolvedAmiImage resolveCatalogImage(Ec2ImageCatalog.CatalogImage image) {
         if ("windows".equalsIgnoreCase(image.platform)) {
             throw new AwsException("UnsupportedOperation",

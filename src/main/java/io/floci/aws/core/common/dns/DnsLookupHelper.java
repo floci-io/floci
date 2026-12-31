@@ -1,6 +1,11 @@
 package io.floci.aws.core.common.dns;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.DomainNames;
+import io.floci.core.dns.DnsForwarder;
+import io.floci.core.dns.DnsPackets;
+import io.floci.core.dns.DnsTarget;
+import io.floci.core.dns.DnsUpstreams;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -39,8 +44,8 @@ public class DnsLookupHelper {
         List<String> fallbacks = config != null && config.dns() != null
                 ? config.dns().containerFallbackServers()
                 : null;
-        this.upstreamServers = EmbeddedDnsServer.composeUpstreams(
-                EmbeddedDnsServer.readResolvConfNameservers(), fallbacks);
+        this.upstreamServers = DnsUpstreams.compose(
+                DnsUpstreams.resolvConfNameservers(), fallbacks);
     }
 
     DnsLookupHelper(List<String> upstreamServers) {
@@ -75,8 +80,8 @@ public class DnsLookupHelper {
         short txId = (short) random.nextInt(1 << 16);
         byte[] query = buildQuery(target, txId, (short) 1);
         try {
-            byte[] response = EmbeddedDnsServer.forwardToUpstreams(
-                    query, upstreamServers, EmbeddedDnsServer.DNS_PORT);
+            byte[] response = DnsForwarder.forwardToUpstreams(
+                    query, upstreamServers, DnsTarget.DEFAULT_PORT);
             return parseARecordsFromDnsResponse(response, response.length, txId, target);
         } catch (Exception expected) {
             LOG.debugv("DNS query to upstreams for {0} failed: {1}", target, expected.getMessage());
@@ -132,15 +137,16 @@ public class DnsLookupHelper {
         buf.getShort(); // nsCount
         buf.getShort(); // arCount
 
+        String targetName = comparisonName(expectedTarget);
         if (qdCount > 0) {
-            String questionName = EmbeddedDnsServer.readName(buf, response);
+            String questionName = DnsPackets.readName(buf, response);
             buf.getShort(); // qtype
             buf.getShort(); // qclass
-            if (!normalizeTarget(questionName).equalsIgnoreCase(normalizeTarget(expectedTarget))) {
+            if (!comparisonName(questionName).equals(targetName)) {
                 return List.of();
             }
             for (int i = 1; i < qdCount; i++) {
-                EmbeddedDnsServer.readName(buf, response);
+                DnsPackets.readName(buf, response);
                 buf.getShort();
                 buf.getShort();
             }
@@ -150,7 +156,7 @@ public class DnsLookupHelper {
         Map<String, List<String>> aRecords = new HashMap<>();
 
         for (int i = 0; i < anCount && buf.hasRemaining(); i++) {
-            String rName = normalizeTarget(EmbeddedDnsServer.readName(buf, response)).toLowerCase();
+            String rName = comparisonName(DnsPackets.readName(buf, response));
             if (!buf.hasRemaining()) {
                 break;
             }
@@ -178,7 +184,7 @@ public class DnsLookupHelper {
             } else if (rType == 5) {
                 ByteBuffer rdataBuf = buf.slice();
                 rdataBuf.limit(rdLength);
-                String cnameTarget = normalizeTarget(EmbeddedDnsServer.readName(rdataBuf, response)).toLowerCase();
+                String cnameTarget = comparisonName(DnsPackets.readName(rdataBuf, response));
                 if (!cnameTarget.isEmpty()) {
                     cnames.put(rName, cnameTarget);
                 }
@@ -188,7 +194,7 @@ public class DnsLookupHelper {
             }
         }
 
-        String current = normalizeTarget(expectedTarget).toLowerCase();
+        String current = targetName;
         Set<String> visited = new HashSet<>();
         for (int depth = 0; depth < MAX_CNAME_DEPTH && visited.add(current); depth++) {
             List<String> directA = aRecords.get(current);
@@ -215,6 +221,10 @@ public class DnsLookupHelper {
         }
         String trimmed = s.trim();
         return trimmed.endsWith(".") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
+    }
+
+    private static String comparisonName(String name) {
+        return DomainNames.asciiLowerCase(normalizeTarget(name));
     }
 
     private static boolean isIpv4(String s) {

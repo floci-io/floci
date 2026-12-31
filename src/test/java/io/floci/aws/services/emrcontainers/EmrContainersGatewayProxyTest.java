@@ -4,15 +4,16 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.common.WebSocketUpgrades;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
-import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.Router;
@@ -56,6 +57,7 @@ class EmrContainersGatewayProxyTest {
     private HttpServer gateway;
     private HttpServer floci;
     private HttpClient client;
+    private WebSocketClient webSocketClient;
     private EmrContainersService service;
 
     @BeforeEach
@@ -96,6 +98,7 @@ class EmrContainersGatewayProxyTest {
         router.route().handler(context -> context.response().setStatusCode(404).end("not a gateway"));
         floci = await(vertx.createHttpServer().requestHandler(router).listen(0, "127.0.0.1"));
         client = vertx.createHttpClient();
+        webSocketClient = vertx.createWebSocketClient();
     }
 
     @AfterEach
@@ -201,7 +204,7 @@ class EmrContainersGatewayProxyTest {
 
     @Test
     void kernelsWebSocketIsTunnelledToTheGateway() throws Exception {
-        WebSocket socket = await(vertx.createWebSocketClient().connect(new WebSocketConnectOptions()
+        WebSocket socket = await(webSocketClient.connect(new WebSocketConnectOptions()
                 .setHost("127.0.0.1").setPort(floci.actualPort())
                 .setURI(BASE + "/api/kernels/k1/channels?session_id=s1")
                 .addHeader("Authorization", "token " + TOKEN)));
@@ -219,7 +222,7 @@ class EmrContainersGatewayProxyTest {
     @Test
     void kernelsWebSocketWithoutAValidTokenIsRefused() {
         Exception refused = assertThrows(Exception.class, () -> await(
-                vertx.createWebSocketClient().connect(new WebSocketConnectOptions().setHost("127.0.0.1")
+                webSocketClient.connect(new WebSocketConnectOptions().setHost("127.0.0.1")
                         .setPort(floci.actualPort()).setURI(BASE + "/api/kernels/k1/channels"))));
         assertTrue(refused.getMessage().contains("401"), refused.getMessage());
     }
@@ -238,11 +241,9 @@ class EmrContainersGatewayProxyTest {
         if (session != null) {
             options.addHeader(EmrContainersGateways.SESSION_HEADER, session);
         }
-        // The answer's body is read as its head arrives, on the event loop: asked for later, it may have gone by.
         return await(client.request(options)
-                .compose(request -> body == null ? request.send() : request.send(Buffer.buffer(body)))
-                .compose(response -> response.body()
-                        .map(read -> new Answer(response.statusCode(), read.toString()))));
+                .compose(request -> ClientAnswers.answer(request, body, response -> response.body()
+                        .map(read -> new Answer(response.statusCode(), read.toString())))));
     }
 
     // Awaitility's, by name: this class's own await takes a Future.

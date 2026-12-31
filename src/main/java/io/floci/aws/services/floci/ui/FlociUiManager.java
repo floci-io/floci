@@ -3,11 +3,11 @@ package io.floci.aws.services.floci.ui;
 import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.ContainerPort;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerPresence;
@@ -16,9 +16,13 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
-import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.PublishedPortAddress;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.model.SessionCreds;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -56,7 +60,7 @@ import java.util.regex.Pattern;
  * page can show a friendly message instead of a 500.
  */
 @ApplicationScoped
-public class FlociUiManager {
+public class FlociUiManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(FlociUiManager.class);
     private static final Pattern IPV4_LITERAL = Pattern.compile("^\\d{1,3}(\\.\\d{1,3}){3}$");
@@ -194,7 +198,8 @@ public class FlociUiManager {
             }
             if (existing.isPresent()
                     && !replaceIfNotRunning(existing.get())
-                    && !replaceIfEndpointDrifted(existing.get())) {
+                    && !replaceIfEndpointDrifted(existing.get())
+                    && !replaceIfBindDrifted(existing.get(), bindAddress)) {
                 adoptExisting(existing.get());
                 return;
             }
@@ -317,6 +322,21 @@ public class FlociUiManager {
     /** Host port the UI is published on. Valid once {@link #ensureStarted()} succeeds. */
     public int hostPort() {
         return hostPort;
+    }
+
+    @Override
+    public String shutdownHookName() {
+        return "Floci UI";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SHARED_CONTAINERS + 20;
+    }
+
+    @Override
+    public void onShutdown() {
+        shutdown();
     }
 
     /** Stops the container unless {@code keep-running-on-shutdown=true}. */
@@ -526,12 +546,13 @@ public class FlociUiManager {
     }
 
     /**
-     * The host interface the console is published on, or null to publish on every interface.
+     * The host interface the console is published on, or null for the address every container port
+     * Floci publishes binds.
      *
-     * <p>Unset is the default and is Docker's own behaviour, which is what the console has always
-     * had. Setting it is how an operator who keeps Floci's own port on loopback keeps the console
-     * there too: the console is unauthenticated and drives every emulated service, so a wildcard
-     * publish would hand out an authority the API mapping deliberately withholds.
+     * <p>Unset is the default, and that address follows Floci's own listener: loopback when Floci is
+     * reachable on loopback only. The console is unauthenticated and drives every emulated service, so
+     * a wider publish would hand out an authority the API deliberately withholds. Setting it pins the
+     * console to that address whatever Floci's own listener does.
      *
      * <p>A blank value is an error rather than a silent fall back to the wildcard: an operator who
      * set the key meant to choose an address, and substituting a different one is how a binding
@@ -545,7 +566,8 @@ public class FlociUiManager {
         if (value.isEmpty()) {
             throw new IllegalStateException(
                     "floci.services.ui.bind-address is set but blank: remove it to publish the "
-                            + "console on every interface, or give it a host address to bind.");
+                            + "console where Floci publishes its other container ports, or give it a host "
+                            + "address to bind.");
         }
         return value;
     }
@@ -757,6 +779,69 @@ public class FlociUiManager {
                     existing.getId(), e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * Removes an existing console published on another host address than this Floci would publish it
+     * on, so the caller recreates it instead of adopting it. A console an older Floci left running on
+     * every interface would otherwise keep that reach after Floci's own listener was narrowed.
+     *
+     * <p>A console that cannot be confirmed removed is neither adopted nor replaced: adopting it would
+     * keep the reach this check is there to end, and a replacement would collide with it by name. The
+     * start fails instead, with the reason as the console's status.
+     *
+     * @return true when the container was removed and must be recreated
+     * @throws IllegalStateException when the drifted console could not be confirmed removed
+     */
+    private boolean replaceIfBindDrifted(Container existing, String bindAddress) {
+        String expected = bindAddress != null ? bindAddress : lifecycleManager.defaultPublishedHostIp();
+        List<String> published = publishedAddresses(existing);
+        if (!bindDrifted(published, expected)) {
+            return false;
+        }
+        String wanted = expected == null ? "every interface" : expected;
+        LOG.infov("Existing web console sidecar {0} is published on {1}, not {2}; recreating it",
+                existing.getId(), String.join(", ", published), wanted);
+        if (lifecycleManager.stopAndConfirmRemoved(existing.getId(), null, 5, false)) {
+            return true;
+        }
+        this.lastError = "The web console sidecar " + existing.getId() + " is published on "
+                + String.join(", ", published) + ", not " + wanted + ", and could not be removed."
+                + " Remove it so Floci can recreate it.";
+        throw new IllegalStateException(lastError);
+    }
+
+    /**
+     * The host address of each published binding of the console, blank where Docker reports none. Every
+     * binding counts, not only the current console port's: one an older Floci published for another
+     * console port is reachable all the same.
+     */
+    static List<String> publishedAddresses(Container container) {
+        ContainerPort[] ports = container.getPorts();
+        if (ports == null) {
+            return List.of();
+        }
+        List<String> addresses = new ArrayList<>();
+        for (ContainerPort port : ports) {
+            if (port != null && port.getPublicPort() != null) {
+                addresses.add(port.getIp() == null ? "" : port.getIp());
+            }
+        }
+        return addresses;
+    }
+
+    /**
+     * Whether a console published on {@code published} is somewhere {@code expected} would not put it:
+     * on another address, or for an {@code expected} of every interface (null or either wildcard), on
+     * anything narrower, Docker reporting every interface as {@code 0.0.0.0} and {@code ::}. Addresses
+     * compare by value, so {@code 0:0:0:0:0:0:0:1} is {@code ::1}. A console with no published binding
+     * is not judged.
+     */
+    static boolean bindDrifted(List<String> published, String expected) {
+        boolean everyInterface = PublishedPortAddress.isEveryInterface(expected);
+        return published.stream().anyMatch(address -> everyInterface
+                ? !PublishedPortAddress.isEveryInterface(address)
+                : !PublishedPortAddress.sameAddress(expected, address));
     }
 
     /**

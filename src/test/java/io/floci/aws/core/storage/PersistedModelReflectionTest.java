@@ -2,6 +2,8 @@ package io.floci.aws.core.storage;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.floci.aws.testing.MainSources;
+import io.floci.core.storage.StorageBackedMap;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;

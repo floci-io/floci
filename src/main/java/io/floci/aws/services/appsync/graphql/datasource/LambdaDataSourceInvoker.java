@@ -1,6 +1,7 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
 import io.floci.aws.services.lambda.LambdaService;
@@ -8,9 +9,7 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 
@@ -106,13 +105,8 @@ public class LambdaDataSourceInvoker implements AppSyncDataSourceInvoker {
         if (response == null) {
             return "";
         }
-        try {
-            JsonNode errorMessage = strictPayloadReader.readTree(response).path("errorMessage");
-            return errorMessage.isString() ? errorMessage.stringValue(null) : response;
-        } catch (JacksonException ignored) {
-            // A function that failed with something other than JSON: the text is all there is to report.
-            return response;
-        }
+        String message = LambdaFunctionErrors.errorMessage(strictPayloadReader, response);
+        return message != null ? message : response;
     }
 
     private String functionArn(DataSource dataSource) {

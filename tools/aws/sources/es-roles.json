@@ -1,0 +1,36 @@
+{
+  "_source": {
+    "namespace": "es",
+    "pages": [
+      "https://docs.aws.amazon.com/opensearch-service/latest/APIReference/API_SAMLOptionsInput.html",
+      "https://docs.aws.amazon.com/opensearch-service/latest/developerguide/saml.html",
+      "https://docs.aws.amazon.com/opensearch-service/latest/APIReference/API_IamIdentityCenterOptionsInput.html",
+      "https://docs.aws.amazon.com/opensearch-service/latest/developerguide/application-iam-policy-reference.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-08",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "type": "SAMLOptionsInput",
+      "member": "MasterBackendRole",
+      "page": "https://docs.aws.amazon.com/opensearch-service/latest/APIReference/API_SAMLOptionsInput.html",
+      "description": "The backend role that the SAML master user is mapped to.",
+      "sentence": "The backend role that the SAML master user is mapped to.",
+      "guidePage": "https://docs.aws.amazon.com/opensearch-service/latest/developerguide/saml.html",
+      "guideSentence": "If you add admins to the SAML master backend role field, any user that belongs to the admins group receives full permissions.",
+      "passesNone": true
+    },
+    {
+      "type": "IamIdentityCenterOptionsInput",
+      "member": "iamRoleForIdentityCenterApplicationArn",
+      "page": "https://docs.aws.amazon.com/opensearch-service/latest/APIReference/API_IamIdentityCenterOptionsInput.html",
+      "description": "The ARN of the IAM role associated with the IAM Identity Center application.",
+      "sentence": "The ARN of the IAM role associated with the IAM Identity Center application.",
+      "guidePage": "https://docs.aws.amazon.com/opensearch-service/latest/developerguide/application-iam-policy-reference.html",
+      "guideSentence": "iam:PassRole Pass the IAM role to the AWS IAM Identity Center application",
+      "namesRole": true
+    }
+  ]
+}

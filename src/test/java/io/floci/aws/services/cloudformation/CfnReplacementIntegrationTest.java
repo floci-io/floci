@@ -4,6 +4,7 @@ import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.EcrImages;
 import io.floci.aws.testing.EcrRegistryWarmup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Parameter;
@@ -22,9 +22,6 @@ import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.ParameterType;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -139,6 +136,10 @@ class CfnReplacementIntegrationTest {
         String app = appConfigApplication("replacement-orders");
         String nameParam = json("'Name': {'Type': 'String', 'Default': 'repl-name-@V@'}");
         String iotThingName = json("'ThingName': {'Ref': 'Name'}");
+        String iotAuthorizer = json("'AuthorizerFunctionArn': "
+                + "{'Fn::Sub': 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:auth'},"
+                + " 'SigningDisabled': true");
+        String namedIotAuthorizer = iotAuthorizer + json(", 'AuthorizerName': 'repl-iot-authorizer'");
         String iotPolicy = json("'PolicyName': {'Ref': 'Name'},"
                 + " 'PolicyDocument': {'Version': '2012-10-17',"
                 + " 'Statement': [{'Effect': 'Allow', 'Action': 'iot:Connect', 'Resource': '*'}]}");
@@ -149,6 +150,8 @@ class CfnReplacementIntegrationTest {
         String schedule = json("'FlexibleTimeWindow': {'Mode': 'OFF'}, 'ScheduleExpression': 'rate(5 minutes)',"
                 + " 'Target': {'Arn': {'Fn::GetAtt': ['Queue', 'Arn']},"
                 + " 'RoleArn': {'Fn::Sub': 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/scheduler'}}");
+        String archiveSource = json("'SourceArn': {'Fn::Sub': "
+                + "'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/default'}");
         return Stream.of(
                 createOnlyRow("AppConfig profile Type", app, "", PROFILE_TYPE,
                         PROFILE + "\"LocationUri\": \"hosted\", \"Type\": \"AWS.Freeform\"",
@@ -203,12 +206,24 @@ class CfnReplacementIntegrationTest {
                         "Subject", "True", true, null),
                 createOnlyRow("ECR repository RepositoryName removed", "", "", "AWS::ECR::Repository",
                         "\"RepositoryName\": \"repl-ecr-named\"", "", "True", false, null),
+                createOnlyRow("Redshift Serverless namespace NamespaceName removed", "", "",
+                        "AWS::RedshiftServerless::Namespace",
+                        "\"NamespaceName\": \"repl-rs-named\"", "", "True", false, null),
+                new Row("Redshift Serverless namespace NamespaceName dropped by AWS::NoValue",
+                        namedByCondition("AWS::RedshiftServerless::Namespace", "NamespaceName", "repl-rs-if", "[\"x\", \"x\"]"),
+                        namedByCondition("AWS::RedshiftServerless::Namespace", "NamespaceName", "repl-rs-if", "[\"x\", \"y\"]"),
+                        "Subject", "True", true, null),
                 createOnlyRow("IoT thing ThingName", "", nameParam, "AWS::IoT::Thing",
                         iotThingName, iotThingName, "True", false, null),
                 createOnlyRow("IoT policy PolicyName", "", nameParam, "AWS::IoT::Policy",
                         iotPolicy, iotPolicy, "True", false, null),
                 createOnlyRow("IoT thing ThingName removed", "", "", "AWS::IoT::Thing",
                         "\"ThingName\": \"repl-iot-named\"", "", "True", false, null),
+                createOnlyRow("IoT authorizer AuthorizerName removed", "", "", "AWS::IoT::Authorizer",
+                        namedIotAuthorizer, iotAuthorizer, "True", false, null),
+                createOnlyRow("IoT authorizer AuthorizerName resolved to NoValue", "", "", "AWS::IoT::Authorizer",
+                        namedIotAuthorizer, iotAuthorizer + json(", 'AuthorizerName': {'Ref': 'AWS::NoValue'}"),
+                        "True", false, null),
                 createOnlyRow("CloudWatch composite alarm AlarmName", "", nameParam,
                         "AWS::CloudWatch::CompositeAlarm", alarmByRef, alarmByRef, "True", false, null),
                 createOnlyRow("CloudWatch composite alarm AlarmName removed", "", "", "AWS::CloudWatch::CompositeAlarm",
@@ -225,8 +240,21 @@ class CfnReplacementIntegrationTest {
                         json("'Name': 'repl-group-named'"), "", "True", false, null),
                 createOnlyRow("Scheduler schedule Name removed", scheduleQueue, "", "AWS::Scheduler::Schedule",
                         schedule + json(", 'Name': 'repl-schedule-named'"), schedule, "True", false, null),
+                createOnlyRow("EventBridge archive explicit ArchiveName removed", "", "", "AWS::Events::Archive",
+                        archiveSource + json(", 'ArchiveName': 'repl-archive-named'"), archiveSource,
+                        "True", false, null),
+                createOnlyRow("EventBridge archive ArchiveName set to AWS::NoValue", "", "", "AWS::Events::Archive",
+                        archiveSource + json(", 'ArchiveName': 'repl-archive-novalue'"),
+                        archiveSource + json(", 'ArchiveName': {'Ref': 'AWS::NoValue'}"), "True", false, null),
                 createOnlyRow("DynamoDB table explicit TableName removed", "", "", "AWS::DynamoDB::Table",
                         DDB_KEYS + ", \"TableName\": \"repl-ddb-removed\"", DDB_KEYS, "True", false, null),
+                createOnlyRow("ECS cluster explicit ClusterName removed", "", "", "AWS::ECS::Cluster",
+                        json("'ClusterName': 'repl-ecs-named'"), "", "True", false, null),
+                createOnlyRow("IAM instance profile explicit InstanceProfileName removed",
+                        json("'Role': {'Type': 'AWS::IAM::Role', 'Properties': {'AssumeRolePolicyDocument':"
+                                + " {'Version': '2012-10-17', 'Statement': []}}}"), "", "AWS::IAM::InstanceProfile",
+                        json("'InstanceProfileName': 'repl-iam-profile-named', 'Roles': [{'Ref': 'Role'}]"),
+                        json("'Roles': [{'Ref': 'Role'}]"), "True", false, null),
                 new Row("log group given a Properties block that sets its name",
                         "{\"Resources\": {\"Subject\": {\"Type\": \"AWS::Logs::LogGroup\"}}}",
                         "{\"Resources\": {\"Subject\": {\"Type\": \"AWS::Logs::LogGroup\","
@@ -740,24 +768,13 @@ class CfnReplacementIntegrationTest {
         String stack = "repl-ecr-full-" + suffix;
         String first = "repl-ecr-full-a-" + suffix;
         String second = "repl-ecr-full-b-" + suffix;
-        byte[] config = "{\"architecture\":\"amd64\",\"os\":\"linux\"}".getBytes(StandardCharsets.UTF_8);
-        String configDigest = "sha256:" + HexFormat.of().formatHex(
-                MessageDigest.getInstance("SHA-256").digest(config));
-        String manifest = "{\"schemaVersion\": 2, \"mediaType\": \"application/vnd.docker.distribution.manifest.v2+json\","
-                + " \"config\": {\"mediaType\": \"application/vnd.docker.container.image.v1+json\", \"size\": "
-                + config.length + ", \"digest\": \"" + configDigest + "\"}, \"layers\": []}";
         try (CloudFormationClient client = AwsTestClients.create(
                 CloudFormationClient.builder(), "test", Region.US_EAST_1);
              EcrClient ecr = AwsTestClients.create(EcrClient.builder(), "test", Region.US_EAST_1)) {
             CfnStackWaits.createStack(client, stack,
                     subjectStack("", "", "AWS::ECR::Repository", "\"RepositoryName\": \"" + first + "\""),
                     "CREATE_COMPLETE");
-            String upload = ecr.initiateLayerUpload(request -> request.repositoryName(first)).uploadId();
-            ecr.uploadLayerPart(request -> request.repositoryName(first).uploadId(upload)
-                    .partFirstByte(0L).partLastByte((long) config.length - 1).layerPartBlob(SdkBytes.fromByteArray(config)));
-            ecr.completeLayerUpload(request -> request.repositoryName(first).uploadId(upload)
-                    .layerDigests(configDigest));
-            ecr.putImage(request -> request.repositoryName(first).imageManifest(manifest).imageTag("v1"));
+            EcrImages.push(ecr, first, "v1");
 
             createUpdateChangeSet(client, stack, "rename",
                     subjectStack("", "", "AWS::ECR::Repository", "\"RepositoryName\": \"" + second + "\""));

@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache.proxy;
 
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ProxyListenerShutdown;
 import io.floci.aws.testutil.FreePorts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -130,6 +131,20 @@ class AbstractRedisAuthProxyRelayTest {
     }
 
     @Test
+    void stopWaitsForTheAcceptLoopToExitAfterClosingTheListener() throws Exception {
+        ProxyListenerShutdown shutdown = new ProxyListenerShutdown();
+        TestProxy proxy = new TestProxy("127.0.0.1", 1) {
+            @Override
+            ServerSocket listenSocket(int port, int backlog) {
+                return shutdown.listener();
+            }
+        };
+
+        proxy.start(0);
+        shutdown.assertStopWaitsForAcceptLoop(proxy::stopForReset);
+    }
+
+    @Test
     void bindsWithABurstTolerantAcceptBacklog() throws Exception {
         AtomicInteger acceptBacklog = new AtomicInteger();
         TestProxy proxy = new TestProxy("127.0.0.1", 1) {
@@ -160,7 +175,7 @@ class AbstractRedisAuthProxyRelayTest {
         }
 
         @Override
-        protected boolean authenticate(String username, String password) {
+        protected boolean authenticate(String username, String password, String sourceIp) {
             return true;
         }
 

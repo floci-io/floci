@@ -24,6 +24,9 @@ import java.util.function.IntFunction;
  * the container starts, or that hand it out themselves (ECR, EC2, MSK and other range-based
  * managers). A binding that only needs some free port uses a dynamic port instead
  * ({@code ContainerBuilder.Builder#withDynamicPort}), which leaves the choice to the daemon.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci/issues/12918">#12918</a>.
  */
 @ApplicationScoped
 public class PortAllocator {
@@ -87,8 +90,26 @@ public class PortAllocator {
      * the same namespace the listener binds in.
      */
     public synchronized int allocateForInProcessListener(int basePort, int maxPort) {
-        String ownContainer = currentContainer != null ? currentContainer.resolveContainerId().orElse(null) : null;
-        return allocateFrom(basePort, maxPort, publishedHostPorts(ownContainer));
+        return allocateFrom(basePort, maxPort, publishedHostPorts(ownContainer()));
+    }
+
+    /**
+     * Allocates {@code port} itself for a listener Floci binds in its own process, as {@link #allocateIfFree} does,
+     * counting the ports Floci's own container publishes as free, as {@link #allocateForInProcessListener} does: a
+     * listener that kept its port across a restart finds it again inside a container that publishes the range.
+     */
+    public synchronized OptionalInt allocateIfFreeForInProcessListener(int port) {
+        if (!available(port, publishedHostPorts(ownContainer()))) {
+            return OptionalInt.empty();
+        }
+        reserved.add(port);
+        LOG.debugv("Allocated port {0}", String.valueOf(port));
+        return OptionalInt.of(port);
+    }
+
+    /** Floci's own container, as its hostname names it, or null outside a container or when it can't be told. */
+    private String ownContainer() {
+        return currentContainer != null ? currentContainer.resolveContainerId().orElse(null) : null;
     }
 
     private int allocateFrom(int basePort, int maxPort, Set<Integer> published) {

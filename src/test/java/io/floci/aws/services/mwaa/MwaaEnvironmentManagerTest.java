@@ -8,34 +8,55 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.NetworkSettings;
+import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.SimpleFileServer;
+import com.sun.net.httpserver.SimpleFileServer.OutputLevel;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.aws.services.mwaa.model.DagFile;
 import io.floci.aws.services.mwaa.model.Environment;
+import io.floci.aws.services.mwaa.model.IdentityCenterConfiguration;
 import io.floci.aws.services.mwaa.model.NetworkConfiguration;
+import io.floci.aws.services.mwaa.model.TeamConfig;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.DockerHostResolver;
+import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
+import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 
+import java.io.Closeable;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -65,6 +86,11 @@ class MwaaEnvironmentManagerTest {
     private EmulatorConfig.MwaaServiceConfig mwaaConfig;
     private Ec2Service ec2Service;
     private EmulatorConfig config;
+    private MwaaLogShipper logShipper;
+    private MwaaExecutionRole executionRole;
+    private DockerHostResolver dockerHostResolver;
+    private EmbeddedDnsServer embeddedDnsServer;
+    private final Closeable logReader = () -> { };
 
     @BeforeEach
     void setUp() {
@@ -79,28 +105,30 @@ class MwaaEnvironmentManagerTest {
 
         EmulatorConfig.ServicesConfig servicesConfig = Mockito.mock(EmulatorConfig.ServicesConfig.class);
         when(servicesConfig.mwaa()).thenReturn(mwaaConfig);
-        when(servicesConfig.dockerNetwork()).thenReturn(Optional.empty());
+        when(dockerConfig.network()).thenReturn(Optional.empty());
 
         config = Mockito.mock(EmulatorConfig.class);
         when(config.docker()).thenReturn(dockerConfig);
         when(config.services()).thenReturn(servicesConfig);
         when(config.defaultRegion()).thenReturn("us-east-1");
 
-        DockerHostResolver dockerHostResolver = Mockito.mock(DockerHostResolver.class);
-        EmbeddedDnsServer embeddedDnsServer = Mockito.mock(EmbeddedDnsServer.class);
+        dockerHostResolver = Mockito.mock(DockerHostResolver.class);
+        embeddedDnsServer = Mockito.mock(EmbeddedDnsServer.class);
         when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
         ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
 
         lifecycleManager = Mockito.mock(ContainerLifecycleManager.class);
+        DockerClient docker = dockerTakingCopies();
+        when(lifecycleManager.getDockerClient()).thenReturn(docker);
         containerDetector = Mockito.mock(ContainerDetector.class);
 
         LaunchedContainerAwsEnv awsEnv = Mockito.mock(LaunchedContainerAwsEnv.class);
-        when(awsEnv.sdkBaselineEnv(eq("us-east-1"), any())).thenReturn(List.of(
+        when(awsEnv.sdkBaselineEnv(eq("us-east-1"), any(), any(), anyString())).thenReturn(List.of(
                 "AWS_DEFAULT_REGION=us-east-1",
                 "AWS_ACCESS_KEY_ID=test",
                 "AWS_SECRET_ACCESS_KEY=test",
                 "AWS_ENDPOINT_URL=http://localhost:4566"));
-        when(awsEnv.sdkBaselineEnv(eq("eu-west-1"), any())).thenReturn(List.of(
+        when(awsEnv.sdkBaselineEnv(eq("eu-west-1"), any(), any(), anyString())).thenReturn(List.of(
                 "AWS_DEFAULT_REGION=eu-west-1",
                 "AWS_ACCESS_KEY_ID=test",
                 "AWS_SECRET_ACCESS_KEY=test",
@@ -111,15 +139,25 @@ class MwaaEnvironmentManagerTest {
             invocation.getArgument(1, Runnable.class).run();
             return null;
         }).when(ec2Service).runWithSubnetReferencesHeld(any(), any());
+        logShipper = Mockito.mock(MwaaLogShipper.class);
+        when(logShipper.follow(any(), any())).thenReturn(logReader);
+        when(logShipper.followSince(any(), any(), any(), any())).thenReturn(logReader);
+        executionRole = Mockito.mock(MwaaExecutionRole.class);
+        when(executionRole.current(any())).thenReturn(Optional.empty());
         manager = new MwaaEnvironmentManager(containerBuilder, lifecycleManager, containerDetector, config,
-                new RegionResolver("us-east-1", "000000000000"), awsEnv, ec2Service);
+                new RegionResolver("us-east-1", "000000000000"), awsEnv, ec2Service, logShipper, executionRole);
+    }
+
+    private static DockerClient dockerTakingCopies() {
+        DockerClient docker = Mockito.mock(DockerClient.class);
+        CopyArchiveToContainerCmd copies = Mockito.mock(CopyArchiveToContainerCmd.class, Mockito.RETURNS_SELF);
+        when(docker.copyArchiveToContainerCmd(anyString())).thenReturn(copies);
+        return docker;
     }
 
     /** Docker answers an inspect of the container: present, or gone once it has been removed. */
     private InspectContainerCmd dockerInspecting(String container, boolean present) {
-        DockerClient dockerClient = lifecycleManager.getDockerClient() != null ? lifecycleManager.getDockerClient()
-                : Mockito.mock(DockerClient.class);
-        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+        DockerClient dockerClient = lifecycleManager.getDockerClient();
         InspectContainerCmd inspect = Mockito.mock(InspectContainerCmd.class);
         when(dockerClient.inspectContainerCmd(container)).thenReturn(inspect);
         if (present) {
@@ -167,7 +205,7 @@ class MwaaEnvironmentManagerTest {
                 .thenReturn(Optional.of("floci-vpc-1"));
         Environment environment = environmentInSubnets("subnet-a", "subnet-b");
 
-        manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null);
+        manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null, null);
         verify(ec2Service, never()).releaseVpcPrivateIp(any(), any(), any(), any());
         assertTrue(manager.holdsSubnet("000000000000", "us-east-1", "subnet-a"));
         assertTrue(manager.holdsVpc("000000000000", "us-east-1", "vpc-1"));
@@ -181,7 +219,7 @@ class MwaaEnvironmentManagerTest {
         order.verify(ec2Service).attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-a", "airflow-container-id",
                 "172.31.0.20");
         order.verify(lifecycleManager).startCreated(eq("airflow-container-id"), any());
-        order.verify(lifecycleManager).stopAndRemove("airflow-container-id", null);
+        order.verify(lifecycleManager).stopAndRemove("airflow-container-id", logReader);
         order.verify(ec2Service).releaseVpcPrivateIp("000000000000", "us-east-1", "subnet-a", "172.31.0.20");
     }
 
@@ -194,7 +232,7 @@ class MwaaEnvironmentManagerTest {
                 .thenReturn(Optional.empty());
 
         manager.startAirflowContainer(environmentInSubnets("subnet-a"), "2.10.5", "172.18.0.9", "db-secret-pw",
-                null, null);
+                null, null, null);
 
         verify(ec2Service).releaseVpcPrivateIp("000000000000", "us-east-1", "subnet-a", "172.31.0.21");
         verify(lifecycleManager).startCreated(eq("airflow-container-id"), any());
@@ -212,7 +250,7 @@ class MwaaEnvironmentManagerTest {
         dockerInspecting("airflow-container-id", false);
 
         assertThrows(RuntimeException.class, () -> manager.startAirflowContainer(environmentInSubnets("subnet-a"),
-                "2.10.5", "172.18.0.9", "db-secret-pw", null, null));
+                "2.10.5", "172.18.0.9", "db-secret-pw", null, null, null));
 
         InOrder order = Mockito.inOrder(lifecycleManager, ec2Service);
         order.verify(lifecycleManager).removeIfExists("airflow-container-id");
@@ -227,7 +265,7 @@ class MwaaEnvironmentManagerTest {
         when(ec2Service.attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-a", "airflow-container-id", "172.31.0.24"))
                 .thenReturn(Optional.of("floci-vpc-1"));
         Environment environment = environmentInSubnets("subnet-a");
-        manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null);
+        manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null, null);
         dockerInspecting("airflow-container-id", true);
 
         manager.stopEnvironment(environment);
@@ -299,10 +337,10 @@ class MwaaEnvironmentManagerTest {
         when(ec2Service.describeSubnets("us-east-1", List.of("subnet-unknown"), Map.of())).thenReturn(List.of());
 
         manager.startAirflowContainer(environmentInSubnets("subnet-unknown"), "2.10.5", "172.18.0.9",
-                "db-secret-pw", null, null);
+                "db-secret-pw", null, null, null);
         Environment withoutNetwork = new Environment();
         withoutNetwork.setName("no-vpc-env");
-        manager.startAirflowContainer(withoutNetwork, "2.10.5", "172.18.0.9", "db-secret-pw", null, null);
+        manager.startAirflowContainer(withoutNetwork, "2.10.5", "172.18.0.9", "db-secret-pw", null, null, null);
 
         verify(ec2Service, never()).allocateVpcPrivateIp(any(), any(), any());
         verify(ec2Service, never()).attachContainerToVpc(any(), any(), any(), any(), any(), any());
@@ -330,7 +368,7 @@ class MwaaEnvironmentManagerTest {
         environment.setName("my-env");
 
         manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", startupScriptContent,
-                requirementsContent);
+                requirementsContent, null);
 
         ArgumentCaptor<ContainerSpec> captor = ArgumentCaptor.forClass(ContainerSpec.class);
         Mockito.verify(lifecycleManager).create(captor.capture());
@@ -379,19 +417,19 @@ class MwaaEnvironmentManagerTest {
     void airflowConfigurationOptionsEnvTranslatesSectionDotKeyToAirflowDoubleUnderscoreFormat() {
         assertEquals(List.of("AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=false"),
                 MwaaEnvironmentManager.airflowConfigurationOptionsEnv(
-                        Map.of("core.dags_are_paused_at_creation", "false")));
+                        Map.of("core.dags_are_paused_at_creation", "false"), "2.10.5"));
     }
 
     @Test
     void airflowConfigurationOptionsEnvSkipsAKeyMissingTheSectionDotKeySeparator() {
         assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(
-                Map.of("not_dotted", "value")));
+                Map.of("not_dotted", "value"), "2.10.5"));
     }
 
     @Test
     void airflowConfigurationOptionsEnvSkipsAnEmptySectionOrKey() {
         assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(
-                Map.of(".key", "value", "section.", "value")));
+                Map.of(".key", "value", "section.", "value"), "2.10.5"));
     }
 
     @Test
@@ -399,13 +437,24 @@ class MwaaEnvironmentManagerTest {
         // core.executor -> AIRFLOW__CORE__EXECUTOR, one of Floci's own mandatory (LocalExecutor)
         // vars. A configuration option request doesn't get to override that.
         assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(
-                Map.of("core.executor", "CeleryExecutor")));
+                Map.of("core.executor", "CeleryExecutor"), "2.10.5"));
+    }
+
+    /** They choose the metrics that reach CloudWatch; Airflow sends all of them, as on Amazon MWAA. */
+    @Test
+    void metricsOptionsDoNotReachAirflow() {
+        assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(
+                Map.of("metrics.metrics_block_list", "scheduler", "metrics.statsd_host", "elsewhere"), "2.10.5"));
+        String script = MwaaEnvironmentManager.airflowBootstrapScript("3.3.1", true, false, Set.of());
+        assertTrue(script.contains("export AIRFLOW__METRICS__STATSD_HOST=\"$_FLOCI_ORIG_AIRFLOW__METRICS__STATSD_HOST\""),
+                script);
+        assertTrue(script.contains(MwaaStatsdCollector.serveCommand()), script);
     }
 
     @Test
     void airflowConfigurationOptionsEnvHandlesANullOrEmptyMap() {
-        assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(null));
-        assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(Map.of()));
+        assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(null, "2.10.5"));
+        assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(Map.of(), "2.10.5"));
     }
 
     @Test
@@ -421,7 +470,7 @@ class MwaaEnvironmentManagerTest {
                 "core.dags_are_paused_at_creation", "false",
                 "core.executor", "CeleryExecutor"));
 
-        manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null);
+        manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null, null);
 
         ArgumentCaptor<ContainerSpec> captor = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycleManager).create(captor.capture());
@@ -440,7 +489,7 @@ class MwaaEnvironmentManagerTest {
         Environment environment = new Environment();
         environment.setName("my-env");
 
-        manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null);
+        manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null, null);
 
         ArgumentCaptor<ContainerSpec> captor = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycleManager).create(captor.capture());
@@ -496,7 +545,7 @@ class MwaaEnvironmentManagerTest {
         environment.setName("my-env");
         environment.setArn("arn:aws:airflow:eu-west-1:111111111111:environment/my-env");
 
-        manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null);
+        manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null, null);
 
         ArgumentCaptor<ContainerSpec> captor = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycleManager).create(captor.capture());
@@ -513,35 +562,139 @@ class MwaaEnvironmentManagerTest {
         assertTrue(script.contains("airflow db migrate"));
         assertTrue(script.contains("airflow users create"));
         assertTrue(script.contains("(while true; do airflow triggerer; "));
-        assertTrue(script.contains("airflow scheduler &"));
+        assertTrue(script.contains("(while true; do airflow scheduler; "));
         assertTrue(script.contains("exec airflow webserver"));
         // migrate/user-create must precede the background triggerer and scheduler, not run inside
         // their background chain.
         assertTrue(script.indexOf("airflow db migrate") < script.indexOf("airflow triggerer"));
-        assertTrue(script.indexOf("airflow db migrate") < script.indexOf("airflow scheduler &"));
+        assertTrue(script.indexOf("airflow db migrate") < script.indexOf("airflow scheduler; "));
+    }
+
+    private static SessionCredential roleSession(String accessKeyId) {
+        return new SessionCredential(accessKeyId, "role-secret", "role-token",
+                "arn:aws:iam::000000000000:role/airflow", Instant.parse("2026-12-23T12:00:00Z"), null, "000000000000");
+    }
+
+    /** Floci on the host is host.docker.internal, and Floci in a container a name its own DNS answers. */
+    @Test
+    void theContainerResolvesFlocisHost() {
+        when(dockerHostResolver.isLinuxHost()).thenReturn(true);
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("172.18.0.2"));
+        EmulatorConfig.DnsConfig dns = Mockito.mock(EmulatorConfig.DnsConfig.class);
+        when(config.dns()).thenReturn(dns);
+        when(lifecycleManager.create(any())).thenReturn("container-id");
+        when(lifecycleManager.startCreated(anyString(), any())).thenReturn(new ContainerInfo("container-id", Map.of()));
+        Environment environment = new Environment();
+        environment.setName("reach-env");
+
+        manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null, null);
+
+        ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).create(spec.capture());
+        assertEquals(List.of("host.docker.internal:host-gateway"), spec.getValue().extraHosts());
+        assertEquals(List.of("172.18.0.2"), spec.getValue().dnsServers());
+    }
+
+    @Test
+    void theContainerServesItsRolesSessionInsteadOfKeys() {
+        when(executionRole.current(any())).thenReturn(Optional.of(roleSession("ASIAFIRST")));
+        when(lifecycleManager.create(any())).thenReturn("container-id");
+        when(lifecycleManager.startCreated(anyString(), any())).thenReturn(new ContainerInfo("container-id", Map.of()));
+        Environment environment = new Environment();
+        environment.setName("role-env");
+
+        manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null, null);
+
+        ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).create(spec.capture());
+        assertTrue(spec.getValue().env().contains("AWS_CONTAINER_CREDENTIALS_FULL_URI=http://127.0.0.1:51679/"));
+        assertTrue(spec.getValue().env().stream().noneMatch(entry -> entry.startsWith("AWS_ACCESS_KEY_ID=")
+                || entry.startsWith("AWS_SECRET_ACCESS_KEY=") || entry.contains("role-secret")));
+        assertEquals("ASIAFIRST", environment.getExecutionRoleKeyId());
+        String script = spec.getValue().cmd().getLast();
+        assertTrue(script.indexOf("/tmp/mwaa-role-session.json 51679") > 0
+                && script.indexOf("/tmp/mwaa-role-session.json 51679") < script.indexOf("/startup.sh"));
+        assertFalse(script.contains("export AWS_ACCESS_KEY_ID="), "the startup script's own keys are kept");
+        assertTrue(script.contains("export AWS_CONTAINER_CREDENTIALS_FULL_URI="));
+        int wait = script.indexOf("while [ ! -f /tmp/mwaa-role-session.served ]");
+        assertTrue(wait > script.indexOf("server.serve_forever()") && wait < script.indexOf("/startup.sh"),
+                "the startup script may call AWS at once");
+    }
+
+    @Test
+    void theSessionIsHandedAgainOnceItRotated() {
+        Environment environment = new Environment();
+        environment.setName("role-env");
+        environment.setAirflowContainerId("container-id");
+        when(executionRole.current(environment)).thenReturn(Optional.of(roleSession("ASIASECOND")));
+        DockerClient docker = lifecycleManager.getDockerClient();
+
+        manager.renewExecutionRoleSession(environment);
+        verify(docker, never()).copyArchiveToContainerCmd(anyString());
+
+        environment.setExecutionRoleKeyId("ASIAFIRST");
+        manager.renewExecutionRoleSession(environment);
+        manager.renewExecutionRoleSession(environment);
+        verify(docker, times(1)).copyArchiveToContainerCmd("container-id");
+        assertEquals("ASIASECOND", environment.getExecutionRoleKeyId());
+
+        when(executionRole.current(environment)).thenReturn(Optional.empty());
+        manager.renewExecutionRoleSession(environment);
+        assertEquals("ASIASECOND", environment.getExecutionRoleKeyId());
+    }
+
+    @Test
+    void aSessionReadBeforeAnUpdateIsNotCopiedIntoTheContainerThatReplacedIt() {
+        Environment environment = new Environment();
+        environment.setName("role-env");
+        environment.setAirflowContainerId("old-container");
+        environment.setExecutionRoleKeyId("ASIAFIRST");
+        when(executionRole.current(environment)).thenAnswer(call -> {
+            environment.setAirflowContainerId("new-container");
+            environment.setExecutionRoleKeyId("ASIANEWROLE");
+            return Optional.of(roleSession("ASIASECOND"));
+        });
+
+        manager.renewExecutionRoleSession(environment);
+
+        verify(lifecycleManager.getDockerClient(), never()).copyArchiveToContainerCmd("new-container");
+        assertEquals("ASIANEWROLE", environment.getExecutionRoleKeyId());
+    }
+
+    /** Airflow reads {@code --password -secret} as two options, and then creates no admin. */
+    @Test
+    void theAdminPasswordMayStartWithADash() {
+        for (String version : List.of("2.10.5", "3.0.6")) {
+            String script = MwaaEnvironmentManager.airflowBootstrapScript(version, true, false, Set.of());
+
+            assertTrue(script.contains(" --password=\"$_AIRFLOW_WWW_USER_PASSWORD\" "), script);
+        }
     }
 
     @Test
     void bootstrapScriptInstallsRequirementsAfterTheStartupScriptAndBeforeAirflowStarts() {
-        String script = MwaaEnvironmentManager.airflowBootstrapScript();
+        String script = MwaaEnvironmentManager.airflowBootstrapScript("2.10.5", true, false, Set.of());
 
+        int pluginsIdx = script.indexOf("if [ -f /tmp/mwaa-plugins.zip ]; then python3 -c ");
         int startupIdx = script.indexOf("/startup.sh");
         int saveEnvIdx = script.indexOf("(umask 077; export -p > /tmp/mwaa-startup.env)");
         int installIdx = script.indexOf("if [ -f /tmp/mwaa-requirements.txt ]; then sh /tmp/mwaa-install-requirements.sh"
                 + " || ");
         int migrateIdx = script.indexOf("airflow db migrate");
 
-        assertTrue(saveEnvIdx >= 0 && installIdx >= 0);
+        assertTrue(pluginsIdx >= 0 && saveEnvIdx >= 0 && installIdx >= 0);
+        assertTrue(pluginsIdx < startupIdx, "the startup script and requirements.txt may use the plugins");
         assertTrue(startupIdx < saveEnvIdx && saveEnvIdx < installIdx && installIdx < migrateIdx,
                 "real MWAA runs the startup script, then installs requirements, then starts Airflow");
     }
 
     @Test
     void requirementsInstallScriptKeepsTheStartupExportsLimitsPipAndRecordsItsExitCode() {
-        String script = MwaaEnvironmentManager.requirementsInstallScript();
+        String script = MwaaEnvironmentManager.requirementsInstallScript("2.10.5");
 
         assertTrue(script.startsWith("if [ -f /tmp/mwaa-startup.env ]; then . /tmp/mwaa-startup.env; fi\n"));
-        assertTrue(script.contains("timeout 900 python -m pip install --no-cache-dir -r /tmp/mwaa-requirements.txt\n"));
+        assertTrue(script.contains("if ! timeout 30 python3 -c '"));
+        assertTrue(script.contains("timeout 900 python -m pip install --no-cache-dir \"$@\" -r /tmp/mwaa-requirements.txt\n"));
         assertTrue(script.contains("echo \"$code\" > /tmp/mwaa-requirements.exit\n"));
         assertTrue(script.endsWith("exit \"$code\"\n"));
     }
@@ -557,6 +710,7 @@ class MwaaEnvironmentManagerTest {
         Environment environment = new Environment();
         environment.setName("my-env");
         environment.setAirflowContainerId("airflow-container-id");
+        environment.setAirflowVersion("2.10.5");
 
         manager.installRequirements(environment, "boto3\n".getBytes(StandardCharsets.UTF_8));
 
@@ -614,6 +768,7 @@ class MwaaEnvironmentManagerTest {
         List<String> targets = spec.mounts().stream().map(Mount::getTarget).toList();
         assertTrue(targets.contains("/opt/airflow/dags"));
         assertTrue(targets.contains("/opt/airflow/logs"));
+        assertTrue(spec.env().contains("AIRFLOW_HOME=/usr/local/airflow"));
         assertTrue(spec.mounts().stream().map(Mount::getSource).anyMatch(s -> s.endsWith("-dags")));
         assertTrue(spec.mounts().stream().map(Mount::getSource).anyMatch(s -> s.endsWith("-logs")));
     }
@@ -675,7 +830,7 @@ class MwaaEnvironmentManagerTest {
     /** A manager over {@code namingConfig} and {@code regionResolver}, for naming its containers. */
     private MwaaEnvironmentManager namingManager(EmulatorConfig namingConfig, RegionResolver regionResolver) {
         return new MwaaEnvironmentManager(null, lifecycleManager, containerDetector, namingConfig, regionResolver,
-                null, ec2Service);
+                null, ec2Service, logShipper, executionRole);
     }
 
     @Test
@@ -701,8 +856,194 @@ class MwaaEnvironmentManagerTest {
         String noTriggerer = "{\"metadatabase\": {\"status\": \"healthy\"}, \"scheduler\": {\"status\": \"healthy\"}, "
                 + "\"triggerer\": {\"latest_triggerer_heartbeat\": null, \"status\": null}}";
 
-        assertTrue(MwaaEnvironmentManager.isHealthy(allHealthy));
-        assertFalse(MwaaEnvironmentManager.isHealthy(noTriggerer));
+        assertTrue(MwaaEnvironmentManager.isHealthy(allHealthy, "2.10.5", true));
+        assertFalse(MwaaEnvironmentManager.isHealthy(noTriggerer, "2.10.5", true));
+        assertTrue(MwaaEnvironmentManager.isHealthy(noTriggerer, "2.10.5", false));
+    }
+
+    @Test
+    void anEnvironmentWithItsTriggererTurnedOffStartsNone() {
+        assertTrue(MwaaEnvironmentManager.isTriggererEnabled(null));
+        assertTrue(MwaaEnvironmentManager.isTriggererEnabled(Map.of("mwaa.triggerer_enabled", "True")));
+        assertFalse(MwaaEnvironmentManager.isTriggererEnabled(Map.of("mwaa.triggerer_enabled", "False")));
+
+        String script = MwaaEnvironmentManager.airflowBootstrapScript("3.3.1", false, false, Set.of());
+        assertFalse(script.contains("airflow triggerer"), script);
+        assertTrue(script.contains("(while true; do airflow dag-processor; "), script);
+        assertTrue(script.contains("(while true; do airflow scheduler; "), script);
+        assertTrue(script.endsWith("; echo '[floci-step] webserver'\nexec airflow api-server"), script);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"boto3|true|IMAGE", "# -c in a comment|true|IMAGE",
+            "boto3|false|https://raw.githubusercontent.com/apache/airflow/constraints-2.10.5/constraints-3.11.txt",
+            "--constraint \"/usr/local/airflow/dags/constraints.txt\"|true|", "-c constraints.txt|false|",
+            "-r constrained.txt|true|", "--requirement=nested.txt|true|", "-r ./requirements.txt|true|IMAGE",
+            "-r missing.txt|true|IMAGE",
+            "-r ${REQUIREMENTS_HOME}/constrained.txt|true|", "-r ${NOT_SET}/constrained.txt|true|IMAGE",
+            "'-r \\\nconstrained.txt'|true|", "'# note \\\n-c own.txt'|true|",
+            "-r ${REQUIREMENTS_URL}/nested.txt|true|",
+            "-r ${REQUIREMENTS_URL}/missing.txt|true|IMAGE"})
+    void requirementsWithoutAConstraintGetTheirAirflowVersionsOne(String requirement, boolean inImage, String expected,
+                                                                  @TempDir Path dir) throws Exception {
+        Path requirements = Files.writeString(dir.resolve("requirements.txt"), "requests\n" + requirement + "\n");
+        Files.writeString(dir.resolve("constrained.txt"), "-c own.txt\nboto3\n");
+        Files.writeString(dir.resolve("nested.txt"), "-r requirements.txt\n-r \"constrained.txt\"  # ours\n");
+        Path constraints = dir.resolve("constraints.txt");
+        if (inImage) {
+            Files.writeString(constraints, "");
+        }
+        // The script with its paths in the test's folder, and pip replaced by what prints its arguments.
+        String script = "timeout() { shift; if [ \"$1\" = python3 ]; then \"$@\"; else echo \"$@\"; fi; }\n"
+                + MwaaEnvironmentManager.requirementsInstallScript("2.10.5")
+                .replace("/tmp/mwaa-requirements.txt", requirements.toString())
+                .replace("/home/airflow/constraints.txt", constraints.toString())
+                .replace("/tmp/mwaa-startup.env", dir.resolve("startup.env").toString())
+                .replace("/tmp/mwaa-requirements.exit", dir.resolve("exit").toString());
+
+        ProcessBuilder shell = new ProcessBuilder("sh", "-c", script).redirectErrorStream(true);
+        shell.environment().put("REQUIREMENTS_HOME", dir.toString());
+        HttpServer files = SimpleFileServer.createFileServer(
+                new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), dir.toRealPath(), OutputLevel.NONE);
+        files.start();
+        String output;
+        try {
+            shell.environment().put("REQUIREMENTS_URL", "http://127.0.0.1:" + files.getAddress().getPort());
+            Process run = shell.start();
+            output = new String(run.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals(0, run.waitFor(), output);
+        } finally {
+            files.stop(0);
+        }
+        String constraint = expected == null ? "" : "--constraint "
+                + ("IMAGE".equals(expected) ? constraints : expected) + " ";
+        assertEquals("python -m pip install --no-cache-dir " + constraint
+                + "-r " + requirements + "\n", output);
+    }
+
+    @Test
+    void pluginsAreUnpackedWithTheirPermissionsAtEveryStart(@TempDir Path dir) throws Exception {
+        Path archive = dir.resolve("plugins.zip");
+        try (ZipArchiveOutputStream zip = new ZipArchiveOutputStream(archive)) {
+            for (Map.Entry<String, Integer> file : Map.of("module.py", 0444, "bin/run", 0755).entrySet()) {
+                ZipArchiveEntry entry = new ZipArchiveEntry(file.getKey());
+                entry.setUnixMode(file.getValue());
+                zip.putArchiveEntry(entry);
+                zip.write(file.getKey().getBytes(StandardCharsets.UTF_8));
+                zip.closeArchiveEntry();
+            }
+        }
+        Path folder = dir.resolve("plugins");
+
+        assertEquals(0, unpackPlugins(archive, folder));
+        assertEquals(0, unpackPlugins(archive, folder));
+
+        assertEquals("module.py", Files.readString(folder.resolve("module.py")));
+        assertEquals("r--r--r--",
+                PosixFilePermissions.toString(Files.getPosixFilePermissions(folder.resolve("module.py"))));
+        assertEquals("rwxr-xr-x",
+                PosixFilePermissions.toString(Files.getPosixFilePermissions(folder.resolve("bin/run"))));
+    }
+
+    @Test
+    void aPluginsFileThatIsNoArchiveFailsTheContainersStart(@TempDir Path dir) throws Exception {
+        Path broken = Files.writeString(dir.resolve("plugins.zip"), "broken");
+
+        assertNotEquals(0, unpackPlugins(broken, dir.resolve("plugins")));
+        assertTrue(MwaaEnvironmentManager.airflowBootstrapScript("2.10.5", true, false, Set.of()).contains(
+                MwaaEnvironmentManager.unpackPluginsCommand("/tmp/mwaa-plugins.zip", "/opt/airflow/plugins")
+                        + " || exit 1; fi\n"));
+    }
+
+    private static int unpackPlugins(Path archive, Path folder) throws Exception {
+        return new ProcessBuilder("sh", "-c",
+                MwaaEnvironmentManager.unpackPluginsCommand(archive.toString(), folder.toString()))
+                .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor();
+    }
+
+    @Test
+    void airflow3AlsoNeedsItsDagProcessorHealthyAndMovedTheHealthEndpoint() {
+        String others = "{\"metadatabase\":{\"status\":\"healthy\"},\"scheduler\":{\"status\":\"healthy\"},"
+                + "\"triggerer\":{\"status\":\"healthy\"},\"dag_processor\":";
+
+        assertTrue(MwaaEnvironmentManager.isHealthy(others + "{\"status\":\"healthy\"}}", "3.3.1", true));
+        assertFalse(MwaaEnvironmentManager.isHealthy(others + "{\"status\":null}}", "3.3.1", true));
+        assertEquals("/api/v2/monitor/health", MwaaEnvironmentManager.healthPath("3.0.6"));
+        assertEquals("/health", MwaaEnvironmentManager.healthPath("2.11.2"));
+    }
+
+    @Test
+    void airflow3RunsItsApiServerAndADagProcessorInsteadOfTheWebserver() {
+        String script = MwaaEnvironmentManager.airflowBootstrapScript("3.3.1", true, false, Set.of());
+
+        assertTrue(script.endsWith("; echo '[floci-step] webserver'\nexec airflow api-server"), script);
+        assertTrue(script.contains("(while true; do airflow scheduler; "));
+        assertTrue(script.contains("(while true; do airflow triggerer; "));
+        assertTrue(script.contains("(while true; do airflow dag-processor; "));
+        assertTrue(script.indexOf("airflow users create") < script.indexOf("airflow dag-processor"));
+        assertFalse(MwaaEnvironmentManager.airflowBootstrapScript("2.11.2", true, false, Set.of())
+                .contains("dag-processor"));
+    }
+
+    @Test
+    void airflow3GetsItsApiServersSettingsAndAirflow2Its() {
+        List<String> names = MwaaEnvironmentManager.webserverEnv("3.3.1", Map.of(), false).stream()
+                .map(entry -> entry.substring(0, entry.indexOf('='))).toList();
+
+        assertEquals(List.of("AIRFLOW__API__SECRET_KEY", "AIRFLOW__API_AUTH__JWT_SECRET",
+                "AIRFLOW__CORE__AUTH_MANAGER", "AIRFLOW__CORE__EXECUTION_API_SERVER_URL",
+                "AIRFLOW__API_AUTH__JWT_EXPIRATION_TIME", "AIRFLOW__FAB__CACHE_TTL", "AIRFLOW__FAB__AUTH_BACKENDS"),
+                names);
+        List<String> set = MwaaEnvironmentManager.webserverEnv("3.3.1",
+                Map.of("fab.cache_ttl", "30", "fab.auth_backends", "session"), false);
+        assertTrue(set.stream().noneMatch(entry -> entry.startsWith("AIRFLOW__FAB__")), set.toString());
+        assertTrue(MwaaEnvironmentManager.webserverEnv("3.3.1", null, false)
+                .contains("AIRFLOW__API_AUTH__JWT_EXPIRATION_TIME=43200"));
+        assertFalse(MwaaEnvironmentManager.webserverEnv("3.3.1", Map.of("api_auth.jwt_expiration_time", "60"), false)
+                .contains("AIRFLOW__API_AUTH__JWT_EXPIRATION_TIME=43200"));
+        List<String> airflow2 = MwaaEnvironmentManager.webserverEnv("2.11.2", null, false);
+        assertEquals(1, airflow2.size());
+        assertTrue(airflow2.getFirst().startsWith("AIRFLOW__WEBSERVER__SECRET_KEY="));
+    }
+
+    @Test
+    void identityCenterGetsTheAuthManagerThatKeepsTeamsApart() {
+        assertTrue(MwaaEnvironmentManager.webserverEnv("3.3.1", null, true)
+                .contains("AIRFLOW__CORE__AUTH_MANAGER=mwaa_auth_manager.MwaaAuthManager"));
+    }
+
+    @Test
+    void eachTeamIsADagBundleBesideTheSharedOne() {
+        assertEquals(List.of(), MwaaEnvironmentManager.teamsEnv(Set.of()));
+        assertEquals(List.of("AIRFLOW__CORE__MULTI_TEAM=True", "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=["
+                + "{\"name\":\"dags-folder\",\"classpath\":\"airflow.dag_processing.bundles.local.LocalDagBundle\","
+                + "\"kwargs\":{}},"
+                + "{\"name\":\"team-ml-ops\",\"classpath\":\"airflow.dag_processing.bundles.local.LocalDagBundle\","
+                + "\"team_name\":\"ml-ops\",\"kwargs\":{\"path\":\"/opt/airflow/teams/ml-ops\"}}]"),
+                MwaaEnvironmentManager.teamsEnv(Set.of("ml-ops")));
+    }
+
+    @Test
+    void airflowKnowsTheTeamsBeforeItReadsTheirDags() {
+        String script = MwaaEnvironmentManager.airflowBootstrapScript("3.3.1", true, false, Set.of("ml-ops"));
+
+        assertTrue(script.contains("mkdir -p /opt/airflow/teams/ml-ops\nairflow db migrate && airflow teams sync && "),
+                script);
+        assertTrue(script.contains("export AIRFLOW__CORE__MULTI_TEAM=\"$_FLOCI_ORIG_AIRFLOW__CORE__MULTI_TEAM\""));
+        assertFalse(MwaaEnvironmentManager.airflowBootstrapScript("3.3.1", true, false, Set.of()).contains("team"));
+    }
+
+    @Test
+    void eachVersionProtectsOnlyTheVariablesItsContainerHas() {
+        // Restoring one the container does not have would leave Airflow 2 with an empty auth manager.
+        assertFalse(MwaaEnvironmentManager.airflowBootstrapScript("2.11.2", true, false, Set.of())
+                .contains("AIRFLOW__CORE__AUTH_MANAGER"));
+        assertTrue(MwaaEnvironmentManager.airflowBootstrapScript("3.3.1", true, false, Set.of()).contains(
+                "export AIRFLOW__CORE__AUTH_MANAGER=\"$_FLOCI_ORIG_AIRFLOW__CORE__AUTH_MANAGER\""));
+        assertEquals(List.of(), MwaaEnvironmentManager.airflowConfigurationOptionsEnv(
+                Map.of("api_auth.jwt_secret", "mine"), "3.3.1"));
+        assertEquals(List.of("AIRFLOW__API_AUTH__JWT_SECRET=mine"),
+                MwaaEnvironmentManager.airflowConfigurationOptionsEnv(Map.of("api_auth.jwt_secret", "mine"), "2.11.2"));
     }
 
     @Test
@@ -718,7 +1059,7 @@ class MwaaEnvironmentManagerTest {
 
     @Test
     void bootstrapScriptSnapshotsAndRestoresProtectedVarsAroundTheStartupScript() {
-        String script = MwaaEnvironmentManager.airflowBootstrapScript();
+        String script = MwaaEnvironmentManager.airflowBootstrapScript("2.10.5", true, false, Set.of());
 
         int snapshotIdx = script.indexOf("_FLOCI_ORIG_AIRFLOW__CORE__FERNET_KEY=\"$AIRFLOW__CORE__FERNET_KEY\"");
         int startupIdx = script.indexOf("/startup.sh");
@@ -751,12 +1092,35 @@ class MwaaEnvironmentManagerTest {
             when(dockerClient.copyArchiveToContainerCmd(anyString())).thenReturn(copyCmd);
         }
 
+        private void failCopiesTo(String remotePath) {
+            CopyArchiveToContainerCmd failing = Mockito.mock(CopyArchiveToContainerCmd.class, Mockito.RETURNS_SELF);
+            when(failing.exec()).thenThrow(new RuntimeException("docker cp failed"));
+            when(copyCmd.withRemotePath(remotePath)).thenReturn(failing);
+        }
+
+        /** Without the link Airflow has no home to start in; the sudoers grant is only best-effort. */
+        @Test
+        void aMissingAirflowHomeLinkStopsTheStartAndAMissingSudoersGrantDoesNot() {
+            failCopiesTo("/etc/sudoers.d");
+            startAirflowAndCaptureSpec(false, null);
+            failCopiesTo("/usr/local");
+            Environment environment = new Environment();
+            environment.setName("my-env");
+
+            assertThrows(RuntimeException.class, () -> manager.startAirflowContainer(
+                    environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null, null));
+
+            verify(lifecycleManager).removeIfExists("airflow-container-id");
+            verify(lifecycleManager, times(1)).startCreated(anyString(), any());
+        }
+
         @Test
         void sudoersGrantIsAlwaysInjectedEvenWithoutAStartupScript() {
             startAirflowAndCaptureSpec(false, null);
 
             verify(copyCmd).withRemotePath("/etc/sudoers.d");
-            verify(copyCmd, times(1)).exec();
+            verify(copyCmd).withRemotePath("/usr/local");
+            verify(copyCmd, times(2)).exec();
         }
 
         @Test
@@ -765,7 +1129,7 @@ class MwaaEnvironmentManagerTest {
 
             verify(copyCmd).withRemotePath("/etc/sudoers.d");
             verify(copyCmd).withRemotePath("/");
-            verify(copyCmd, times(2)).exec();
+            verify(copyCmd, times(3)).exec();
         }
 
         @Test
@@ -774,12 +1138,26 @@ class MwaaEnvironmentManagerTest {
 
             verify(copyCmd).withRemotePath("/etc/sudoers.d");
             verify(copyCmd, times(2)).withRemotePath("/tmp");
-            verify(copyCmd, times(3)).exec();
+            verify(copyCmd, times(4)).exec();
+        }
+
+        @Test
+        void aPluginsFileThatCannotBeCopiedPreventsTheContainerFromStarting() {
+            failCopiesTo("/tmp");
+            when(lifecycleManager.create(any())).thenReturn("airflow-container-id");
+            Environment environment = new Environment();
+            environment.setName("my-env");
+
+            assertThrows(IllegalStateException.class, () -> manager.startAirflowContainer(
+                    environment, "2.10.5", "172.18.0.9", "db-secret-pw", null, null, new byte[] {1}));
+
+            verify(lifecycleManager).removeIfExists("airflow-container-id");
+            verify(lifecycleManager, never()).startCreated(anyString(), any());
         }
 
         @Test
         void requirementsInjectionFailurePreventsTheContainerFromStarting() {
-            when(copyCmd.exec()).thenThrow(new RuntimeException("docker cp failed"));
+            failCopiesTo("/tmp");
             when(lifecycleManager.create(any())).thenReturn("airflow-container-id");
 
             Environment environment = new Environment();
@@ -787,7 +1165,7 @@ class MwaaEnvironmentManagerTest {
 
             assertThrows(IllegalStateException.class, () -> manager.startAirflowContainer(
                     environment, "2.10.5", "172.18.0.9", "db-secret-pw", null,
-                    "boto3\n".getBytes(StandardCharsets.UTF_8)));
+                    "boto3\n".getBytes(StandardCharsets.UTF_8), null));
 
             verify(lifecycleManager).removeIfExists("airflow-container-id");
             verify(lifecycleManager, never()).startCreated(anyString(), any());
@@ -795,16 +1173,14 @@ class MwaaEnvironmentManagerTest {
 
         @Test
         void startupScriptInjectionFailurePreventsTheContainerFromStarting() {
-            // Shared copyCmd mock, so this also makes the (best-effort) sudoers-grant copy fail —
-            // that alone must not abort anything; only the configured-startup-script failure should.
-            when(copyCmd.exec()).thenThrow(new RuntimeException("docker cp failed"));
+            failCopiesTo("/");
             when(lifecycleManager.create(any())).thenReturn("airflow-container-id");
 
             Environment environment = new Environment();
             environment.setName("my-env");
 
             assertThrows(IllegalStateException.class, () -> manager.startAirflowContainer(
-                    environment, "2.10.5", "172.18.0.9", "db-secret-pw", "export FOO=bar\n".getBytes(), null));
+                    environment, "2.10.5", "172.18.0.9", "db-secret-pw", "export FOO=bar\n".getBytes(), null, null));
 
             verify(lifecycleManager).removeIfExists("airflow-container-id");
             verify(lifecycleManager, never()).startCreated(anyString(), any());
@@ -983,6 +1359,26 @@ class MwaaEnvironmentManagerTest {
         }
 
         @Test
+        void airflow3HasItsOwnListOfSupportedCommands() {
+            for (String command : List.of(
+                    "assets details", "assets list", "assets materialize", "backfill create", "cheat-sheet",
+                    "connections add", "connections delete", "dags delete", "dags list", "dags list-jobs",
+                    "dags list-import-errors", "dags list-runs", "dags next-execution", "dags pause",
+                    "dags report", "dags reserialize", "dags show", "dags state", "dags test", "dags trigger",
+                    "dags unpause", "db clean", "providers behaviours", "providers get", "providers hooks",
+                    "providers links", "providers list", "providers notifications", "providers secrets",
+                    "providers triggers", "providers widgets", "tasks clear", "tasks failed-deps", "tasks list",
+                    "tasks render", "tasks state", "tasks states-for-dag-run", "tasks test", "variables delete",
+                    "variables get", "variables set", "variables list", "version")) {
+                assertTrue(MwaaEnvironmentManager.isSupportedCliCommand(List.of(command.split(" ")), "3.0.6"), command);
+            }
+            for (String command : List.of("dags backfill", "roles list", "tasks run", "providers triggerer")) {
+                assertFalse(MwaaEnvironmentManager.isSupportedCliCommand(List.of(command.split(" ")), "3.0.6"), command);
+            }
+            assertFalse(MwaaEnvironmentManager.isSupportedCliCommand(List.of("assets", "list"), "2.11.2"));
+        }
+
+        @Test
         void providersNotificationsNeedsAirflow28() throws Exception {
             List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, AIRFLOW_ID, 0, "", "");
 
@@ -1054,7 +1450,8 @@ class MwaaEnvironmentManagerTest {
         void anEnvironment() {
             environment = new Environment();
             environment.setName("my-env");
-            docker = Mockito.mock(DockerClient.class);
+            environment.setAirflowVersion("2.10.3");
+            docker = dockerTakingCopies();
             when(lifecycleManager.getDockerClient()).thenReturn(docker);
             // Docker has no container of any name a test does not give one.
             when(docker.inspectContainerCmd(anyString())).thenAnswer(invocation -> Mockito.mock(
@@ -1112,7 +1509,7 @@ class MwaaEnvironmentManagerTest {
             when(lifecycleManager.startCreated(eq("airflow-container-id"), any())).thenReturn(new ContainerInfo(
                     "airflow-container-id", Map.of(8080, new EndpointInfo("172.18.0.5", 8080))));
 
-            manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "saved-db-pw", null, null);
+            manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "saved-db-pw", null, null, null);
 
             ContainerSpec spec = createdSpec();
             assertTrue(spec.env().contains("AIRFLOW__CORE__FERNET_KEY=saved-fernet-key"));
@@ -1127,7 +1524,7 @@ class MwaaEnvironmentManagerTest {
             when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop here"));
 
             assertThrows(IllegalStateException.class,
-                    () -> manager.startEnvironment(environment, "2.10.5", null, null));
+                    () -> manager.startEnvironment(environment, "2.10.5", null, null, null));
 
             InOrder inOrder = Mockito.inOrder(lifecycleManager);
             for (String volume : List.of(dbName(), airflowName() + "-dags", airflowName() + "-logs")) {
@@ -1148,7 +1545,7 @@ class MwaaEnvironmentManagerTest {
             when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop here"));
 
             assertThrows(IllegalStateException.class,
-                    () -> manager.restartEnvironment(environment, "2.10.5", null, null));
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
 
             ContainerSpec spec = createdSpec();
             assertTrue(spec.env().contains("POSTGRES_PASSWORD=saved-db-pw"));
@@ -1167,10 +1564,31 @@ class MwaaEnvironmentManagerTest {
             when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop here"));
 
             assertThrows(IllegalStateException.class,
-                    () -> manager.restartEnvironment(environment, "2.10.5", null, null));
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
 
             assertEquals(List.of(legacy(dbName())), createdSpec().mounts().stream().map(Mount::getSource).toList());
             verify(lifecycleManager).ensureVolume(legacy(dbName()));
+        }
+
+        @Test
+        void aRestartGivesBackTheVpcAddressOfAContainerRemovedFromOutside() {
+            withSavedSecrets();
+            airflowContainerStarts();
+            subnetInVpc("subnet-a", "vpc-1");
+            when(ec2Service.allocateVpcPrivateIp("000000000000", "us-east-1", "subnet-a"))
+                    .thenReturn(Optional.of("172.31.0.25"));
+            when(ec2Service.attachContainerToVpc("000000000000", "us-east-1", "vpc-1", "subnet-a",
+                    "airflow-container-id", "172.31.0.25")).thenReturn(Optional.of("floci-vpc-1"));
+            environment.setAccountId("000000000000");
+            environment.setNetworkConfiguration(environmentInSubnets("subnet-a").getNetworkConfiguration());
+            manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "saved-db-pw", null, null, null);
+            when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.empty());
+
+            assertThrows(IllegalStateException.class,
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
+
+            verify(ec2Service).releaseVpcPrivateIp("000000000000", "us-east-1", "subnet-a", "172.31.0.25");
+            assertFalse(manager.holdsSubnet("000000000000", "us-east-1", "subnet-a"));
         }
 
         @Test
@@ -1179,7 +1597,7 @@ class MwaaEnvironmentManagerTest {
             when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.empty());
 
             assertThrows(IllegalStateException.class,
-                    () -> manager.restartEnvironment(environment, "2.10.5", null, null));
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
 
             verify(lifecycleManager, never()).ensureVolume(anyString());
             verify(lifecycleManager, never()).create(any());
@@ -1188,7 +1606,7 @@ class MwaaEnvironmentManagerTest {
         @Test
         void aRestartWithoutTheSavedSecretsIsRefused() {
             assertThrows(IllegalStateException.class,
-                    () -> manager.restartEnvironment(environment, "2.10.5", null, null));
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
 
             verify(lifecycleManager, never()).create(any());
         }
@@ -1201,12 +1619,138 @@ class MwaaEnvironmentManagerTest {
             when(lifecycleManager.create(any())).thenThrow(new IllegalStateException("stop here"));
 
             assertThrows(IllegalStateException.class,
-                    () -> manager.restartEnvironment(environment, "2.10.5", null, null));
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
 
             InOrder inOrder = Mockito.inOrder(lifecycleManager);
             inOrder.verify(lifecycleManager).removeIfExistsStrict("old-airflow");
             inOrder.verify(lifecycleManager).removeIfExistsStrict("old-legacy-db");
             inOrder.verify(lifecycleManager).create(any());
+        }
+
+        @Test
+        void theRestOfAFollowedLogIsReadBeforeARestartRemovesItsContainer() throws Exception {
+            withSavedSecrets();
+            airflowContainerStarts();
+            Closeable reader = Mockito.mock(Closeable.class);
+            when(logShipper.follow(any(), eq("airflow-container-id"))).thenReturn(reader);
+            manager.startAirflowContainer(environment, "2.10.5", "172.18.0.9", "saved-db-pw", null, null, null);
+            survivor(airflowName(), "airflow-container-id", false);
+            Mockito.doThrow(new IllegalStateException("Failed to remove container")).doNothing()
+                    .when(lifecycleManager).stopAndRemoveStrict("airflow-container-id", reader);
+            when(lifecycleManager.tryListVolumeNames()).thenReturn(Optional.empty());
+
+            for (int attempt = 0; attempt < 2; attempt++) {
+                assertThrows(IllegalStateException.class,
+                        () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
+            }
+
+            // The reader is left to the removal, which closes it once the container is gone, on the second attempt too.
+            verify(lifecycleManager, times(2)).stopAndRemoveStrict("airflow-container-id", reader);
+            verify(lifecycleManager, never()).removeIfExistsStrict("airflow-container-id");
+            verify(reader, never()).close();
+        }
+
+        /** The SQL statements and shell commands run in a container, without the program that runs them. */
+        private static List<String> statements(List<List<String>> commands) {
+            return commands.stream().map(List::getLast).toList();
+        }
+
+        @Test
+        void theDatabaseIsCopiedOnceAirflowIsGone() {
+            withSavedSecrets();
+            environment.setAirflowContainerId("old-airflow");
+            environment.setDbContainerId("running-db");
+            List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "running-db", 0,
+                    "airflow_before_1\n", "");
+
+            manager.snapshotDatabase(environment, "airflow_before_2");
+
+            verify(lifecycleManager).removeIfExistsStrict("old-airflow");
+            assertEquals(List.of("SELECT datname FROM pg_database WHERE datname LIKE 'airflow_before_%'",
+                    "DROP DATABASE airflow_before_1",
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'airflow'",
+                    "CREATE DATABASE airflow_before_2 TEMPLATE airflow"), statements(commands));
+        }
+
+        @Test
+        void aRollbackPutsTheCopyBackBeforeAirflowStarts() {
+            withSavedSecrets();
+            environment.setDatabaseSnapshot("airflow_before_2");
+            survivor("new-db", "new-db", true);
+            when(lifecycleManager.create(any())).thenReturn("new-db")
+                    .thenThrow(new IllegalStateException("stop at Airflow"));
+            List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "new-db", 0, "1\n", "");
+
+            assertThrows(IllegalStateException.class,
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
+
+            assertEquals(List.of("SELECT 1 FROM pg_database WHERE datname = 'airflow_before_2'",
+                    "DROP DATABASE IF EXISTS airflow WITH (FORCE)",
+                    "ALTER DATABASE airflow_before_2 RENAME TO airflow"),
+                    statements(commands).subList(1, commands.size()));
+            assertNull(environment.getDatabaseSnapshot());
+        }
+
+        @Test
+        void aRunningDatabaseIsNotStartedAgainForACopy() {
+            survivor(dbName(), "running-db", true);
+
+            manager.ensureDatabase(environment);
+
+            assertEquals("running-db", environment.getDbContainerId());
+            verify(lifecycleManager, never()).create(any());
+        }
+
+        @Test
+        void aRunningDatabaseStillWithoutItsCopyGetsItBackBeforeAnotherIsMade() {
+            withSavedSecrets();
+            environment.setDatabaseSnapshot("airflow_before_2");
+            survivor(dbName(), "running-db", true);
+            survivor("new-db", "new-db", true);
+            when(lifecycleManager.create(any())).thenReturn("new-db");
+            List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "new-db", 0, "1\n", "");
+
+            manager.ensureDatabase(environment);
+
+            assertEquals("ALTER DATABASE airflow_before_2 RENAME TO airflow", statements(commands).getLast());
+            assertNull(environment.getDatabaseSnapshot());
+        }
+
+        @Test
+        void aCopyThatFailsSaysWhy() {
+            environment.setDbContainerId("running-db");
+            ContainerExecStubs.completeEveryExec(docker, "running-db", 1, "", "NOTICE: x\nERROR: disk full\n");
+
+            IllegalStateException failure = assertThrows(IllegalStateException.class,
+                    () -> manager.snapshotDatabase(environment, "airflow_before_2"));
+
+            assertEquals("Could not update the metadata database: ERROR: disk full", failure.getMessage());
+        }
+
+        @ParameterizedTest
+        @CsvSource({"2.11.2, 1, airflow db downgrade --to-version 2.11.2 -y",
+                "3.0.6, 2, airflow db downgrade --to-version 3.0.6 -y && airflow fab-db downgrade --to-version 2.4.1 -y"})
+        void theNewerVersionTakesTheDatabaseDown(String toVersion, int containers, String command) {
+            withSavedSecrets();
+            environment.setDbContainerId("running-db");
+            InspectContainerResponse db = Mockito.mock(InspectContainerResponse.class, Mockito.RETURNS_DEEP_STUBS);
+            when(db.getNetworkSettings().getNetworks()).thenReturn(Map.of());
+            when(db.getNetworkSettings().getIpAddress()).thenReturn("172.18.0.9");
+            InspectContainerCmd inspect = Mockito.mock(InspectContainerCmd.class);
+            when(inspect.exec()).thenReturn(db);
+            Mockito.doReturn(inspect).when(docker).inspectContainerCmd("running-db");
+            when(lifecycleManager.create(any())).thenReturn("one-off");
+            List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "one-off", 0, "2.4.1\n", "");
+
+            manager.downgradeDatabase(environment, "3.3.1", toVersion);
+
+            assertEquals(command, statements(commands).getLast());
+            ArgumentCaptor<ContainerSpec> specs = ArgumentCaptor.forClass(ContainerSpec.class);
+            verify(lifecycleManager, times(containers)).create(specs.capture());
+            assertEquals("apache/airflow:3.3.1-python3.12", specs.getValue().image());
+            assertTrue(specs.getValue().env().contains("AIRFLOW__DATABASE__SQL_ALCHEMY_CONN="
+                    + "postgresql+psycopg2://airflow:saved-db-pw@172.18.0.9:5432/airflow"));
+            verify(lifecycleManager, times(containers)).removeIfExistsStrict("one-off");
         }
 
         @Test
@@ -1217,7 +1761,7 @@ class MwaaEnvironmentManagerTest {
                     .when(lifecycleManager).removeIfExistsStrict("stuck-db");
 
             assertThrows(IllegalStateException.class,
-                    () -> manager.restartEnvironment(environment, "2.10.5", null, null));
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
 
             verify(lifecycleManager, never()).create(any());
         }
@@ -1228,7 +1772,7 @@ class MwaaEnvironmentManagerTest {
             dockerCannotSay();
 
             assertThrows(IllegalStateException.class,
-                    () -> manager.restartEnvironment(environment, "2.10.5", null, null));
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
 
             verify(lifecycleManager, never()).create(any());
         }
@@ -1302,6 +1846,67 @@ class MwaaEnvironmentManagerTest {
         }
 
         @Test
+        void aContainerTakenOverIsHandedANewSessionOfItsRole() {
+            List<String> env = new ArrayList<>(List.of(SECRETS));
+            env.add("AIRFLOW_HOME=/usr/local/airflow");
+            env.add("AWS_CONTAINER_CREDENTIALS_FULL_URI=http://127.0.0.1:51679/");
+            survivor(airflowName(), "running-airflow", true, env.toArray(String[]::new));
+            survivor(dbName(), "running-db", true);
+            when(lifecycleManager.adopt(eq("running-airflow"), eq(List.of(8080)), any())).thenReturn(new ContainerInfo(
+                    "running-airflow", Map.of(8080, new EndpointInfo("localhost", 32768))));
+            when(executionRole.current(environment)).thenReturn(Optional.of(roleSession("ASIANEXT")));
+
+            assertTrue(manager.adoptRunningEnvironment(environment));
+
+            assertEquals("ASIANEXT", environment.getExecutionRoleKeyId());
+            verify(docker).copyArchiveToContainerCmd("running-airflow");
+        }
+
+        @Test
+        void theLogOfAContainerTakenOverIsReadOnFromTheStepItsScriptIsAt() throws Exception {
+            survivor(airflowName(), "running-airflow", true, SECRETS);
+            survivor(dbName(), "running-db", true);
+            when(docker.inspectContainerCmd(airflowName()).exec().getConfig().getCmd()).thenReturn(
+                    new String[] {"-c", MwaaEnvironmentManager.airflowBootstrapScript("3.3.1", true, false, Set.of())});
+            when(lifecycleManager.adopt(eq("running-airflow"), eq(List.of(8080)), any())).thenReturn(new ContainerInfo(
+                    "running-airflow", Map.of(8080, new EndpointInfo("localhost", 32768))));
+            List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "running-airflow", 0,
+                    "requirements\n", "");
+            Closeable reader = Mockito.mock(Closeable.class);
+            when(logShipper.followSince(eq(environment), eq("running-airflow"), any(), eq("requirements")))
+                    .thenReturn(reader);
+
+            assertTrue(manager.adoptRunningEnvironment(environment));
+
+            assertTrue(commands.contains(List.of("cat", "/tmp/floci-step")), commands::toString);
+            manager.stopOwnContainers(environment);
+            verify(lifecycleManager).stopAndRemove("running-airflow", reader);
+            verify(reader).close();
+        }
+
+        @ParameterizedTest
+        @CsvSource({"/opt/airflow, 1, false", "/opt/airflow, 1, true", "/usr/local/airflow, 0, false"})
+        void aContainerStartedWithTheImagesAirflowHomeIsGivenAmazonMwaasWhenTakenOver(String home, int links,
+                                                                                    boolean copyFails) {
+            List<String> env = new ArrayList<>(List.of(SECRETS));
+            env.add("AIRFLOW_HOME=" + home);
+            survivor(airflowName(), "running-airflow", true, env.toArray(String[]::new));
+            survivor(dbName(), "running-db", true);
+            when(lifecycleManager.adopt(eq("running-airflow"), eq(List.of(8080)), any())).thenReturn(new ContainerInfo(
+                    "running-airflow", Map.of(8080, new EndpointInfo("localhost", 32768))));
+            CopyArchiveToContainerCmd copy = Mockito.mock(CopyArchiveToContainerCmd.class, Mockito.RETURNS_SELF);
+            if (copyFails) {
+                Mockito.doThrow(new RuntimeException("docker cp failed")).when(copy).exec();
+            }
+            Mockito.doReturn(copy).when(docker).copyArchiveToContainerCmd("running-airflow");
+
+            assertTrue(manager.adoptRunningEnvironment(environment));
+
+            verify(copy, Mockito.times(links)).withRemotePath("/usr/local");
+            assertEquals("running-airflow", environment.getAirflowContainerId());
+        }
+
+        @Test
         void runningContainersAnOlderFlociNamedAreTakenOver() {
             survivor(legacy(airflowName()), "legacy-airflow", true, SECRETS);
             survivor(legacy(dbName()), "legacy-db", true);
@@ -1324,6 +1929,43 @@ class MwaaEnvironmentManagerTest {
 
             verify(lifecycleManager, never()).adopt(anyString(), any(), any());
             assertNull(environment.getAirflowContainerId());
+        }
+
+        /** An older Floci started Airflow 3.0 with its users API taking no credentials the web proxy has. */
+        @ParameterizedTest
+        @CsvSource({"3.0.6, false, false", "3.0.6, true, true", "3.3.1, false, true", "2.11.2, false, true"})
+        void anAirflow30ContainerIsTakenOverOnlyWhenItsUsersCanBeSet(String version, boolean takesPasswords,
+                                                                    boolean takenOver) {
+            environment.setAirflowVersion(version);
+            List<String> env = new ArrayList<>(List.of(SECRETS));
+            if (takesPasswords) {
+                env.add("AIRFLOW__FAB__AUTH_BACKENDS=basic_auth");
+            }
+            survivor(airflowName(), "running-airflow", true, env.toArray(String[]::new));
+            survivor(dbName(), "running-db", true);
+            when(lifecycleManager.adopt(eq("running-airflow"), eq(List.of(8080)), any())).thenReturn(new ContainerInfo(
+                    "running-airflow", Map.of(8080, new EndpointInfo("localhost", 32768))));
+
+            assertEquals(takenOver, manager.adoptRunningEnvironment(environment));
+        }
+
+        /** An older Floci started Airflow with an auth manager that asks nobody what a user may do. */
+        @ParameterizedTest
+        @ValueSource(booleans = {false, true})
+        void anIdentityCenterContainerIsTakenOverOnlyWhenItAsksWhatAUserMayDo(boolean asks) {
+            environment.setAirflowVersion("3.3.1");
+            environment.setIdentityCenterConfiguration(
+                    new IdentityCenterConfiguration("https://example.awsapps.com/start", "d-1234567890"));
+            List<String> env = new ArrayList<>(List.of(SECRETS));
+            if (asks) {
+                env.add("FLOCI_MWAA_CHECK_AUTHORIZATION_URL=http://floci/_floci/mwaa/check-authorization");
+            }
+            survivor(airflowName(), "running-airflow", true, env.toArray(String[]::new));
+            survivor(dbName(), "running-db", true);
+            when(lifecycleManager.adopt(eq("running-airflow"), eq(List.of(8080)), any())).thenReturn(new ContainerInfo(
+                    "running-airflow", Map.of(8080, new EndpointInfo("localhost", 32768))));
+
+            assertEquals(asks, manager.adoptRunningEnvironment(environment));
         }
 
         @Test
@@ -1413,7 +2055,23 @@ class MwaaEnvironmentManagerTest {
             ContainerExecStubs.completeEveryExec(docker, "airflow-container-id", 0, "/opt/airflow/dags/a.py\n"
                     + "/opt/airflow/dags/sub/b.py\n/opt/airflow/dags/__pycache__/a.cpython-311.pyc\n", "");
 
-            assertEquals(List.of("a.py", "sub/b.py"), manager.listDagFiles(environment));
+            assertEquals(List.of(new DagFile(null, "a.py"), new DagFile(null, "sub/b.py")),
+                    manager.listDagFiles(environment));
+        }
+
+        @Test
+        void aTeamsDagFilesAreReadAndRemovedInItsOwnFolder() {
+            environment.setAirflowContainerId("airflow-container-id");
+            environment.setTeams(Map.of("ml-ops", new TeamConfig("arn:aws:s3:::my-bucket", "teams/ml-ops/")));
+            List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, "airflow-container-id", 0,
+                    "/opt/airflow/dags/a.py\n/opt/airflow/teams/ml-ops/sub/a.py\n"
+                            + "/opt/airflow/teams/ml-ops/__pycache__/a.cpython-312.pyc\n", "");
+
+            assertEquals(List.of(new DagFile(null, "a.py"), new DagFile("ml-ops", "sub/a.py")),
+                    manager.listDagFiles(environment));
+            manager.removeDagFile(environment, new DagFile("ml-ops", "sub/a.py"));
+
+            assertEquals(List.of("rm", "-f", "/opt/airflow/teams/ml-ops/sub/a.py"), commands.getLast());
         }
 
         @Test
@@ -1440,9 +2098,9 @@ class MwaaEnvironmentManagerTest {
             manager.markShuttingDown();
 
             assertThrows(MwaaEnvironmentManager.ShuttingDownException.class,
-                    () -> manager.startEnvironment(environment, "2.10.5", null, null));
+                    () -> manager.startEnvironment(environment, "2.10.5", null, null, null));
             assertThrows(MwaaEnvironmentManager.ShuttingDownException.class,
-                    () -> manager.restartEnvironment(environment, "2.10.5", null, null));
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
             assertThrows(MwaaEnvironmentManager.ShuttingDownException.class,
                     () -> manager.adoptRunningEnvironment(environment));
 
@@ -1460,7 +2118,7 @@ class MwaaEnvironmentManagerTest {
                     .thenThrow(new IllegalStateException("port taken"));
 
             assertThrows(IllegalStateException.class,
-                    () -> manager.restartEnvironment(environment, "2.10.5", null, null));
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
 
             assertEquals("db-container-id", environment.getDbContainerId());
         }
@@ -1487,9 +2145,9 @@ class MwaaEnvironmentManagerTest {
             });
 
             assertThrows(MwaaEnvironmentManager.ShuttingDownException.class,
-                    () -> manager.restartEnvironment(environment, "2.10.5", null, null));
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
 
-            verify(lifecycleManager).stopAndRemove("airflow-container-id", null);
+            verify(lifecycleManager).stopAndRemove("airflow-container-id", logReader);
             verify(lifecycleManager).stopAndRemove("db-container-id", null);
         }
 
@@ -1503,7 +2161,7 @@ class MwaaEnvironmentManagerTest {
             });
 
             assertThrows(MwaaEnvironmentManager.ShuttingDownException.class,
-                    () -> manager.restartEnvironment(environment, "2.10.5", null, null));
+                    () -> manager.restartEnvironment(environment, "2.10.5", null, null, null));
 
             verify(lifecycleManager).stopAndRemove("db-container-id", null);
             verify(lifecycleManager, times(1)).create(any());

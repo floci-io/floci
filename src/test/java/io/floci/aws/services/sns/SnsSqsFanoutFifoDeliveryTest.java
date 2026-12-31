@@ -1,15 +1,19 @@
 package io.floci.aws.services.sns;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.SqsServiceFactory;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SqsTestQueue;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 import java.util.Map;
@@ -37,6 +41,29 @@ class SnsSqsFanoutFifoDeliveryTest {
         sqsService = SqsServiceFactory.createInMemory(BASE_URL, regionResolver);
         snsService = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 regionResolver, sqsService, null);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,false", "false,false", "true,true", "false,true"})
+    void fifoPublishReachesAStandardQueueWithoutADeduplicationId(boolean raw, boolean deadLetter) {
+        SqsTestQueue queue = SqsTestQueue.create(sqsService, ACCOUNT, REGION, "orders-");
+        String topic = snsService.createTopic("orders.fifo", Map.of("FifoTopic", "true"), null, REGION).getTopicArn();
+        String endpoint = deadLetter ? queue.arn() + "-missing" : queue.arn();
+        String subscription = snsService.subscribe(topic, "sqs", endpoint, REGION,
+                Map.of("RawMessageDelivery", Boolean.toString(raw))).getSubscriptionArn();
+        if (deadLetter) {
+            snsService.setSubscriptionAttribute(subscription, "RedrivePolicy",
+                    "{\"deadLetterTargetArn\":\"" + queue.arn() + "\"}", REGION);
+        }
+
+        snsService.publish(topic, null, null, "order", null, null, "tenant", "order-42", REGION);
+
+        List<Message> messages = sqsService.receiveMessage(queue.url(), 10, 30, 0, REGION);
+        assertEquals(1, messages.size());
+        Message message = messages.getFirst();
+        assertNull(message.getMessageDeduplicationId());
+        assertEquals("order", raw ? message.getBody()
+                : JacksonConfig.jsonMapper().readTree(message.getBody()).path("Message").asString());
     }
 
     @Test

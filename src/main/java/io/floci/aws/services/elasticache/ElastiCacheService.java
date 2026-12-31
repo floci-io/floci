@@ -1,9 +1,11 @@
 package io.floci.aws.services.elasticache;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
+import io.floci.aws.core.common.CacheIdentifiers;
 import io.floci.aws.core.common.MemoizedSupplier;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -13,9 +15,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.core.storage.StorageJson;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.SecurityGroup;
@@ -23,8 +23,10 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elasticache.ElastiCacheTagResourceArn.TagResourceRef;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerHandle;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
+import io.floci.aws.services.elasticache.container.ElastiCacheMemcachedContainerManager;
 import io.floci.aws.services.elasticache.container.ValkeyClusterFormation;
 import io.floci.aws.services.elasticache.model.AuthMode;
+import io.floci.aws.services.elasticache.model.AuthTokenUpdate;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.CacheParameterGroup;
@@ -45,8 +47,12 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsKeyUsage;
+import io.floci.core.lifecycle.Resettable;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageJson;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
@@ -73,6 +79,8 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
 
@@ -81,7 +89,7 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount
  * Creates Valkey containers and auth proxies on group creation.
  */
 @ApplicationScoped
-public class ElastiCacheService implements ResourceProvider {
+public class ElastiCacheService implements ResourceProvider, Resettable {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheService.class);
 
@@ -105,6 +113,7 @@ public class ElastiCacheService implements ResourceProvider {
     /** RDB archives, base64 encoded, keyed like the snapshot records they belong to. */
     private final AccountAwareStorageBackend<String> snapshotArchives;
     private final ElastiCacheContainerManager containerManager;
+    private final ElastiCacheMemcachedContainerManager memcachedContainerManager;
     private final ElastiCacheProxyManager proxyManager;
     private final ValkeyClusterFormation clusterFormation;
     private final EmulatorConfig config;
@@ -166,9 +175,11 @@ public class ElastiCacheService implements ResourceProvider {
      * alone would let DeleteUserGroup remove a group that the new cache is about to use.
      */
     private final Map<String, Integer> reservedUserGroups = new HashMap<>();
+    private final Event<ReplicationGroupDeleted> groupDeleted;
 
     @Inject
     public ElastiCacheService(ElastiCacheContainerManager containerManager,
+                              ElastiCacheMemcachedContainerManager memcachedContainerManager,
                               ElastiCacheProxyManager proxyManager,
                               ValkeyClusterFormation clusterFormation,
                               StorageFactory storageFactory,
@@ -177,11 +188,14 @@ public class ElastiCacheService implements ResourceProvider {
                               RegionResolver regionResolver,
                               KmsService kmsService,
                               CloudWatchLogsService logsService,
-                              ElastiCacheProvisioningIds provisioningIds) {
+                              ElastiCacheProvisioningIds provisioningIds,
+                              Event<ReplicationGroupDeleted> groupDeleted) {
         this.kmsService = kmsService;
+        this.groupDeleted = groupDeleted;
         this.logsService = logsService;
         this.provisioningIds = provisioningIds;
         this.containerManager = containerManager;
+        this.memcachedContainerManager = memcachedContainerManager;
         this.proxyManager = proxyManager;
         this.clusterFormation = clusterFormation;
         this.config = config;
@@ -629,7 +643,7 @@ public class ElastiCacheService implements ResourceProvider {
     private LogDeliveryConfiguration settleLogDelivery(LogDeliveryConfiguration configuration, String region) {
         if ("cloudwatch-logs".equals(configuration.destinationType())
                 && !logsService.logGroupExists(configuration.logGroup(), region)) {
-            return configuration.failed("Destination log group " + configuration.logGroup() + " does not exist.");
+            return configuration.failed(CloudWatchLogsService.missingLogGroupReason(configuration.logGroup()));
         }
         return configuration;
     }
@@ -689,6 +703,9 @@ public class ElastiCacheService implements ResourceProvider {
     }
 
     private static String defaultEngineVersion(String engine) {
+        if ("memcached".equals(engine)) {
+            return ElastiCacheMemcachedService.ENGINE_VERSION;
+        }
         return "valkey".equals(engine) ? "8.1" : "7.1";
     }
 
@@ -805,9 +822,23 @@ public class ElastiCacheService implements ResourceProvider {
         }
     }
 
+    @Override
+    public void beforeReset() {
+        proxyManager.stopAllForReset();
+        containerManager.stopAllForReset();
+        memcachedContainerManager.stopAllForReset();
+    }
+
+    @Override
+    public void clear() {
+        usedPorts.clear();
+        recordsHoldingTheirPort.clear();
+        securedClusterReplication.clear();
+    }
+
     /**
      * Brings the data plane back up for every group restored from disk. Invoked from
-     * {@code EmulatorLifecycle} after {@code storageFactory.loadAll()}, alongside the other
+     * {@link ElastiCacheStartupHook} after {@code storageFactory.loadAll()}, alongside the other
      * services that restore persisted runtime. Only topology survives a restart — containers,
      * proxies and port reservations are process-local — so each group is re-provisioned from
      * its persisted record, and a group whose data plane cannot come back is reported
@@ -1403,6 +1434,7 @@ public class ElastiCacheService implements ResourceProvider {
                 }
             }
             groups.delete(groupId);
+            groupDeleted.fire(new ReplicationGroupDeleted(group.getArn()));
             LOG.infov("Replication group {0} deleted", groupId);
         }
     }
@@ -1910,7 +1942,7 @@ public class ElastiCacheService implements ResourceProvider {
         cluster.setPreferredAvailabilityZone(request.preferredAvailabilityZone() != null
                 && !request.preferredAvailabilityZone().isBlank()
                 ? request.preferredAvailabilityZone()
-                : regionResolver.getRegion() + "a");
+                : AvailabilityZones.first(regionResolver.getRegion()));
         cluster.setNetworkType(request.networkType() != null && !request.networkType().isBlank()
                 ? request.networkType() : "ipv4");
         cluster.setIpDiscovery(request.ipDiscovery() != null && !request.ipDiscovery().isBlank()
@@ -2123,6 +2155,15 @@ public class ElastiCacheService implements ResourceProvider {
             public String ownerAccountId() {
                 return account;
             }
+
+            // The serverless cache's ARN as ElastiCacheServerlessService mints it, in the cache's account and Region.
+            @Override
+            public List<String> connectResources(String username) {
+                CacheCluster cluster = cacheClusters.getForAccount(account, id).orElse(null);
+                return ElastiCacheService.this.connectResources(account, cluster == null ? null : regionResolver.buildArn(
+                        "elasticache", cluster.getRegion(), account,
+                        "serverlesscache:" + cluster.getServerlessCacheName()), member(username, true));
+            }
         };
     }
 
@@ -2167,6 +2208,49 @@ public class ElastiCacheService implements ResourceProvider {
                     group.getProxyPort(), number == primary));
         }
         return members;
+    }
+
+    /**
+     * A node whose engine runs: its ids, where its server listens, the key of the proxy in front of it, and the
+     * container its server runs in.
+     */
+    public record EngineNode(String nodeId, String shardId, String host, int port, String proxyKey,
+                             String containerId) {}
+
+    /** An available replication group of {@code accountId}, with the nodes whose engine runs. */
+    public record RunningGroup(String accountId, ReplicationGroup group, List<EngineNode> nodes) {}
+
+    /**
+     * Every available replication group, in every account and Region, that has a node whose engine runs: each node of
+     * a cluster-mode group, and the primary of a group without cluster mode, whose replicas share its engine.
+     */
+    public List<RunningGroup> runningGroups() {
+        List<RunningGroup> running = new ArrayList<>();
+        for (AccountEntry<ReplicationGroup> entry : groups.scanAllAccountEntries(k -> true)) {
+            ReplicationGroup group = entry.value();
+            if (group.getStatus() != ReplicationGroupStatus.AVAILABLE) {
+                continue;
+            }
+            List<EngineNode> nodes = new ArrayList<>();
+            String groupId = group.getReplicationGroupId();
+            if (group.isClusterEnabled() && !group.getClusterNodes().isEmpty()) {
+                for (ClusterNode node : group.getClusterNodes()) {
+                    if (node.getContainerHost() != null && node.getContainerPort() > 0) {
+                        nodes.add(new EngineNode(node.getMemberClusterId(), groupId + "-" + node.getNodeGroupId(),
+                                node.getContainerHost(), node.getContainerPort(), node.getMemberClusterId(),
+                                node.getContainerId()));
+                    }
+                }
+            } else if (group.getContainerHost() != null && group.getContainerPort() > 0) {
+                memberCacheClusters(group).stream().filter(MemberCacheCluster::primary).findFirst().ifPresent(primary ->
+                        nodes.add(new EngineNode(primary.cacheClusterId(), groupId + "-0001",
+                                group.getContainerHost(), group.getContainerPort(), groupId, group.getContainerId())));
+            }
+            if (!nodes.isEmpty()) {
+                running.add(new RunningGroup(entry.accountId(), group, List.copyOf(nodes)));
+            }
+        }
+        return running;
     }
 
     /** A cluster-mode-disabled group's member numbers, in order: 1 to NumCacheClusters until a count change. */
@@ -2320,6 +2404,17 @@ public class ElastiCacheService implements ResourceProvider {
                                                     boolean removeUserGroups, boolean deleteAuthToken,
                                                     ReplicationGroupSettings settings,
                                                     List<String> securityGroupIds) {
+        return modifyReplicationGroup(groupId, userGroupIdsToAdd, userGroupIdsToRemove, removeUserGroups,
+                deleteAuthToken ? AuthTokenUpdate.DELETE : AuthTokenUpdate.NONE, settings, securityGroupIds);
+    }
+
+    /** As above, with any change of the auth token. It takes effect at once, also without ApplyImmediately. */
+    public ReplicationGroup modifyReplicationGroup(String groupId, List<String> userGroupIdsToAdd,
+                                                    List<String> userGroupIdsToRemove,
+                                                    boolean removeUserGroups, AuthTokenUpdate authToken,
+                                                    ReplicationGroupSettings settings,
+                                                    List<String> securityGroupIds) {
+        boolean deleteAuthToken = authToken.strategy() == AuthTokenUpdate.Strategy.DELETE;
         settings.validate();
         synchronized (lockFor("rg:" + groupId)) {
             ReplicationGroup group = getReplicationGroup(groupId);
@@ -2336,6 +2431,10 @@ public class ElastiCacheService implements ResourceProvider {
             }
             // every check before any change: the store hands out its own object, so a mutation
             // made before a later refusal would stay visible
+            if (authToken.givesToken()) {
+                requireTakesTokenUpdate(group, authToken, encryptedInTransit, settings.transitEncryptionMode() != null
+                        ? settings.transitEncryptionMode() : group.getTransitEncryptionMode());
+            }
             synchronized (userGroupLock) {
                 Set<String> userGroupsToAdd = new LinkedHashSet<>();
                 Set<String> directUsersToAdd = new LinkedHashSet<>();
@@ -2371,6 +2470,12 @@ public class ElastiCacheService implements ResourceProvider {
                             "AuthTokenUpdateStrategy DELETE is allowed only when transitioning to RBAC: "
                                     + "add a user group in the same request.", 400);
                 }
+                // A group's access control is either an AUTH token or its user groups, so the token would be of no use.
+                if (authToken.givesToken() && !nextUserGroupIds.isEmpty()) {
+                    throw new AwsException("InvalidParameterCombination",
+                            "The auth token of a replication group with a user group cannot be changed: "
+                                    + "remove its user groups in the same request.", 400);
+                }
 
                 Set<String> nextUserIds = new HashSet<>(group.getAssociatedUserIds());
                 nextUserIds.addAll(directUsersToAdd);
@@ -2396,13 +2501,19 @@ public class ElastiCacheService implements ResourceProvider {
                 }
                 if (deleteAuthToken) {
                     group.setAuthToken(null);
+                    group.setPreviousAuthToken(null);
                 }
                 if (securityGroupIds != null) {
                     group.setSecurityGroupIds(securityGroupIds);
                 }
                 if (hadUserGroups && nextUserGroupIds.isEmpty()) {
                     group.setTransitEncryptionEnabled(group.isEncryptedInTransit());
-                    group.setAuthMode(group.getAuthToken() != null ? AuthMode.PASSWORD : AuthMode.NO_AUTH);
+                    // A token a ROTATE left optional is still one until its SET.
+                    group.setAuthMode(group.getAuthToken() != null && group.getAuthMode() == AuthMode.PASSWORD
+                            ? AuthMode.PASSWORD : AuthMode.NO_AUTH);
+                }
+                if (authToken.givesToken()) {
+                    updateAuthToken(group, authToken);
                 }
 
                 groups.put(groupId, group);
@@ -2411,6 +2522,52 @@ public class ElastiCacheService implements ResourceProvider {
                 }
                 return group;
             }
+        }
+    }
+
+    /**
+     * "You can make this modification if the engine version is Valkey 7.2 or higher or Redis 5.0.6 or higher.
+     * ElastiCache must also have encryption in transit enabled and transit encryption mode required", and a SET gives
+     * the "same value as the last AUTH token" and "can only be used with a cluster that has 2 AUTH tokens or 1 optional
+     * AUTH token from using a ROTATE strategy before"
+     * (https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth.html#auth-modifyng-token). AWS refuses another
+     * token with InvalidParameterValue:
+     * https://github.com/aws/aws-emulator-evaluation-suite/blob/f50b34c641b6bf6672ece25e44e6ac269475d276/behavioral/elasticache/check_deploy_replication_group_cfn_auth_enforced.py
+     */
+    private static void requireTakesTokenUpdate(ReplicationGroup group, AuthTokenUpdate update,
+                                                boolean encryptedInTransit, String transitEncryptionMode) {
+        if (!encryptedInTransit || "preferred".equals(transitEncryptionMode)) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Transit encryption must be enabled and required to change the auth token.", 400);
+        }
+        String oldest = "valkey".equalsIgnoreCase(group.getEngine()) ? "7.2" : "5.0.6";
+        if (!isEngineVersionAtLeast(group.getEngineVersion(), oldest)) {
+            throw new AwsException("InvalidParameterCombination", "The auth token can be changed from engine version "
+                    + oldest + " on, not in " + group.getEngineVersion() + ".", 400);
+        }
+        if (update.strategy() == AuthTokenUpdate.Strategy.SET) {
+            if (!group.rotatesAuthToken()) {
+                throw new AwsException("InvalidParameterCombination",
+                        "AuthTokenUpdateStrategy SET is allowed only after ROTATE.", 400);
+            }
+            if (!update.token().equals(group.getAuthToken())) {
+                throw new AwsException("InvalidParameterValue",
+                        "AuthTokenUpdateStrategy SET must be specified with the AuthToken of the last ROTATE.", 400);
+            }
+        }
+    }
+
+    /**
+     * Gives the group its new token. ROTATE leaves the one before it valid, and a group that asked for none open:
+     * "you can still connect without authentication. To require the AUTH token, ... use the SET update strategy."
+     */
+    private static void updateAuthToken(ReplicationGroup group, AuthTokenUpdate update) {
+        if (update.strategy() == AuthTokenUpdate.Strategy.SET) {
+            group.setPreviousAuthToken(null);
+            group.setAuthMode(AuthMode.PASSWORD);
+        } else if (!update.token().equals(group.getAuthToken())) {
+            group.setPreviousAuthToken(group.getAuthToken());
+            group.setAuthToken(update.token());
         }
     }
 
@@ -2440,7 +2597,7 @@ public class ElastiCacheService implements ResourceProvider {
         } catch (AwsException e) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
-        if (!key.isEnabled() || "PendingDeletion".equals(key.getKeyState())) {
+        if (!key.isEnabled() || KmsService.isPendingDeletion(key)) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
         return key.getArn();
@@ -3290,9 +3447,8 @@ public class ElastiCacheService implements ResourceProvider {
         }
 
         if (username == null || username.isEmpty() || "default".equals(username)) {
-            // AUTH password form: the group-level authToken first, unless user groups replaced it
-            if (group.getUserGroupIds().isEmpty() && group.getAuthToken() != null
-                    && password.equals(group.getAuthToken())) {
+            // AUTH password form: the group-level auth tokens first, unless user groups replaced them
+            if (group.getUserGroupIds().isEmpty() && group.takesAuthToken(password)) {
                 return true;
             }
             // Fall back to the "default" user among this group's members
@@ -3357,6 +3513,12 @@ public class ElastiCacheService implements ResourceProvider {
     }
 
     private AuthMode memberAuthMode(String accountId, String groupId, String username) {
+        ElastiCacheUser member = groupMember(accountId, groupId, username);
+        return member == null ? null : member.getAuthMode();
+    }
+
+    /** The enabled user of the group that {@code username} names, {@code default} for a blank name; null for none. */
+    private ElastiCacheUser groupMember(String accountId, String groupId, String username) {
         ReplicationGroup group = groups.getForAccount(accountId, groupId).orElse(null);
         if (group == null) {
             return null;
@@ -3365,9 +3527,34 @@ public class ElastiCacheService implements ResourceProvider {
         return effectiveUserIds(accountId, group).stream()
                 .map(id -> users.getForAccount(accountId, id).orElse(null))
                 .filter(u -> u != null && target.equals(u.getUserName()) && u.isEnabled())
-                .map(ElastiCacheUser::getAuthMode)
                 .findFirst()
                 .orElse(null);
+    }
+
+    /**
+     * The resources an IAM authentication token connects to, on each of which its signer needs the connect action:
+     * "The IAM identity needs an associated policy to grant the elasticache:Connect action to the ElastiCache cache
+     * and ElastiCache user". The user is named by the ARN it is reported with. None when the cache or the user is
+     * missing, so under IAM enforcement such a token signs in nowhere: a group persisted as IAM before IAM sign-in
+     * needed an IAM user holds none.
+     */
+    private List<String> connectResources(String accountId, String cache, ElastiCacheUser member) {
+        if (cache == null || member == null) {
+            return List.of();
+        }
+        return List.of(cache, userArn(accountId, member));
+    }
+
+    /**
+     * The ARN {@code user} of {@code accountId} is reported with: the one stored at CreateUser. A user persisted before
+     * it was stored keeps the default-Region ARN it was always reported with, so its identity stays stable.
+     */
+    public String userArn(String accountId, ElastiCacheUser user) {
+        if (user.getArn() != null) {
+            return user.getArn();
+        }
+        return AwsArnUtils.Arn.of("elasticache", regionResolver.getDefaultRegion(), accountId,
+                "user:" + user.getUserId()).toString();
     }
 
     /**
@@ -3429,6 +3616,13 @@ public class ElastiCacheService implements ResourceProvider {
             @Override
             public String ownerAccountId() {
                 return accountId;
+            }
+
+            @Override
+            public List<String> connectResources(String username) {
+                return ElastiCacheService.this.connectResources(accountId,
+                        groups.getForAccount(accountId, groupId).map(ReplicationGroup::getArn).orElse(null),
+                        groupMember(accountId, groupId, username));
             }
         };
     }
@@ -3697,33 +3891,123 @@ public class ElastiCacheService implements ResourceProvider {
      * drops the suffix and is a 404. Both are declared that way in the service model.
      */
     private static void validateSubnetGroupName(String name) {
-        if (name == null || name.isBlank() || !PARAMETER_GROUP_NAME.matcher(name).matches()) {
+        if (name == null || name.isBlank() || !CacheIdentifiers.isValid(name)) {
             throw new AwsException("InvalidParameterValue",
-                    "The parameter CacheSubnetGroupName is not a valid identifier. Identifiers must "
-                            + "begin with a letter; must contain only ASCII letters, digits, and hyphens; "
-                            + "and must not end with a hyphen or contain two consecutive hyphens.", 400);
+                    CacheIdentifiers.refusal("CacheSubnetGroupName"), 400);
         }
     }
 
     // ── Cache Parameter Groups ────────────────────────────────────────────────
 
-    /** The families AWS accepts, and validates a create against. */
-    private static final List<String> PARAMETER_GROUP_FAMILIES = List.of(
-            "memcached1.4", "memcached1.5", "memcached1.6",
-            "redis2.6", "redis2.8", "redis3.2", "redis4.0", "redis5.0", "redis6.x", "redis7",
-            "valkey7", "valkey8", "valkey9");
+    /** One engine version DescribeCacheEngineVersions reports, with its parameter group family. */
+    public record CacheEngineVersion(String engine, String engineVersion, String family) {}
+
+    /**
+     * The engine versions floci reports, oldest first within each engine, one or more per
+     * parameter group family. Representative rather than exhaustive: AWS lists more patch versions
+     * for the older families.
+     */
+    private static final List<CacheEngineVersion> ENGINE_VERSIONS = List.of(
+            new CacheEngineVersion("memcached", "1.4.14", "memcached1.4"),
+            new CacheEngineVersion("memcached", "1.4.24", "memcached1.4"),
+            new CacheEngineVersion("memcached", "1.4.33", "memcached1.4"),
+            new CacheEngineVersion("memcached", "1.4.34", "memcached1.4"),
+            new CacheEngineVersion("memcached", "1.5.10", "memcached1.5"),
+            new CacheEngineVersion("memcached", "1.5.16", "memcached1.5"),
+            new CacheEngineVersion("memcached", "1.6.6", "memcached1.6"),
+            new CacheEngineVersion("memcached", "1.6.12", "memcached1.6"),
+            new CacheEngineVersion("memcached", "1.6.17", "memcached1.6"),
+            new CacheEngineVersion("memcached", "1.6.22", "memcached1.6"),
+            new CacheEngineVersion("redis", "2.6.13", "redis2.6"),
+            new CacheEngineVersion("redis", "2.8.19", "redis2.8"),
+            new CacheEngineVersion("redis", "2.8.21", "redis2.8"),
+            new CacheEngineVersion("redis", "2.8.22", "redis2.8"),
+            new CacheEngineVersion("redis", "2.8.23", "redis2.8"),
+            new CacheEngineVersion("redis", "2.8.24", "redis2.8"),
+            new CacheEngineVersion("redis", "3.2.4", "redis3.2"),
+            new CacheEngineVersion("redis", "3.2.6", "redis3.2"),
+            new CacheEngineVersion("redis", "3.2.10", "redis3.2"),
+            new CacheEngineVersion("redis", "4.0.10", "redis4.0"),
+            new CacheEngineVersion("redis", "5.0.0", "redis5.0"),
+            new CacheEngineVersion("redis", "5.0.3", "redis5.0"),
+            new CacheEngineVersion("redis", "5.0.4", "redis5.0"),
+            new CacheEngineVersion("redis", "5.0.5", "redis5.0"),
+            new CacheEngineVersion("redis", "5.0.6", "redis5.0"),
+            new CacheEngineVersion("redis", "6.0", "redis6.x"),
+            new CacheEngineVersion("redis", "6.2", "redis6.x"),
+            new CacheEngineVersion("redis", "7.0", "redis7"),
+            new CacheEngineVersion("redis", "7.1", "redis7"),
+            new CacheEngineVersion("valkey", "7.2", "valkey7"),
+            new CacheEngineVersion("valkey", "8.0", "valkey8"),
+            new CacheEngineVersion("valkey", "8.1", "valkey8"),
+            new CacheEngineVersion("valkey", "9.0", "valkey9"));
+
+    /** The families AWS accepts, and validates a create against: one per engine version above. */
+    private static final List<String> PARAMETER_GROUP_FAMILIES = ENGINE_VERSIONS.stream()
+            .map(CacheEngineVersion::family).distinct().toList();
+
+    /** The marker and the sort order: plain string order, as AWS lists them. */
+    private static final Function<CacheEngineVersion, String> ENGINE_VERSION_KEY =
+            v -> v.engine() + "/" + v.engineVersion();
+
+    /**
+     * DescribeCacheEngineVersions, one page. MaxRecords is 20..100 (default 100), as on the sibling
+     * describes; the marker is the sort key of the last version returned.
+     */
+    public PaginatedResult<CacheEngineVersion> describeCacheEngineVersions(String engine, String engineVersion,
+            String family, boolean defaultOnly, Integer maxRecords, String marker) {
+        if (maxRecords != null && (maxRecords < 20 || maxRecords > 100)) {
+            throw new AwsException("InvalidParameterValue",
+                    "Invalid value for max records. Must be between 20 and 100", 400);
+        }
+        List<CacheEngineVersion> matching = describeCacheEngineVersions(engine, engineVersion, family, defaultOnly);
+        return Pagination.paginate(matching, ENGINE_VERSION_KEY,
+                maxRecords != null ? maxRecords : 100, marker, "elasticache-engine-versions",
+                token -> new AwsException("InvalidParameterValue", "Invalid value " + marker + " for Marker.", 400));
+    }
+
+    /**
+     * Each filter narrows the catalogue when given; an engine the catalogue lacks is refused, not
+     * answered empty. {@code defaultOnly} keeps one version per engine: the one
+     * {@code defaultEngineVersion} creates groups at, else the newest in the matching pool. The
+     * result is in plain string order of engine and version, as AWS lists it ({@code 2.8.24}
+     * before {@code 2.8.6}), which is also the order the marker pages in.
+     */
+    public List<CacheEngineVersion> describeCacheEngineVersions(String engine, String engineVersion,
+                                                                String family, boolean defaultOnly) {
+        if (engine != null && ENGINE_VERSIONS.stream().noneMatch(v -> v.engine().equalsIgnoreCase(engine))) {
+            throw new AwsException("InvalidParameterValue", "Invalid engine name: " + engine, 400);
+        }
+        Stream<CacheEngineVersion> candidates = ENGINE_VERSIONS.stream()
+                .filter(v -> engine == null || v.engine().equalsIgnoreCase(engine))
+                .filter(v -> family == null || family.isBlank() || v.family().equals(family));
+        if (defaultOnly) {
+            List<CacheEngineVersion> pool = candidates.toList();
+            if (engineVersion != null && !engineVersion.isBlank()) {
+                // a named version asks for the default of its family, so 6.2 answers for redis6.x
+                Set<String> families = pool.stream().filter(v -> v.engineVersion().equals(engineVersion))
+                        .map(CacheEngineVersion::family).collect(Collectors.toSet());
+                pool = pool.stream().filter(v -> families.contains(v.family())).toList();
+            }
+            // the engine's own default when the pool holds it, else the newest in the pool
+            Map<String, CacheEngineVersion> defaults = new LinkedHashMap<>();
+            for (CacheEngineVersion v : pool) {
+                CacheEngineVersion kept = defaults.get(v.engine());
+                if (kept == null || !kept.engineVersion().equals(defaultEngineVersion(v.engine()))) {
+                    defaults.put(v.engine(), v);
+                }
+            }
+            candidates = defaults.values().stream();
+        }
+        return candidates
+                .filter(v -> engineVersion == null || engineVersion.isBlank() || v.engineVersion().equals(engineVersion))
+                .sorted(Comparator.comparing(ENGINE_VERSION_KEY))
+                .toList();
+    }
 
     /** The families AWS also publishes a cluster-mode default for. */
     private static final List<String> CLUSTER_MODE_FAMILIES = List.of(
             "redis3.2", "redis4.0", "redis5.0", "redis6.x", "redis7", "valkey7", "valkey8", "valkey9");
-
-    /**
-     * Names begin with a letter and hold only letters, digits and single interior hyphens. AWS
-     * applies this to deletes as well as creates, which is why a {@code default.*} group cannot be
-     * deleted: the dot fails this rule before anything looks the group up.
-     */
-    private static final Pattern PARAMETER_GROUP_NAME =
-            Pattern.compile("^[a-zA-Z][a-zA-Z0-9]*(-[a-zA-Z0-9]+)*$");
 
     /**
      * The {@code default.*} groups AWS publishes. Derived rather than stored: nothing can modify or
@@ -3743,12 +4027,14 @@ public class ElastiCacheService implements ResourceProvider {
         return defaults;
     }
 
+    /**
+     * AWS applies the identifier rule to deletes as well as creates, which is why a {@code default.*}
+     * group cannot be deleted: the dot fails this rule before anything looks the group up.
+     */
     private static void validateParameterGroupName(String name) {
-        if (name == null || name.isBlank() || !PARAMETER_GROUP_NAME.matcher(name).matches()) {
+        if (name == null || name.isBlank() || !CacheIdentifiers.isValid(name)) {
             throw new AwsException("InvalidParameterValue",
-                    "The parameter CacheParameterGroupName is not a valid identifier. Identifiers must "
-                            + "begin with a letter; must contain only ASCII letters, digits, and hyphens; "
-                            + "and must not end with a hyphen or contain two consecutive hyphens.", 400);
+                    CacheIdentifiers.refusal("CacheParameterGroupName"), 400);
         }
     }
 

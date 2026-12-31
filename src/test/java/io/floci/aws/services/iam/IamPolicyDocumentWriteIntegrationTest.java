@@ -370,7 +370,8 @@ class IamPolicyDocumentWriteIntegrationTest {
     /**
      * The one clause the two identity validators do not word alike: an {@code Effect} the language
      * does not define answers the inline validator's sentence on an inline write and the managed
-     * one's on a managed write, whichever way the value misses, spelling or type.
+     * one's on a managed write, whether it misses by spelling case or by type. A string no effect
+     * spells ("Permit") is a syntax error on both, as AWS answers it.
      */
     @Test
     void anEffectTheLanguageDoesNotDefineIsWordedByTheValidatorThatReadsIt() {
@@ -391,7 +392,7 @@ class IamPolicyDocumentWriteIntegrationTest {
                     .formParam("PolicyDocument", document),
                     "Syntax errors in policy.");
             expectMalformed(inlinePolicyWrite(userName, "write-effect-wording", document),
-                    "The policy failed legacy parsing");
+                    document.equals(undefined) ? "Syntax errors in policy." : "The policy failed legacy parsing");
         }
     }
 

@@ -90,8 +90,17 @@ public class EcsLoadBalancerRegistrar {
      * the container publishes, which {@link Ec2InstancePorts} maps back to the container.
      */
     public void registerTask(EcsTask task, EcsServiceModel svc, String ec2InstanceId, String region) {
+        registerTask(task, svc == null ? null : svc.getLoadBalancers(), ec2InstanceId, region);
+    }
+
+    /**
+     * As {@link #registerTask(EcsTask, EcsServiceModel, String, String)}, for the load balancers
+     * {@code loadBalancers} names, which are a CodeDeploy task set's when the task runs for one.
+     */
+    public void registerTask(EcsTask task, List<EcsLoadBalancer> loadBalancers, String ec2InstanceId,
+                             String region) {
         List<EcsRegisteredTargets.Target> planned = new ArrayList<>();
-        forEachTarget(task, svc, (tgArn, td, container, binding) -> {
+        forEachTarget(task, loadBalancers, (tgArn, td, container, binding) -> {
             TargetDescription target = instanceTarget(task, region, tgArn, ec2InstanceId, td, container, binding)
                     .orElse(td);
             planned.add(new EcsRegisteredTargets.Target(tgArn, target.getId(), target.getPort()));
@@ -134,7 +143,8 @@ public class EcsLoadBalancerRegistrar {
     public Duration deregisterTask(EcsTask task, EcsServiceModel svc, String region) {
         List<Duration> drains = new ArrayList<>();
         if (task.getTaskArn() == null) {
-            forEachTarget(task, svc, (tgArn, td, container, binding) -> drains.add(deregister(region, tgArn, td)));
+            forEachTarget(task, svc == null ? null : svc.getLoadBalancers(),
+                    (tgArn, td, container, binding) -> drains.add(deregister(region, tgArn, td)));
         } else {
             Optional<EcsRegisteredTargets> recorded = ledger.get(task.getTaskArn());
             if (recorded.isPresent()) {
@@ -370,14 +380,14 @@ public class EcsLoadBalancerRegistrar {
                     NetworkBinding binding);
     }
 
-    private void forEachTarget(EcsTask task, EcsServiceModel svc, TargetAction action) {
-        if (svc == null || svc.getLoadBalancers() == null || svc.getLoadBalancers().isEmpty()) {
+    private void forEachTarget(EcsTask task, List<EcsLoadBalancer> loadBalancers, TargetAction action) {
+        if (loadBalancers == null || loadBalancers.isEmpty()) {
             return;
         }
         if (task.getContainers() == null || task.getContainers().isEmpty()) {
             return;
         }
-        for (EcsLoadBalancer lb : svc.getLoadBalancers()) {
+        for (EcsLoadBalancer lb : loadBalancers) {
             if (lb.getTargetGroupArn() == null || lb.getTargetGroupArn().isBlank()) {
                 continue;
             }

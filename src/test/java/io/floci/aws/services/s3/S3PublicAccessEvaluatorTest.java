@@ -1,6 +1,8 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.RequestPrincipal;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
@@ -20,17 +22,34 @@ class S3PublicAccessEvaluatorTest {
     private static final String BUCKET = "public-bucket";
     private static final String BUCKET_ARN = "arn:aws:s3:::" + BUCKET;
     private static final String OBJECT_ARN = BUCKET_ARN + "/folder/object.txt";
+    private static final IamPolicyEvaluator EVALUATOR = new IamPolicyEvaluator(OBJECT_MAPPER);
+    private static final RequestPrincipal CLOUDFRONT = RequestPrincipal.service("cloudfront.amazonaws.com");
+
+    /** What the bucket policy decides for an anonymous caller whose request offers no condition keys. */
+    private static S3PublicAccessEvaluator.PublicAccessDecision anonymous(String policy, String action,
+                                                                         String resourceArn) {
+        return S3PublicAccessEvaluator.publicPolicyDecision(EVALUATOR, policy, action, resourceArn, Map.of());
+    }
+
+    private static boolean allows(String policy, String action, String resourceArn) {
+        return anonymous(policy, action, resourceArn) == ALLOW;
+    }
+
+    /** What the bucket policy decides for {@code principal} offering {@code context}. */
+    private static S3PublicAccessEvaluator.PublicAccessDecision decision(String policy, RequestPrincipal principal,
+                                                                        Map<String, List<String>> context) {
+        return S3PublicAccessEvaluator.policyDecision(EVALUATOR, policy, principal, "s3:GetObject", OBJECT_ARN,
+                context);
+    }
 
     @Test
     void blankPolicyDoesNotAllow() {
-        assertFalse(S3PublicAccessEvaluator.publicPolicyAllows(
-                OBJECT_MAPPER, "", "s3:GetObject", OBJECT_ARN));
+        assertFalse(allows("", "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
     void invalidJsonDoesNotAllow() {
-        assertFalse(S3PublicAccessEvaluator.publicPolicyAllows(
-                OBJECT_MAPPER, "{not-json", "s3:GetObject", OBJECT_ARN));
+        assertFalse(allows("{not-json", "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
@@ -43,8 +62,7 @@ class S3PublicAccessEvaluatorTest {
                   "Resource":"arn:aws:s3:::public-bucket/*"
                 }}""";
 
-        assertTrue(S3PublicAccessEvaluator.publicPolicyAllows(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertTrue(allows(policy, "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
@@ -57,8 +75,7 @@ class S3PublicAccessEvaluatorTest {
                   "Resource":["arn:aws:s3:::public-bucket"]
                 }}""";
 
-        assertTrue(S3PublicAccessEvaluator.publicPolicyAllows(
-                OBJECT_MAPPER, policy, "s3:ListBucket", BUCKET_ARN));
+        assertTrue(allows(policy, "s3:ListBucket", BUCKET_ARN));
     }
 
     @Test
@@ -71,8 +88,7 @@ class S3PublicAccessEvaluatorTest {
                   "Resource":"arn:aws:s3:::public-bucket/*"
                 }}""";
 
-        assertTrue(S3PublicAccessEvaluator.publicPolicyAllows(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertTrue(allows(policy, "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
@@ -85,12 +101,11 @@ class S3PublicAccessEvaluatorTest {
                   "Resource":"arn:aws:s3:::public-bucket/*"
                 }}""";
 
-        assertEquals(NEUTRAL, S3PublicAccessEvaluator.publicPolicyDecision(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertEquals(NEUTRAL, anonymous(policy, "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
-    void conditionStatementDoesNotAllowAnonymousRead() {
+    void aGrantWhoseConditionTheRequestDoesNotMeetDoesNotAllowAnonymousRead() {
         String policy = """
                 {"Version":"2012-10-17","Statement":{
                   "Effect":"Allow",
@@ -100,8 +115,7 @@ class S3PublicAccessEvaluatorTest {
                   "Condition":{"StringEquals":{"aws:PrincipalAccount":"123456789012"}}
                 }}""";
 
-        assertEquals(NEUTRAL, S3PublicAccessEvaluator.publicPolicyDecision(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertEquals(NEUTRAL, anonymous(policy, "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
@@ -117,14 +131,9 @@ class S3PublicAccessEvaluatorTest {
                   "Condition":{"StringEquals":{"AWS:SourceArn":"%s"}}
                 }}""".formatted(distributionArn);
 
-        assertEquals(ALLOW, S3PublicAccessEvaluator.principalPolicyDecision(
-                OBJECT_MAPPER, policy, "Service", "cloudfront.amazonaws.com",
-                "s3:GetObject", OBJECT_ARN, Map.of("aws:sourcearn", distributionArn)));
-        assertEquals(NEUTRAL, S3PublicAccessEvaluator.principalPolicyDecision(
-                OBJECT_MAPPER, policy, "Service", "cloudfront.amazonaws.com",
-                "s3:GetObject", OBJECT_ARN,
-                Map.of("AWS:SourceArn",
-                        "arn:aws:cloudfront::000000000000:distribution/EOTHER")));
+        assertEquals(ALLOW, decision(policy, CLOUDFRONT, Map.of("aws:sourcearn", List.of(distributionArn))));
+        assertEquals(NEUTRAL, decision(policy, CLOUDFRONT,
+                Map.of("AWS:SourceArn", List.of("arn:aws:cloudfront::000000000000:distribution/EOTHER"))));
     }
 
     @Test
@@ -139,14 +148,10 @@ class S3PublicAccessEvaluatorTest {
                   "Condition":{"Bool":{"aws:PrincipalIsAWSService":"false"}}
                 }}""".formatted(userArn);
 
-        assertEquals(ALLOW, S3PublicAccessEvaluator.principalPolicyDecision(
-                OBJECT_MAPPER, policy, "AWS", userArn, "s3:GetObject", OBJECT_ARN,
-                Map.of("aws:PrincipalIsAWSService", "false")));
-        assertEquals(NEUTRAL, S3PublicAccessEvaluator.principalPolicyDecision(
-                OBJECT_MAPPER, policy, "AWS", userArn, "s3:GetObject", OBJECT_ARN,
-                Map.of("aws:PrincipalIsAWSService", "true")));
-        assertEquals(NEUTRAL, S3PublicAccessEvaluator.principalPolicyDecision(
-                OBJECT_MAPPER, policy, "AWS", userArn, "s3:GetObject", OBJECT_ARN, Map.of()));
+        RequestPrincipal user = RequestPrincipal.iam(userArn);
+        assertEquals(ALLOW, decision(policy, user, Map.of("aws:PrincipalIsAWSService", List.of("false"))));
+        assertEquals(NEUTRAL, decision(policy, user, Map.of("aws:PrincipalIsAWSService", List.of("true"))));
+        assertEquals(NEUTRAL, decision(policy, user, Map.of()));
     }
 
     @Test
@@ -161,9 +166,9 @@ class S3PublicAccessEvaluatorTest {
                   "Resource":"arn:aws:s3:::public-bucket/*"
                 }}""".formatted(oaiArn);
 
-        assertEquals(ALLOW, S3PublicAccessEvaluator.principalPolicyDecision(
-                OBJECT_MAPPER, policy, "AWS", oaiArn,
-                "s3:GetObject", OBJECT_ARN, Map.of()));
+        assertEquals(ALLOW, decision(policy, RequestPrincipal.iam(oaiArn), Map.of()));
+        String otherOaiArn = "arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity EOTHER";
+        assertEquals(NEUTRAL, decision(policy, RequestPrincipal.iam(otherOaiArn), Map.of()));
     }
 
     @Test
@@ -186,16 +191,10 @@ class S3PublicAccessEvaluatorTest {
                   }
                 ]}""";
 
-        assertEquals(ALLOW, S3PublicAccessEvaluator.principalPolicyDecision(
-                OBJECT_MAPPER, policy, "Service", "cloudfront.amazonaws.com",
-                "s3:GetObject", OBJECT_ARN,
-                Map.of("AWS:SourceArn",
-                        "arn:aws:cloudfront::000000000000:distribution/EALLOWED")));
-        assertEquals(DENY, S3PublicAccessEvaluator.principalPolicyDecision(
-                OBJECT_MAPPER, policy, "Service", "cloudfront.amazonaws.com",
-                "s3:GetObject", OBJECT_ARN,
-                Map.of("AWS:SourceArn",
-                        "arn:aws:cloudfront::000000000000:distribution/EBLOCKED")));
+        assertEquals(ALLOW, decision(policy, CLOUDFRONT,
+                Map.of("AWS:SourceArn", List.of("arn:aws:cloudfront::000000000000:distribution/EALLOWED"))));
+        assertEquals(DENY, decision(policy, CLOUDFRONT,
+                Map.of("AWS:SourceArn", List.of("arn:aws:cloudfront::000000000000:distribution/EBLOCKED"))));
     }
 
     @Test
@@ -208,11 +207,8 @@ class S3PublicAccessEvaluatorTest {
                   "Resource":"arn:aws:s3:::public-bucket/*"
                 }}""";
 
-        assertEquals(NEUTRAL, S3PublicAccessEvaluator.publicPolicyDecision(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
-        assertEquals(NEUTRAL, S3PublicAccessEvaluator.principalPolicyDecision(
-                OBJECT_MAPPER, policy, "AWS", "arn:aws:iam::123456789012:user/alice",
-                "s3:GetObject", OBJECT_ARN, Map.of()));
+        assertEquals(NEUTRAL, anonymous(policy, "s3:GetObject", OBJECT_ARN));
+        assertEquals(NEUTRAL, decision(policy, RequestPrincipal.iam("arn:aws:iam::123456789012:user/alice"), Map.of()));
     }
 
     @Test
@@ -222,11 +218,9 @@ class S3PublicAccessEvaluatorTest {
                     + "\"NotPrincipal\":" + notPrincipal + ","
                     + "\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::public-bucket/*\"}}";
 
-            assertEquals(NEUTRAL, S3PublicAccessEvaluator.publicPolicyDecision(
-                    OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN), notPrincipal);
-            assertEquals(NEUTRAL, S3PublicAccessEvaluator.principalPolicyDecision(
-                    OBJECT_MAPPER, policy, "AWS", "arn:aws:iam::123456789012:user/alice",
-                    "s3:GetObject", OBJECT_ARN, Map.of()), notPrincipal);
+            assertEquals(NEUTRAL, anonymous(policy, "s3:GetObject", OBJECT_ARN), notPrincipal);
+            assertEquals(NEUTRAL, decision(policy, RequestPrincipal.iam("arn:aws:iam::123456789012:user/alice"),
+                    Map.of()), notPrincipal);
         }
     }
 
@@ -239,8 +233,7 @@ class S3PublicAccessEvaluatorTest {
                   "Resource":"arn:aws:s3:::public-bucket/*"
                 }}""";
 
-        assertEquals(NEUTRAL, S3PublicAccessEvaluator.publicPolicyDecision(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertEquals(NEUTRAL, anonymous(policy, "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
@@ -261,12 +254,15 @@ class S3PublicAccessEvaluatorTest {
                   }
                 ]}""";
 
-        assertEquals(DENY, S3PublicAccessEvaluator.publicPolicyDecision(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertEquals(DENY, anonymous(policy, "s3:GetObject", OBJECT_ARN));
     }
 
+    /**
+     * A deny limited by a condition refuses only the requests meeting it, as IAM evaluates any statement: a deny on a
+     * key the request does not offer leaves the public grant standing.
+     */
     @Test
-    void conditionalDenyFailsClosedAndOverridesAllow() {
+    void aConditionalDenyRefusesOnlyTheRequestsMeetingItsCondition() {
         String policy = """
                 {"Version":"2012-10-17","Statement":[
                   {
@@ -284,8 +280,27 @@ class S3PublicAccessEvaluatorTest {
                   }
                 ]}""";
 
-        assertEquals(DENY, S3PublicAccessEvaluator.publicPolicyDecision(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertEquals(ALLOW, anonymous(policy, "s3:GetObject", OBJECT_ARN));
+        assertEquals(DENY, S3PublicAccessEvaluator.publicPolicyDecision(EVALUATOR, policy, "s3:GetObject", OBJECT_ARN,
+                Map.of("aws:SourceVpc", List.of("vpc-123"))));
+    }
+
+    /** A grant limited by a condition allows the requests meeting it. */
+    @Test
+    void aGrantWhoseConditionTheRequestMeetsAllowsAnonymousRead() {
+        String policy = """
+                {"Version":"2012-10-17","Statement":{
+                  "Effect":"Allow",
+                  "Principal":"*",
+                  "Action":"s3:ListBucket",
+                  "Resource":"arn:aws:s3:::public-bucket",
+                  "Condition":{"StringLike":{"s3:prefix":"public/*"}}
+                }}""";
+
+        assertEquals(ALLOW, S3PublicAccessEvaluator.publicPolicyDecision(EVALUATOR, policy, "s3:ListBucket", BUCKET_ARN,
+                Map.of("s3:prefix", List.of("public/reports/"))));
+        assertEquals(NEUTRAL, S3PublicAccessEvaluator.publicPolicyDecision(EVALUATOR, policy, "s3:ListBucket",
+                BUCKET_ARN, Map.of("s3:prefix", List.of("private/"))));
     }
 
     @Test
@@ -298,8 +313,7 @@ class S3PublicAccessEvaluatorTest {
                   "Resource":"arn:aws:s3:::public-bucket/folder/*"
                 }}""";
 
-        assertTrue(S3PublicAccessEvaluator.publicPolicyAllows(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertTrue(allows(policy, "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
@@ -312,8 +326,7 @@ class S3PublicAccessEvaluatorTest {
                   "Resource":"arn:aws:s3:::public-bucket/*"
                 }}""";
 
-        assertTrue(S3PublicAccessEvaluator.publicPolicyAllows(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertTrue(allows(policy, "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
@@ -326,8 +339,7 @@ class S3PublicAccessEvaluatorTest {
                   "Resource":"arn:aws:s3:::public-bucket/*"
                 }}""";
 
-        assertEquals(NEUTRAL, S3PublicAccessEvaluator.publicPolicyDecision(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertEquals(NEUTRAL, anonymous(policy, "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
@@ -340,8 +352,7 @@ class S3PublicAccessEvaluatorTest {
                   "NotResource":"arn:aws:s3:::other-bucket/*"
                 }}""";
 
-        assertTrue(S3PublicAccessEvaluator.publicPolicyAllows(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertTrue(allows(policy, "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
@@ -354,8 +365,7 @@ class S3PublicAccessEvaluatorTest {
                   "NotResource":"arn:aws:s3:::public-bucket/*"
                 }}""";
 
-        assertEquals(NEUTRAL, S3PublicAccessEvaluator.publicPolicyDecision(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertEquals(NEUTRAL, anonymous(policy, "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
@@ -368,8 +378,7 @@ class S3PublicAccessEvaluatorTest {
                   "Resource":"arn:aws:s3:::public-bucket/*"
                 }}""";
 
-        assertTrue(S3PublicAccessEvaluator.publicPolicyAllows(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertTrue(allows(policy, "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
@@ -382,8 +391,7 @@ class S3PublicAccessEvaluatorTest {
                   "Resource":"arn:aws:s3:::public-bucket/*"
                 }}""";
 
-        assertEquals(NEUTRAL, S3PublicAccessEvaluator.publicPolicyDecision(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertEquals(NEUTRAL, anonymous(policy, "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
@@ -404,8 +412,7 @@ class S3PublicAccessEvaluatorTest {
                   }
                 ]}""";
 
-        assertEquals(DENY, S3PublicAccessEvaluator.publicPolicyDecision(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertEquals(DENY, anonymous(policy, "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
@@ -418,8 +425,7 @@ class S3PublicAccessEvaluatorTest {
                   "Resource":"arn:aws:s3:::public-bucket/*"
                 }}""";
 
-        assertFalse(S3PublicAccessEvaluator.publicPolicyAllows(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertFalse(allows(policy, "s3:GetObject", OBJECT_ARN));
     }
 
     @Test
@@ -432,8 +438,7 @@ class S3PublicAccessEvaluatorTest {
                   "Resource":"arn:aws:s3:::other-bucket/*"
                 }}""";
 
-        assertFalse(S3PublicAccessEvaluator.publicPolicyAllows(
-                OBJECT_MAPPER, policy, "s3:GetObject", OBJECT_ARN));
+        assertFalse(allows(policy, "s3:GetObject", OBJECT_ARN));
     }
 
 }

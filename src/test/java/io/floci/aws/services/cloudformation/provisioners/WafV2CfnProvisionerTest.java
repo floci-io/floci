@@ -94,6 +94,39 @@ class WafV2CfnProvisionerTest {
     }
 
     @Test
+    void webAclPassesEveryConfigurationMemberOnCreateAndUpdate() {
+        ObjectNode props = requiredProps("portal");
+        props.putObject("OnSourceDDoSProtectionConfig").put("ALBLowReputationMode", "ALWAYS_ON");
+        props.putObject("ApplicationConfig").putArray("Attributes").addObject()
+                .put("Name", "category").putArray("Values").add("retail");
+        props.putObject("MonetizationConfig").put("CurrencyMode", "TEST");
+        props.putObject("AnalyticsConfig").put("Mode", "DISABLED");
+        WebAcl stored = acl("portal", "acl-123", "REGIONAL", "lock-1");
+        stored.setArn("arn:portal");
+        stored.setLabelNamespace("awswaf:111122223333:webacl:portal:");
+        when(wafV2.createWebAcl(any(), eq("REGIONAL"), eq("portal"), eq("us-east-1"))).thenReturn(stored);
+        StackResource resource = resource();
+
+        provisioner.provision(resource, props, context());
+
+        when(wafV2.listWebAcls("REGIONAL")).thenReturn(List.of(stored));
+        when(wafV2.getWebAcl("REGIONAL", "acl-123", "portal")).thenReturn(stored);
+        provisioner.provision(resource, props, context());
+
+        ArgumentCaptor<WebAcl> created = ArgumentCaptor.forClass(WebAcl.class);
+        verify(wafV2).createWebAcl(created.capture(), eq("REGIONAL"), eq("portal"), eq("us-east-1"));
+        ArgumentCaptor<WebAcl> updated = ArgumentCaptor.forClass(WebAcl.class);
+        verify(wafV2).updateWebAcl(updated.capture(), eq("REGIONAL"), eq("acl-123"), eq("portal"), eq("lock-1"));
+        for (WebAcl desired : List.of(created.getValue(), updated.getValue())) {
+            assertEquals("{\"ALBLowReputationMode\":\"ALWAYS_ON\"}", desired.getOnSourceDDoSProtectionConfig());
+            assertEquals("{\"Attributes\":[{\"Name\":\"category\",\"Values\":[\"retail\"]}]}",
+                    desired.getApplicationConfig());
+            assertEquals("{\"CurrencyMode\":\"TEST\"}", desired.getMonetizationConfig());
+            assertEquals("{\"Mode\":\"DISABLED\"}", desired.getAnalyticsConfig());
+        }
+    }
+
+    @Test
     void inPlaceUpdateReconcilesTagsReadFromListTagsForResource() {
         WebAcl existing = acl("portal", "acl-123", "REGIONAL", "lock-1");
         WebAcl fetched = acl("portal", "acl-123", "REGIONAL", "lock-2");
@@ -115,22 +148,49 @@ class WafV2CfnProvisionerTest {
     }
 
     @Test
-    void replacementTracksNewAclEvenWhenOldAclDeleteFails() {
-        WebAcl existing = acl("portal", "acl-old", "REGIONAL", "lock-1");
-        WebAcl created = acl("portal-renamed", "acl-new", "REGIONAL", "lock-2");
-        created.setArn("arn:new");
-        when(wafV2.listWebAcls("REGIONAL")).thenReturn(List.of(existing));
-        when(wafV2.createWebAcl(any(), eq("REGIONAL"), eq("portal-renamed"), eq("us-east-1")))
-                .thenReturn(created);
-        doThrow(new RuntimeException("WAFAssociatedItemException"))
-                .when(wafV2).deleteWebAcl("REGIONAL", "acl-old", "portal", "lock-1");
-        StackResource resource = resource();
-        resource.setPhysicalId("portal|acl-old|REGIONAL");
-
-        provisioner.provision(resource, requiredProps("portal-renamed"), context());
+    void renamedWebAclRecordsThePriorAclAndCommittedCleanupDeletesIt() {
+        CfnResourceDispatcher dispatcher = dispatcher();
+        StackResource resource = renameThroughDispatcher(dispatcher);
 
         assertEquals("portal-renamed|acl-new|REGIONAL", resource.getPhysicalId());
         assertEquals("arn:new", resource.getAttributes().get("Arn"));
+        assertTrue(dispatcher.hasReplacementUpdate(resource));
+        assertEquals("portal|acl-old|REGIONAL", dispatcher.updateCleanupPhysicalId(resource));
+        verify(wafV2, never()).deleteWebAcl(any(), anyString(), anyString(), anyString());
+
+        assertTrue(dispatcher.completeUpdate(resource).complete());
+
+        verify(wafV2).deleteWebAcl("REGIONAL", "acl-old", "portal", "lock-1");
+    }
+
+    @Test
+    void rollbackOfAWebAclReplacementRestoresThePriorAclAndDeletesTheReplacement() {
+        CfnResourceDispatcher dispatcher = dispatcher();
+        StackResource resource = renameThroughDispatcher(dispatcher);
+
+        assertTrue(dispatcher.rollbackUpdate(resource));
+
+        assertEquals("portal|acl-old|REGIONAL", resource.getPhysicalId());
+        assertEquals("arn:old", resource.getAttributes().get("Arn"));
+        verify(wafV2).deleteWebAcl("REGIONAL", "acl-new", "portal-renamed", "lock-2");
+        verify(wafV2, never()).deleteWebAcl("REGIONAL", "acl-old", "portal", "lock-1");
+    }
+
+    private CfnResourceDispatcher dispatcher() {
+        return new CfnResourceDispatcher(mapper, new CloudFormationResourceRegistry(List.of(provisioner)),
+                mock(CfnDynamicReferences.class), null);
+    }
+
+    private StackResource renameThroughDispatcher(CfnResourceDispatcher dispatcher) {
+        WebAcl existing = acl("portal", "acl-old", "REGIONAL", "lock-1");
+        WebAcl created = acl("portal-renamed", "acl-new", "REGIONAL", "lock-2");
+        created.setArn("arn:new");
+        when(wafV2.listWebAcls("REGIONAL")).thenReturn(List.of(existing, created));
+        when(wafV2.createWebAcl(any(), eq("REGIONAL"), eq("portal-renamed"), eq("us-east-1")))
+                .thenReturn(created);
+        return dispatcher.provision("Acl", "AWS::WAFv2::WebACL", requiredProps("portal-renamed"),
+                ProvisionContexts.passthroughEngine(), "us-east-1", "111122223333", "stack",
+                "portal|acl-old|REGIONAL", Map.of("Arn", "arn:old"));
     }
 
     @Test
@@ -201,11 +261,13 @@ class WafV2CfnProvisionerTest {
     @Test
     void unchangedUpdateKeepsIdAndDoesNotCallAssociateWebAcl() {
         StackResource resource = associationResource();
-        resource.setPhysicalId(POOL + "|" + ACL_A);
+        String physicalId = POOL + "|" + ACL_A;
+        resource.setPhysicalId(physicalId);
+        ObjectNode props = associationProps(ACL_A);
 
-        provisioner.provision(resource, associationProps(ACL_A), updateContext(POOL + "|" + ACL_A));
+        provisioner.provision(resource, props, updateContext(physicalId, props.deepCopy()));
 
-        assertEquals(POOL + "|" + ACL_A, resource.getPhysicalId());
+        assertEquals(physicalId, resource.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(resource));
         verifyNoInteractions(wafV2);
     }
@@ -254,8 +316,10 @@ class WafV2CfnProvisionerTest {
         StackResource resource = associationResource();
         resource.setPhysicalId(POOL + "|" + ACL_A);
 
-        provisioner.provision(resource, associationProps(ACL_B), updateContext(POOL + "|" + ACL_A));
+        provisioner.provision(resource, associationProps(ACL_B),
+                updateContext(POOL + "|" + ACL_A, associationProps(ACL_A)));
 
+        verify(wafV2).associateWebAcl(ACL_B, POOL);
         assertEquals(POOL + "|" + ACL_B, resource.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(resource));
         assertEquals(POOL + "|" + ACL_A, provisioner.updateCleanupPhysicalId(resource));
@@ -290,7 +354,8 @@ class WafV2CfnProvisionerTest {
         StackResource resource = associationResource();
         resource.setPhysicalId(POOL + "|" + ACL_A);
 
-        provisioner.provision(resource, associationProps(POOL_2, ACL_A), updateContext(POOL + "|" + ACL_A));
+        provisioner.provision(resource, associationProps(POOL_2, ACL_A),
+                updateContext(POOL + "|" + ACL_A, associationProps(ACL_A)));
 
         assertEquals(POOL_2 + "|" + ACL_A, resource.getPhysicalId());
         verify(wafV2).associateWebAcl(ACL_A, POOL_2);
@@ -624,13 +689,14 @@ class WafV2CfnProvisionerTest {
 
     @Test
     void loggingConfigurationSameArnUpdateRestoresPreviousSettingsOnRollback() {
-        String previous = loggingProps(ACL_A, "arn:logs:old").toString();
+        ObjectNode previousProps = loggingProps(ACL_A, "arn:logs:old");
+        String previous = previousProps.toString();
         when(wafV2.getLoggingConfiguration(ACL_A)).thenReturn(previous);
         StackResource resource = loggingResource();
         resource.setPhysicalId(ACL_A);
         ObjectNode updated = loggingProps(ACL_A, "arn:logs:new");
 
-        provisioner.provision(resource, updated, updateContext(ACL_A));
+        provisioner.provision(resource, updated, updateContext(ACL_A, previousProps));
 
         assertEquals(ACL_A, resource.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(resource));
@@ -711,9 +777,11 @@ class WafV2CfnProvisionerTest {
     void loggingConfigurationReplacementDeletesOldArnOnlyAfterCommit() {
         StackResource resource = loggingResource();
         resource.setPhysicalId(ACL_A);
+        ObjectNode props = loggingProps(ACL_B, "arn:logs:b");
 
-        provisioner.provision(resource, loggingProps(ACL_B, "arn:logs:b"), updateContext(ACL_A));
+        provisioner.provision(resource, props, updateContext(ACL_A, loggingProps(ACL_A, "arn:logs:b")));
 
+        verify(wafV2).putLoggingConfiguration(ACL_B, props.toString());
         assertEquals(ACL_B, resource.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(resource));
         assertEquals(ACL_A, provisioner.updateCleanupPhysicalId(resource));
@@ -808,9 +876,12 @@ class WafV2CfnProvisionerTest {
     }
 
     private ProvisionContext updateContext(String priorPhysicalId) {
-        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolveNode(any(JsonNode.class))).thenAnswer(inv -> inv.getArgument(0));
-        return new ProvisionContext(engine, "us-east-1", "111122223333", "stack", priorPhysicalId);
+        return updateContext(priorPhysicalId, null);
+    }
+
+    private ProvisionContext updateContext(String priorPhysicalId, JsonNode previousProps) {
+        return new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1", "111122223333", "stack",
+                priorPhysicalId, event -> {}, previousProps);
     }
 
     private StackResource associationResource() {

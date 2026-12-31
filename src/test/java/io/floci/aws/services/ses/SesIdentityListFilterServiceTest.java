@@ -1,24 +1,22 @@
 package io.floci.aws.services.ses;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.model.HostedZone;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.ses.model.Identity;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.ses.SesAssertions.assertBadRequest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -72,43 +70,43 @@ class SesIdentityListFilterServiceTest {
 
     @Test
     void nameLength_isCountedAfterTrimming() {
-        assertRefused("Filter IDENTITY_NAME_CONTAINS must be at least 3 characters.",
+        assertBadRequest("Filter IDENTITY_NAME_CONTAINS must be at least 3 characters.",
                 () -> list(Map.of("IDENTITY_NAME_CONTAINS", " ab "), null, null));
-        assertRefused("Filter IDENTITY_NAME_CONTAINS must be at most 320 characters.",
+        assertBadRequest("Filter IDENTITY_NAME_CONTAINS must be at most 320 characters.",
                 () -> list(Map.of("IDENTITY_NAME_CONTAINS", "a".repeat(321)), null, null));
         assertEquals(List.of(), names(Map.of("IDENTITY_NAME_CONTAINS", "a".repeat(320))));
     }
 
     @Test
     void nameLength_countsCharactersRatherThanUtf16Units() {
-        assertRefused("Filter IDENTITY_NAME_CONTAINS must be at least 3 characters.",
+        assertBadRequest("Filter IDENTITY_NAME_CONTAINS must be at least 3 characters.",
                 () -> list(Map.of("IDENTITY_NAME_CONTAINS", "\uD83D\uDE00\uD83D\uDE00"), null, null));
         assertEquals(List.of(), names(Map.of("IDENTITY_NAME_CONTAINS", "\uD83D\uDE00".repeat(320))));
     }
 
     @Test
     void typeAndStatus_areCaseSensitive_andManagedDomainIsRefused() {
-        assertRefused("Invalid identity type <MANAGED_DOMAIN> in filter.",
+        assertBadRequest("Invalid identity type <MANAGED_DOMAIN> in filter.",
                 () -> list(Map.of("IDENTITY_TYPE", "MANAGED_DOMAIN"), null, null));
-        assertRefused("Invalid identity type <domain> in filter.",
+        assertBadRequest("Invalid identity type <domain> in filter.",
                 () -> list(Map.of("IDENTITY_TYPE", "domain"), null, null));
-        assertRefused("Invalid verification status <Pending> in filter.",
+        assertBadRequest("Invalid verification status <Pending> in filter.",
                 () -> list(Map.of("VERIFICATION_STATUS", "Pending"), null, null));
-        assertRefused("Invalid verification status <NotStarted>.",
+        assertBadRequest("Invalid verification status <NotStarted>.",
                 () -> list(Map.of("VERIFICATION_STATUS", "NOT_STARTED"), null, null));
     }
 
     @Test
     void precedence_pageSizeThenNameThenTypeThenStatusThenToken() {
-        assertRefused("Value 0 for parameter PageSize is invalid. PageSize must be between 1 and 1000.",
+        assertBadRequest("Value 0 for parameter PageSize is invalid. PageSize must be between 1 and 1000.",
                 () -> list(Map.of("IDENTITY_NAME_CONTAINS", "ab"), 0, null));
-        assertRefused("Filter IDENTITY_NAME_CONTAINS must be at least 3 characters.",
+        assertBadRequest("Filter IDENTITY_NAME_CONTAINS must be at least 3 characters.",
                 () -> list(Map.of("IDENTITY_NAME_CONTAINS", "ab", "IDENTITY_TYPE", "BOGUS"), null, null));
-        assertRefused("Invalid identity type <BOGUS> in filter.",
+        assertBadRequest("Invalid identity type <BOGUS> in filter.",
                 () -> list(Map.of("IDENTITY_TYPE", "BOGUS", "VERIFICATION_STATUS", "BOGUS"), null, null));
-        assertRefused("Invalid verification status <BOGUS> in filter.",
+        assertBadRequest("Invalid verification status <BOGUS> in filter.",
                 () -> list(Map.of("IDENTITY_TYPE", "EMAIL_ADDRESS", "VERIFICATION_STATUS", "BOGUS"), null, null));
-        assertRefused("Invalid identity type <BOGUS> in filter.",
+        assertBadRequest("Invalid identity type <BOGUS> in filter.",
                 () -> list(Map.of("IDENTITY_TYPE", "BOGUS"), null, "garbage"));
     }
 
@@ -124,17 +122,17 @@ class SesIdentityListFilterServiceTest {
     @Test
     void token_isBoundToTheFilter_andTheRefusalDependsOnWhetherTheRequestHasOne() {
         String filtered = list(Map.of("IDENTITY_NAME_CONTAINS", "filter"), 1, null).nextToken();
-        assertRefused("Invalid NextToken <" + filtered + ">.", () -> list(Map.of(), 1, filtered));
-        assertRefused("Invalid NextToken.", () -> list(Map.of("IDENTITY_NAME_CONTAINS", "other"), 1, filtered));
+        assertBadRequest("Invalid NextToken <" + filtered + ">.", () -> list(Map.of(), 1, filtered));
+        assertBadRequest("Invalid NextToken.", () -> list(Map.of("IDENTITY_NAME_CONTAINS", "other"), 1, filtered));
         String unfiltered = list(Map.of(), 1, null).nextToken();
-        assertRefused("Invalid NextToken.", () -> list(Map.of("IDENTITY_TYPE", "DOMAIN"), 1, unfiltered));
+        assertBadRequest("Invalid NextToken.", () -> list(Map.of("IDENTITY_TYPE", "DOMAIN"), 1, unfiltered));
         assertEquals(List.of("alpha.filter.test"), names(list(Map.of(), 1, unfiltered)));
     }
 
     @Test
     void token_isNotTakenByAFilterWhoseNameSpellsAnAbsentValue() {
         String typeOnly = list(Map.of("IDENTITY_TYPE", "DOMAIN"), 1, null).nextToken();
-        assertRefused("Invalid NextToken.",
+        assertBadRequest("Invalid NextToken.",
                 () -> list(Map.of("IDENTITY_NAME_CONTAINS", "null", "IDENTITY_TYPE", "DOMAIN"), 1, typeOnly));
     }
 
@@ -206,11 +204,5 @@ class SesIdentityListFilterServiceTest {
 
     private static List<String> names(PaginatedResult<Identity> page) {
         return page.items().stream().map(Identity::getIdentity).toList();
-    }
-
-    private static void assertRefused(String message, Executable call) {
-        AwsException e = assertThrows(AwsException.class, call);
-        assertEquals("BadRequestException", e.getErrorCode());
-        assertEquals(message, e.getMessage());
     }
 }

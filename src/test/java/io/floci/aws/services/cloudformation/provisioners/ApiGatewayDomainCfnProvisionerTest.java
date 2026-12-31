@@ -420,7 +420,7 @@ class ApiGatewayDomainCfnProvisionerTest {
         provisioner.provision(r, mappingProps("v1", "newapi1234", "dev"), ctx("api.example.com|v1"));
 
         verify(apiGateway).updateBasePathMapping(REGION, DOMAIN, "v1",
-                List.of(replace("/restApiId", "newapi1234"), replace("/stage", "dev")));
+                List.of(replace("/restapiId", "newapi1234"), replace("/stage", "dev")));
         verify(apiGateway, never()).createBasePathMapping(any(), any(), anyMap());
         verify(apiGateway, never()).deleteBasePathMapping(any(), any(), any());
         assertEquals("api.example.com|v1", r.getPhysicalId());
@@ -435,7 +435,7 @@ class ApiGatewayDomainCfnProvisionerTest {
         provisioner.provision(resource(MAPPING_TYPE, "api.example.com|v1"),
                 mappingProps("v1", "newapi1234", null), ctx("api.example.com|v1"));
 
-        verify(apiGateway).updateBasePathMapping(REGION, DOMAIN, "v1", List.of(replace("/restApiId", "newapi1234")));
+        verify(apiGateway).updateBasePathMapping(REGION, DOMAIN, "v1", List.of(replace("/restapiId", "newapi1234")));
     }
 
     @Test

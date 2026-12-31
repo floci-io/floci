@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.lambda.ProvisionedAllocationRetiringException;
+import io.floci.aws.services.lambda.ProvisionedConcurrencyPool;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -11,6 +13,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -32,11 +35,24 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
 
     private static final Logger LOG = Logger.getLogger(LambdaVersionAliasCfnProvisioner.class);
 
+    private static final Duration PROVISIONED_RETIREMENT_WAIT = Duration.ofSeconds(30);
+    private static final Duration PROVISIONED_POLL = Duration.ofMillis(200);
+    /** Long enough for a first image pull and a slow runtime initialization. */
+    private static final Duration PROVISIONED_READY_WAIT = Duration.ofMinutes(10);
+
     private final LambdaService lambdaService;
+    private final Duration readyWait;
+    private final Duration poll;
 
     @Inject
     public LambdaVersionAliasCfnProvisioner(LambdaService lambdaService) {
+        this(lambdaService, PROVISIONED_READY_WAIT, PROVISIONED_POLL);
+    }
+
+    LambdaVersionAliasCfnProvisioner(LambdaService lambdaService, Duration readyWait, Duration poll) {
         this.lambdaService = lambdaService;
+        this.readyWait = readyWait;
+        this.poll = poll;
     }
 
     @Override
@@ -149,11 +165,21 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         String description = ctx.resolveOptional(props, "Description");
 
         Map<String, Double> routingConfig = parseRoutingConfig(props, ctx);
+        Integer provisionedExecutions = provisionedExecutions(r, props, ctx);
+        if (provisionedExecutions == null
+                && ctx.changes(r.getResourceType(), props).dropped().contains("ProvisionedConcurrencyConfig")) {
+            // Before the alias moves: the allocation being dropped could otherwise refuse the new target.
+            CfnDeletes.safeDelete("Lambda alias provisioned concurrency", aliasName,
+                    () -> lambdaService.deleteProvisionedConcurrency(ctx.region(), functionName, aliasName),
+                    "ResourceNotFoundException");
+        }
 
         LambdaAlias alias;
+        boolean created = false;
         try {
             alias = lambdaService.createAlias(ctx.region(), functionName, aliasName,
                     functionVersion, description, routingConfig);
+            created = true;
         } catch (AwsException e) {
             // An alias surviving from a prior deploy makes create conflict; converge on it rather
             // than failing the stack, so a redeploy is idempotent.
@@ -170,8 +196,111 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             }
         }
 
+        if (provisionedExecutions != null) {
+            try {
+                // An allocation follows its alias to a new version by itself, so an update that leaves
+                // the configuration as it was does not put it again. It does not follow a rename, which
+                // creates a new alias. Either way the alias completes only once its capacity is ready.
+                if (created || !ctx.isUpdate()
+                        || ctx.changes(r.getResourceType(), props).kindOf("ProvisionedConcurrencyConfig")
+                                != PropertyChanges.Kind.UNCHANGED) {
+                    putProvisionedConcurrency(ctx.region(), functionName, aliasName, provisionedExecutions);
+                }
+                awaitProvisionedConcurrency(ctx.region(), functionName, aliasName);
+            } catch (RuntimeException e) {
+                // A failed resource is not deleted on rollback, and the alias this call just created
+                // would keep its version from being deleted.
+                if (created) {
+                    deleteCreatedAlias(ctx.region(), functionName, aliasName, e);
+                }
+                throw e;
+            }
+        }
+
         r.setPhysicalId(alias.getAliasArn());
         r.getAttributes().put("AliasArn", alias.getAliasArn());
+    }
+
+    /**
+     * Retries while the pool is still stopping the environments of the version the alias left, which
+     * it refuses with {@link ProvisionedAllocationRetiringException} until they are gone.
+     */
+    private void putProvisionedConcurrency(String region, String functionName, String aliasName, int executions) {
+        long deadline = System.nanoTime() + PROVISIONED_RETIREMENT_WAIT.toNanos();
+        while (true) {
+            try {
+                lambdaService.putProvisionedConcurrency(region, functionName, aliasName, executions);
+                return;
+            } catch (ProvisionedAllocationRetiringException e) {
+                if (System.nanoTime() > deadline) {
+                    throw e;
+                }
+            }
+            pause(functionName, aliasName);
+        }
+    }
+
+    /**
+     * Waits for the allocation to reach {@code READY}, as CloudFormation does, and fails the resource
+     * with the initialization error when it turns {@code FAILED}.
+     */
+    private void awaitProvisionedConcurrency(String region, String functionName, String aliasName) {
+        long deadline = System.nanoTime() + readyWait.toNanos();
+        while (true) {
+            ProvisionedConcurrencyPool.Status status =
+                    lambdaService.getProvisionedConcurrency(region, functionName, aliasName);
+            String state = status == null ? null : status.status();
+            if ("READY".equals(state)) {
+                return;
+            }
+            if ("FAILED".equals(state)) {
+                throw new IllegalStateException("Provisioned concurrency for " + functionName + ":" + aliasName
+                        + " failed: " + (status.reason() != null ? status.reason() : "initialization failed"));
+            }
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("Provisioned concurrency for " + functionName + ":" + aliasName
+                        + " did not become READY within " + readyWait.toSeconds() + " seconds");
+            }
+            pause(functionName, aliasName);
+        }
+    }
+
+    private void pause(String functionName, String aliasName) {
+        try {
+            Thread.sleep(poll.toMillis());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while waiting for the provisioned concurrency of "
+                    + functionName + ":" + aliasName, e);
+        }
+    }
+
+    private void deleteCreatedAlias(String region, String functionName, String aliasName, RuntimeException cause) {
+        try {
+            lambdaService.deleteAlias(region, functionName, aliasName);
+        } catch (RuntimeException cleanup) {
+            LOG.warnv(cleanup, "Could not delete alias {0} of {1} after its provisioned concurrency failed",
+                    aliasName, functionName);
+            cause.addSuppressed(cleanup);
+        }
+    }
+
+    /**
+     * The declared {@code ProvisionedConcurrencyConfig.ProvisionedConcurrentExecutions}, or null when
+     * the template does not declare the property, validated before the alias is written.
+     */
+    private Integer provisionedExecutions(StackResource r, JsonNode props, ProvisionContext ctx) {
+        JsonNode config = props == null || !props.has("ProvisionedConcurrencyConfig") ? null
+                : ctx.engine().resolvePropertyShape(props.get("ProvisionedConcurrencyConfig"));
+        if (config == null || config.isMissingNode() || config.isNull()) {
+            return null;
+        }
+        Integer executions = config.isObject() ? ctx.resolveOptionalInt(config, "ProvisionedConcurrentExecutions") : null;
+        if (executions == null) {
+            throw new IllegalArgumentException("ProvisionedConcurrencyConfig requires "
+                    + "ProvisionedConcurrentExecutions (" + r.getLogicalId() + ")");
+        }
+        return executions;
     }
 
     /**

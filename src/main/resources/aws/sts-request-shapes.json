@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_sts_shapes.py",
-    "botocore": "botocore 1.44.14 (local/aws/botocore)"
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
   },
   "operations": {
     "GetAccessKeyInfo": "GetAccessKeyInfoRequest",
@@ -59,7 +59,6 @@
       "type": "structure",
       "required": [
         "RoleArn",
-        "RoleSessionName",
         "WebIdentityToken"
       ],
       "members": {
@@ -148,7 +147,8 @@
         "SigningAlgorithm": "jwtAlgorithmType",
         "Scope": "webIdentityTokenScopeType",
         "SubjectMode": "webIdentityTokenSubjectModeType",
-        "Tags": "tagListType"
+        "Tags": "tagListType",
+        "TokenType": "webIdentityTokenTypeType"
       }
     },
     "PolicyDescriptorType": {
@@ -352,6 +352,67 @@
         "AWSIdentity",
         "OriginIdentity"
       ]
+    },
+    "webIdentityTokenTypeType": {
+      "type": "string",
+      "enum": [
+        "AWSIdentity",
+        "JWT_SVID"
+      ]
+    }
+  },
+  "sessionLimits": {
+    "GetFederationToken": {
+      "longTermCaller": true,
+      "iamWithMfa": false,
+      "stsOperations": [
+        "GetCallerIdentity",
+        "GetDelegatedAccessToken",
+        "GetScopedCredentials"
+      ]
+    },
+    "GetSessionToken": {
+      "longTermCaller": true,
+      "iamWithMfa": true,
+      "stsOperations": [
+        "AssumeRole",
+        "GetCallerIdentity",
+        "GetDelegatedAccessToken",
+        "GetScopedCredentials",
+        "GetWebIdentityToken"
+      ]
+    }
+  },
+  "sessionNamespaces": {
+    "iam": "iam",
+    "sts": "sts"
+  },
+  "policyArnLimits": {
+    "AssumeRole": {
+      "member": "PolicyArns",
+      "limit": 10
+    },
+    "AssumeRoleWithSAML": {
+      "member": "PolicyArns",
+      "limit": 10
+    },
+    "AssumeRoleWithWebIdentity": {
+      "member": "PolicyArns",
+      "limit": 10
+    },
+    "GetFederationToken": {
+      "member": "PolicyArns",
+      "limit": 10
+    }
+  },
+  "mfaMembers": {
+    "sts:AssumeRole": {
+      "device": "SerialNumber",
+      "code": "TokenCode"
+    },
+    "sts:GetSessionToken": {
+      "device": "SerialNumber",
+      "code": "TokenCode"
     }
   }
 }

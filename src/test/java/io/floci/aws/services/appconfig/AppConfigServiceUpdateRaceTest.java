@@ -1,7 +1,6 @@
 package io.floci.aws.services.appconfig;
 
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
 import io.floci.aws.services.appconfig.model.DeploymentStrategy;
@@ -9,6 +8,7 @@ import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -76,8 +76,8 @@ class AppConfigServiceUpdateRaceTest {
                 Map.of("Name", "settings", "LocationUri", "hosted"));
 
         deleteWaitsForTheWrite(store,
-                () -> service.updateConfigurationProfile(app.getId(), profile.getId(), "renamed", null),
-                () -> service.deleteConfigurationProfile(app.getId(), profile.getId()));
+                () -> service.replaceConfigurationProfile(app.getId(), profile.getId(), Map.of("Name", "renamed")),
+                () -> service.deleteConfigurationProfile(app.getId(), profile.getId(), null));
 
         assertTrue(service.findConfigurationProfile(profile.getId()).isEmpty(), "the entity outlived its delete");
     }
@@ -91,7 +91,7 @@ class AppConfigServiceUpdateRaceTest {
 
         deleteWaitsForTheWrite(store,
                 () -> service.updateEnvironment(app.getId(), env.getId(), "gamma", null, List.of()),
-                () -> service.deleteEnvironment(app.getId(), env.getId()));
+                () -> service.deleteEnvironment(app.getId(), env.getId(), null));
 
         assertTrue(service.findEnvironment(env.getId()).isEmpty(), "the entity outlived its delete");
     }

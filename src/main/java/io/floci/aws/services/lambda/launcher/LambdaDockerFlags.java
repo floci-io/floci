@@ -9,6 +9,8 @@ import java.util.Map;
 record LambdaDockerFlags(
         List<String> environment,
         List<String> volumes,
+        List<String> tmpfs,
+        Map<String, String> storageOpts,
         List<String> publishedPorts,
         List<String> extraHosts,
         List<String> dnsServers,
@@ -23,6 +25,8 @@ record LambdaDockerFlags(
         List<String> tokens = tokenize(input);
         List<String> environment = new ArrayList<>();
         List<String> volumes = new ArrayList<>();
+        List<String> tmpfs = new ArrayList<>();
+        Map<String, String> storageOpts = new LinkedHashMap<>();
         List<String> publishedPorts = new ArrayList<>();
         List<String> extraHosts = new ArrayList<>();
         List<String> dnsServers = new ArrayList<>();
@@ -37,6 +41,8 @@ record LambdaDockerFlags(
             switch (flag) {
                 case "-e", "--env" -> environment.add(value(tokens, ++index, flag));
                 case "-v", "--volume" -> volumes.add(value(tokens, ++index, flag));
+                case "--tmpfs" -> tmpfs.add(value(tokens, ++index, flag));
+                case "--storage-opt" -> addKeyValue(storageOpts, value(tokens, ++index, flag), flag);
                 case "-p", "--publish" -> publishedPorts.add(value(tokens, ++index, flag));
                 case "--add-host" -> extraHosts.add(value(tokens, ++index, flag));
                 case "--dns" -> dnsServers.add(value(tokens, ++index, flag));
@@ -50,6 +56,7 @@ record LambdaDockerFlags(
             }
         }
         return new LambdaDockerFlags(List.copyOf(environment), List.copyOf(volumes),
+                List.copyOf(tmpfs), Map.copyOf(storageOpts),
                 List.copyOf(publishedPorts), List.copyOf(extraHosts), List.copyOf(dnsServers),
                 Map.copyOf(labels), network, user, privileged, platform);
     }

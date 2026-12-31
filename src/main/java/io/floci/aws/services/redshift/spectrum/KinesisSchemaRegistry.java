@@ -11,10 +11,10 @@ public class KinesisSchemaRegistry extends SchemaBindingRegistry<KinesisSchemaBi
     @Inject
     public KinesisSchemaRegistry(StorageFactory storageFactory) {
         super(storageFactory.<KinesisSchemaBinding>create("redshift", "redshift-kinesis-schemas.json",
-                new TypeReference<>() { }));
+                new TypeReference<>() { }), KinesisSchemaBinding::withDatabaseName);
     }
 
     KinesisSchemaRegistry(AccountAwareStorageBackend<KinesisSchemaBinding> bindings) {
-        super(bindings);
+        super(bindings, KinesisSchemaBinding::withDatabaseName);
     }
 }

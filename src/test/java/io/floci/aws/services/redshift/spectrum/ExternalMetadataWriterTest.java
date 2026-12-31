@@ -24,7 +24,7 @@ import static org.mockito.Mockito.mock;
 class ExternalMetadataWriterTest {
     private static final ExternalSchemaBinding BINDING = new ExternalSchemaBinding("000000000000",
             "000000000000:c", "dev", "analytics", "lake", "arn:aws:iam::000000000000:role/R");
-    private final ExternalMetadataWriter writer = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
+    private final ExternalMetadataWriter writer = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)), JacksonConfig.jsonMapper());
 
     @Test
     void refreshSqlCallsPrivilegedWriterWithGlueMetadataPayload() {
@@ -68,6 +68,64 @@ class ExternalMetadataWriterTest {
         assertThat(sql, containsString("\"databasename\":\"\""));
         assertThat(sql, containsString("IAM_ROLE"));
         assertThat(sql, containsString("\"tables\":[]"));
+    }
+
+    @Test
+    void postgresFederatedSchemaListsAsKindThreeWithItsSourceDatabaseAndOptions() throws Exception {
+        FederatedSchemaBinding binding = new FederatedSchemaBinding("000000000000", "000000000000:c", "dev", "apg",
+                FederatedEngine.POSTGRES, "orders", "sales", "db.example.com", 5433,
+                "arn:aws:iam::000000000000:role/R", "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
+
+        JsonNode payload = refreshPayload("apg", writer.refreshFederatedSql(binding));
+        JsonNode options = JacksonConfig.jsonMapper().readTree(payload.path("esoptions").asString());
+
+        assertEquals(3, payload.path("eskind").asInt());
+        assertEquals("orders", payload.path("databasename").asString());
+        assertEquals("sales", options.path("SCHEMA").asString());
+        assertEquals("db.example.com", options.path("URI").asString());
+        assertEquals(5433, options.path("PORT").asInt());
+        assertEquals("arn:aws:iam::000000000000:role/R", options.path("IAM_ROLE").asString());
+        assertEquals("arn:aws:secretsmanager:us-east-1:000000000000:secret:s", options.path("SECRET_ARN").asString());
+        assertEquals(0, payload.path("tables").size());
+        assertEquals(0, payload.path("columns").size());
+    }
+
+    @Test
+    void postgresFederatedSchemaPopulatesTablesAndColumnsWhenProvided() throws Exception {
+        FederatedSchemaBinding binding = new FederatedSchemaBinding("000000000000", "000000000000:c", "dev", "apg",
+                FederatedEngine.POSTGRES, "orders", "sales", "db.example.com", 5433,
+                "arn:aws:iam::000000000000:role/R", "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
+        List<ExternalMetadataWriter.FederatedTableMetadata> tables = List.of(
+                new ExternalMetadataWriter.FederatedTableMetadata("items", "TABLE", List.of(
+                        new ExternalMetadataWriter.FederatedColumnMetadata("id", "INTEGER", false),
+                        new ExternalMetadataWriter.FederatedColumnMetadata("payload", "VARCHAR(65535)", true))));
+
+        JsonNode payload = refreshPayload("apg", writer.refreshFederatedSql(binding, tables));
+
+        assertEquals(1, payload.path("tables").size());
+        assertEquals("items", payload.path("tables").get(0).path("tablename").asString());
+        assertEquals("TABLE", payload.path("tables").get(0).path("tabletype").asString());
+        assertEquals(2, payload.path("columns").size());
+        assertEquals("id", payload.path("columns").get(0).path("columnname").asString());
+        assertEquals("INTEGER", payload.path("columns").get(0).path("external_type").asString());
+        assertEquals("false", payload.path("columns").get(0).path("is_nullable").asString());
+        assertEquals("payload", payload.path("columns").get(1).path("columnname").asString());
+        assertEquals("true", payload.path("columns").get(1).path("is_nullable").asString());
+    }
+
+    @Test
+    void mysqlFederatedSchemaListsAsKindEightWithoutASchemaOption() throws Exception {
+        FederatedSchemaBinding binding = new FederatedSchemaBinding("000000000000", "000000000000:c", "dev", "ams",
+                FederatedEngine.MYSQL, "shop", null, "mysql.example.com", 3306,
+                "arn:aws:iam::000000000000:role/R", "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
+
+        JsonNode payload = refreshPayload("ams", writer.refreshFederatedSql(binding));
+        JsonNode options = JacksonConfig.jsonMapper().readTree(payload.path("esoptions").asString());
+
+        assertEquals(8, payload.path("eskind").asInt());
+        assertEquals("shop", payload.path("databasename").asString());
+        assertThat(options.has("SCHEMA"), equalTo(false));
+        assertEquals(3306, options.path("PORT").asInt());
     }
 
     @Test
@@ -227,7 +285,7 @@ class ExternalMetadataWriterTest {
         };
 
         SpectrumReadException exception = assertThrows(SpectrumReadException.class,
-                () -> writer.refresh(missingTable, BINDING.accountId(), BINDING));
+                () -> writer.refresh(missingTable, null, BINDING));
 
         assertEquals("42P01", exception.sqlState());
     }
@@ -248,5 +306,19 @@ class ExternalMetadataWriterTest {
         String payloadEnd = "'::jsonb)";
         String escapedJson = sql.substring(prefix.length(), sql.lastIndexOf(payloadEnd));
         return JacksonConfig.jsonMapper().readTree(escapedJson.replace("''", "'").replace("\\\\", "\\"));
+    }
+
+    @Test
+    void schemaOptionsNameTheCatalogRoleWhenTheSchemaHasOne() throws Exception {
+        String catalogRole = "arn:aws:iam::000000000000:role/C,arn:aws:iam::111122223333:role/Catalog";
+        ExternalSchemaBinding binding = new ExternalSchemaBinding(BINDING.accountId(), BINDING.clusterKey(), "dev",
+                "analytics", "lake", BINDING.iamRoleArn(), catalogRole);
+
+        JsonNode with = refreshPayload("analytics", writer.refreshSql(binding, List.of(), Map.of()));
+        JsonNode without = refreshPayload("analytics", writer.refreshSql(BINDING, List.of(), Map.of()));
+
+        assertEquals(catalogRole, JacksonConfig.jsonMapper().readTree(with.path("esoptions").asString())
+                .path("CATALOG_ROLE").asString());
+        assertEquals("{\"IAM_ROLE\":\"" + BINDING.iamRoleArn() + "\"}", without.path("esoptions").asString());
     }
 }

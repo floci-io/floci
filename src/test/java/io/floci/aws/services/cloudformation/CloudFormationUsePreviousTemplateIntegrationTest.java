@@ -2,9 +2,9 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.SqsQueueAssertions.visibilityTimeout;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -33,20 +33,6 @@ class CloudFormationUsePreviousTemplateIntegrationTest {
         .when().post("/")
         .then().statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
-    }
-
-    private String visibilityTimeout(String queueName) {
-        Response url = given().contentType(FORM)
-            .formParam("Action", "GetQueueUrl")
-            .formParam("QueueName", queueName)
-        .when().post("/");
-        String queueUrl = url.xmlPath().getString("GetQueueUrlResponse.GetQueueUrlResult.QueueUrl");
-        return given().contentType(FORM)
-            .formParam("Action", "GetQueueAttributes")
-            .formParam("QueueUrl", queueUrl)
-            .formParam("AttributeName.1", "VisibilityTimeout")
-        .when().post("/")
-        .xmlPath().getString("GetQueueAttributesResponse.GetQueueAttributesResult.Attribute.Value");
     }
 
     @Test

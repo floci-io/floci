@@ -3,7 +3,6 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -12,6 +11,7 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesReceiptRuleService;
+import io.floci.aws.services.ses.SesServiceAccess;
 import io.floci.aws.services.ses.model.ReceiptFilter;
 import io.floci.aws.services.ses.model.ReceiptRule;
 import io.floci.aws.services.ses.model.ReceiptRuleSet;
@@ -46,7 +46,7 @@ class SesReceiptRuleCfnProvisionerTest {
         when(factory.<ReceiptFilter>create(eq("ses"), eq("ses-receipt-filters.json"), any()))
                 .thenReturn(AccountAwareStorageBackend.inMemory(ACCOUNT));
         rules = spy(new SesReceiptRuleService(factory, mock(S3Service.class), mock(SnsService.class),
-                mock(LambdaService.class), mock(ServiceCallAuthorizer.class), new RegionResolver(REGION, ACCOUNT),
+                mock(LambdaService.class), mock(SesServiceAccess.class), new RegionResolver(REGION, ACCOUNT),
                 Clock.systemUTC()));
         rules.createReceiptRuleSet("first", REGION);
         rules.createReceiptRuleSet("second", REGION);

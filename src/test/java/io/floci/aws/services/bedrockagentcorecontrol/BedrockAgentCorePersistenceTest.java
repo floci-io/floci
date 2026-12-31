@@ -2,11 +2,12 @@ package io.floci.aws.services.bedrockagentcorecontrol;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.WalStorage;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Memory;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
@@ -98,7 +99,7 @@ class BedrockAgentCorePersistenceTest {
         Path wal = dir.resolve("runtimes.wal");
         Path walAfterCrash = dir.resolve("runtimes-after-crash.wal");
         WalStorage<String, AgentRuntime> writer =
-                new WalStorage<>(dir.resolve("runtimes.json"), wal, ref, 3_600_000L);
+                new WalStorage<>(dir.resolve("runtimes.json"), wal, ref, 3_600_000L, WalDialect.AWS_CBOR);
         try {
             writer.load();
             RegionResolver regionResolver = new RegionResolver(REGION, "000000000000");
@@ -119,7 +120,7 @@ class BedrockAgentCorePersistenceTest {
             // A copy of the WAL is what a crash leaves behind: nothing later rewrites the runtime.
             Files.copy(wal, walAfterCrash);
             WalStorage<String, AgentRuntime> reader =
-                    new WalStorage<>(dir.resolve("runtimes-after-crash.json"), walAfterCrash, ref, 3_600_000L);
+                    new WalStorage<>(dir.resolve("runtimes-after-crash.json"), walAfterCrash, ref, 3_600_000L, WalDialect.AWS_CBOR);
             try {
                 reader.load();
                 assertEquals(Map.of("team", "ml"), reader.get("runtime:" + REGION + ":" + id).orElseThrow().getTags());

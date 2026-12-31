@@ -19,12 +19,14 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -64,7 +66,7 @@ class RpcV2CborEnforcementIntegrationTest {
     void anRpcV2CallIsRefusedWithoutThePermissionItsOperationNeeds() throws IOException {
         String accessKeyId = userWithPolicy(allow("sns:ListTopics"));
 
-        assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "ListQueues", "{}"), "sqs:ListQueues");
+        assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "ListQueues", "{}"), "sqs:listqueues");
     }
 
     @Test
@@ -75,7 +77,7 @@ class RpcV2CborEnforcementIntegrationTest {
                   {"Effect":"Deny","Action":"sqs:ListQueues","Resource":"*"}
                 ]}""");
 
-        assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "ListQueues", "{}"), "sqs:ListQueues");
+        assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "ListQueues", "{}"), "sqs:listqueues");
     }
 
     @Test
@@ -83,7 +85,7 @@ class RpcV2CborEnforcementIntegrationTest {
         // Signed for SNS, but the path sends it to SQS, which is what runs it.
         String accessKeyId = userWithPolicy(allow("sns:*"));
 
-        assertAccessDenied(sqsRpcV2(accessKeyId, "sns", "ListQueues", "{}"), "sqs:ListQueues");
+        assertAccessDenied(sqsRpcV2(accessKeyId, "sns", "ListQueues", "{}"), "sqs:listqueues");
     }
 
     @Test
@@ -96,7 +98,7 @@ class RpcV2CborEnforcementIntegrationTest {
                 "DeleteQueue", """
                         {"QueueUrl": "%s"}
                         """.formatted(queueUrl)),
-                "sqs:DeleteQueue");
+                "sqs:deletequeue");
     }
 
     @Test
@@ -105,7 +107,7 @@ class RpcV2CborEnforcementIntegrationTest {
         String accessKeyId = userWithPolicy(allow("sns:ListTopics"));
 
         assertAccessDenied(sqsRpcV2(signed(accessKeyId, "sqs").header("smithy-protocol", "unrecognised"),
-                "ListQueues", "{}"), "sqs:ListQueues");
+                "ListQueues", "{}"), "sqs:listqueues");
     }
 
     @Test
@@ -115,6 +117,22 @@ class RpcV2CborEnforcementIntegrationTest {
                 .extract().asByteArray();
 
         assertEquals("MissingAuthenticationTokenException", CBOR_MAPPER.readTree(body).path("__type").asString());
+    }
+
+    /**
+     * An operation AWS serves without credentials reaches its service unsigned over RPC v2 as well: the path names
+     * Cognito's InitiateAuth by its service's target prefix, as the endpoint dispatches it, and its signed
+     * AdminInitiateAuth is still refused.
+     */
+    @Test
+    void anUnsignedRpcV2CallToAnOperationAwsServesWithoutCredentialsIsNotRefused() {
+        byte[] served = rpcV2(given(), "AWSCognitoIdentityProviderService", "InitiateAuth", "{}")
+                .extract().asByteArray();
+        assertFalse(new String(served, StandardCharsets.ISO_8859_1).contains("MissingAuthenticationToken"));
+        byte[] refused = rpcV2(given(), "AWSCognitoIdentityProviderService", "AdminInitiateAuth", "{}")
+                .statusCode(403)
+                .extract().asByteArray();
+        assertTrue(new String(refused, StandardCharsets.ISO_8859_1).contains("MissingAuthenticationToken"));
     }
 
     @Test
@@ -132,7 +150,7 @@ class RpcV2CborEnforcementIntegrationTest {
         String accessKeyId = userWithPolicy(allow("sqs:SendMessageBatch"));
 
         assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "SendMessageBatch", sendBatch(queueUrl)),
-                "sqs:SendMessage");
+                "sqs:sendmessage");
     }
 
     @Test
@@ -146,7 +164,7 @@ class RpcV2CborEnforcementIntegrationTest {
 
         sqsRpcV2(accessKeyId, "sqs", "SendMessage", sendMessage(allowed))
                 .statusCode(200);
-        assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "SendMessage", sendMessage(other)), "sqs:SendMessage");
+        assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "SendMessage", sendMessage(other)), "sqs:sendmessage");
     }
 
     @Test
@@ -160,7 +178,7 @@ class RpcV2CborEnforcementIntegrationTest {
 
         assertAccessDenied(sqsRpcV2(accessKeyId, "sqs", "DeleteQueue", """
                 {"QueueUrl": "%s"}
-                """.formatted(queueUrl)), "sqs:DeleteQueue");
+                """.formatted(queueUrl)), "sqs:deletequeue");
     }
 
     @Test

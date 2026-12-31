@@ -10,6 +10,7 @@ import io.floci.aws.core.common.auth.CredentialScope;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.netty.handler.codec.http.QueryStringDecoder;
 import io.vertx.core.MultiMap;
@@ -23,7 +24,6 @@ import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
@@ -39,8 +39,6 @@ public class ChannelAuthentication {
     private static final String AUTHORIZATION = "Authorization";
     private static final String DATE = "X-Amz-Date";
     private static final String TOKEN = "X-Amz-Security-Token";
-    private static final Set<String> PRESIGN_PARAMETERS = Set.of("X-Amz-Algorithm", "X-Amz-Credential",
-            DATE, "X-Amz-Expires", "X-Amz-SignedHeaders", "X-Amz-Signature", TOKEN);
     private static final byte[] EMPTY_BODY = new byte[0];
 
     private final IamService iamService;
@@ -65,6 +63,11 @@ public class ChannelAuthentication {
     public record AgentIdentity(String accountId, String region, String instanceId) {}
 
     private record Claim(SigV4SignedRequest signature, CredentialScope scope, String sessionToken, String host) {}
+
+    /** The action opening or creating a channel is authorized as. */
+    static String action(String operation) {
+        return IamAuthorizedActions.actionFor("ssmmessages", operation);
+    }
 
     /** Returns the signing instance. The caller must match it to the target of the requested channel. */
     public AgentIdentity authenticateAgent(HttpServerRequest request, byte[] body, String action) {
@@ -123,7 +126,7 @@ public class ChannelAuthentication {
                     .orElseThrow(ChannelAuthentication::denied);
             verify(request, EMPTY_BODY, claim, secret);
             iamEnforcement.authorizeRequestParameters(AccountResolver.SIGV4_SCHEME + " Credential="
-                    + claim.signature().credential(), "ssmmessages:OpenDataChannel", sessionArn, request::getParam);
+                    + claim.signature().credential(), action("OpenDataChannel"), sessionArn, request::getParam);
             return Optional.of(key);
         });
     }
@@ -132,7 +135,7 @@ public class ChannelAuthentication {
         MultiMap headers = request.headers();
         String authorization = single(headers.getAll(AUTHORIZATION));
         Map<String, List<String>> params = queryParameters(request.query());
-        boolean presigned = PRESIGN_PARAMETERS.stream().anyMatch(params::containsKey);
+        boolean presigned = SigV4SignedRequest.PRESIGN_PARAMETERS.stream().anyMatch(params::containsKey);
         if (presigned && authorization != null) {
             throw denied();
         }

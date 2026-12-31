@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -174,6 +175,56 @@ class ApiGatewayDeploymentStageNameIntegrationTest {
                 .then()
                 .statusCode(200)
                 .body("variables.lambdaAlias", equalTo("LIVE"));
+    }
+
+    // ── the stage's cache cluster and tracing, as AWS applies them (measured) ──
+
+    @Test @Order(8)
+    void createDeploymentWithStageName_setsItsCacheClusterAndTracing() {
+        deploy("{\"stageName\":\"cached\",\"cacheClusterEnabled\":true,\"cacheClusterSize\":\"0.5\","
+                + "\"tracingEnabled\":true}");
+
+        stage("cached")
+                .body("cacheClusterEnabled", equalTo(true))
+                .body("cacheClusterSize", equalTo("0.5"))
+                .body("cacheClusterStatus", equalTo("AVAILABLE"))
+                .body("tracingEnabled", equalTo(true));
+    }
+
+    @Test @Order(9)
+    void aRedeployKeepsTheCacheClusterUntilItTurnsItOff() {
+        deploy("{\"stageName\":\"cached\"}");
+        stage("cached")
+                .body("cacheClusterEnabled", equalTo(true))
+                .body("tracingEnabled", equalTo(true));
+
+        // A size resizes the enabled cluster, as the request documents it; not measured.
+        deploy("{\"stageName\":\"cached\",\"cacheClusterSize\":\"1.6\"}");
+        stage("cached")
+                .body("cacheClusterEnabled", equalTo(true))
+                .body("cacheClusterSize", equalTo("1.6"));
+
+        deploy("{\"stageName\":\"cached\",\"cacheClusterEnabled\":false}");
+        stage("cached")
+                .body("cacheClusterEnabled", equalTo(false))
+                .body("cacheClusterSize", equalTo("1.6"))
+                .body("tracingEnabled", equalTo(true));
+    }
+
+    private static ValidatableResponse stage(String name) {
+        return given()
+                .when().get("/restapis/" + apiId + "/stages/" + name)
+                .then()
+                .statusCode(200);
+    }
+
+    private static void deploy(String request) {
+        given()
+                .contentType(ContentType.JSON)
+                .body(request)
+                .when().post("/restapis/" + apiId + "/deployments")
+                .then()
+                .statusCode(201);
     }
 
     // ── without stageName nothing is deployed (unchanged behaviour) ───────────

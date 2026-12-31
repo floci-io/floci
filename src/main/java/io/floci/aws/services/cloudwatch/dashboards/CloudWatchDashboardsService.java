@@ -9,9 +9,9 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.dashboards.model.Dashboard;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -394,7 +394,7 @@ public class CloudWatchDashboardsService {
             return arn;
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        return new AwsArnUtils.Arn(parsed.partition(), parsed.service(), "", parsed.accountId(), parsed.resource())
+        return AwsArnUtils.Arn.global(parsed.partition(), parsed.service(), parsed.accountId(), parsed.resource())
                 .toString();
     }
 }

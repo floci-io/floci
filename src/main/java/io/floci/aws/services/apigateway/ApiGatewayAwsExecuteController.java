@@ -1,8 +1,21 @@
 package io.floci.aws.services.apigateway;
 
 import jakarta.inject.Inject;
-import jakarta.ws.rs.*;
-import jakarta.ws.rs.core.*;
+import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HEAD;
+import jakarta.ws.rs.OPTIONS;
+import jakarta.ws.rs.PATCH;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 /**
  * LocalStack-compatible execute endpoint for deployed REST APIs.
@@ -31,6 +44,20 @@ public class ApiGatewayAwsExecuteController {
                               @PathParam("stageName") String stageName,
                               @PathParam("proxy") String proxy) {
         return executeController.dispatch("GET", apiId, stageName, proxy, headers, uriInfo, null);
+    }
+
+    /**
+     * Dispatched as {@code HEAD}, so the route match, the signature check and the integration see the
+     * method the caller used. Without a handler of its own JAX-RS answers it through {@code @GET},
+     * which reports it as {@code GET}.
+     */
+    @HEAD
+    @Path("/{proxy: .*}")
+    public Response handleHead(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                               @PathParam("apiId") String apiId,
+                               @PathParam("stageName") String stageName,
+                               @PathParam("proxy") String proxy) {
+        return executeController.dispatch("HEAD", apiId, stageName, proxy, headers, uriInfo, null);
     }
 
     @POST

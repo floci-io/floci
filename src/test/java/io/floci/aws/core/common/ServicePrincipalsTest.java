@@ -9,7 +9,10 @@ import java.util.Locale;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Service principals are {@code <service>.amazonaws.com} in every partition (the CDK's rule in
@@ -27,6 +30,26 @@ class ServicePrincipalsTest {
         assertEquals("logs.amazonaws.com",
                 ServicePrincipals.canonical("logs." + partition.region() + "." + partition.dnsSuffix()));
         assertEquals("logs", ServicePrincipals.serviceName("logs." + partition.region() + "." + partition.dnsSuffix()));
+    }
+
+    /** A KMS grant names its grantee as a service principal or as an ARN or account, as AMP's names its own. */
+    @ParameterizedTest
+    @MethodSource("io.floci.aws.testing.PartitionMatrix#cases")
+    void aNameEndingInAPartitionsSuffixIsAServicePrincipalAndAnArnOrAnAccountIsNot(PartitionCase partition) {
+        assertTrue(ServicePrincipals.isServicePrincipal("aps." + partition.region() + "." + partition.dnsSuffix()));
+        assertTrue(ServicePrincipals.isServicePrincipal("aps." + partition.dnsSuffix()));
+        assertFalse(ServicePrincipals.isServicePrincipal("arn:" + partition.partition() + ":iam::111122223333:root"));
+        assertFalse(ServicePrincipals.isServicePrincipal("111122223333"));
+        assertFalse(ServicePrincipals.isServicePrincipal("*"));
+        assertFalse(ServicePrincipals.isServicePrincipal(null));
+    }
+
+    @Test
+    void aPrincipalNeedsAServiceName() {
+        IllegalArgumentException error =
+                assertThrows(IllegalArgumentException.class, () -> ServicePrincipals.of(null));
+
+        assertEquals("A service principal needs a service name", error.getMessage());
     }
 
     @Test

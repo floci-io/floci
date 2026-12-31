@@ -1,0 +1,122 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/trusted-access-programs.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/toc-contents.json"
+    ],
+    "fetcher": "tools/aws/fetch_bedrock_scope_permissions.py",
+    "retrieved": "2026-12-17",
+    "note": "The trusted access programs page's prerequisite of the organization scope, as it stands, with the action every caller needs and the one a caller in a delegated administrator account also needs, and each operation of its table whose API reference page says it needs management-account or delegated-administrator authority, with that sentence. And each row of each program page's table of caller permissions and storage paths, as it stands: the scope, the operations' own actions as the cell gives them, the other actions, what the cell's clause names them on, each action a delegated administrator also needs, and the storage path."
+  },
+  "organizationScope": {
+    "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/trusted-access-programs.html",
+    "sentences": [
+      "For organization scope, an organization in AWS Organizations with all features enabled, and access to its management account or to an account registered as a delegated administrator for Amazon Bedrock.",
+      "The caller needs permission for organizations:DescribeOrganization.",
+      "A caller in a delegated administrator account also needs permission for organizations:ListDelegatedAdministrators."
+    ],
+    "action": "organizations:DescribeOrganization",
+    "delegatedAdministrator": "organizations:ListDelegatedAdministrators",
+    "operations": [
+      {
+        "operation": "StartTrustedAccessProgramOrganizationApplication",
+        "sentence": "Requires operation permission and management-account or Bedrock-specific delegated-administrator authority."
+      },
+      {
+        "operation": "GetTrustedAccessProgramOrganizationEnrollment",
+        "sentence": "Requires operation permission and management-account or Bedrock-specific delegated-administrator authority."
+      },
+      {
+        "operation": "PutTrustedAccessProgramOrganizationEnrollment",
+        "sentence": "Every write requires operation permission and management-account or Bedrock-specific delegated-administrator authority."
+      }
+    ]
+  },
+  "storage": [
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/anthropic-efs-enterprise-data-controls.html",
+      "scope": "Account",
+      "permissions": "bedrock:*AccountDataRetentionStorage",
+      "own": "bedrock:*AccountDataRetentionStorage",
+      "also": [],
+      "delegatedAdministrator": [],
+      "path": "/v1/data_retention/storage/anthropic"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/anthropic-efs-enterprise-data-controls.html",
+      "scope": "Organization",
+      "permissions": "bedrock:*OrganizationDataRetentionStorage, plus organizations:DescribeOrganization on *. A delegated administrator also needs organizations:ListDelegatedAdministrators on *.",
+      "own": "bedrock:*OrganizationDataRetentionStorage",
+      "also": [
+        "organizations:DescribeOrganization"
+      ],
+      "where": {
+        "on": "*"
+      },
+      "delegatedAdministrator": [
+        {
+          "action": "organizations:ListDelegatedAdministrators",
+          "on": "*"
+        }
+      ],
+      "path": "/v1/data_retention/organization-storage/anthropic"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/anthropic-efs-enterprise-data-controls.html",
+      "scope": "Project",
+      "permissions": "bedrock:*ProjectDataRetentionStorage on the project ARN",
+      "own": "bedrock:*ProjectDataRetentionStorage",
+      "also": [],
+      "where": {
+        "on": "type",
+        "type": "project"
+      },
+      "delegatedAdministrator": [],
+      "path": "/v1/projects/{projectIdentifier}/data_retention/storage/anthropic"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/openai-private-safety-processing.html",
+      "scope": "Account",
+      "permissions": "bedrock:*AccountDataRetentionStorage",
+      "own": "bedrock:*AccountDataRetentionStorage",
+      "also": [],
+      "delegatedAdministrator": [],
+      "path": "/v1/data_retention/storage/openai"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/openai-private-safety-processing.html",
+      "scope": "Organization",
+      "permissions": "bedrock:*OrganizationDataRetentionStorage, plus organizations:DescribeOrganization on *. A delegated administrator also needs organizations:ListDelegatedAdministrators on *.",
+      "own": "bedrock:*OrganizationDataRetentionStorage",
+      "also": [
+        "organizations:DescribeOrganization"
+      ],
+      "where": {
+        "on": "*"
+      },
+      "delegatedAdministrator": [
+        {
+          "action": "organizations:ListDelegatedAdministrators",
+          "on": "*"
+        }
+      ],
+      "path": "/v1/data_retention/organization-storage/openai"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/openai-private-safety-processing.html",
+      "scope": "Project",
+      "permissions": "bedrock:*ProjectDataRetentionStorage, bedrock:UpdateProject, and bedrock:GetProject on the project ARN",
+      "own": "bedrock:*ProjectDataRetentionStorage",
+      "also": [
+        "bedrock:UpdateProject",
+        "bedrock:GetProject"
+      ],
+      "where": {
+        "on": "type",
+        "type": "project"
+      },
+      "delegatedAdministrator": [],
+      "path": "/v1/projects/{projectIdentifier}/data_retention/storage/openai"
+    }
+  ]
+}

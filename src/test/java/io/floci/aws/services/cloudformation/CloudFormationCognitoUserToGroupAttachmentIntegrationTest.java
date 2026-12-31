@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
@@ -11,10 +12,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * {@code AWS::Cognito::UserPoolUserToGroupAttachment} end to end. The pool, user and groups are
@@ -59,51 +61,48 @@ class CloudFormationCognitoUserToGroupAttachmentIntegrationTest {
     }
 
     @Test
-    void changingTheGroupReplacesTheMembershipAndDeleteToleratesOneRemovedOutOfBand()
-            throws InterruptedException {
+    void changingTheGroupReplacesTheMembershipAndDeleteToleratesOneRemovedOutOfBand() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String poolId = seedPoolUserAndGroups("cfn-attach-" + suffix);
         String stackName = "cfn-cognito-attach-" + suffix;
 
         String stackId = stackCall("CreateStack", stackName, poolId, "grp-a");
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE", CFN_AUTH);
         assertEquals(poolId + "|grp-a|" + USER, outputValue(stackId, "AttachRef"));
         groupsOf(poolId).body("Groups.GroupName", contains("grp-a"));
 
         stackCall("UpdateStack", stackName, poolId, "grp-b");
-        awaitStackStatus(stackId, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "UPDATE_COMPLETE", CFN_AUTH);
         assertEquals(poolId + "|grp-b|" + USER, outputValue(stackId, "AttachRef"));
         groupsOf(poolId).body("Groups.GroupName", contains("grp-b"));
 
         cognito("AdminRemoveUserFromGroup", """
                 {"UserPoolId": "%s", "GroupName": "grp-b", "Username": "%s"}
                 """.formatted(poolId, USER)).statusCode(200);
-        deleteStack(stackName);
-        awaitStackStatus(stackId, "DELETE_COMPLETE");
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
         groupsOf(poolId).body("Groups", empty());
         deletePool(poolId);
     }
 
     @Test
-    void deletingTheStackRemovesTheMembership() throws InterruptedException {
+    void deletingTheStackRemovesTheMembership() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String poolId = seedPoolUserAndGroups("cfn-attach-del-" + suffix);
         createGroup(poolId, "grp|c");
         String stackName = "cfn-cognito-attach-del-" + suffix;
 
         String stackId = stackCall("CreateStack", stackName, poolId, "grp|c");
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE", CFN_AUTH);
         assertEquals(poolId + "|grp|c|" + USER, outputValue(stackId, "AttachRef"));
         groupsOf(poolId).body("Groups.GroupName", contains("grp|c"));
 
-        deleteStack(stackName);
-        awaitStackStatus(stackId, "DELETE_COMPLETE");
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
         groupsOf(poolId).body("Groups", empty());
         deletePool(poolId);
     }
 
     @Test
-    void anAliasUpdateOfTheSameUserRollsBackAndKeepsTheMembership() throws InterruptedException {
+    void anAliasUpdateOfTheSameUserRollsBackAndKeepsTheMembership() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String email = "user-" + suffix + "@example.com";
         String poolId = cognito("CreateUserPool", """
@@ -120,17 +119,18 @@ class CloudFormationCognitoUserToGroupAttachmentIntegrationTest {
         String aliasRef = poolId + "|grp-a|" + email;
 
         String stackId = stackCall("CreateStack", stackName, poolId, "grp-a", email);
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE", CFN_AUTH);
         assertEquals(aliasRef, outputValue(stackId, "AttachRef"));
         groupsOf(poolId).body("Groups.GroupName", contains("grp-a"));
 
         stackCall("UpdateStack", stackName, poolId, "grp-a", USER);
-        awaitStackStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "UPDATE_ROLLBACK_COMPLETE", CFN_AUTH);
         assertEquals(aliasRef, outputValue(stackId, "AttachRef"));
         groupsOf(poolId).body("Groups.GroupName", contains("grp-a"));
+        assertThat(CfnStackWaits.failedResourceReason(stackId, CFN_AUTH),
+                containsString("User with name " + USER + " already exists in Group grp-a."));
 
-        deleteStack(stackName);
-        awaitStackStatus(stackId, "DELETE_COMPLETE");
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
         groupsOf(poolId).body("Groups", empty());
         deletePool(poolId);
     }
@@ -194,18 +194,6 @@ class CloudFormationCognitoUserToGroupAttachmentIntegrationTest {
         return XmlPath.from(xml).getString(action + "Response." + action + "Result.StackId");
     }
 
-    private static void deleteStack(String stackName) {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
-    }
-
     private static String describeStacks(String stackId) {
         return given()
             .contentType("application/x-www-form-urlencoded")
@@ -217,20 +205,6 @@ class CloudFormationCognitoUserToGroupAttachmentIntegrationTest {
         .then()
             .statusCode(200)
             .extract().asString();
-    }
-
-    private static void awaitStackStatus(String stackId, String status) throws InterruptedException {
-        String xml = "";
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            xml = describeStacks(stackId);
-            if (status.equals(XmlPath.from(xml).getString(
-                    "DescribeStacksResponse.DescribeStacksResult.Stacks.member.StackStatus"))) {
-                return;
-            }
-            Thread.sleep(50);
-        }
-        fail("stack " + stackId + " never reached " + status + ": " + xml);
     }
 
     private static String outputValue(String stackId, String key) {

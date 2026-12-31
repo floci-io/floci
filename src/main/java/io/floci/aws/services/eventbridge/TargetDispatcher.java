@@ -4,10 +4,11 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.eventbridge.model.Target;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -92,8 +93,23 @@ public class TargetDispatcher implements Resettable {
 
     public void dispatch(String ruleArn, Target target, String eventJson, String region,
                          Supplier<List<Target>> currentTargets) {
+        dispatch(ruleArn, false, target, eventJson, region, currentTargets);
+    }
+
+    /**
+     * Dispatches to a target of a rule an AWS service manages, its {@code ManagedBy}: the service sets the rule's
+     * targets, and the account cannot (botocore's ManagedRuleException: "You cannot modify these managed rules by
+     * using ... PutTargets"), so no role the account sets on a target is asked of it.
+     */
+    public void dispatchManaged(String ruleArn, Target target, String eventJson, String region,
+                                Supplier<List<Target>> currentTargets) {
+        dispatch(ruleArn, true, target, eventJson, region, currentTargets);
+    }
+
+    private void dispatch(String ruleArn, boolean managed, Target target, String eventJson, String region,
+                          Supplier<List<Target>> currentTargets) {
         Instant now = clock.instant();
-        Delivery delivery = new Delivery(ruleArn, target.getId(), eventJson, region, currentTargets,
+        Delivery delivery = new Delivery(ruleArn, managed, target.getId(), eventJson, region, currentTargets,
                 generation.get(), now, 0, null, null, now);
         try {
             if (AwsArnUtils.isArn(ruleArn)) {
@@ -183,7 +199,11 @@ public class TargetDispatcher implements Resettable {
 
     private void attempt(Delivery delivery, Target target, Instant now) {
         try {
-            invoker.invokeTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn());
+            if (delivery.managed()) {
+                invoker.invokeManagedTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn());
+            } else {
+                invoker.invokeTarget(target, delivery.eventJson(), delivery.region(), delivery.ruleArn());
+            }
         } catch (Exception e) {
             handleFailure(delivery, target, now, e);
         }
@@ -218,14 +238,14 @@ public class TargetDispatcher implements Resettable {
             return "INTERNAL_ERROR";
         }
         String code = aws.getErrorCode() != null ? aws.getErrorCode() : "";
-        if (aws.getHttpStatus() == 429
-                || code.contains("Throttl")
-                || code.contains("TooManyRequests")
-                || "ActiveStatementsExceededException".equals(code)) {
+        if (aws.isThrottling()) {
             return "THROTTLING";
         }
         if (aws.getHttpStatus() >= 500) {
             return "ERROR_FROM_TARGET";
+        }
+        if (code.equals(IamAuthorizedActions.ruleTargets().roleNotAssumed())) {
+            return code;
         }
         if (aws.getHttpStatus() == 403 || code.startsWith("AccessDenied")) {
             return "NO_PERMISSIONS";
@@ -258,7 +278,7 @@ public class TargetDispatcher implements Resettable {
         }
         attributes.put("RETRY_ATTEMPTS", stringAttribute(String.valueOf(delivery.retryAttempts())));
         try {
-            sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), delivery.eventJson(), 0, null, null,
+            sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), delivery.eventJson(), null, null, null,
                     attributes, delivery.region());
         } catch (RuntimeException e) {
             LOG.warnv(e instanceof AwsException ? null : e, "EventBridge rule {0} target {1} dead-letter delivery to {2} failed: {3}",
@@ -296,18 +316,18 @@ public class TargetDispatcher implements Resettable {
         return new MessageAttributeValue(value, "String");
     }
 
-    private record Delivery(String ruleArn, String targetId, String eventJson, String region,
+    private record Delivery(String ruleArn, boolean managed, String targetId, String eventJson, String region,
                             Supplier<List<Target>> currentTargets, long generation, Instant firstAttemptAt,
                             int retryAttempts, String errorCode, String errorMessage, Instant nextAttemptAt) {
 
         Delivery failed(String code, String message, Instant retryAt) {
-            return new Delivery(ruleArn, targetId, eventJson, region, currentTargets, generation, firstAttemptAt,
-                    retryAttempts, code, message, retryAt);
+            return new Delivery(ruleArn, managed, targetId, eventJson, region, currentTargets, generation,
+                    firstAttemptAt, retryAttempts, code, message, retryAt);
         }
 
         Delivery nextRetry() {
-            return new Delivery(ruleArn, targetId, eventJson, region, currentTargets, generation, firstAttemptAt,
-                    retryAttempts + 1, errorCode, errorMessage, nextAttemptAt);
+            return new Delivery(ruleArn, managed, targetId, eventJson, region, currentTargets, generation,
+                    firstAttemptAt, retryAttempts + 1, errorCode, errorMessage, nextAttemptAt);
         }
     }
 }

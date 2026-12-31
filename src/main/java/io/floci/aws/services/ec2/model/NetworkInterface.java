@@ -107,4 +107,38 @@ public class NetworkInterface {
 
     public List<NetworkInterfacePermission> getPermissions() { return permissions; }
     public void setPermissions(List<NetworkInterfacePermission> permissions) { this.permissions = permissions; }
+
+    /**
+     * A copy with lists of its own, so a change to the copy's fields or lists does not reach this interface. The
+     * attachment is the same object: a change to the copy's attachment sets a new one.
+     */
+    public NetworkInterface copy() {
+        NetworkInterface copy = new NetworkInterface();
+        copy.networkInterfaceId = networkInterfaceId;
+        copy.subnetId = subnetId;
+        copy.vpcId = vpcId;
+        copy.description = description;
+        copy.ownerId = ownerId;
+        copy.status = status;
+        copy.macAddress = macAddress;
+        copy.privateIpAddress = privateIpAddress;
+        copy.privateDnsName = privateDnsName;
+        copy.sourceDestCheck = sourceDestCheck;
+        copy.availabilityZone = availabilityZone;
+        copy.interfaceType = interfaceType;
+        copy.requesterManaged = requesterManaged;
+        copy.requesterId = requesterId;
+        copy.groups = listCopy(groups);
+        copy.attachment = attachment;
+        copy.tagSet = listCopy(tagSet);
+        copy.privateIpAddresses = listCopy(privateIpAddresses);
+        copy.ipv6Addresses = listCopy(ipv6Addresses);
+        copy.ipv4Prefixes = listCopy(ipv4Prefixes);
+        copy.permissions = listCopy(permissions);
+        return copy;
+    }
+
+    private static <T> List<T> listCopy(List<T> list) {
+        return list == null ? null : new ArrayList<>(list);
+    }
 }

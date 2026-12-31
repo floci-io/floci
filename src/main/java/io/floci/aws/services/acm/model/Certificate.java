@@ -2,6 +2,7 @@ package io.floci.aws.services.acm.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -25,6 +26,8 @@ public class Certificate {
     private CertificateStatus status;
     private CertificateType type;
     private ValidationMethod validationMethod;
+    /** The service that manages the certificate, {@code CLOUDFRONT} for one a distribution tenant requested. */
+    private String managedBy;
     private Instant createdAt;
     private Instant issuedAt;
     private Instant importedAt;
@@ -44,6 +47,11 @@ public class Certificate {
     private String certAuthorityArn;
     private List<DomainValidation> domainValidationOptions;
     private String idempotencyToken;
+    /** True once the certificate has been exported. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean exported;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Instant revokedAt;
 
     public Certificate() {
         this.subjectAlternativeNames = new ArrayList<>();
@@ -91,6 +99,14 @@ public class Certificate {
 
     public void setType(CertificateType type) {
         this.type = type;
+    }
+
+    public String getManagedBy() {
+        return managedBy;
+    }
+
+    public void setManagedBy(String managedBy) {
+        this.managedBy = managedBy;
     }
 
     public ValidationMethod getValidationMethod() {
@@ -251,6 +267,22 @@ public class Certificate {
 
     public void setIdempotencyToken(String idempotencyToken) {
         this.idempotencyToken = idempotencyToken;
+    }
+
+    public Boolean getExported() {
+        return exported;
+    }
+
+    public void setExported(Boolean exported) {
+        this.exported = exported;
+    }
+
+    public Instant getRevokedAt() {
+        return revokedAt;
+    }
+
+    public void setRevokedAt(Instant revokedAt) {
+        this.revokedAt = revokedAt;
     }
 
     @JsonIgnore

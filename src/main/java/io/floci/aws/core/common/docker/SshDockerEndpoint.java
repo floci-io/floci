@@ -63,6 +63,11 @@ public class SshDockerEndpoint {
         return dockerHost != null && dockerHost.toLowerCase(Locale.ROOT).startsWith("ssh://");
     }
 
+    /** Whether the daemon is reached over SSH, so the ports it publishes are bound on another host. */
+    public boolean isRemote() {
+        return isSshHost(configuredHost.get());
+    }
+
     /**
      * The host a natively running Floci reaches a container's published port on: {@code localhost}, or the remote
      * host's address when the daemon is reached over SSH. Resolved once; two first callers may both resolve it.

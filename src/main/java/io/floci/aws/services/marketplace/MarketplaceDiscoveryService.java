@@ -2,9 +2,10 @@ package io.floci.aws.services.marketplace;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -22,12 +23,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 @ApplicationScoped
 public class MarketplaceDiscoveryService implements Resettable {
     private static final Set<String> REGIONS = Set.of("us-east-1", "us-west-2", "eu-west-1"); // partition-literal: AWS Marketplace is commercial-only and AWS pins its APIs to these regions
     private static final Set<String> FACET_TYPES = Set.of("AVERAGE_CUSTOMER_RATING", "CATEGORY", "PUBLISHER", "FULFILLMENT_OPTION_TYPE", "PRICING_MODEL", "PRICING_UNIT", "DEPLOYED_ON_AWS", "NUMBER_OF_PRODUCTS");
     private static final Set<String> SEARCH_FILTER_TYPES = Set.of("MIN_AVERAGE_CUSTOMER_RATING", "MAX_AVERAGE_CUSTOMER_RATING", "CATEGORY", "PUBLISHER", "FULFILLMENT_OPTION_TYPE", "PRICING_MODEL", "PRICING_UNIT", "DEPLOYED_ON_AWS", "NUMBER_OF_PRODUCTS");
+    private static final String DEFAULT_LOCALE = "en-US";
+    private static final Set<String> ENGLISH_LOCALES = Set.of("en", "en-us");
+    private static final Set<String> TRANSLATED_LOCALES = Set.of("fr", "es", "ko", "ja");
     private final ObjectMapper mapper;
     private final AccountAwareStorageBackend<JsonNode> entities;
 
@@ -45,6 +50,107 @@ public class MarketplaceDiscoveryService implements Resettable {
     public ObjectNode getProduct(JsonNode request, String region) {
         validateRegion(region); String id = id(request, "productId"); JsonNode entity = find(region, id, "Product");
         return product(entity);
+    }
+
+    public ObjectNode batchGetProduct(JsonNode request, String region) {
+        MarketplaceDiscoveryRequestShapes.check("BatchGetProduct", request);
+        return batch(request, region, "productId", "Product", "products", entry -> getProduct(entry, region));
+    }
+
+    public ObjectNode batchGetOffer(JsonNode request, String region) {
+        MarketplaceDiscoveryRequestShapes.check("BatchGetOffer", request);
+        return batch(request, region, "offerId", "Offer", "offers", entry -> getOffer(entry, region));
+    }
+
+    /**
+     * Runs {@code get} on each entry of the request. An ID the catalog holds no {@code kind} for is listed under
+     * {@code errors} as not found, and one whose entity names another the catalog does not hold as an internal error.
+     */
+    private ObjectNode batch(JsonNode request, String region, String idField, String kind, String resultField,
+                             Function<JsonNode, ObjectNode> get) {
+        JsonNode entries = request.path("requests");
+        Set<String> ids = new LinkedHashSet<>();
+        for (JsonNode entry : entries) {
+            requireLocale(entry);
+            if (!ids.add(id(entry, idField))) {
+                throw validation(idField + " values must be unique within a request.");
+            }
+        }
+        ObjectNode out = mapper.createObjectNode();
+        ArrayNode found = out.putArray(resultField);
+        ArrayNode errors = out.putArray("errors");
+        for (JsonNode entry : entries) {
+            try {
+                found.add(get.apply(entry).put("locale", DEFAULT_LOCALE));
+            } catch (AwsException e) {
+                if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
+                    throw e;
+                }
+                String id = id(entry, idField);
+                errors.addObject().put("identifier", id)
+                        .put("code", holds(region, id, kind) ? "INTERNAL_SERVICE_ERROR" : "RESOURCE_NOT_FOUND")
+                        .put("message", e.getMessage());
+            }
+        }
+        return out;
+    }
+
+    private boolean holds(String region, String id, String kind) {
+        try {
+            find(region, id, kind);
+            return true;
+        } catch (AwsException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Lists what the catalog holds of the requested attribute types: the trust center a product names. Nothing here
+     * stores the other types, and a type that does not apply to a listing has no results.
+     */
+    public ObjectNode listListingAttributes(JsonNode request, String region) {
+        validateRegion(region);
+        MarketplaceDiscoveryRequestShapes.check("ListListingAttributes", request);
+        requireLocale(request);
+        boolean sources = request.path("attributeTypes").valueStream()
+                .anyMatch(type -> "TRUST_CENTER_SOURCE".equals(JsonNodes.asText(type)));
+        JsonNode trustCenter = details(find(region, id(request, "listingId"), "Product")).path("TrustCenter");
+        List<JsonNode> attributes = new ArrayList<>();
+        if (sources && trustCenter.hasNonNull("Url")) {
+            String provider = JsonNodes.asText(trustCenter.path("Provider"), "Other");
+            ObjectNode attribute = mapper.createObjectNode();
+            attribute.putObject("trustCenterSource").put("contentType", "LINK")
+                    .put("value", JsonNodes.asText(trustCenter.path("Url")))
+                    .put("displayName", provider).put("provider", provider.toUpperCase(Locale.ROOT));
+            attributes.add(attribute);
+        }
+        return page("listingAttributes", attributes, request, 25, 100).put("locale", DEFAULT_LOCALE);
+    }
+
+    public ObjectNode getPrincipalOffer(JsonNode request, String region) {
+        validateRegion(region);
+        MarketplaceDiscoveryRequestShapes.check("GetPrincipalOffer", request);
+        requireLocale(request);
+        String id = id(request, "principalOfferId");
+        JsonNode entity = find(region, id, "PrincipalOffer");
+        ObjectNode details = details(entity);
+        ObjectNode out = mapper.createObjectNode();
+        out.put("locale", DEFAULT_LOCALE);
+        out.put("principalOfferId", id);
+        out.put("catalog", "AWSMarketplace");
+        out.put("principalOfferName", title(entity));
+        out.put("agreementProposalId", string(details, "AgreementProposalId", id));
+        out.set("sellerOfRecord", seller(details));
+        out.set("badges", mapper.createArrayNode());
+        return out;
+    }
+
+    public ObjectNode getPrincipalOfferTerms(JsonNode request, String region) {
+        validateRegion(region);
+        MarketplaceDiscoveryRequestShapes.check("GetPrincipalOfferTerms", request);
+        requireLocale(request);
+        JsonNode terms = details(find(region, id(request, "principalOfferId"), "PrincipalOffer")).get("Terms");
+        return page("terms", nodes(terms), request, 10, 25).put("locale", DEFAULT_LOCALE);
     }
 
     public ObjectNode getListing(JsonNode request, String region) {
@@ -87,7 +193,7 @@ public class MarketplaceDiscoveryService implements Resettable {
         JsonNode offer = find(region, id(request,"offerId"), "Offer");
         ObjectNode details = details(offer);
         JsonNode terms = details.has("OfferTerms") ? details.get("OfferTerms") : details.get("Terms");
-        return page("offerTerms", nodes(terms), request, 25, 25);
+        return page("offerTerms", nodes(terms), request, 10, 25);
     }
     public ObjectNode listFulfillmentOptions(JsonNode request,String region){
         validateRegion(region); JsonNode e=find(region,id(request,"productId"),"Product"); ObjectNode d=details(e);
@@ -106,7 +212,7 @@ public class MarketplaceDiscoveryService implements Resettable {
             }
             options.add(saas);
         }
-        return page("fulfillmentOptions", options, request, 50, 50);
+        return page("fulfillmentOptions", options, request, 25, 50);
     }
 
     public ObjectNode listPurchaseOptions(JsonNode request,String region){
@@ -123,7 +229,7 @@ public class MarketplaceDiscoveryService implements Resettable {
         }else if(type.contains("OfferSet")&&matchesPurchase(e,filters,region)){
             out.add(purchaseSummary(e,region));
         }}
-        return page("purchaseOptions",out,request,50,100);
+        return page("purchaseOptions",out,request,25,100);
     }
 
     public ObjectNode searchListings(JsonNode request,String region){
@@ -136,7 +242,7 @@ public class MarketplaceDiscoveryService implements Resettable {
             publicListing.remove(List.of("_deployedOnAws", "_numberOfProducts"));
             publicListings.add(publicListing);
         }
-        ObjectNode response = page("listingSummaries", publicListings, request, 20, 100);
+        ObjectNode response = page("listingSummaries", publicListings, request, 25, 100);
         response.put("totalResults", list.size());
         return response;
     }
@@ -225,7 +331,7 @@ public class MarketplaceDiscoveryService implements Resettable {
         return out;
     }
     private ObjectNode listingSummary(JsonNode e){ObjectNode p=product(e);ObjectNode d=details(e);ObjectNode out=mapper.createObjectNode();out.put("listingId",JsonNodes.asText(p.path("productId")));out.put("listingName",JsonNodes.asText(p.path("productName")));out.set("publisher",p.path("manufacturer").deepCopy());out.set("fulfillmentOptionSummaries",p.path("fulfillmentOptionSummaries").deepCopy());out.put("catalog","AWSMarketplace");out.put("shortDescription",JsonNodes.asText(p.path("shortDescription")));out.put("logoThumbnailUrl",JsonNodes.asText(p.path("logoThumbnailUrl")));out.set("categories",p.path("categories").deepCopy());out.set("badges",mapper.createArrayNode());ObjectNode review=mapper.createObjectNode();ArrayNode sources=review.putArray("reviewSourceSummaries");if(d.hasNonNull("AverageCustomerRating")){sources.addObject().put("sourceName","AWS Marketplace").put("sourceId","AWS_MARKETPLACE").put("averageRating",JsonNodes.asText(d.path("AverageCustomerRating"))).put("totalReviews",JsonNodes.asInt(d.path("TotalReviews"), 0));}out.set("reviewSummary",review);out.set("pricingModels",pricingModels(d));out.set("pricingUnits",pricingUnits(d));out.set("associatedEntities",array(productAssociation(e)));return out;}
-    private ObjectNode purchaseSummary(JsonNode e,String region){ObjectNode d=details(e);boolean set=JsonNodes.asText(e.path("EntityType")).contains("OfferSet");ObjectNode out=mapper.createObjectNode().put("purchaseOptionId",JsonNodes.asText(e.path("EntityId"))).put("catalog","AWSMarketplace").put("purchaseOptionType",set?"OFFERSET":"OFFER").put("purchaseOptionName",title(e));out.set("sellerOfRecord",seller(d));out.set("badges",mapper.createArrayNode());ArrayNode a=set?offerSetAssociations(d,region):mapper.createArrayNode();if(!set){String productId=JsonNodes.asText(d.path("ProductId"), null);if(productId!=null){ObjectNode rel=mapper.createObjectNode();rel.set("product",productInfo(find(region,productId,"Product")));rel.set("offer",offerInfo(e));a.add(rel);}}out.set("associatedEntities",a);return out;}
+    private ObjectNode purchaseSummary(JsonNode e,String region){ObjectNode d=details(e);boolean set=JsonNodes.asText(e.path("EntityType")).contains("OfferSet");ObjectNode out=mapper.createObjectNode().put("purchaseOptionId",JsonNodes.asText(e.path("EntityId"))).put("catalog","AWSMarketplace").put("purchaseOptionType",purchaseOptionType(e)).put("purchaseOptionName",title(e));out.set("sellerOfRecord",seller(d));out.set("badges",mapper.createArrayNode());ArrayNode a=set?offerSetAssociations(d,region):mapper.createArrayNode();if(!set){String productId=JsonNodes.asText(d.path("ProductId"), null);if(productId!=null){ObjectNode rel=mapper.createObjectNode();rel.set("product",productInfo(find(region,productId,"Product")));rel.set("offer",offerInfo(e));a.add(rel);}}out.set("associatedEntities",a);return out;}
     private ArrayNode offerAssociations(JsonNode d,String region){ArrayNode a=mapper.createArrayNode();String pid=JsonNodes.asText(d.path("ProductId"), null);if(pid!=null){ObjectNode r=mapper.createObjectNode();r.set("product",productInfo(find(region,pid,"Product")));a.add(r);}return a;}
     private ArrayNode offerSetAssociations(JsonNode d,String region){ArrayNode out=mapper.createArrayNode();JsonNode pairs=d.get("Offers");if(pairs!=null&&pairs.isArray()){
         for(JsonNode pair:pairs){String pid=JsonNodes.asText(pair.path("ProductId"), null),oid=JsonNodes.asText(pair.path("OfferId"), null);if(pid!=null&&oid!=null){ObjectNode r=mapper.createObjectNode();r.set("product",productInfo(find(region,pid,"Product")));r.set("offer",offerInfo(find(region,oid,"Offer")));out.add(r);}}
@@ -340,7 +446,6 @@ public class MarketplaceDiscoveryService implements Resettable {
             return true;
         }
         ObjectNode details = details(entity);
-        boolean offerSet = JsonNodes.asText(entity.path("EntityType")).contains("OfferSet");
         for (JsonNode filter : filters) {
             String type = JsonNodes.asText(filter.path("filterType"));
             JsonNode values = filter.path("filterValues");
@@ -357,7 +462,7 @@ public class MarketplaceDiscoveryService implements Resettable {
             String actual = switch (type) {
                 case "PRODUCT_ID" -> JsonNodes.asText(details.path("ProductId"));
                 case "SELLER_OF_RECORD_PROFILE_ID" -> JsonNodes.asText(seller(details).path("sellerProfileId"));
-                case "PURCHASE_OPTION_TYPE" -> offerSet ? "OFFERSET" : "OFFER";
+                case "PURCHASE_OPTION_TYPE" -> purchaseOptionType(entity);
                 case "VISIBILITY_SCOPE" -> JsonNodes.asText(details.path("VisibilityScope"), "PUBLIC");
                 case "AVAILABILITY_STATUS" -> JsonNodes.asText(details.path("AvailabilityStatus"), "AVAILABLE");
                 default -> throw validation("Unsupported purchase option filter: " + type);
@@ -379,9 +484,20 @@ public class MarketplaceDiscoveryService implements Resettable {
             }
         }
     }return false;}
-    private JsonNode find(String region,String id,String kind){for(JsonNode e:entities.scan(key -> true)){String t=JsonNodes.asText(e.path("EntityType"));boolean match=switch(kind){case "Product"->isProduct(e);case "OfferSet"->t.contains("OfferSet");case "Offer"->t.contains("Offer")&&!t.contains("OfferSet");default->false;};if(match&&id.equals(JsonNodes.asText(e.path("EntityId")))){
+    private JsonNode find(String region,String id,String kind){for(JsonNode e:entities.scan(key -> true)){String t=JsonNodes.asText(e.path("EntityType"));boolean match=switch(kind){case "Product"->isProduct(e);case "OfferSet"->t.contains("OfferSet");case "PrincipalOffer"->isPrincipalOffer(e);case "Offer"->t.contains("Offer")&&!t.contains("OfferSet")&&!isPrincipalOffer(e);default->false;};if(match&&id.equals(JsonNodes.asText(e.path("EntityId")))){
         return e;
     }}throw notFound(kind,id);}
+    private static boolean isPrincipalOffer(JsonNode entity) {
+        return JsonNodes.asText(entity.path("EntityType")).startsWith("PrincipalOffer");
+    }
+
+    private static String purchaseOptionType(JsonNode entity) {
+        if (isPrincipalOffer(entity)) {
+            return "PRINCIPAL_OFFER";
+        }
+        return JsonNodes.asText(entity.path("EntityType")).contains("OfferSet") ? "OFFERSET" : "OFFER";
+    }
+
     private static boolean isProduct(JsonNode e){String t=JsonNodes.asText(e.path("EntityType"));return t.contains("Product")&&!t.contains("Offer");}
     private ObjectNode details(JsonNode e){JsonNode d=e.get("DetailsDocument");return d!=null&&d.isObject()?(ObjectNode)d.deepCopy():mapper.createObjectNode();}
     private static String title(JsonNode e){JsonNode d=e.path("DetailsDocument");for (String k : List.of("ProductTitle", "Name", "Title", "OfferName", "OfferSetName")) {
@@ -397,13 +513,24 @@ public class MarketplaceDiscoveryService implements Resettable {
     private static List<JsonNode> nodes(JsonNode n){List<JsonNode> out=new ArrayList<>();if(n!=null&&n.isArray()){
         n.forEach(out::add);
     }return out;}
-    private ObjectNode page(String field,List<JsonNode> values,JsonNode request,int def,int maxAllowed){int max=request.path("maxResults").isInt()?JsonNodes.asInt(request.path("maxResults"), 0):def;if(max<1||max>maxAllowed){
-        throw validation("maxResults must be between 1 and "+maxAllowed+".");
-    }int off=token(JsonNodes.asText(request.path("nextToken"), null));if(off>values.size()){
-        throw validation("nextToken is invalid.");
-    }int end=Math.min(values.size(),off+max);ObjectNode out=mapper.createObjectNode();ArrayNode a=out.putArray(field);values.subList(off,end).forEach(v->a.add(v.deepCopy()));if(end<values.size()){
-        out.put("nextToken",Integer.toString(end));
-    }return out;}
+    private ObjectNode page(String field, List<JsonNode> values, JsonNode request, int defaultSize, int maxAllowed) {
+        Integer requested = request.path("maxResults").isInt()
+                ? JsonNodes.asInt(request.path("maxResults"), 0) : null;
+        int max = Pagination.validatePageSize(requested, defaultSize, maxAllowed, "ValidationException",
+                "maxResults must be between 1 and " + maxAllowed + ".");
+        int offset = token(JsonNodes.asText(request.path("nextToken"), null));
+        if (offset > values.size()) {
+            throw validation("nextToken is invalid.");
+        }
+        int end = Math.min(values.size(), offset + max);
+        ObjectNode out = mapper.createObjectNode();
+        ArrayNode items = out.putArray(field);
+        values.subList(offset, end).forEach(value -> items.add(value.deepCopy()));
+        if (end < values.size()) {
+            out.put("nextToken", Integer.toString(end));
+        }
+        return out;
+    }
     private static int token(String v){if(v==null||v.isBlank()){
         return 0;
     }try{int n=Integer.parseInt(v);if(n<0){
@@ -412,6 +539,24 @@ public class MarketplaceDiscoveryService implements Resettable {
     private static String id(JsonNode r,String f){String v=JsonNodes.asText(r.path(f), null);if(v==null||v.isBlank()||v.length()>255||!v.matches("[\\w-]+")){
         throw validation(f+" is required and must match [\\w-]+.");
     }return v;}
+    /**
+     * Checks a request's locale: at most two tags, the first one supported unless the second falls back to English.
+     * The catalog holds no translations, so the content returned is always in the default locale.
+     */
+    private static void requireLocale(JsonNode request) {
+        if (!request.hasNonNull("locale")) {
+            return;
+        }
+        String locale = JsonNodes.asText(request.path("locale"));
+        String[] tags = locale.toLowerCase(Locale.ROOT).split("\\s*,\\s*", -1);
+        boolean fallsBack = tags.length == 2 && ENGLISH_LOCALES.contains(tags[1]);
+        if (locale.length() > 256 || tags.length > 2 || tags.length == 2 && !fallsBack
+                || tags[0].isBlank() || !fallsBack
+                && !ENGLISH_LOCALES.contains(tags[0]) && !TRANSLATED_LOCALES.contains(tags[0])) {
+            throw validation("Unsupported locale: " + locale);
+        }
+    }
+
     private static void validateRegion(String region){if(!REGIONS.contains(region)){
         throw validation("Marketplace Discovery is available only in us-east-1, us-west-2, and eu-west-1."); // partition-literal: AWS's message text
     }}

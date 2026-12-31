@@ -13,10 +13,10 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.tags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -75,15 +75,6 @@ class EmrContainersCfnProvisionerTest {
         } catch (JacksonException e) {
             throw new IllegalArgumentException(text, e);
         }
-    }
-
-    /** Tags in the order given, as key, value, key, value. */
-    private static Map<String, String> tags(String... keysAndValues) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (int i = 0; i < keysAndValues.length; i += 2) {
-            tags.put(keysAndValues[i], keysAndValues[i + 1]);
-        }
-        return tags;
     }
 
     private void stubCluster(String state, Map<String, String> tags) {
@@ -201,9 +192,9 @@ class EmrContainersCfnProvisionerTest {
     void aNewNamespaceReplacesTheVirtualClusterAndLeavesTheOldOneForTheCleanup() {
         when(service.createVirtualCluster(any())).thenReturn(MAPPER.createObjectNode().put("id", "vcnew")
                 .put("name", "spark").put("arn", ARN.replace(ID, "vcnew")));
-        StackResource r = provisioned();
 
-        provisioner.provision(r, json(TEMPLATE.replace("\"jobs\"", "\"etl\"")), ctx(ID, PRIOR));
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, provisioned(),
+                json(TEMPLATE.replace("\"jobs\"", "\"etl\"")), ctx(ID, PRIOR));
 
         assertEquals("vcnew", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));

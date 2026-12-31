@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.autoscaling.AutoScalingNotifications;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -15,6 +16,7 @@ import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -27,8 +29,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Consumer;
 import java.util.function.Function;
+
+import static io.floci.aws.core.common.Strings.blankToNull;
 
 /**
  * Provisions {@code AWS::AutoScaling::AutoScalingGroup} and
@@ -57,10 +60,13 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             CfnPropertyTypes.propertyShape(LAUNCH_CONFIGURATION, "MetadataOptions");
 
     private final AutoScalingService autoScalingService;
+    private final AutoScalingNotifications notifications;
 
     @Inject
-    public AutoScalingGroupCfnProvisioner(AutoScalingService autoScalingService) {
+    public AutoScalingGroupCfnProvisioner(AutoScalingService autoScalingService,
+                                          AutoScalingNotifications notifications) {
         this.autoScalingService = autoScalingService;
+        this.notifications = notifications;
     }
 
     @Override
@@ -81,8 +87,20 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     public void delete(String resourceType, String physicalId, String region) {
         switch (resourceType) {
             case LAUNCH_CONFIGURATION -> deleteLaunchConfiguration(region, physicalId);
-            case GROUP -> autoScalingService.deleteAutoScalingGroup(region, physicalId, true);
+            case GROUP -> deleteAutoScalingGroup(region, physicalId);
             default -> throw unsupported(resourceType);
+        }
+    }
+
+    private void deleteAutoScalingGroup(String region, String physicalId) {
+        try {
+            autoScalingService.deleteAutoScalingGroup(region, physicalId, true);
+        } catch (AwsException failure) {
+            if (!"ValidationError".equals(failure.getErrorCode())
+                    || !autoScalingService.describeAutoScalingGroups(region, List.of(physicalId)).isEmpty()) {
+                throw failure;
+            }
+            LOG.debugv("Auto Scaling group {0} is already absent", physicalId);
         }
     }
 
@@ -100,8 +118,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (LAUNCH_CONFIGURATION.equals(resource.getResourceType())) {
-            return ReplacementCleanup.rollback(resource, this::delete);
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
         }
         if (GROUP.equals(resource.getResourceType())) {
             String rawSnapshot = resource.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
@@ -151,6 +169,10 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     if (snapshot.enabledMetrics() != null) {
                         reconcileMetricsCollection(snapshot.region(), snapshot.name(), snapshot.enabledMetrics());
                     }
+                    if (snapshot.notificationTypesByTopic() != null) {
+                        notifications.replace(snapshot.region(), snapshot.name(),
+                                snapshot.notificationTypesByTopic());
+                    }
                     return true;
                 } catch (Exception e) {
                     LOG.errorv("Could not restore Auto Scaling group update snapshot for {0}: {1}",
@@ -165,11 +187,10 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
-        if (LAUNCH_CONFIGURATION.equals(resource.getResourceType())) {
-            ReplacementCleanup.clear(resource);
-        }
+        ReplacementCleanup.clear(resource);
     }
 
+    @RegisterForReflection
     public record AsgSnapshot(
             String region,
             String name,
@@ -195,7 +216,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             InstanceMaintenancePolicy instanceMaintenancePolicy,
             AvailabilityZoneDistribution availabilityZoneDistribution,
             CapacityReservationSpecification capacityReservationSpecification,
-            List<String> enabledMetrics
+            List<String> enabledMetrics,
+            Map<String, List<String>> notificationTypesByTopic
     ) {}
 
     private static IllegalStateException unsupported(String resourceType) {
@@ -240,19 +262,17 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean hasReplacementUpdate(StackResource resource) {
-        return LAUNCH_CONFIGURATION.equals(resource.getResourceType()) && ReplacementCleanup.hasReplacement(resource);
+        return ReplacementCleanup.hasReplacement(resource);
     }
 
     @Override
     public String updateCleanupPhysicalId(StackResource resource) {
-        return LAUNCH_CONFIGURATION.equals(resource.getResourceType())
-                ? ReplacementCleanup.cleanupPhysicalId(resource) : null;
+        return ReplacementCleanup.cleanupPhysicalId(resource);
     }
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        return LAUNCH_CONFIGURATION.equals(resource.getResourceType())
-                ? ReplacementCleanup.complete(resource, this::delete) : UpdateCleanupResult.notApplicable();
+        return ReplacementCleanup.complete(resource, this::delete);
     }
 
     /**
@@ -333,6 +353,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void provisionAutoScalingGroup(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
+        Map<String, String> attributesBefore = new LinkedHashMap<>(r.getAttributes());
         CloudFormationTemplateEngine engine = ctx.engine();
         String region = ctx.region();
         String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "AutoScalingGroupName"),
@@ -353,7 +375,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         int minSize = parseIntProp(props, "MinSize", ctx, 0);
         int maxSize = parseIntProp(props, "MaxSize", ctx, 0);
         int desiredCapacity = parseIntProp(props, "DesiredCapacity", ctx, 0);
-        int cooldown = parseIntProp(props, "Cooldown", ctx, 0);
+        int cooldown = parseIntProp(props, "Cooldown", ctx, 300);
         List<String> availabilityZones = ctx.resolveStringList(props, "AvailabilityZones");
         List<String> subnetIds = ctx.resolveStringList(props, "VPCZoneIdentifier");
         String healthCheckType = ctx.resolveOptional(props, "HealthCheckType");
@@ -361,12 +383,15 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         List<String> terminationPolicies = ctx.resolveStringList(props, "TerminationPolicies");
         AsgOptionalFields optionalFields = resolveOptionalFields(props, ctx);
         List<String> metricsCollection = resolveMetricsCollection(props, ctx);
+        Map<String, List<String>> topics = resolveNotificationConfigurations(props, ctx);
+        notifications.validate(optionalFields.serviceLinkedRoleArn(), topics);
 
         // provision() re-runs on every UpdateStack, so a same-named group already on file must be
         // reconciled via UpdateAutoScalingGroup instead of re-created (createAutoScalingGroup throws
         // AlreadyExists). TargetGroupARNs/LoadBalancerNames/Tags aren't reconciled here: they need
         // their own attach/detach and tagging APIs that updateAutoScalingGroup doesn't cover.
-        AutoScalingGroup existing = existingEntity(ctx, name, n -> requireAutoScalingGroup(region, n));
+        AutoScalingGroup prior = existingEntity(ctx, ctx.priorPhysicalId(), n -> requireAutoScalingGroup(region, n));
+        AutoScalingGroup existing = ctx.reusesPriorEntity(name) ? prior : null;
         AutoScalingGroup asg;
         if (existing != null) {
             AsgSnapshot snapshot = new AsgSnapshot(
@@ -394,7 +419,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     existing.getInstanceMaintenancePolicy(),
                     existing.getAvailabilityZoneDistribution(),
                     existing.getCapacityReservationSpecification(),
-                    existing.getEnabledMetrics() != null ? List.copyOf(existing.getEnabledMetrics()) : List.of()
+                    existing.getEnabledMetrics() != null ? List.copyOf(existing.getEnabledMetrics()) : List.of(),
+                    existing.getNotificationTypesByTopic()
             );
             try {
                 r.getAttributes().put(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
@@ -411,6 +437,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     optionalFields);
             if (metricsCollection != null) {
                 reconcileMetricsCollection(region, name, metricsCollection);
+            }
+            if (!topics.isEmpty() || ctx.previouslyDeclared("NotificationConfigurations")) {
+                notifications.replace(region, name, topics);
             }
             asg = requireAutoScalingGroup(region, name);
         } else {
@@ -429,8 +458,10 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                 autoScalingService.enableMetricsCollection(region, name, metricsCollection,
                         AutoScalingService.METRICS_GRANULARITY);
             }
-            deleteRenamedResource(ctx, name, n -> autoScalingService.deleteAutoScalingGroup(region, n, true),
-                    "Auto Scaling group");
+            if (!topics.isEmpty()) {
+                notifications.replace(region, name, topics);
+            }
+            r.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
         }
         // Ref returns the Auto Scaling group name.
         r.setPhysicalId(name);
@@ -439,6 +470,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         // read that name, and dropping it would break them for no gain.
         r.getAttributes().put("AutoScalingGroupARN", asg.getAutoScalingGroupArn());
         r.getAttributes().put("Arn", asg.getAutoScalingGroupArn());
+        ReplacementCleanup.record(r, ctx, attributesBefore, prior != null && !ctx.reusesPriorEntity(name));
     }
 
     private void clearUnsetSnapshotMembers(AsgSnapshot snapshot) {
@@ -572,6 +604,21 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             autoScalingService.enableMetricsCollection(region, name, desired,
                     AutoScalingService.METRICS_GRANULARITY);
         }
+    }
+
+    /** The notification types each topic of {@code NotificationConfigurations} is told of; empty without any. */
+    private Map<String, List<String>> resolveNotificationConfigurations(JsonNode props, ProvisionContext ctx) {
+        Map<String, List<String>> topics = new LinkedHashMap<>();
+        JsonNode node = props != null ? ctx.engine().resolveNode(props.get("NotificationConfigurations")) : null;
+        if (node == null || !node.isArray()) {
+            return topics;
+        }
+        for (JsonNode entry : node) {
+            List<String> types = ctx.resolveStringList(entry, "NotificationTypes");
+            String topicArn = ctx.resolveOptional(entry, "TopicARN");
+            topics.computeIfAbsent(topicArn == null ? "" : topicArn, ignored -> new ArrayList<>()).addAll(types);
+        }
+        return topics;
     }
 
     private JsonNode objectProperty(JsonNode props, String name, ProvisionContext ctx) {
@@ -712,29 +759,5 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             LOG.debugv(notFound, "No existing {0} found on file, falling back to create", name);
             return null;
         }
-    }
-
-    /**
-     * Best-effort cleanup of the previous physical entity after a rename forced a fresh create under
-     * the new name. Failures are logged, not thrown: the new entity was already created, so
-     * surfacing a delete failure here would report the update as failed despite the stack now being
-     * in a usable, if slightly leaky, state.
-     */
-    private void deleteRenamedResource(ProvisionContext ctx, String newName, Consumer<String> delete,
-                                       String resourceKind) {
-        String priorPhysicalId = ctx.priorPhysicalId();
-        if (priorPhysicalId == null || priorPhysicalId.equals(newName)) {
-            return;
-        }
-        try {
-            delete.accept(priorPhysicalId);
-        } catch (RuntimeException e) {
-            LOG.warnv(e, "Failed to delete renamed {0} {1} after replacement by {2}",
-                    resourceKind, priorPhysicalId, newName);
-        }
-    }
-
-    private String blankToNull(String value) {
-        return (value == null || value.isBlank()) ? null : value;
     }
 }

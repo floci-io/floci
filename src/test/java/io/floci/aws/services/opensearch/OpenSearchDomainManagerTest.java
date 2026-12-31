@@ -1,33 +1,56 @@
 package io.floci.aws.services.opensearch;
 
+import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.command.CopyArchiveFromContainerCmd;
+import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.exception.NotFoundException;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
+import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.RetryingTarCopier;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
 import org.mockito.MockMakers;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -35,9 +58,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -49,16 +74,22 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
+// The readiness test binds an ephemeral port for its HTTP server and dials it while it is bound.
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class OpenSearchDomainManagerTest {
 
     private EmulatorConfig config;
     private EmulatorConfig.DockerConfig docker;
     private EmulatorConfig.StorageConfig storage;
     private EmulatorConfig.OpenSearchServiceConfig opensearch;
+    private EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig fineGrainedAccessControl;
     private ContainerLifecycleManager lifecycleManager;
     private ContainerBuilder.Builder builder;
     private ContainerDetector containerDetector;
     private PortAllocator portAllocator;
+    private OpenSearchSecurityFronts securityFronts;
+    private final OpenSearchPackageStore packages =
+            new OpenSearchPackageStore(new InMemoryStorageFactory("000000000000"));
     private OpenSearchDomainManager manager;
 
     @BeforeEach
@@ -72,7 +103,7 @@ class OpenSearchDomainManagerTest {
         when(config.storage()).thenReturn(storage);
         when(config.services()).thenReturn(services);
         when(services.opensearch()).thenReturn(opensearch);
-        when(services.dockerNetwork()).thenReturn(Optional.empty());
+        when(docker.network()).thenReturn(Optional.empty());
         when(docker.resourceNamespace()).thenReturn(Optional.empty());
         when(storage.hostPersistentPath()).thenReturn("floci-data");
         when(storage.persistentPath()).thenReturn("/data");
@@ -81,6 +112,8 @@ class OpenSearchDomainManagerTest {
         when(opensearch.proxyMaxPort()).thenReturn(9499);
         when(opensearch.defaultImage()).thenReturn(Optional.of("opensearchproject/opensearch:2.11.0"));
         when(opensearch.dataVolume()).thenReturn(Optional.empty());
+        fineGrainedAccessControl = mock(EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig.class);
+        when(opensearch.fineGrainedAccessControl()).thenReturn(fineGrainedAccessControl);
 
         portAllocator = mock(PortAllocator.class);
         when(portAllocator.allocate(9400, 9499)).thenReturn(9400);
@@ -93,8 +126,10 @@ class OpenSearchDomainManagerTest {
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
         when(builder.build()).thenReturn(new ContainerSpec("test-image"));
         containerDetector = mock(ContainerDetector.class);
+        securityFronts = mock(OpenSearchSecurityFronts.class);
         manager = new OpenSearchDomainManager(containerBuilder, lifecycleManager,
-                containerDetector, portAllocator, config);
+                containerDetector, portAllocator, securityFronts,
+                packages, config);
     }
 
     @Test
@@ -104,6 +139,276 @@ class OpenSearchDomainManagerTest {
         manager.startDomain(domain);
 
         verify(builder).withInit();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"OpenSearch_3.7,false", "OpenSearch_2.19,true", "OpenSearch_1.1,false", "Elasticsearch_7.10,false"})
+    void aDomainIsNeverBlockedByHowFullTheDockerHostsDiskIs(String engineVersion, boolean securityPlugin) {
+        Domain domain = securityPlugin ? runsThePlugin(fineGrainedDomain()) : domain("000000000000", "us-east-1");
+        domain.setEngineVersion(engineVersion);
+
+        manager.startDomain(domain);
+
+        assertEquals(securityPlugin, domain.getSecurityPluginEnabled());
+        verify(builder).withEnv("cluster.routing.allocation.disk.watermark.low", "100%");
+        verify(builder).withEnv("cluster.routing.allocation.disk.watermark.high", "100%");
+        verify(builder).withEnv("cluster.routing.allocation.disk.watermark.flood_stage", "100%");
+        // Turned off, the disk monitor of OpenSearch and of Elasticsearch since 7.4 would no longer lift the block an
+        // index got before.
+        verify(builder, never()).withEnv(eq("cluster.routing.allocation.disk.threshold_enabled"), anyString());
+    }
+
+    @Test
+    void aFineGrainedDomainCreatedWithoutTheOptInRunsWithTheSecurityPluginDisabled() {
+        // Created while the opt-in was off, so it kept nothing for the plugin; turning the opt-in on doesn't change it.
+        when(fineGrainedAccessControl.enabled()).thenReturn(true);
+        Domain domain = fineGrainedDomain();
+        domain.setSecurityPluginMasterUser(null);
+        domain.setMasterUserPasswordHash(null);
+
+        manager.startDomain(domain);
+
+        verify(builder).withEnv("DISABLE_SECURITY_PLUGIN", "true");
+        verify(builder, never()).withEnv(eq("plugins.security.ssl.http.enabled"), anyString());
+        verify(lifecycleManager).createAndStart(any(ContainerSpec.class));
+        assertFalse(domain.getSecurityPluginEnabled());
+    }
+
+    /**
+     * An OpenSearch 1.0 image's entrypoint stops a healthy node when its performance analyzer ends, and now and then
+     * as it starts, so the node runs without it. The node alone reads no setting from the environment: each is an
+     * option of its command, the plugin's own setting among them, as 1.0 ignores {@code DISABLE_SECURITY_PLUGIN}.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "OpenSearch_1.0, ",
+            "OpenSearch_1.0, registry.example.com:5000/search/opensearch:1.0.1",
+            "OpenSearch_2.19, opensearchproject/opensearch:1.0.0"
+    })
+    void anOpenSearch10NodeRunsWithoutTheImagesEntrypoint(String engineVersion, String configuredImage) {
+        when(opensearch.defaultImage()).thenReturn(Optional.ofNullable(configuredImage));
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setEngineVersion(engineVersion);
+
+        manager.startDomain(domain);
+
+        verify(builder).withCmd(openSearch10Command("plugins.security.disabled=true"));
+        verify(builder).withEnv("OPENSEARCH_JAVA_OPTS", "-Dopensearch.cgroups.hierarchy.override=/");
+        verify(builder, never()).withEnv(eq("DISABLE_SECURITY_PLUGIN"), anyString());
+    }
+
+    @Test
+    void anOpenSearch10NodeWithTheSecurityPluginServesPlainHttp() {
+        when(opensearch.defaultImage()).thenReturn(Optional.empty());
+        Domain domain = runsThePlugin(fineGrainedDomain());
+        domain.setEngineVersion("OpenSearch_1.0");
+
+        manager.startDomain(domain);
+
+        assertTrue(domain.getSecurityPluginEnabled());
+        verify(builder).withCmd(openSearch10Command("plugins.security.ssl.http.enabled=false"));
+    }
+
+    private static List<String> openSearch10Command(String securitySetting) {
+        return List.of("./bin/opensearch",
+                "-Ediscovery.type=single-node",
+                "-Ecluster.routing.allocation.disk.watermark.low=100%",
+                "-Ecluster.routing.allocation.disk.watermark.high=100%",
+                "-Ecluster.routing.allocation.disk.watermark.flood_stage=100%",
+                "-E" + securitySetting);
+    }
+
+    /**
+     * Every other image keeps its entrypoint, which reads the settings from the environment. The 1.3.20 image refuses
+     * to start on the Security plugin's own setting beside {@code DISABLE_SECURITY_PLUGIN}, and those since 2.12 on
+     * the setting alone.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "OpenSearch_1.1, , true",
+            "OpenSearch_1.2, , true",
+            "OpenSearch_1.3, , true",
+            "OpenSearch_2.19, , true",
+            "OpenSearch_3.0, , true",
+            "OpenSearch_1.0, opensearchproject/opensearch:2.19.5, true",
+            "Elasticsearch_7.10, , false"
+    })
+    void everyOtherImageKeepsItsEntrypointAndReadsTheEnvironment(String engineVersion, String configuredImage,
+                                                                 boolean securityPluginVariable) {
+        when(opensearch.defaultImage()).thenReturn(Optional.ofNullable(configuredImage));
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setEngineVersion(engineVersion);
+
+        manager.startDomain(domain);
+
+        verify(builder, never()).withCmd(anyList());
+        verify(builder, never()).withCmd(anyString());
+        verify(builder, never()).withEnv(eq("OPENSEARCH_JAVA_OPTS"), anyString());
+        verify(builder, never()).withEnv(eq("plugins.security.disabled"), anyString());
+        verify(builder).withEnv("discovery.type", "single-node");
+        verify(builder, times(securityPluginVariable ? 1 : 0)).withEnv("DISABLE_SECURITY_PLUGIN", "true");
+    }
+
+    @Test
+    void anOptedInDomainRunsTheSecurityPluginFromTheConfigurationPlacedBeforeItStarts() throws IOException {
+        // The opt-in is off now: a domain created under it keeps the plugin, as AWS doesn't let it be disabled.
+        when(fineGrainedAccessControl.enabled()).thenReturn(false);
+        DockerClient dockerClient = startsContainersThatHoldASecurityConfigInThePluginDirectory(false);
+        Domain domain = fineGrainedDomain();
+
+        manager.startDomain(domain);
+
+        verify(builder, never()).withEnv(eq("DISABLE_SECURITY_PLUGIN"), anyString());
+        verify(builder).withEnv("plugins.security.ssl.http.enabled", "false");
+        assertTrue(domain.getSecurityPluginEnabled());
+        CopyArchiveToContainerCmd copy = dockerClient.copyArchiveToContainerCmd("container-id");
+        verify(copy, times(3)).withRemotePath(OpenSearchSecurityPlugin.CONFIG_DIRECTORY);
+        ArgumentCaptor<InputStream> archives = ArgumentCaptor.forClass(InputStream.class);
+        verify(copy.withRemotePath(OpenSearchSecurityPlugin.CONFIG_DIRECTORY), times(3))
+                .withTarInputStream(archives.capture());
+        List<String> placed = new ArrayList<>();
+        for (InputStream archive : archives.getAllValues()) {
+            try (TarArchiveInputStream entries = new TarArchiveInputStream(archive)) {
+                TarArchiveEntry entry = entries.getNextEntry();
+                placed.add(entry.getName() + " " + Integer.toOctalString(entry.getMode() & 0777));
+            }
+        }
+        assertEquals(List.of("config.yml 644", "internal_users.yml 644", "roles_mapping.yml 644"), placed);
+    }
+
+    /**
+     * The 1.x images have no {@code config/opensearch-security}: their plugin reads its own {@code securityconfig}
+     * directory. The image decides, not the engine version, as {@code default-image} runs one image for every version.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "true, /usr/share/opensearch/plugins/opensearch-security/securityconfig",
+            "false, /usr/share/opensearch/config/opensearch-security"
+    })
+    void theSecurityConfigurationGoesWhereTheImageReadsIt(boolean pluginDirectory, String directory) {
+        DockerClient dockerClient = startsContainersThatHoldASecurityConfigInThePluginDirectory(pluginDirectory);
+
+        manager.startDomain(fineGrainedDomain());
+
+        CopyArchiveToContainerCmd copy = dockerClient.copyArchiveToContainerCmd("container-id");
+        ArgumentCaptor<String> directories = ArgumentCaptor.forClass(String.class);
+        verify(copy, times(3)).withRemotePath(directories.capture());
+        assertEquals(List.of(directory, directory, directory), directories.getAllValues());
+    }
+
+    @Test
+    void aDomainKeptWithASigningKeyStartsItsSigV4FrontOnItsRunningNode() {
+        Domain domain = runsThePlugin(fineGrainedDomain());
+        domain.setSecurityPluginSigningKey("a2V5");
+        List<String> endpointsSeen = new ArrayList<>();
+        Mockito.doAnswer(start -> endpointsSeen.add(start.<Domain>getArgument(0).getEndpoint()))
+                .when(securityFronts).start(domain);
+
+        manager.startDomain(domain);
+
+        assertEquals(List.of("http://172.17.0.5:9200"), endpointsSeen, "the front relays to the node's endpoint");
+    }
+
+    @Test
+    void aDomainKeptWithoutASigningKeyHasNoFront() {
+        manager.startDomain(runsThePlugin(fineGrainedDomain()));
+
+        verify(securityFronts, never()).start(any());
+    }
+
+    @Test
+    void aFrontThatCannotListenTakesTheDomainsNewContainerWithIt() {
+        Domain domain = runsThePlugin(fineGrainedDomain());
+        domain.setSecurityPluginSigningKey("a2V5");
+        doThrow(new IllegalStateException("no port")).when(securityFronts).start(domain);
+
+        assertThrows(IllegalStateException.class, () -> manager.startDomain(domain));
+
+        verify(lifecycleManager).stopAndRemove("container-id", null);
+        verify(portAllocator).release(9400);
+    }
+
+    @Test
+    void aFrontStartedAsShutdownOvertookItStopsAgain() {
+        Domain domain = runsThePlugin(fineGrainedDomain());
+        domain.setSecurityPluginSigningKey("a2V5");
+        Mockito.doAnswer(start -> {
+            manager.markShuttingDown();
+            return null;
+        }).when(securityFronts).start(domain);
+
+        assertThrows(OpenSearchDomainManager.ShuttingDownException.class, () -> manager.startDomain(domain));
+
+        verify(securityFronts, Mockito.atLeastOnce()).stop(domain);
+        verify(lifecycleManager).stopAndRemove("container-id", null);
+    }
+
+    @Test
+    void stoppingOrRemovingADomainStopsItsFront() {
+        Domain stopped = domain("000000000000", "us-east-1");
+        manager.stopDomain(stopped);
+        verify(securityFronts).stop(stopped);
+
+        Domain removed = domain("000000000000", "us-west-2");
+        manager.removeDomainContainers(removed);
+        verify(securityFronts).stop(removed);
+    }
+
+    @Test
+    void aClientReachesADomainWithAFrontOnlyAtItsFront() {
+        Domain plain = domain("000000000000", "us-east-1");
+        plain.setEndpoint("http://172.17.0.5:9200");
+        assertEquals("http://172.17.0.5:9200", manager.clientEndpoint(plain));
+
+        Domain fronted = fineGrainedDomain();
+        fronted.setSecurityPluginSigningKey("a2V5");
+        fronted.setSecurityPluginEnabled(true);
+        fronted.setEndpoint("http://172.17.0.5:9200");
+        assertNull(manager.clientEndpoint(fronted), "not the node's, before its front has a port");
+
+        when(securityFronts.endpoint(fronted)).thenReturn(Optional.of("localhost:9500"));
+        assertEquals("localhost:9500", manager.clientEndpoint(fronted));
+    }
+
+    @Test
+    void aKeptRunningContainerGetsItsFrontAgain() {
+        Domain domain = fineGrainedDomain();
+        domain.setSecurityPluginSigningKey("a2V5");
+        domain.setSecurityPluginEnabled(true);
+        domain.setContainerId("old-id");
+        when(lifecycleManager.adopt(eq("old-id"), eq(List.of(9200)), any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("old-id",
+                        Map.of(9200, new ContainerLifecycleManager.EndpointInfo("172.17.0.9", 9200)),
+                        Map.of(9200, 9411)));
+
+        assertTrue(manager.adoptRunningDomain(domain));
+        verify(securityFronts).start(domain);
+
+        doThrow(new IllegalStateException("no port")).when(securityFronts).start(domain);
+        assertFalse(manager.adoptRunningDomain(domain), "not kept: the restart starts it afresh");
+    }
+
+    @Test
+    void aDomainRunningTheSecurityPluginIsReadyByThePluginsOwnHealthCheck() throws IOException {
+        AtomicReference<String> pluginHealth = new AtomicReference<>("503 {\"status\":\"DOWN\"}");
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(OpenSearchSecurityPlugin.HEALTH_PATH, exchange -> respond(exchange, pluginHealth.get()));
+        // Without credentials, as the plugin answers the cluster health it guards.
+        server.createContext("/_cluster/health", exchange -> respond(exchange, "401 Unauthorized"));
+        server.start();
+        try {
+            Domain domain = fineGrainedDomain();
+            domain.setEndpoint("http://127.0.0.1:" + server.getAddress().getPort());
+            domain.setSecurityPluginEnabled(true);
+
+            assertFalse(manager.isReady(domain), "the plugin has not read its security index yet");
+            pluginHealth.set("200 {\"message\":null,\"mode\":\"strict\",\"status\":\"UP\"}");
+            assertTrue(manager.isReady(domain));
+            domain.setSecurityPluginEnabled(false);
+            assertFalse(manager.isReady(domain), "a domain without the plugin is ready by its cluster health");
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test
@@ -730,6 +1035,119 @@ class OpenSearchDomainManagerTest {
         verify(builder).withBind(hostRoot.resolve("opensearch")
                 .resolve("floci-aws-opensearch-000000000000-us-east-1-my-domain")
                 .toAbsolutePath().normalize().toString(), "/usr/share/opensearch/data");
+        // Only an Elasticsearch domain's directory is prepared in this mode.
+        verify(lifecycleManager, never()).ensureBindDirectory(anyString(), anyString(), anyString());
+    }
+
+    /** A Floci-managed and a configured volume are mounted where the image keeps its data, at each start. */
+    @ParameterizedTest
+    @CsvSource({
+            "OpenSearch_2.19, /usr/share/opensearch/data",
+            "Elasticsearch_7.10, /usr/share/elasticsearch/data",
+            "Elasticsearch_7.1, /usr/share/elasticsearch/data"
+    })
+    void aVolumeIsMountedWhereTheEngineKeepsItsData(String engineVersion, String dataPath) {
+        when(opensearch.defaultImage()).thenReturn(Optional.empty());
+        Domain managed = domain("000000000000", "us-east-1");
+        managed.setEngineVersion(engineVersion);
+        managed.setDockerVolumeName("floci-aws-opensearch-abc123");
+        Domain configured = domain("000000000000", "us-east-1");
+        configured.setEngineVersion(engineVersion);
+
+        manager.startDomain(managed);
+        when(opensearch.dataVolume()).thenReturn(Optional.of("search-data"));
+        manager.startDomain(configured);
+
+        verify(builder).withNamedVolume("floci-aws-opensearch-abc123", dataPath);
+        verify(builder).withNamedVolume("search-data-000000000000-us-east-1-my-domain", dataPath);
+
+        manager.tryRestartDomain(managed);
+        manager.tryRestartDomain(configured);
+
+        verify(builder, times(2)).withNamedVolume("floci-aws-opensearch-abc123", dataPath);
+        verify(builder, times(2)).withNamedVolume("search-data-000000000000-us-east-1-my-domain", dataPath);
+        verify(builder, times(4)).withNamedVolume(anyString(), anyString());
+    }
+
+    /** A configured directory takes its owner from, and is bound at, the path the engine's image keeps its data in. */
+    @ParameterizedTest
+    @CsvSource({
+            "OpenSearch_2.19, opensearchproject/opensearch:2.19.5, /usr/share/opensearch/data",
+            "Elasticsearch_7.10, docker.elastic.co/elasticsearch/elasticsearch-oss:7.10.2, /usr/share/elasticsearch/data"
+    })
+    void aConfiguredDirectoryIsBoundWhereTheEngineKeepsItsData(String engineVersion, String image, String dataPath,
+                                                               @TempDir Path dataRoot) {
+        when(opensearch.defaultImage()).thenReturn(Optional.empty());
+        when(opensearch.dataVolume()).thenReturn(Optional.of(dataRoot.toString()));
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setEngineVersion(engineVersion);
+
+        manager.startDomain(domain);
+
+        String directory = domain.getDataDirectory();
+        verify(lifecycleManager).ensureBindDirectory(directory, image, dataPath);
+        verify(builder).withBind(directory, dataPath);
+
+        manager.tryRestartDomain(domain);
+
+        verify(lifecycleManager, times(2)).ensureBindDirectory(directory, image, dataPath);
+        verify(builder, times(2)).withBind(directory, dataPath);
+        verify(builder, times(2)).withBind(anyString(), anyString());
+    }
+
+    /** The Elasticsearch node exits on a host directory its user can't write, so that directory is prepared first. */
+    @Test
+    void anElasticsearchHostPathIsPreparedAndBoundWhereTheEngineKeepsItsData(@TempDir Path hostRoot) {
+        when(opensearch.defaultImage()).thenReturn(Optional.empty());
+        when(storage.hostPersistentPath()).thenReturn(hostRoot.toString());
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setEngineVersion("Elasticsearch_7.10");
+
+        manager.startDomain(domain);
+
+        String directory = hostRoot.resolve("opensearch")
+                .resolve("floci-aws-opensearch-000000000000-us-east-1-my-domain")
+                .toAbsolutePath().normalize().toString();
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).ensureBindDirectory(directory,
+                "docker.elastic.co/elasticsearch/elasticsearch-oss:7.10.2", "/usr/share/elasticsearch/data");
+        order.verify(lifecycleManager).createAndStart(any());
+        verify(builder).withBind(directory, "/usr/share/elasticsearch/data");
+    }
+
+    /** One configured image runs for every engine version, so the image decides where the data is. */
+    @ParameterizedTest
+    @CsvSource({
+            "Elasticsearch_7.10, opensearchproject/opensearch:2.11.0, /usr/share/opensearch/data",
+            "Elasticsearch_7.10, elasticsearch.example.com:5000/search/opensearch:2.11.0, /usr/share/opensearch/data",
+            "Elasticsearch_7.10, registry.example.com:5000/elasticsearch-oss:7.10.2, /usr/share/elasticsearch/data",
+            "OpenSearch_1.3, registry.example.com:5000/elasticsearch-oss:7.10.2, /usr/share/elasticsearch/data"
+    })
+    void aConfiguredImageDecidesWhereTheDataIsMounted(String engineVersion, String image, String dataPath) {
+        when(opensearch.defaultImage()).thenReturn(Optional.of(image));
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setEngineVersion(engineVersion);
+
+        manager.startDomain(domain);
+
+        verify(builder).withNamedVolume(anyString(), eq(dataPath));
+    }
+
+    /** An upgraded domain's next container opens the same volume, where OpenSearch keeps its data. */
+    @Test
+    void anElasticsearchDomainUpgradedToOpenSearchKeepsItsVolume() {
+        when(opensearch.defaultImage()).thenReturn(Optional.empty());
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setEngineVersion("Elasticsearch_7.10");
+        domain.setDockerVolumeName("floci-aws-opensearch-abc123");
+        manager.startDomain(domain);
+
+        domain.setEngineVersion("OpenSearch_1.3");
+        manager.tryRestartDomain(domain);
+
+        InOrder order = inOrder(builder);
+        order.verify(builder).withNamedVolume("floci-aws-opensearch-abc123", "/usr/share/elasticsearch/data");
+        order.verify(builder).withNamedVolume("floci-aws-opensearch-abc123", "/usr/share/opensearch/data");
     }
 
     /** A start shutdown overtakes removes the container it started and gives its port back. */
@@ -851,6 +1269,65 @@ class OpenSearchDomainManagerTest {
         assertThrows(IllegalStateException.class, () -> manager.removeDomainContainers(domain));
 
         assertEquals("kept-id", domain.getContainerId());
+    }
+
+    // Answers with the status and body "<status> <body>" gives.
+    private static void respond(HttpExchange exchange, String statusAndBody) throws IOException {
+        byte[] body = statusAndBody.substring(4).getBytes(StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(Integer.parseInt(statusAndBody.substring(0, 3)), body.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(body);
+        }
+    }
+
+    // The domain, with Docker placing the Security plugin's files when its container is created.
+    private Domain runsThePlugin(Domain domain) {
+        when(lifecycleManager.getDockerClient()).thenReturn(mock(DockerClient.class, RETURNS_DEEP_STUBS));
+        when(lifecycleManager.createAndStart(any(ContainerSpec.class), ArgumentMatchers.<Consumer<String>>any()))
+                .thenReturn(new ContainerLifecycleManager.ContainerInfo("container-id", Map.of(
+                        9200, new ContainerLifecycleManager.EndpointInfo("172.17.0.5", 9200))));
+        return domain;
+    }
+
+    /**
+     * Runs what a start does to a created container, from an image that holds, or not, a security configuration in its
+     * plugin's own directory. Returns the client those copies go through.
+     */
+    private DockerClient startsContainersThatHoldASecurityConfigInThePluginDirectory(boolean pluginDirectory) {
+        DockerClient dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+        when(lifecycleManager.createAndStart(any(ContainerSpec.class), ArgumentMatchers.<Consumer<String>>any()))
+                .thenAnswer(invocation -> {
+                    invocation.<Consumer<String>>getArgument(1).accept("container-id");
+                    return new ContainerLifecycleManager.ContainerInfo("container-id", Map.of(
+                            9200, new ContainerLifecycleManager.EndpointInfo("172.17.0.5", 9200)));
+                });
+        CopyArchiveFromContainerCmd read = mock(CopyArchiveFromContainerCmd.class);
+        when(dockerClient.copyArchiveFromContainerCmd("container-id",
+                "/usr/share/opensearch/plugins/opensearch-security/securityconfig/config.yml")).thenReturn(read);
+        if (pluginDirectory) {
+            when(read.exec()).thenReturn(new ByteArrayInputStream(
+                    RetryingTarCopier.singleFileTar("config.yml", new byte[0], 0644)));
+        } else {
+            when(read.exec()).thenThrow(new NotFoundException("Could not find the file"));
+        }
+        return dockerClient;
+    }
+
+    // An OpenSearch domain with fine-grained access control and an internal master user, created while it was opted in.
+    private Domain fineGrainedDomain() {
+        Domain domain = domain("000000000000", "us-east-1");
+        domain.setEngineVersion("OpenSearch_2.19");
+        AdvancedSecurityOptions.MasterUserOptions master = new AdvancedSecurityOptions.MasterUserOptions();
+        master.setMasterUserName("master");
+        AdvancedSecurityOptions options = new AdvancedSecurityOptions();
+        options.setEnabled(true);
+        options.setInternalUserDatabaseEnabled(true);
+        options.setMasterUserOptions(master);
+        domain.setAdvancedSecurityOptions(options);
+        domain.setSecurityPluginMasterUser("master");
+        domain.setMasterUserPasswordHash("$2y$12$abcdefghijklmnopqrstuuabcdefghijklmnopqrstuvwxyz01234");
+        return domain;
     }
 
     private Domain domain(String accountId, String region) {

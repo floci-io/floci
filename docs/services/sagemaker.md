@@ -10,8 +10,10 @@ Floci emulates SageMaker control-plane APIs and runs real Docker containers for 
 | Endpoint configs | `CreateEndpointConfig`, `DescribeEndpointConfig`, `DeleteEndpointConfig`, `ListEndpointConfigs` |
 | Endpoints | `CreateEndpoint`, `DescribeEndpoint`, `UpdateEndpoint`, `DeleteEndpoint`, `ListEndpoints` |
 | Training | `CreateTrainingJob`, `DescribeTrainingJob`, `ListTrainingJobs`, `StopTrainingJob` |
+| Studio domains | `CreateDomain`, `DescribeDomain`, `ListDomains`, `UpdateDomain`, `DeleteDomain` |
+| User profiles | `CreateUserProfile`, `DescribeUserProfile`, `ListUserProfiles`, `UpdateUserProfile`, `DeleteUserProfile` |
 | Tags | `AddTags`, `ListTags`, `DeleteTags` |
-| Runtime | `POST /endpoints/{EndpointName}/invocations` |
+| Runtime | `InvokeEndpoint` (`POST /endpoints/{EndpointName}/invocations`), `InvokeEndpointWithResponseStream` (`POST /endpoints/{EndpointName}/invocations-response-stream`), `InvokeEndpointAsync` (`POST /endpoints/{EndpointName}/async-invocations`) |
 
 With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
 Reference lists for it, read from the request: a model, an endpoint configuration, an endpoint or a
@@ -19,7 +21,13 @@ training job by its name, as `arn:aws:sagemaker:<region>:<account>:<type>/<name>
 mints, and a tag call on its `ResourceArn`. `CreateEndpoint` and `UpdateEndpoint` are checked on the
 endpoint their `EndpointName` names and the configuration their `EndpointConfigName` names, and
 `ListTags` on the resource its `ResourceArn` names; the other list actions name no resource and are
-checked on `*`. A create carrying `Tags` also needs `sagemaker:AddTags`.
+checked on `*`. A create carrying `Tags` also needs `sagemaker:AddTags`. A runtime invocation is
+checked as `sagemaker:InvokeEndpoint` on the endpoint its path names, by the route botocore's
+SageMaker Runtime model gives it, and on the inference component its
+`X-Amzn-SageMaker-Inference-Component` header names, and an asynchronous one as
+`sagemaker:InvokeEndpointAsync` on the endpoint. The model of a multi-model endpoint its
+`X-Amzn-SageMaker-Target-Model` header names is its `sagemaker:TargetModel` condition key, so a
+policy can allow `company_a/*` alone, as the SageMaker guide's example does.
 
 ## Supported Actions
 
@@ -43,10 +51,24 @@ checked on `*`. A create carrying `Tags` also needs `sagemaker:AddTags`.
 | `DescribeTrainingJob` | Returns a training job's status, scoped to the calling region. |
 | `ListTrainingJobs` | Lists training jobs for the calling region; supports `NameContains`, `StatusEquals`, `MaxResults`, and `NextToken`. |
 | `StopTrainingJob` | Stops a training job that is `InProgress` or `Stopping`; a no-op against a job already in a terminal state. |
-| `AddTags` | Adds tags to a model, endpoint config, endpoint, or training job identified by ARN. |
-| `ListTags` | Lists tags for a model, endpoint config, endpoint, or training job identified by ARN. |
-| `DeleteTags` | Removes tags by key from a model, endpoint config, endpoint, or training job identified by ARN. |
+| `CreateDomain` | Creates an in-service Studio domain with its settings, VPC fields and tags. |
+| `DescribeDomain` | Returns a domain by ID in the caller's account and region. |
+| `ListDomains` | Lists domains in the caller's account and region with `MaxResults` and `NextToken`. |
+| `UpdateDomain` | Updates supplied domain settings and network fields. |
+| `DeleteDomain` | Deletes a domain after its user profiles have been removed. |
+| `CreateUserProfile` | Creates a profile in an existing domain with its own user settings. |
+| `DescribeUserProfile` | Returns a profile by domain ID and name. |
+| `ListUserProfiles` | Lists profiles with domain and name filters, sorting and pagination. |
+| `UpdateUserProfile` | Updates supplied user settings on an existing profile. |
+| `DeleteUserProfile` | Deletes a profile by domain ID and name. |
+| `AddTags` | Adds tags to a model, endpoint config, endpoint, training job, domain or user profile identified by ARN. |
+| `ListTags` | Lists tags on a SageMaker resource identified by ARN. |
+| `DeleteTags` | Removes tags by key from a SageMaker resource identified by ARN. |
 <!-- floci:actions:end -->
+
+Studio domains and user profiles are control-plane records. This emulation does not create EFS storage,
+Studio applications, or an IAM Identity Center user. Domain and profile operations return `InService`
+without waiting for those resources.
 
 ## Training contract
 
@@ -73,7 +95,9 @@ floci:
 | --- | --- |
 | `enabled` | Off by default. While off, every training container is CPU-only, exactly as before. |
 | `mode` | How the request reaches the daemon. `cdi` names [Container Device Interface](https://github.com/cncf-tags/container-device-interface) devices, `device-ids` uses daemon device ids, and `count` asks for a number and lets the daemon choose. |
-| `devices` | The devices Floci may use, for `cdi` and `device-ids`. Unset allows none, so a shared machine does not hand over every GPU by default. Ignored by `count`. |
+| `devices` | The devices Floci may use, for `cdi` and `device-ids`. Unset allows none, so a shared machine does not hand over every GPU by default. Name every device the same way, all by index or all by GPU UUID: a list that mixes them could name one card twice, which would count it as two, and is refused, as is one that mixes whole cards with slices of cards (`MIG-` UUIDs) or writes one index two ways (`0` and `00`). Ignored by `count`. |
+
+EC2 instances have settings of their own under `floci.services.ec2.gpu`, so enabling one service never hands GPUs to the other (see [EC2 GPU instance types](ec2.md#gpu-instance-types)).
 
 `mode` defaults to `cdi` because daemons differ: Podman resolves only CDI and will accept a count request while attaching no device ([containers/podman#22645](https://github.com/containers/podman/issues/22645)). Choosing CDI means a misconfiguration fails the container start rather than quietly training on CPU. Use `count` or `device-ids` against Docker.
 
@@ -84,13 +108,26 @@ A training job fails with an explanatory `FailureReason`, rather than running on
 - the instance type belongs to a GPU family (`ml.g*`, `ml.p*`, `ml.inf*`, `ml.trn*`) that the catalog does not list, so its accelerator count is unknown
 - fewer devices are allowed than the instance type needs
 - `cdi` or `device-ids` is selected with no `devices` configured
+- `devices` names its devices in more than one way
 - `InstanceCount` is above one, since Floci runs a job as a single container
 
 Only the accelerator is substituted. An instance type also implies vCPU and memory, which Floci does not emulate for any service: EC2 instance types are metadata for `DescribeInstanceTypes` and do not size containers, and RDS records `DBInstanceClass` without acting on it. Resource limits are applied only where an API supplies an explicit number, as Lambda's `MemorySize` does.
 
 ## Endpoint hosting
 
-`CreateEndpoint` starts the model image as a long-lived Docker container with command `serve`, port `8080`, `/ping` health checks, and `/invocations` runtime proxying. `ModelDataUrl` artifacts are downloaded from S3 and placed in `/opt/ml/model`.
+`CreateEndpoint` starts the model image as a long-lived Docker container with command `serve`, port `8080`, `/ping` health checks, and `/invocations` runtime proxying. `ModelDataUrl` artifacts are downloaded from S3 and placed in `/opt/ml/model`. An invocation passes its `Content-Type`, `Accept` and `X-Amzn-SageMaker-Target-Model` headers on to the container; Floci does not load the models of a multi-model endpoint itself.
+
+`InvokeEndpointWithResponseStream` calls the same `/invocations` and sends each piece of the container's answer as a `PayloadPart` event as it arrives, so a container that streams its answer is seen streaming. It passes on `Content-Type`, `X-Amzn-SageMaker-Accept` (as `Accept`) and `X-Amzn-SageMaker-Custom-Attributes`, and returns the container's content type and custom attributes and the variant that answered. A container that answers 4xx or 5xx gives `ModelError` (424). Once the stream has started, an answer that breaks off ends it with `ModelStreamError` `StreamBroken`, and one that is not finished within 8 minutes with `ModelInvocationTimeExceeded`. An endpoint runs its first production variant only, so a `TargetVariant` naming another one is refused. The inference component, session, target container, inference ID and prefix-aware ID headers are accepted and have no effect.
+
+### Asynchronous inference
+
+An endpoint whose configuration has an `AsyncInferenceConfig` takes `InvokeEndpointAsync` only, and the other two runtime operations refuse it. The call answers 202 with the inference ID and where the outcome will be. The request then waits in the endpoint's queue, goes to the container's `/invocations`, and the answer is written to `S3OutputPath`. The input is either `Body`, up to 128,000 bytes, or an object of up to 1 GB that `InputLocation` names.
+
+- `S3OutputPathExtension` and `Filename` shape the output's key, which is `<inference ID>.out` without them. A failure goes to `S3FailurePath` as `<inference ID>-error.out`: the container's answer when it was 4xx or 5xx, otherwise the reason. Outputs are encrypted with `KmsKeyId` when it is set.
+- `SuccessTopic` and `ErrorTopic` get an `InferenceResult` message for each outcome, with the response in it when `IncludeInferenceResponseIn` asks for it and it is at most 128 KB. `CreateEndpoint` and `UpdateEndpoint` send both topics a `TestNotification`.
+- `MaxConcurrentInvocationsPerInstance` limits how many invocations run at once, 4 when it is not set. An invocation that waits longer than `RequestTTLSeconds` or runs longer than `InvocationTimeoutSeconds` fails. A failed invocation is not retried.
+- An endpoint keeps the `AsyncInferenceConfig` it was created or last updated with, whatever happens to its endpoint configuration afterwards. A request that waits while `UpdateEndpoint` restarts the container is sent once the endpoint is `InService` again, under the new limit, and fails when the endpoint is no longer asynchronous. Requests still waiting are lost when the endpoint is deleted or Floci restarts.
+- S3 locations are read as `s3://` only. Floci does not publish the CloudWatch metrics or the data log of an asynchronous endpoint.
 
 Endpoint containers are CPU-only for now; the `gpu` settings above apply to training jobs.
 

@@ -24,6 +24,7 @@ import software.amazon.awssdk.services.s3vectors.model.VectorBucket;
 import software.amazon.awssdk.services.s3vectors.model.VectorData;
 
 import java.net.URI;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -280,6 +281,72 @@ class S3VectorsSdkIntegrationTest {
                 vectors.deleteVectorBucket(request -> request.vectorBucketName(name));
             }
         }
+    }
+
+    @Test
+    void textSearchIsConfiguredAndQueriedAloneAndWithAVector() {
+        String name = "text-vectors-" + UUID.randomUUID().toString().substring(0, 8);
+        try (S3VectorsClient vectors = vectors("us-east-1")) {
+            vectors.createVectorBucket(request -> request.vectorBucketName(name));
+            try {
+                String arn = vectors.createIndex(request -> request.vectorBucketName(name).indexName("index")
+                        .dataType("float32").dimension(1).distanceMetric("euclidean")
+                        .metadataConfiguration(metadata -> metadata.nonFilterableMetadataKeys("body")
+                                .textSearchConfigurations(search -> search.metadataKey("body").language("en"))))
+                        .indexArn();
+                assertEquals(arn, vectors.updateMetadataConfiguration(request -> request.indexArn(arn)
+                        .add(add -> add.textSearchConfigurations(search -> search.metadataKey("title")))).indexArn());
+                assertEquals(List.of("body:en:ACTIVE", "title:null:ACTIVE"),
+                        vectors.getIndex(request -> request.indexArn(arn)).index().metadataConfiguration()
+                                .textSearchConfigurations().stream().map(search -> search.metadataKey() + ":"
+                                        + search.languageAsString() + ":" + search.statusAsString()).toList());
+                vectors.putVectors(request -> request.indexArn(arn).vectors(
+                        document("near", 0f, "Dogs sleep", "Dogs"), document("next", 1f, "It runs away", "Foxes"),
+                        document("far", 9f, "Running and running", "Foxes")));
+
+                QueryVectorsResponse text = vectors.queryVectors(request -> request.indexArn(arn).topK(5)
+                        .queryTexts(query -> query.metadataKey("body").text("run")).returnScores(true));
+                assertEquals(List.of("far", "next"), text.vectors().stream().map(item -> item.key()).toList());
+                assertEquals("body", text.vectors().getFirst().scores().bm25Scores().getFirst().metadataKey());
+                assertNull(text.vectors().getFirst().scores().fused());
+                assertNull(text.nextToken());
+
+                QueryVectorsResponse hybrid = vectors.queryVectors(request -> request.indexArn(arn).topK(2)
+                        .queryVector(VectorData.fromFloat32(List.of(0f)))
+                        .queryTexts(query -> query.metadataKey("body").text("run"))
+                        .returnScores(true).returnDistance(true));
+                assertEquals(List.of("next", "far"), hybrid.vectors().stream().map(item -> item.key()).toList());
+                assertEquals(1f, hybrid.vectors().getFirst().distance());
+                assertEquals(1f, hybrid.vectors().getFirst().scores().vectorDistance());
+                assertEquals(2f / 62, hybrid.vectors().getFirst().scores().fused(), 1e-6);
+                assertNull(hybrid.vectors().getLast().distance());
+
+                vectors.updateMetadataConfiguration(request -> request.indexArn(arn)
+                        .delete(delete -> delete.textSearchConfigurations(key -> key.metadataKey("body"))));
+                assertThrows(ValidationException.class, () -> vectors.queryVectors(request -> request.indexArn(arn)
+                        .topK(5).queryTexts(query -> query.metadataKey("body").text("run"))));
+                ValidationException tooLong = assertThrows(ValidationException.class,
+                        () -> vectors.queryVectors(request -> request.indexArn(arn).topK(5)
+                                .queryTexts(query -> query.metadataKey("title").text("a".repeat(1025)))));
+                assertEquals("/queryTexts/0/text", tooLong.fieldList().getFirst().path());
+                for (Integer topK : Arrays.asList(0, null)) {
+                    ValidationException refused = assertThrows(ValidationException.class,
+                            () -> vectors.queryVectors(request -> request.indexArn(arn).topK(topK)
+                                    .queryVector(VectorData.fromFloat32(List.of(0f)))));
+                    assertEquals("/topK", refused.fieldList().getFirst().path());
+                }
+            } finally {
+                vectors.listIndexes(request -> request.vectorBucketName(name)).indexes().forEach(index ->
+                        vectors.deleteIndex(request -> request.indexArn(index.indexArn())));
+                vectors.deleteVectorBucket(request -> request.vectorBucketName(name));
+            }
+        }
+    }
+
+    private static PutInputVector document(String key, float value, String body, String title) {
+        return PutInputVector.builder().key(key).data(VectorData.fromFloat32(List.of(value)))
+                .metadata(Document.fromMap(Map.of("body", Document.fromString(body),
+                        "title", Document.fromString(title)))).build();
     }
 
     private S3VectorsClient vectors(String region) {

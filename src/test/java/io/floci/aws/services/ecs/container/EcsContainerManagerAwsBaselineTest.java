@@ -3,7 +3,6 @@ package io.floci.aws.services.ecs.container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
@@ -14,15 +13,20 @@ import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.KeyValuePair;
+import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
@@ -34,11 +38,14 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -132,6 +139,23 @@ class EcsContainerManagerAwsBaselineTest {
         assertTrue(env.contains("APP_ONLY=1"));
     }
 
+    @ParameterizedTest
+    @CsvSource({"FARGATE, AWS_ECS_FARGATE", "EC2, AWS_ECS_EC2"})
+    void injectsExecutionEnvironmentForTaskLaunchType(LaunchType launchType, String expected) {
+        assertEquals(List.of("AWS_EXECUTION_ENV=" + expected), executionEnvEntries(launchType, List.of()));
+    }
+
+    @Test
+    void omitsExecutionEnvironmentWhenLaunchTypeIsMissing() {
+        assertEquals(List.of(), executionEnvEntries(null, List.of()));
+    }
+
+    @Test
+    void taskDefinitionOverridesExecutionEnvironment() {
+        List<KeyValuePair> environment = List.of(new KeyValuePair("AWS_EXECUTION_ENV", "custom"));
+        assertEquals(List.of("AWS_EXECUTION_ENV=custom"), executionEnvEntries(LaunchType.FARGATE, environment));
+    }
+
     @Test
     void aTaskContainersJvmsTrustFlocisCa() {
         TaskDefinition taskDef = new TaskDefinition();
@@ -219,6 +243,64 @@ class EcsContainerManagerAwsBaselineTest {
         assertEquals("PENDING", task.getLastStatus());
         assertEquals("STOPPED", task.getDesiredStatus());
         assertNull(task.getStartedAt());
+    }
+
+    @Test
+    void fargateDefaultsBothOpenFileLimits() {
+        startTask(LaunchType.FARGATE, containerDef("app", "app:latest", List.of()));
+
+        verify(builder).withUlimit("nofile", 65535L, 65535L);
+    }
+
+    @Test
+    void fargateKeepsOtherLimitsWhenAddingNofile() {
+        ContainerDefinition app = containerDef("app", "app:latest", List.of());
+        app.setUnparsed(Map.of("ulimits", List.of(Map.of("name", "core", "softLimit", 0, "hardLimit", 0))));
+
+        startTask(LaunchType.FARGATE, app);
+
+        verify(builder).withUlimit("core", 0L, 0L);
+        verify(builder).withUlimit("nofile", 65535L, 65535L);
+    }
+
+    @Test
+    void explicitNofileReplacesTheFargateDefault() {
+        ContainerDefinition app = containerDef("app", "app:latest", List.of());
+        app.setUnparsed(Map.of("ulimits", List.of(Map.of("name", "nofile", "softLimit", 1024, "hardLimit", 2048))));
+
+        startTask(LaunchType.FARGATE, app);
+
+        verify(builder).withUlimit("nofile", 1024L, 2048L);
+        verify(builder, times(1)).withUlimit(anyString(), anyLong(), anyLong());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = LaunchType.class, mode = EnumSource.Mode.EXCLUDE, names = "FARGATE")
+    void otherLaunchTypesKeepTheDaemonDefaults(LaunchType launchType) {
+        startTask(launchType, containerDef("app", "app:latest", List.of()));
+
+        verify(builder, never()).withUlimit(anyString(), anyLong(), anyLong());
+    }
+
+    private void startTask(LaunchType launchType, ContainerDefinition container) {
+        TaskDefinition taskDef = new TaskDefinition();
+        taskDef.setFamily("test-family");
+        taskDef.setContainerDefinitions(List.of(container));
+        EcsTask task = new EcsTask();
+        task.setTaskArn("arn:aws:ecs:us-east-1:000000000000:task/test-cluster/abc123");
+        task.setLaunchType(launchType);
+
+        manager.startTask(task, taskDef, null, "us-east-1");
+    }
+
+    private List<String> executionEnvEntries(LaunchType launchType, List<KeyValuePair> environment) {
+        startTask(launchType, containerDef("app", "app:latest", environment));
+
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.captor();
+        verify(builder).withEnv(env.capture());
+        return env.getValue().stream()
+                .filter(entry -> entry.startsWith("AWS_EXECUTION_ENV="))
+                .toList();
     }
 
     private static ContainerDefinition containerDef(String name, String image, List<KeyValuePair> env) {

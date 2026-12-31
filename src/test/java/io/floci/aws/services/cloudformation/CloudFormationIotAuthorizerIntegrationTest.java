@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
@@ -219,14 +220,8 @@ class CloudFormationIotAuthorizerIntegrationTest {
         cfn(stack, "UpdateStack", template).then().statusCode(200);
     }
 
-    /** Waits for the stack to be gone, which a DELETE_FAILED stack never is. */
     private void deleteStack(String stack) {
-        cfn(stack, "DeleteStack", null).then().statusCode(200);
-        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
-            Response response = cfn(stack, "DescribeStacks", null);
-            assertEquals(400, response.statusCode(), response.asString());
-            assertTrue(response.asString().contains("does not exist"), response.asString());
-        });
+        CfnStackWaits.deleteStack(stack, CFN_AUTH, Duration.ofSeconds(15));
         stacks.remove(stack);
     }
 

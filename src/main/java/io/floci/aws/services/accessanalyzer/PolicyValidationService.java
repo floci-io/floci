@@ -4,8 +4,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.StoredPolicyForm;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
@@ -36,6 +38,7 @@ import java.util.Set;
 public class PolicyValidationService {
     private static final Set<String> POLICY_TYPES = Set.of(
             "IDENTITY_POLICY", "RESOURCE_POLICY", "SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY");
+    private static final String STS_PREFIX = "sts:";
     private static final Set<String> LOCALES = Set.of("DE", "EN", "ES", "FR", "IT", "JA", "KO", "PT_BR", "ZH_CN", "ZH_TW");
     private static final Set<String> RESOURCE_TYPES = Set.of("AWS::S3::Bucket", "AWS::S3::AccessPoint",
             "AWS::S3::MultiRegionAccessPoint", "AWS::S3ObjectLambda::AccessPoint",
@@ -51,9 +54,8 @@ public class PolicyValidationService {
     }
 
     public ObjectNode validate(JsonNode request, Integer maxResults, String nextToken) {
-        if (maxResults != null && (maxResults < 1 || maxResults > 1000)) {
-            throw invalid("maxResults must be between 1 and 1000.");
-        }
+        int pageSize = Pagination.validatePageSize(maxResults, 100, 1000,
+                "ValidationException", "maxResults must be between 1 and 1000.");
         if (nextToken != null && (nextToken.isBlank() || nextToken.length() > 2048)) {
             throw invalid("Invalid nextToken.");
         }
@@ -86,7 +88,7 @@ public class PolicyValidationService {
         String namespace = "validate-policy:" + digest(document + "\u0000" + type + "\u0000"
                 + (resourceType == null ? "" : resourceType) + "\u0000" + (locale == null ? "EN" : locale));
         PaginatedResult<Finding> page = Pagination.paginate(findings, Finding::cursor,
-                maxResults == null ? 100 : maxResults, nextToken, markers, namespace + ":",
+                pageSize, nextToken, markers, namespace + ":",
                 token -> invalid("Invalid nextToken."));
         ObjectNode result = mapper.createObjectNode();
         ArrayNode items = result.putArray("findings");
@@ -118,12 +120,12 @@ public class PolicyValidationService {
             source.add("", "DATA_TYPE_MISMATCH", "ERROR", "The policy document must be an object.");
             return;
         }
-        source.checkKeys(root, "", Set.of("Version", "Id", "Statement"));
+        source.checkKeys(root, "", StoredPolicyForm.DOCUMENT_ELEMENTS);
         if (!root.has("Version")) {
             source.add("", "MISSING_VERSION", "WARNING", "Include a policy language Version for clarity.");
         } else if (!root.path("Version").isString()) {
             source.dataType("/Version", "a string");
-        } else if (!Set.of("2012-10-17", "2008-10-17").contains(JsonNodes.asText(root.path("Version")))) {
+        } else if (!StoredPolicyForm.VERSIONS.contains(JsonNodes.asText(root.path("Version")))) {
             source.add("/Version", "INVALID_VERSION", "ERROR", "Use a supported policy language version.");
         }
         if (root.has("Id") && !root.path("Id").isString()) {
@@ -152,8 +154,7 @@ public class PolicyValidationService {
             source.dataType(path, "a statement object");
             return;
         }
-        source.checkKeys(statement, path, Set.of("Sid", "Effect", "Principal", "NotPrincipal",
-                "Action", "NotAction", "Resource", "NotResource", "Condition"));
+        source.checkKeys(statement, path, StoredPolicyForm.STATEMENT_ELEMENTS);
         if (!statement.hasNonNull("Effect")) {
             source.add(path, "MISSING_EFFECT", "ERROR", "Specify the statement's Allow or Deny effect.");
         } else if (!statement.path("Effect").isString()) {
@@ -235,11 +236,12 @@ public class PolicyValidationService {
         return false;
     }
 
+    /** Whether {@code actions} names one the Service Reference has act on a role, which a role's trust policy decides. */
     private static boolean hasAssumeRoleAction(JsonNode actions) {
         if (actions.isString()) {
-            return Set.of("sts:AssumeRole", "sts:AssumeRoleWithSAML", "sts:AssumeRoleWithWebIdentity",
-                            "sts:TagSession", "sts:SetSourceIdentity")
-                    .stream().anyMatch(action -> action.equalsIgnoreCase(JsonNodes.asText(actions)));
+            String action = JsonNodes.asText(actions).toLowerCase(Locale.ROOT);
+            return action.startsWith(STS_PREFIX) && RequestResources.policyActions("sts")
+                    .getOrDefault(action.substring(STS_PREFIX.length()), List.of()).contains("role");
         }
         if (actions.isArray()) {
             for (JsonNode action : actions) {
@@ -288,7 +290,7 @@ public class PolicyValidationService {
         } else {
             node.properties().forEach(entry -> {
                 String memberPath = child(path, entry.getKey());
-                if (!Set.of("AWS", "Federated", "Service", "CanonicalUser").contains(entry.getKey())) {
+                if (!StoredPolicyForm.principalTypes().contains(entry.getKey())) {
                     source.addKey(memberPath, "INVALID_PRINCIPAL_KEY", "ERROR", "Choose a supported principal key.");
                 }
                 checkStringList(source, entry.getValue(), memberPath, "EMPTY_ARRAY_PRINCIPAL");
@@ -388,7 +390,7 @@ public class PolicyValidationService {
             return node;
         }
 
-        private void checkKeys(JsonNode node, String path, Set<String> allowed) {
+        private void checkKeys(JsonNode node, String path, List<String> allowed) {
             node.propertyNames().iterator().forEachRemaining(key -> {
                 if (!allowed.contains(key)) {
                     addKey(child(path, key), "INVALID_POLICY_ELEMENT", "ERROR", "Remove the unsupported policy element " + key + ".");

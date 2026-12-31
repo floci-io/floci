@@ -2,10 +2,17 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.xml.XmlPath;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.equalTo;
 
 /**
  * End-to-end check that CloudFormation provisions the network ACL family
@@ -21,7 +28,7 @@ class CloudFormationNetworkAclIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
 
     @Test
-    void aclEntryAndSubnetAssociationProvision() throws InterruptedException {
+    void aclEntryAndSubnetAssociationProvision() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-nacl-stack-" + suffix;
 
@@ -72,7 +79,7 @@ class CloudFormationNetworkAclIntegrationTest {
             .statusCode(200);
 
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
-        String describe = given()
+        XmlPath stack = given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", CFN_AUTH)
             .formParam("Action", "DescribeStacks")
@@ -82,22 +89,15 @@ class CloudFormationNetworkAclIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("<StackStatus>CREATE_COMPLETE</StackStatus>"))
-            .extract().asString();
+            .extract().xmlPath();
 
-        String aclId = between(describe, "<OutputKey>AclId</OutputKey>", "</member>");
-        aclId = between(aclId, "<OutputValue>", "</OutputValue>");
-        String subnetId = between(describe, "<OutputKey>SubnetId</OutputKey>", "</member>");
-        subnetId = between(subnetId, "<OutputValue>", "</OutputValue>");
+        String outputs = "DescribeStacksResponse.DescribeStacksResult.Stacks.member.Outputs.member";
+        String aclId = stack.getString(outputs + ".find { it.OutputKey == 'AclId' }.OutputValue");
+        String subnetId = stack.getString(outputs + ".find { it.OutputKey == 'SubnetId' }.OutputValue");
 
         // The custom ACL carries the deny entry and the subnet's association.
-        given()
-            .formParam("Action", "DescribeNetworkAcls")
-            .formParam("NetworkAclId.1", aclId)
-            .header("Authorization", EC2_AUTH)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
+        describeNetworkAcl(aclId)
+            .body("DescribeNetworkAclsResponse.networkAclSet.item[0].networkAclId", equalTo(aclId))
             .body(containsString("<ruleNumber>100</ruleNumber>"))
             .body(containsString("deny"))
             .body(containsString(subnetId));
@@ -113,31 +113,19 @@ class CloudFormationNetworkAclIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitNetworkAclGone(aclId);
+        await("network ACL " + aclId + " to be deleted").atMost(Duration.ofSeconds(5))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50))
+                .until(() -> describeNetworkAcl(aclId).extract().xmlPath()
+                        .getList("DescribeNetworkAclsResponse.networkAclSet.item.networkAclId", String.class), empty());
     }
 
-    /** DeleteStack runs asynchronously; poll until the custom ACL disappears. */
-    private static void awaitNetworkAclGone(String aclId) throws InterruptedException {
-        for (int i = 0; i < 100; i++) {
-            String acls = given()
-                .formParam("Action", "DescribeNetworkAcls")
-                .header("Authorization", EC2_AUTH)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract().asString();
-            if (!acls.contains(aclId)) {
-                return;
-            }
-            Thread.sleep(50);
-        }
-        throw new AssertionError("Timed out waiting for network ACL " + aclId + " to be deleted");
-    }
-
-    private static String between(String haystack, String open, String close) {
-        int i = haystack.indexOf(open);
-        int j = haystack.indexOf(close, i + open.length());
-        return haystack.substring(i + open.length(), j);
+    private static ValidatableResponse describeNetworkAcl(String aclId) {
+        return given()
+            .formParam("Action", "DescribeNetworkAcls")
+            .formParam("Filter.1.Name", "network-acl-id")
+            .formParam("Filter.1.Value.1", aclId)
+            .header("Authorization", EC2_AUTH)
+        .when().post("/")
+        .then().statusCode(200);
     }
 }

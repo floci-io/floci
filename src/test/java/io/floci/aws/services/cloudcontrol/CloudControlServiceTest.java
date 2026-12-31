@@ -5,18 +5,28 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testutil.ShutdownOrdering;
+import io.floci.core.storage.PersistentStorage;
+import io.quarkus.runtime.ShutdownEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.InOrder;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -24,9 +34,11 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -34,6 +46,8 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -89,6 +103,80 @@ class CloudControlServiceTest {
                 Map.of("VpcId", "vpc-account-a"));
     }
 
+    @Test
+    void failedCreateWithAPhysicalIdDoesNotRecordACreatedResource() {
+        String type = "AWS::Logs::LogStream";
+        String account = "111111111111";
+        String region = "us-east-1";
+        StackResource partial = new StackResource();
+        partial.setPhysicalId("partial-stream");
+        partial.setStatus("CREATE_FAILED");
+        partial.setStatusReason("The log stream could not be configured.");
+        CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
+        when(provisioner.provisionStandalone(eq(type), any(), eq(region), eq(account))).thenReturn(partial);
+        CloudControlService service = track(new CloudControlService(
+                mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
+                JacksonConfig.jsonMapper()));
+
+        CloudControlService.ProgressEvent pending = service.createResource(region, account, type, "{}");
+        CloudControlService.ProgressEvent result = awaitCreateResult(service, account, pending.requestToken());
+
+        assertEquals("FAILED", result.operationStatus());
+        assertEquals(partial.getStatusReason(), result.statusMessage());
+        assertNull(result.identifier());
+        AwsException missing = assertThrows(AwsException.class,
+                () -> service.getResource(region, account, type, partial.getPhysicalId()));
+        assertEquals("ResourceNotFoundException", missing.getErrorCode());
+    }
+
+    @Test
+    void ownedPartialCreatePreservesPriorSuccessAndDeleteStateAcrossRestart() {
+        String type = "AWS::IAM::Policy";
+        String id = "inline";
+        String account = "111111111111";
+        String region = "us-east-1";
+        Map<String, String> priorTargets = Map.of("InlineRoleTargets", "first-role");
+        Map<String, String> partialTargets = Map.of("InlineRoleTargets", "second-role",
+                CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+        StackResource success = new StackResource();
+        success.setPhysicalId(id);
+        success.setAttributes(priorTargets);
+        StackResource partial = new StackResource();
+        partial.setPhysicalId(id);
+        partial.setAttributes(partialTargets);
+        partial.setStatus("CREATE_FAILED");
+        partial.setStatusReason("The next role does not exist.");
+        CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
+        when(provisioner.provisionStandalone(eq(type), any(), eq(region), eq(account))).thenReturn(success, partial);
+        AccountAwareStorageBackend<CloudControlService.PersistedRequest> requests =
+                AccountAwareStorageBackend.inMemory(account);
+        AccountAwareStorageBackend<CloudControlService.PersistedCreatedResource> created =
+                AccountAwareStorageBackend.inMemory(account);
+        CloudControlService first = track(new CloudControlService(mock(S3Service.class), mock(Ec2Service.class),
+                mock(IamService.class), provisioner, JacksonConfig.jsonMapper(), requests, created));
+        String priorToken = first.createResource(region, account, type, "{\"Roles\":[\"first-role\"]}").requestToken();
+        awaitSuccess(first, account, priorToken);
+        String token = first.createResource(region, account, type, "{}").requestToken();
+        CloudControlService.ProgressEvent failed = awaitCreateResult(first, account, token);
+        assertEquals("FAILED", failed.operationStatus());
+        assertEquals(id, failed.identifier());
+        first.shutdown();
+
+        CloudControlService restarted = track(new CloudControlService(mock(S3Service.class), mock(Ec2Service.class),
+                mock(IamService.class), provisioner, JacksonConfig.jsonMapper(), requests, created));
+        assertEquals(failed, restarted.requestStatus(account, token));
+        assertEquals(restarted.requestStatus(account, priorToken).resourceModel(),
+                restarted.getResource(region, account, type, id).properties());
+        assertEquals("FAILED", restarted.deleteResource(region, "222222222222", type, id).operationStatus());
+        assertEquals("FAILED", restarted.deleteResource("us-west-2", account, type, id).operationStatus());
+        verify(provisioner, never()).deleteStandalone(anyString(), anyString(), anyString(), anyMap());
+
+        assertEquals("SUCCESS", restarted.deleteResource(region, account, type, id).operationStatus());
+        verify(provisioner).deleteStandalone(type, id, region, partialTargets);
+        verify(provisioner).deleteStandalone(type, id, region, priorTargets);
+        assertEquals("FAILED", restarted.deleteResource(region, account, type, id).operationStatus());
+    }
+
     /**
      * Cloud Control names a resource by its type's primary identifier and reports the identifying
      * property in its model. One that joins two properties is named by both: an
@@ -102,7 +190,10 @@ class CloudControlServiceTest {
         "AWS::ApiGatewayV2::ApiMapping;ApiMappingId;abc123;{\"DomainName\":\"api.example.com\",\"ApiId\":\"a1b2c3\",\"Stage\":\"$default\"};abc123|api.example.com;abc123",
         "AWS::VerifiedPermissions::Policy;PolicyId;SP1;{\"PolicyStoreId\":\"PS1\"};SP1|PS1;SP1",
         "AWS::VerifiedPermissions::PolicyTemplate;PolicyTemplateId;PS1|PT1;{\"PolicyStoreId\":\"PS1\"};PS1|PT1;PT1",
-        "AWS::VerifiedPermissions::PolicyStore;PolicyStoreId;PS1;{\"ValidationSettings\":{\"Mode\":\"OFF\"}};PS1;PS1"
+        "AWS::VerifiedPermissions::PolicyStore;PolicyStoreId;PS1;{\"ValidationSettings\":{\"Mode\":\"OFF\"}};PS1;PS1",
+        "AWS::ECR::RegistryScanningConfiguration;RegistryId;111111111111;{\"ScanType\":\"BASIC\",\"Rules\":[]};111111111111;111111111111",
+        "AWS::ECR::ReplicationConfiguration;RegistryId;111111111111;{\"ReplicationConfiguration\":{\"Rules\":[]}};111111111111;111111111111",
+        "AWS::ECR::PullTimeUpdateExclusion;PrincipalArn;arn:aws:iam::111111111111:role/r;{\"PrincipalArn\":\"arn:aws:iam::111111111111:role/r\"};arn:aws:iam::111111111111:role/r;arn:aws:iam::111111111111:role/r"
     })
     void aResourceIsNamedByItsPrimaryIdentifierAndReportsItInItsModel(String type, String idField, String physicalId,
                                                                        String desiredState, String identifier,
@@ -121,6 +212,7 @@ class CloudControlServiceTest {
         assertEquals(identifier, service.requestStatus("111111111111", pending.requestToken()).identifier());
         String model = service.getResource("us-east-1", "111111111111", type, identifier).properties();
         assertEquals(modelId, JacksonConfig.jsonMapper().readTree(model).path(idField).asString());
+        assertFalse(model.contains("\"Id\""), model);
 
         assertEquals("SUCCESS", service.deleteResource("us-east-1", "111111111111", type, identifier).operationStatus());
         verify(provisioner).deleteStandalone(type, identifier, "us-east-1", Map.of(idField, physicalId));
@@ -142,7 +234,7 @@ class CloudControlServiceTest {
         requests.putForAccount("111111111111", "token-1", new CloudControlService.PersistedRequest(
                 new CloudControlService.ProgressEvent(type, null, "token-1", "CREATE", "IN_PROGRESS",
                         null, null, "111111111111"),
-                "us-east-1", "{\"DomainName\":\"api.example.com\"}", 1L));
+                "us-east-1", "{\"DomainName\":\"api.example.com\"}", System.currentTimeMillis()));
         created.putForAccount("111111111111", "us-east-1|" + type + "|" + identifier,
                 new CloudControlService.PersistedCreatedResource("token-1", "111111111111", "us-east-1", type,
                         identifier, Map.of("ApiMappingId", "abc123"), "{\"ApiMappingId\":\"abc123\"}"));
@@ -204,7 +296,8 @@ class CloudControlServiceTest {
         // runs, the second fills the queue, and the third overflows.
         CloudControlService service = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
-                JacksonConfig.jsonMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"), 1, 1));
+                JacksonConfig.jsonMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"),
+                1, 1, Clock.systemUTC()));
 
         assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
         assertEquals(0, completed.get(),
@@ -234,7 +327,8 @@ class CloudControlServiceTest {
         // drainer that kept going would refill it with replay-3 and then block on replay-4 forever.
         CloudControlService service = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
-                JacksonConfig.jsonMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"), 1, 1));
+                JacksonConfig.jsonMapper(), requestStore, AccountAwareStorageBackend.inMemory("000000000000"),
+                1, 1, Clock.systemUTC()));
         assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
         Thread drainer = service.replayDrainer();
         assertNotNull(drainer, "the overflowing replays should have started the drainer");
@@ -250,6 +344,95 @@ class CloudControlServiceTest {
             assertEquals("IN_PROGRESS", requestStore.getForAccount(accountId, token).orElseThrow()
                     .event().operationStatus(), token + " should stay persisted for the next start");
         }
+    }
+
+    @Test
+    void restartCleansUpAnInterruptedOwnedCreateBeforeReplayingItsToken(@TempDir Path directory) throws Exception {
+        String account = "111111111111";
+        String region = "us-west-2";
+        String type = "AWS::EC2::Instance";
+        Map<String, String> attributes = Map.of("InstanceId", "i-first", CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+        StackResource interrupted = new StackResource();
+        interrupted.setPhysicalId("i-first");
+        interrupted.setAttributes(attributes);
+        interrupted.setStatus("CREATE_FAILED");
+        interrupted.setStatusReason("Interrupted while waiting for the instance to launch");
+        CountDownLatch launched = new CountDownLatch(1);
+        StackResource ready = new StackResource();
+        ready.setPhysicalId("i-ready");
+        CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
+        when(provisioner.provisionStandalone(eq(type), any(), eq(region), eq(account))).thenAnswer(call -> {
+            launched.countDown();
+            try {
+                new CountDownLatch(1).await(10, TimeUnit.SECONDS);
+                throw new AssertionError("The test never interrupted the launch");
+            } catch (InterruptedException expected) {
+                Thread.currentThread().interrupt();
+                return interrupted;
+            }
+        }).thenReturn(ready);
+        TypeReference<Map<String, CloudControlService.PersistedRequest>> requestType = new TypeReference<>() {};
+        Path file = directory.resolve("requests.json");
+        AccountAwareStorageBackend<CloudControlService.PersistedRequest> requests = new AccountAwareStorageBackend<>(
+                new PersistentStorage<>(file, requestType), null, account);
+        AccountAwareStorageBackend<CloudControlService.PersistedCreatedResource> created =
+                AccountAwareStorageBackend.inMemory(account);
+        CloudControlService first = track(new CloudControlService(mock(S3Service.class), mock(Ec2Service.class),
+                mock(IamService.class), provisioner, JacksonConfig.jsonMapper(), requests, created));
+        String desiredState = "{\"InstanceType\":\"t3.micro\"}";
+        String token = first.createResource(region, account, type, desiredState).requestToken();
+        assertTrue(launched.await(10, TimeUnit.SECONDS), "the worker never started");
+        ShutdownOrdering.assertStopsBeforeStorageCloses(CloudControlService.class);
+        first.onStop(new ShutdownEvent());
+        PersistentStorage<String, CloudControlService.PersistedRequest> reopened = new PersistentStorage<>(file, requestType);
+        reopened.load();
+        AccountAwareStorageBackend<CloudControlService.PersistedRequest> restored =
+                new AccountAwareStorageBackend<>(reopened, null, account);
+        CloudControlService.PersistedRequest checkpoint = restored.getForAccount(account, token).orElseThrow();
+        assertEquals("IN_PROGRESS", checkpoint.event().operationStatus());
+        assertEquals("i-first", checkpoint.event().identifier());
+        assertEquals(desiredState, checkpoint.desiredStateJson());
+        assertEquals(attributes, checkpoint.deleteAttributes());
+
+        CloudControlService restarted = track(new CloudControlService(mock(S3Service.class), mock(Ec2Service.class),
+                mock(IamService.class), provisioner, JacksonConfig.jsonMapper(), restored, created));
+        awaitSuccess(restarted, account, token);
+        assertEquals("i-ready", restarted.requestStatus(account, token).identifier());
+        InOrder order = inOrder(provisioner);
+        order.verify(provisioner).provisionStandalone(eq(type), any(), eq(region), eq(account));
+        order.verify(provisioner).deleteStandalone(type, "i-first", region, attributes);
+        order.verify(provisioner).provisionStandalone(eq(type), any(), eq(region), eq(account));
+        assertNull(restored.getForAccount(account, token).orElseThrow().deleteAttributes());
+    }
+
+    @Test
+    void failedReplayCleanupLeavesTheOwnedResourceAvailableForExplicitDeletion() {
+        String account = "111111111111";
+        String region = "us-east-1";
+        String type = "AWS::IAM::Policy";
+        String id = "partial";
+        String token = "interrupted-create";
+        Map<String, String> attributes = Map.of("InlineRoleTargets", "role-a", CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+        AccountAwareStorageBackend<CloudControlService.PersistedRequest> requests =
+                AccountAwareStorageBackend.inMemory(account);
+        CloudControlService.ProgressEvent pending = new CloudControlService.ProgressEvent(
+                type, id, token, "CREATE", "IN_PROGRESS", null, null, account);
+        requests.putForAccount(account, token, new CloudControlService.PersistedRequest(
+                pending, region, "{}", System.currentTimeMillis(), attributes));
+        CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
+        doThrow(new IllegalStateException("delete temporarily unavailable")).doNothing().when(provisioner)
+                .deleteStandalone(type, id, region, attributes);
+        CloudControlService restarted = track(new CloudControlService(mock(S3Service.class), mock(Ec2Service.class),
+                mock(IamService.class), provisioner, JacksonConfig.jsonMapper(), requests,
+                AccountAwareStorageBackend.inMemory(account)));
+
+        CloudControlService.ProgressEvent failed = awaitCreateResult(restarted, account, token);
+        assertEquals("FAILED", failed.operationStatus());
+        assertEquals(id, failed.identifier());
+        assertTrue(failed.statusMessage().contains("delete temporarily unavailable"));
+        verify(provisioner, never()).provisionStandalone(anyString(), any(), anyString(), anyString());
+        assertEquals("SUCCESS", restarted.deleteResource(region, account, type, id).operationStatus());
+        verify(provisioner, times(2)).deleteStandalone(type, id, region, attributes);
     }
 
     @Test
@@ -331,7 +514,7 @@ class CloudControlServiceTest {
                 AccountAwareStorageBackend.inMemory("000000000000");
         CloudControlService service = track(new CloudControlService(
                 mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
-                JacksonConfig.jsonMapper(), requests, created, 1, 1));
+                JacksonConfig.jsonMapper(), requests, created, 1, 1, Clock.systemUTC()));
 
         // The single worker takes the first task, the second queues, and the third overflows.
         service.createResource("us-east-1", "111111111111", "AWS::EC2::VPC", "{}");
@@ -382,18 +565,20 @@ class CloudControlServiceTest {
             CloudControlService.ProgressEvent event = new CloudControlService.ProgressEvent(
                     typeName, null, token, "CREATE", "IN_PROGRESS", null, null, accountId);
             requestStore.putForAccount(accountId, token,
-                    new CloudControlService.PersistedRequest(event, region, "{}", i + 1L));
+                    new CloudControlService.PersistedRequest(event, region, "{}", System.currentTimeMillis() + i));
         }
     }
 
-    private static void awaitSuccess(CloudControlService service, String accountId, String requestToken)
-            throws InterruptedException {
-        CloudControlService.ProgressEvent status = service.requestStatus(accountId, requestToken);
-        for (int i = 0; i < 50 && !"SUCCESS".equals(status.operationStatus()); i++) {
-            Thread.sleep(10);
-            status = service.requestStatus(accountId, requestToken);
-        }
-        assertEquals("SUCCESS", status.operationStatus(),
-                requestToken + " ended " + status.operationStatus() + ": " + status.statusMessage());
+    private static void awaitSuccess(CloudControlService service, String accountId, String requestToken) {
+        CloudControlService.ProgressEvent status = awaitCreateResult(service, accountId, requestToken);
+        assertEquals("SUCCESS", status.operationStatus(), status::statusMessage);
+    }
+
+    private static CloudControlService.ProgressEvent awaitCreateResult(CloudControlService service, String accountId,
+                                                                      String requestToken) {
+        return await("Cloud Control create " + requestToken).atMost(Duration.ofSeconds(2))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> service.requestStatus(accountId, requestToken),
+                        event -> !"IN_PROGRESS".equals(event.operationStatus()));
     }
 }

@@ -37,7 +37,7 @@ public class EksPodIdentityProfile implements QuarkusTestProfile {
                 "floci.services.eks.mock", "false",
                 "floci.services.eks.pod-identity-webhook", "true",
                 "floci.tls.enabled", "true",
-                "floci.tls.aws-https-port", "0",
+                "floci.tls.https-port", "0",
                 "quarkus.http.test-port", "4510",
                 "quarkus.http.test-ssl-port", "4511",
                 "floci.port", "4595",

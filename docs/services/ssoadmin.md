@@ -123,19 +123,28 @@ an operation can fail after an earlier account was refreshed.
 
 Removing the final assignment for a permission set in an account deletes its generated role.
 Deleting a permission set or its Identity Center instance also removes its tracked roles.
-A later assignment creates a role with a new suffix. Roles are tracked by both ARN and IAM
-role ID, so cleanup leaves a manually recreated role with the same name untouched while
-removing the Identity Center assignment or permission set.
+A later assignment creates a role with a new suffix. A role is tracked by the name its ARN
+gives: IAM refuses the account any change to a role Identity Center made, as the
+[IAM](iam.md#iam-identity-center-roles) page sets out, so the role of that name is the one
+Identity Center made, and reprovisioning, the portal and cleanup all act on it. A role stored
+before IAM marked the roles Identity Center makes is marked at startup when a provisioning stored
+then names its ARN, and its role ID while the record still holds one, so assignments made before
+then keep issuing portal credentials.
 
 The local access portal issues credentials for this role after checking the user's assignments.
-The generated trust policy permits the SSO service principal; provisioning an AWS SAML identity
-provider and direct SAML federation are not implemented by this flow. Manually changing these
-service-managed roles is not an alternative to updating and reprovisioning the permission set.
+The role trusts Identity Center's SAML provider, `AWSSSO_<instance-id>_DO_NOT_DELETE`, for
+`sts:AssumeRoleWithSAML`, as AWS's do. The provider itself is not created in the account, and
+signing in through it is not implemented. Changing these roles in IAM is refused, as on AWS:
+"These roles can only be modified from the IAM Identity Center Administrator console".
 State saved before role provisioning was supported must be explicitly reprovisioned before
 the portal can issue credentials for it.
 
 See [AWS permission-set role names and lifecycle](https://docs.aws.amazon.com/singlesignon/latest/userguide/referencingpermissionsets.html)
 and [AWS customer managed policy requirements](https://docs.aws.amazon.com/singlesignon/latest/userguide/howtocmp.html).
+
+## CloudFormation
+
+`AWS::SSO::Instance` creates an account instance through `CreateInstance` in the stack's account and Region. `Ref` and `Fn::GetAtt InstanceArn` return the instance ARN; `IdentityStoreId`, `OwnerAccountId` and `Status` are also available. An update renames the instance through `UpdateInstance` and brings its tags to the template's set; a template that drops `Name` keeps the current name. A failed update puts the previous `Name` and `Tags` back. Deleting the stack deletes the instance.
 
 ## AWS-compatible failures and state
 

@@ -1,0 +1,107 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+      "https://docs.aws.amazon.com/codeartifact/latest/ug/security_iam_id-based-policy-examples.html"
+    ],
+    "fetcher": "tools/aws/fetch_required_together_permissions.py",
+    "retrieved": "2026-12-12",
+    "note": "Each sentence of the pages saying two permissions are required to call an operation, copied as it stands, with the operation and the two actions; and each statement of their example policies granting one of those actions by name, with the action and the statement's condition."
+  },
+  "requiredTogether": [
+    {
+      "page": "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html",
+      "sentence": "Both the sts:GetServiceBearerToken and the codeartifact:GetAuthorizationToken permissions are required to call the CodeArtifact GetAuthorizationToken API.",
+      "operation": "GetAuthorizationToken",
+      "actions": [
+        "sts:GetServiceBearerToken",
+        "codeartifact:GetAuthorizationToken"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/codeartifact/latest/ug/security_iam_id-based-policy-examples.html",
+      "sentence": "The codeartifact:GetAuthorizationToken and sts:GetServiceBearerToken permissions are required to call the GetAuthorizationToken API.",
+      "operation": "GetAuthorizationToken",
+      "actions": [
+        "codeartifact:GetAuthorizationToken",
+        "sts:GetServiceBearerToken"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/codeartifact/latest/ug/security_iam_id-based-policy-examples.html",
+      "sentence": "The codeartifact:GetAuthorizationToken and sts:GetServiceBearerToken permissions are required to call the GetAuthorizationToken API.",
+      "operation": "GetAuthorizationToken",
+      "actions": [
+        "codeartifact:GetAuthorizationToken",
+        "sts:GetServiceBearerToken"
+      ]
+    }
+  ],
+  "examples": [
+    {
+      "page": "https://docs.aws.amazon.com/codeartifact/latest/ug/security_iam_id-based-policy-examples.html",
+      "action": "sts:GetServiceBearerToken",
+      "condition": {
+        "StringEquals": {
+          "sts:AWSServiceName": "codeartifact.amazonaws.com"
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/codeartifact/latest/ug/security_iam_id-based-policy-examples.html",
+      "action": "sts:GetServiceBearerToken",
+      "condition": {
+        "StringEquals": {
+          "sts:AWSServiceName": "codeartifact.amazonaws.com"
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/codeartifact/latest/ug/security_iam_id-based-policy-examples.html",
+      "action": "sts:GetServiceBearerToken",
+      "condition": {
+        "StringEquals": {
+          "sts:AWSServiceName": "codeartifact.amazonaws.com"
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/codeartifact/latest/ug/security_iam_id-based-policy-examples.html",
+      "action": "sts:GetServiceBearerToken",
+      "condition": {
+        "StringEquals": {
+          "sts:AWSServiceName": "codeartifact.amazonaws.com"
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/codeartifact/latest/ug/security_iam_id-based-policy-examples.html",
+      "action": "codeartifact:GetAuthorizationToken",
+      "condition": null
+    },
+    {
+      "page": "https://docs.aws.amazon.com/codeartifact/latest/ug/security_iam_id-based-policy-examples.html",
+      "action": "sts:GetServiceBearerToken",
+      "condition": {
+        "NumericEquals": {
+          "sts:DurationSeconds": 43200
+        },
+        "StringEquals": {
+          "sts:AWSServiceName": "codeartifact.amazonaws.com"
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/codeartifact/latest/ug/security_iam_id-based-policy-examples.html",
+      "action": "sts:GetServiceBearerToken",
+      "condition": {
+        "NumericLessThanEquals": {
+          "sts:DurationSeconds": 3600
+        },
+        "StringEquals": {
+          "sts:AWSServiceName": "codeartifact.amazonaws.com"
+        }
+      }
+    }
+  ]
+}

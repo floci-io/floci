@@ -1,5 +1,7 @@
 package io.floci.aws.services.apigatewayv2.proxy;
 
+import io.floci.aws.core.common.HttpHeaderFields;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -16,7 +18,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * Sends one plain-HTTP request to an already checked {@link InetAddress} and reads the response
@@ -50,12 +51,6 @@ public final class PinnedHttpClient {
     private static final Set<String> BODYLESS_METHODS =
             Set.of("GET", "HEAD", "OPTIONS", "DELETE", "TRACE");
 
-    /** An RFC 9110 field name: a token, so it cannot carry a separator or a line break. */
-    private static final Pattern HEADER_NAME = Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
-
-    private static final char HORIZONTAL_TAB = '\t';
-    private static final char DELETE = 0x7F;
-
     private PinnedHttpClient() {
     }
 
@@ -82,7 +77,7 @@ public final class PinnedHttpClient {
 
     /** Whether {@code name} is an RFC 9110 field name. */
     public static boolean isValidHeaderName(String name) {
-        return name != null && HEADER_NAME.matcher(name).matches();
+        return HttpHeaderFields.isValidName(name);
     }
 
     /**
@@ -100,14 +95,8 @@ public final class PinnedHttpClient {
         if (!isValidHeaderName(name)) {
             throw new InvalidRequestHeaderException("invalid request header name");
         }
-        if (value == null) {
+        if (!HttpHeaderFields.isValidValue(value)) {
             throw new InvalidRequestHeaderException("invalid request header value for " + name);
-        }
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if ((c < ' ' && c != HORIZONTAL_TAB) || c == DELETE) {
-                throw new InvalidRequestHeaderException("invalid request header value for " + name);
-            }
         }
     }
 

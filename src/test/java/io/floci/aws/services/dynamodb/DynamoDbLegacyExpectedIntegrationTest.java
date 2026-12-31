@@ -9,6 +9,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -32,6 +34,8 @@ class DynamoDbLegacyExpectedIntegrationTest {
     private static final int REPEATS = 3;
     private static final int WRITERS = 16;
     private static final int ROUNDS = 5;
+    private static final String VALUE_MISSING = "1 validation error detected: One or more parameter values were "
+            + "invalid: Value must be provided when Exists is null for Attribute: version";
 
     private String table;
 
@@ -127,38 +131,78 @@ class DynamoDbLegacyExpectedIntegrationTest {
     }
 
     @Test
-    void updateAndDelete_malformedKeyAndInvalidExpected_reportTheKeyError() {
+    void updateAndDelete_malformedKeyAndInvalidExpected_reportTheExpectedError() {
         ddb("UpdateItem", """
                 {"TableName":"%s","Key":{"other":{"S":"a"}},
                  "AttributeUpdates":{"version":{"Action":"PUT","Value":{"N":"1"}}},
                  "Expected":{"version":{}}}
                 """.formatted(table)).statusCode(400)
                 .body("__type", equalTo("ValidationException"))
-                .body("message", equalTo("The provided key element does not match the schema"));
+                .body("message", equalTo(VALUE_MISSING));
         ddb("DeleteItem", """
                 {"TableName":"%s","Key":{"other":{"S":"a"}},"Expected":{"version":{}}}
                 """.formatted(table)).statusCode(400)
                 .body("__type", equalTo("ValidationException"))
-                .body("message", equalTo("The provided key element does not match the schema"));
+                .body("message", equalTo(VALUE_MISSING));
     }
 
     @Test
-    void putItem_itemWithoutItsKey_reportsTheItemKeyErrorWithAnyReturnValuesOrExpected() {
-        for (String extra : List.of("", ",\"ReturnValues\":\"ALL_OLD\"", ",\"Expected\":{\"version\":{}}")) {
+    void putItem_itemWithoutItsKey_reportsTheItemKeyErrorAfterTheExpectedError() {
+        for (String extra : List.of("", ",\"ReturnValues\":\"ALL_OLD\"", ",\"Expected\":{\"version\":{\"Exists\":false}}")) {
             ddb("PutItem", """
                     {"TableName":"%s","Item":{"other":{"S":"a"}}%s}
                     """.formatted(table, extra)).statusCode(400)
                     .body("__type", equalTo("ValidationException"))
                     .body("message", equalTo("One of the required keys was not given a value"));
         }
+        ddb("PutItem", """
+                {"TableName":"%s","Item":{"other":{"S":"a"}},"Expected":{"version":{}}}
+                """.formatted(table)).statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo(VALUE_MISSING));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "NOT_CONTAINS, absent,  false",
+            "NOT_CONTAINS, version, true",
+            "CONTAINS,     absent,  false",
+            "NE,           absent,  true",
+    })
+    void anOperatorOnAMissingAttributeHoldsOnlyForNe(String operator, String attribute, boolean holds) {
+        String condition = """
+                {"%s":{"ComparisonOperator":"%s","AttributeValueList":[{"S":"x"}]}}
+                """.formatted(attribute, operator);
+        int status = holds ? 200 : 400;
+        String fault = holds ? null : "ConditionalCheckFailedException";
+        seed("a");
+
+        ddb("Scan", "{\"TableName\":\"%s\",\"ScanFilter\":%s}".formatted(table, condition)).statusCode(200)
+                .body("Count", equalTo(holds ? 1 : 0));
+        ddb("Query", """
+                {"TableName":"%s","QueryFilter":%s,
+                 "KeyConditions":{"pk":{"ComparisonOperator":"EQ","AttributeValueList":[{"S":"a"}]}}}
+                """.formatted(table, condition)).statusCode(200).body("Count", equalTo(holds ? 1 : 0));
+        ddb("PutItem", """
+                {"TableName":"%s","Item":{"pk":{"S":"a"},"version":{"N":"0"}},"Expected":%s}
+                """.formatted(table, condition)).statusCode(status).body("__type", equalTo(fault));
+        ddb("UpdateItem", """
+                {"TableName":"%s","Key":{"pk":{"S":"a"}},"Expected":%s,
+                 "AttributeUpdates":{"b":{"Action":"PUT","Value":{"S":"b"}}}}
+                """.formatted(table, condition)).statusCode(status).body("__type", equalTo(fault));
+        ddb("DeleteItem", """
+                {"TableName":"%s","Key":{"pk":{"S":"a"}},"Expected":%s}
+                """.formatted(table, condition)).statusCode(status).body("__type", equalTo(fault));
     }
 
     @Test
-    void updateItem_invalidExpectedOnAMissingTable_reportsTheMissingTable() {
-        ddb("UpdateItem", """
-                {"TableName":"absent-%s","Key":{"pk":{"S":"a"}},"Expected":{"version":{}}}
-                """.formatted(UUID.randomUUID())).statusCode(400)
-                .body("__type", equalTo("ResourceNotFoundException"));
+    void notContainsRefusesAWriteToAKeyWithNoItem() {
+        ddb("PutItem", """
+                {"TableName":"%s","Item":{"pk":{"S":"none"}},
+                 "Expected":{"a":{"ComparisonOperator":"NOT_CONTAINS","AttributeValueList":[{"S":"x"}]}}}
+                """.formatted(table)).statusCode(400)
+                .body("__type", equalTo("ConditionalCheckFailedException"));
+        ddb("Scan", "{\"TableName\":\"" + table + "\"}").body("Count", equalTo(0));
     }
 
     private void seed(String pk) {

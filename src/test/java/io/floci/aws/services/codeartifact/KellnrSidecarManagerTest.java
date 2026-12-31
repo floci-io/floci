@@ -1,15 +1,15 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.PerKeyContainerPool;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -73,7 +73,7 @@ class KellnrSidecarManagerTest {
     void containerRunsUnderAnInitProcessSoAStopEndsItAtOnce() {
         EmulatorConfig deepConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(deepConfig.services().codeartifact().cargoImage()).thenReturn("ghcr.io/kellnr/kellnr:5.14.1");
-        when(deepConfig.services().dockerNetwork()).thenReturn(Optional.empty());
+        when(deepConfig.docker().network()).thenReturn(Optional.empty());
         when(deepConfig.docker().resourceNamespace()).thenReturn(Optional.empty());
         when(deepConfig.docker().logMaxSize()).thenReturn("10m");
         when(deepConfig.docker().logMaxFile()).thenReturn("3");

@@ -23,8 +23,14 @@ public class EcsTask {
     private String owningServiceArn;
     /** Cloud Map service ids this task actually registered in, independent of later service updates. */
     private List<String> serviceDiscoveryServiceIds = List.of();
+    /**
+     * The Service Connect client aliases this task resolves, fixed when it starts; null for a task of a service without
+     * Service Connect, or a RunTask/StartTask task. Internal to the emulator, never on the wire.
+     */
+    private List<ServiceConnectAlias> serviceConnectAliases;
     private LaunchType launchType;
-    private String lastStatus;
+    /** Volatile, so a reader that sees a new status also sees the cluster count written before it. */
+    private volatile String lastStatus;
     private String desiredStatus;
     private String cpu;
     private String memory;
@@ -35,7 +41,7 @@ public class EcsTask {
     /** The owning service's deploymentId when this task was launched; null for RunTask/StartTask and legacy tasks. */
     private String deploymentId;
     private String stoppedReason;
-    private List<Container> containers;
+    private volatile List<Container> containers;
     private String containerInstanceArn;
     private boolean protectionEnabled;
     private Instant protectedUntil;
@@ -88,6 +94,7 @@ public class EcsTask {
         this.group = other.group;
         this.owningServiceArn = other.owningServiceArn;
         this.serviceDiscoveryServiceIds = other.serviceDiscoveryServiceIds;
+        this.serviceConnectAliases = other.serviceConnectAliases;
         this.launchType = other.launchType;
         this.lastStatus = other.lastStatus;
         this.desiredStatus = other.desiredStatus;
@@ -149,6 +156,11 @@ public class EcsTask {
     public List<String> getServiceDiscoveryServiceIds() { return serviceDiscoveryServiceIds; }
     public void setServiceDiscoveryServiceIds(List<String> serviceDiscoveryServiceIds) {
         this.serviceDiscoveryServiceIds = serviceDiscoveryServiceIds;
+    }
+
+    public List<ServiceConnectAlias> getServiceConnectAliases() { return serviceConnectAliases; }
+    public void setServiceConnectAliases(List<ServiceConnectAlias> serviceConnectAliases) {
+        this.serviceConnectAliases = serviceConnectAliases;
     }
 
     public LaunchType getLaunchType() { return launchType; }

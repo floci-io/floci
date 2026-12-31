@@ -1,6 +1,7 @@
 package io.floci.aws.services.cognito.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -11,7 +12,8 @@ import java.util.List;
  * {@code sub}, so a user deleted and created again under the same username starts with no history.
  * {@code sequence} orders events created in the same millisecond. Each challenge is a
  * {@code ChallengeName} ({@code Password} or {@code Mfa}) with its {@code ChallengeResponse}
- * ({@code Success} or {@code Failure}).
+ * ({@code Success} or {@code Failure}). Feedback on the event, once given, is its {@code FeedbackValue}
+ * ({@code Valid} or {@code Invalid}), the {@code Provider} that gave it and when.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -39,6 +41,14 @@ public class CognitoAuthEvent {
         public void setChallengeResponse(String challengeResponse) { this.challengeResponse = challengeResponse; }
     }
 
+    /**
+     * One {@code EventFeedbackType}, replaced whole when feedback is given again, so a reader that holds the event
+     * sees all three members of one verdict or none.
+     */
+    @RegisterForReflection
+    public record Feedback(String feedbackValue, String provider, long feedbackMillis) {
+    }
+
     private String eventId;
     private String userPoolId;
     private String userSub;
@@ -47,6 +57,12 @@ public class CognitoAuthEvent {
     private long creationMillis;
     private long sequence;
     private List<Challenge> challengeResponses = new ArrayList<>();
+    private Feedback feedback;
+    /** The address a sign-in refused for it came from, and AWS's {@code RiskDecision} on it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String ipAddress;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String riskDecision;
 
     public String getEventId() { return eventId; }
     public void setEventId(String eventId) { this.eventId = eventId; }
@@ -73,4 +89,13 @@ public class CognitoAuthEvent {
     public void setChallengeResponses(List<Challenge> challengeResponses) {
         this.challengeResponses = challengeResponses;
     }
+
+    public String getIpAddress() { return ipAddress; }
+    public void setIpAddress(String ipAddress) { this.ipAddress = ipAddress; }
+
+    public String getRiskDecision() { return riskDecision; }
+    public void setRiskDecision(String riskDecision) { this.riskDecision = riskDecision; }
+
+    public Feedback getFeedback() { return feedback; }
+    public void setFeedback(Feedback feedback) { this.feedback = feedback; }
 }

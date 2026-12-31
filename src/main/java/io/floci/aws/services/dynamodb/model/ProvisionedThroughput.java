@@ -14,6 +14,8 @@ public class ProvisionedThroughput {
     private Instant lastIncreaseDateTime;
     private Instant lastDecreaseDateTime;
     private long numberOfDecreasesToday;
+    private Long pendingReadCapacityUnits;
+    private Long pendingWriteCapacityUnits;
 
     public ProvisionedThroughput() {}
 
@@ -37,4 +39,10 @@ public class ProvisionedThroughput {
 
     public long getNumberOfDecreasesToday() { return numberOfDecreasesToday; }
     public void setNumberOfDecreasesToday(long numberOfDecreasesToday) { this.numberOfDecreasesToday = numberOfDecreasesToday; }
+
+    public Long getPendingReadCapacityUnits() { return pendingReadCapacityUnits; }
+    public void setPendingReadCapacityUnits(Long pendingReadCapacityUnits) { this.pendingReadCapacityUnits = pendingReadCapacityUnits; }
+
+    public Long getPendingWriteCapacityUnits() { return pendingWriteCapacityUnits; }
+    public void setPendingWriteCapacityUnits(Long pendingWriteCapacityUnits) { this.pendingWriteCapacityUnits = pendingWriteCapacityUnits; }
 }

@@ -8,11 +8,11 @@ import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackedMap;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elb.model.ClassicHealthCheck;
@@ -20,6 +20,7 @@ import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
+import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -129,7 +130,7 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
 
     /**
      * Restarts health checking for the load balancers of every account restored from disk.
-     * Called from {@code EmulatorLifecycle} once the bean is constructed, because nothing
+     * Called from {@link ElbClassicStartupHook} once the bean is constructed, because nothing
      * reachable from {@link #initializeStorage()} may touch an injected collaborator.
      */
     public void restorePersistedRuntime() {
@@ -399,11 +400,7 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
 
     public List<String> registerInstances(String region, String name, List<String> instanceIds) {
         ClassicLoadBalancer lb = requireLoadBalancer(region, name);
-        for (String id : instanceIds) {
-            if (!lb.getInstanceIds().contains(id)) {
-                lb.getInstanceIds().add(id);
-            }
-        }
+        lb.registerInstanceIds(instanceIds);
         persist(region);
         healthChecker.registerInstances(lb, instanceIds);
         return List.copyOf(lb.getInstanceIds());
@@ -417,20 +414,29 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
         return List.copyOf(lb.getInstanceIds());
     }
 
-    /** The health of each requested instance, or of every registered instance when none is named. */
+    /**
+     * Returns health for the named instances, or for current registrations when no IDs are supplied.
+     * Both forms omit terminated instances.
+     */
     public Map<String, ElbClassicHealthChecker.InstanceHealth> describeInstanceHealth(
             String region, String name, List<String> instanceIds) {
         ClassicLoadBalancer lb = requireLoadBalancer(region, name);
-        List<String> wanted = instanceIds == null || instanceIds.isEmpty()
-                ? lb.getInstanceIds()
-                : instanceIds;
+        boolean describeAll = instanceIds == null || instanceIds.isEmpty();
+        List<String> registered = List.copyOf(lb.getInstanceIds());
+        List<String> wanted = describeAll ? registered : instanceIds;
         Map<String, ElbClassicHealthChecker.InstanceHealth> result = new LinkedHashMap<>();
         for (String id : wanted) {
-            if (!lb.getInstanceIds().contains(id)) {
-                throw new AwsException("InvalidInstance",
-                        "Could not find EC2 instance " + id + ".", 400);
+            Instance instance = ec2Service.findInstanceForAccount(lb.getAccountId(), region, id).orElse(null);
+            if (instance != null && instance.getState() != null && "terminated".equals(instance.getState().getName())) {
+                continue;
             }
-            result.put(id, healthChecker.getHealth(lb, id));
+            if (describeAll || registered.contains(id)) {
+                result.put(id, healthChecker.getHealth(lb, id));
+            } else if (instance != null) {
+                result.put(id, ElbClassicHealthChecker.InstanceHealth.notRegistered());
+            } else {
+                throw new AwsException("InvalidInstance", "Could not find EC2 instance " + id + ".", 400);
+            }
         }
         return result;
     }

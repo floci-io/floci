@@ -73,6 +73,8 @@ class SsmSessionManagerDockerNightlyIntegrationTest {
             settings.put("floci.services.iam.enforcement-enabled", "true");
             settings.put("floci.network.security-group-enforcement.enabled", "false");
             settings.put("floci.services.ec2.volume-block-devices", "false");
+            // The test image boots systemd, which only a privileged instance container runs.
+            settings.put("floci.services.ec2.allow-privileged-instances", "true");
             return settings;
         }
     }

@@ -48,6 +48,8 @@ class AppSyncJsResolverDockerNightlyIntegrationTest {
               getMessages(orgNo: String!): [Message]
               vtlPipeline(value: String!): VtlPipelineResult
               ping(x: String): String
+              trace: String
+              custom: [String]
               echoArg(x: String): String
               failing: String
               warned: String
@@ -477,6 +479,7 @@ class AppSyncJsResolverDockerNightlyIntegrationTest {
     @BeforeAll
     static void configure() {
         SidecarContainersProfile.requireDockerAndImage("floci.services.appsync.graphql-image");
+        SidecarContainersProfile.requireDockerAndImage("floci.services.appsync.js-runtime.image");
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
@@ -595,6 +598,49 @@ class AppSyncJsResolverDockerNightlyIntegrationTest {
             .statusCode(200)
             .body("errors", nullValue())
             .body("data.ping", equalTo("pong"));
+    }
+
+    @Test
+    void clientHeadersAreScopedToOneGraphqlRequest() {
+        createUnitResolver(apiId, "Query", "trace", "local", """
+                export function request(ctx) {
+                  return { payload: ctx.request.headers['x-demo'] || 'absent' };
+                }
+                export function response(ctx) { return ctx.result; }
+                """);
+        String functionId = createFunction(apiId, "readCustom", "local", """
+                export function request(ctx) {
+                  return { payload: ctx.request.headers.custom || [] };
+                }
+                export function response(ctx) { return ctx.result; }
+                """);
+        createPipelineResolver(apiId, "Query", "custom", """
+                export function request(ctx) { return {}; }
+                export function response(ctx) {
+                  return ctx.request.headers.cookie === undefined ? ctx.prev.result : null;
+                }
+                """, functionId);
+
+        given()
+            .header("x-api-key", apiKey)
+            .header("X-Demo", "marker-42")
+            .header("custom", "one,two", "three")
+            .header("Cookie", "session=synthetic")
+            .contentType("application/json")
+            .body("{\"query\":\"{ trace custom }\"}")
+        .when()
+            .post("/v1/apis/" + apiId + "/graphql")
+        .then()
+            .statusCode(200)
+            .body("errors", nullValue())
+            .body("data.trace", equalTo("marker-42"))
+            .body("data.custom", contains("one,two", "three"));
+
+        query("{ trace custom }")
+            .statusCode(200)
+            .body("errors", nullValue())
+            .body("data.trace", equalTo("absent"))
+            .body("data.custom", hasSize(0));
     }
 
     @Test

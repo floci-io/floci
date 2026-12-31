@@ -1,11 +1,14 @@
 package io.floci.aws.core.common.dns;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
+import static io.floci.aws.testing.LocaleTestSupport.withTurkishLocale;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -50,6 +53,7 @@ class DnsLookupHelperTest {
     }
 
     @Test
+    @ResourceLock(Resources.GLOBAL)
     void parseARecordsAcceptsCnameTargetBeforeCnameRecord() {
         ByteBuffer buf = ByteBuffer.allocate(512);
         short txId = 100;
@@ -64,7 +68,7 @@ class DnsLookupHelperTest {
         buf.putShort((short) 1);
         buf.putShort((short) 1);
 
-        writeDnsName(buf, "target.com");
+        writeDnsName(buf, "indigo.example");
         buf.putShort((short) 1);
         buf.putShort((short) 1);
         buf.putInt(300);
@@ -81,16 +85,15 @@ class DnsLookupHelperTest {
         int rdLengthPos = buf.position();
         buf.putShort((short) 0);
         int rdataStart = buf.position();
-        writeDnsName(buf, "target.com");
+        writeDnsName(buf, "INDIGO.EXAMPLE");
         int rdataEnd = buf.position();
         buf.putShort(rdLengthPos, (short) (rdataEnd - rdataStart));
 
         byte[] resp = new byte[buf.position()];
         System.arraycopy(buf.array(), 0, resp, 0, resp.length);
 
-        List<String> result = DnsLookupHelper.parseARecordsFromDnsResponse(
-                resp, resp.length, txId, "alias.com");
-        assertEquals(List.of("93.184.216.34"), result);
+        withTurkishLocale(() -> assertEquals(List.of("93.184.216.34"),
+                DnsLookupHelper.parseARecordsFromDnsResponse(resp, resp.length, txId, "ALIAS.COM")));
     }
 
     @Test

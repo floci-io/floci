@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3vectors;
 
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -8,8 +9,12 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -22,6 +27,9 @@ class S3VectorsIntegrationTest {
     private static final String JSON_CONTENT_TYPE = "application/json";
     private static final String BUCKET_NAME = "my-vector-bucket";
     private static final String INDEX_NAME = "my-vector-index";
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = PartitionCleanup.strict();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -433,10 +441,50 @@ class S3VectorsIntegrationTest {
             .body("vectors", hasSize(1))
             .body("vectors[0].key", equalTo("v2"))
             .body("nextToken", nullValue());
+
+        given()
+            .contentType(JSON_CONTENT_TYPE)
+            .body("""
+                {"vectorBucketName":"%s","indexName":"%s","maxResults":null}
+                """.formatted(BUCKET_NAME, INDEX_NAME))
+        .when()
+            .post("/ListVectors")
+        .then()
+            .statusCode(200)
+            .body("vectors", hasSize(2))
+            .body("nextToken", nullValue());
     }
 
     @Test
     @Order(16)
+    void listVectorsRejectsOutOfRangeMaxResults() {
+        for (int maxResults : new int[] {0, -1, 1001}) {
+            given()
+                .contentType(JSON_CONTENT_TYPE)
+                .body("""
+                    {"vectorBucketName":"%s","indexName":"%s","maxResults":%d}
+                    """.formatted(BUCKET_NAME, INDEX_NAME, maxResults))
+            .when()
+                .post("/ListVectors")
+            .then()
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"));
+        }
+
+        given()
+            .contentType(JSON_CONTENT_TYPE)
+            .body("""
+                {"vectorBucketName":"%s","indexName":"missing-index","maxResults":0}
+                """.formatted(BUCKET_NAME))
+        .when()
+            .post("/ListVectors")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"));
+    }
+
+    @Test
+    @Order(17)
     void deleteVectors() {
         given()
             .contentType(JSON_CONTENT_TYPE)
@@ -471,7 +519,7 @@ class S3VectorsIntegrationTest {
     }
 
     @Test
-    @Order(17)
+    @Order(18)
     void deleteIndex() {
         given()
             .contentType(JSON_CONTENT_TYPE)
@@ -504,7 +552,7 @@ class S3VectorsIntegrationTest {
     }
 
     @Test
-    @Order(18)
+    @Order(19)
     void deleteVectorBucket() {
         given()
             .contentType(JSON_CONTENT_TYPE)
@@ -534,11 +582,47 @@ class S3VectorsIntegrationTest {
             .body("message", equalTo("The specified vector bucket could not be found"));
     }
 
+    @Test
+    @Order(25)
+    void indexModesAreServed() {
+        String bucket = "mode-" + UUID.randomUUID();
+        given().contentType(JSON_CONTENT_TYPE).body("{\"vectorBucketName\":\"" + bucket + "\"}")
+            .post("/CreateVectorBucket").then().statusCode(200);
+        try {
+            given().contentType(JSON_CONTENT_TYPE).body("""
+                    {"vectorBucketName":"%s","indexName":"mode-index","dimension":1,"dataType":"float32",
+                    "distanceMetric":"cosine"}
+                    """.formatted(bucket))
+                .post("/CreateIndex").then().statusCode(200);
+
+            given().contentType(JSON_CONTENT_TYPE)
+                .body("{\"vectorBucketName\":\"" + bucket + "\",\"defaultIndexMode\":\"ENHANCED\"}")
+                .post("/PutVectorBucketDefaultIndexMode").then().statusCode(200);
+            given().contentType(JSON_CONTENT_TYPE).body("{\"vectorBucketName\":\"" + bucket + "\"}")
+                .post("/GetVectorBucket").then().statusCode(200)
+                .body("vectorBucket.defaultIndexMode", equalTo("ENHANCED"));
+            String index = "{\"vectorBucketName\":\"" + bucket + "\",\"indexName\":\"mode-index\"";
+            given().contentType(JSON_CONTENT_TYPE).body(index + ",\"indexMode\":\"ENHANCED\"}")
+                .post("/UpdateIndexMode").then().statusCode(200);
+            given().contentType(JSON_CONTENT_TYPE).body(index + "}")
+                .post("/GetIndex").then().statusCode(200).body("index.indexMode", equalTo("ENHANCED"));
+            for (String mode : List.of("", ",\"indexMode\":\"FAST\"")) {
+                given().contentType(JSON_CONTENT_TYPE).body(index + mode + "}")
+                    .post("/UpdateIndexMode").then().statusCode(400).body("__type", equalTo("ValidationException"));
+            }
+        } finally {
+            given().contentType(JSON_CONTENT_TYPE)
+                .body("{\"vectorBucketName\":\"" + bucket + "\",\"indexName\":\"mode-index\"}").post("/DeleteIndex");
+            given().contentType(JSON_CONTENT_TYPE).body("{\"vectorBucketName\":\"" + bucket + "\"}")
+                .post("/DeleteVectorBucket");
+        }
+    }
+
     // Self-contained: each test below creates its own bucket/index so it doesn't depend on the
     // ordered setup/teardown sequence above.
 
     @Test
-    @Order(16)
+    @Order(20)
     void listVectorsByIndexArnOnly() {
         String bucketName = "arn-list-vectors-bucket";
         String indexName = "arn-idx";
@@ -601,7 +685,7 @@ class S3VectorsIntegrationTest {
     }
 
     @Test
-    @Order(17)
+    @Order(21)
     void listVectorsPaginationRoundTripsKeysWithQuotes() {
         String bucketName = "quote-key-vector-bucket";
         String indexName = "quote-idx";
@@ -690,7 +774,7 @@ class S3VectorsIntegrationTest {
     }
 
     @Test
-    @Order(18)
+    @Order(22)
     void listVectorsByIndexArnIsRefusedOutsideTheRequestsRegion() {
         String bucketName = "cross-region-vector-bucket";
         String indexName = "cross-region-idx";
@@ -773,7 +857,7 @@ class S3VectorsIntegrationTest {
     }
 
     @Test
-    @Order(19)
+    @Order(23)
     void vectorBucketPolicyLifecycleByNameAndArn() {
         String bucketName = "policy-vector-bucket";
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":\"*\",\"Action\":\"s3vectors:*\",\"Resource\":\"*\"}]}";
@@ -838,5 +922,54 @@ class S3VectorsIntegrationTest {
             .post("/DeleteVectorBucket")
         .then()
             .statusCode(200);
+    }
+
+    @Test
+    @Order(24)
+    void listVectorsUsesFiveHundredForOmittedAndExplicitNullMaxResults() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucketName = "page-size-vector-bucket-" + suffix;
+        String indexName = "page-size-index-" + suffix;
+        given().contentType(JSON_CONTENT_TYPE)
+            .body(Map.of("vectorBucketName", bucketName))
+        .when().post("/CreateVectorBucket")
+        .then().statusCode(200);
+        cleanup.register(() -> given().contentType(JSON_CONTENT_TYPE)
+            .body(Map.of("vectorBucketName", bucketName))
+        .when().post("/DeleteVectorBucket")
+        .then().statusCode(200));
+        given().contentType(JSON_CONTENT_TYPE)
+            .body(Map.of("vectorBucketName", bucketName, "indexName", indexName,
+                    "dimension", 2, "distanceMetric", "cosine", "dataType", "float32"))
+        .when().post("/CreateIndex")
+        .then().statusCode(200);
+        cleanup.register(() -> given().contentType(JSON_CONTENT_TYPE)
+            .body(Map.of("vectorBucketName", bucketName, "indexName", indexName))
+        .when().post("/DeleteIndex")
+        .then().statusCode(200));
+
+        List<Map<String, Object>> vectors = new ArrayList<>();
+        for (int i = 0; i < 501; i++) {
+            vectors.add(Map.of("key", "key-%03d".formatted(i),
+                    "data", Map.of("float32", List.of(1.0f, 0.0f))));
+        }
+        for (int start : new int[] {0, 500}) {
+            given().contentType(JSON_CONTENT_TYPE)
+                .body(Map.of("vectorBucketName", bucketName, "indexName", indexName,
+                        "vectors", vectors.subList(start, Math.min(start + 500, vectors.size()))))
+            .when().post("/PutVectors")
+            .then().statusCode(200);
+        }
+
+        for (String maxResultsField : List.of("", ",\"maxResults\":null")) {
+            given().contentType(JSON_CONTENT_TYPE)
+                .body("{\"vectorBucketName\":\"%s\",\"indexName\":\"%s\"%s}"
+                        .formatted(bucketName, indexName, maxResultsField))
+            .when().post("/ListVectors")
+            .then()
+                .statusCode(200)
+                .body("vectors", hasSize(500))
+                .body("nextToken", notNullValue());
+        }
     }
 }

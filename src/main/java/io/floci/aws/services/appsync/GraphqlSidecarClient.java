@@ -1,6 +1,8 @@
 package io.floci.aws.services.appsync;
 
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.docker.FlociSidecarManager;
+import io.floci.aws.core.common.docker.FlociSidecarManager.Response;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -9,10 +11,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -70,7 +69,7 @@ public class GraphqlSidecarClient {
         ObjectNode body = mapper.createObjectNode();
         body.put("sdl", sdl);
         body.set("scalars", mapper.valueToTree(scalars));
-        SidecarResponse response = call("/v1/schema/validate", body, "schema validation");
+        Response response = call("/v1/schema/validate", body, "schema validation");
         if (response.status() == 400) {
             throw new SchemaValidationException(
                     JsonNodes.asText(response.body().path("error"), "Schema validation failed."),
@@ -208,35 +207,22 @@ public class GraphqlSidecarClient {
         return mapper.convertValue(response, Map.class);
     }
 
-    private record SidecarResponse(int status, JsonNode body) {
-    }
-
     /** Raw call: returns whatever status/body the sidecar sent, without deciding what's an error. */
-    private SidecarResponse call(String path, JsonNode body, String operation) {
+    private Response call(String path, JsonNode body, String operation) {
         try {
-            String baseUrl = manager.ensureReady();
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(baseUrl + path))
-                    .timeout(Duration.ofSeconds(30))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            JsonNode responseBody = response.body() == null || response.body().isBlank()
-                    ? mapper.createObjectNode() : mapper.readTree(response.body());
-            return new SidecarResponse(response.statusCode(), responseBody);
+            return FlociSidecarManager.post(httpClient, mapper, manager.ensureReady(), path, body);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AppSyncTransportException(500, "InternalFailureException",
                     "GraphQL sidecar " + operation + " was interrupted.");
         } catch (Exception e) {
             throw new AppSyncTransportException(500, "InternalFailureException",
-                    "Failed to call GraphQL sidecar for " + operation + ": " + safeMessage(e));
+                    "Failed to call GraphQL sidecar for " + operation + ": " + FlociSidecarManager.describe(e));
         }
     }
 
     /** For callers that don't need to special-case a 400 body shape: any non-200 becomes a transport exception. */
-    private JsonNode requireSuccess(SidecarResponse response, String operation) {
+    private JsonNode requireSuccess(Response response, String operation) {
         if (response.status() == 400) {
             throw new AppSyncTransportException(400, "BadRequestException",
                     JsonNodes.asText(response.body().path("error"), "GraphQL " + operation + " failed."));
@@ -248,8 +234,4 @@ public class GraphqlSidecarClient {
         return response.body();
     }
 
-    private static String safeMessage(Exception e) {
-        String message = e.getMessage();
-        return message == null || message.isBlank() ? e.getClass().getSimpleName() : message;
-    }
 }

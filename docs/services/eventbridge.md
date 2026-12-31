@@ -12,7 +12,7 @@
 | `DeleteEventBus` | Delete an event bus |
 | `DescribeEventBus` | Get event bus details |
 | `UpdateEventBus` | Update event bus description, KMS key, dead-letter config, or log config |
-| `ListEventBuses` | List all event buses |
+| `ListEventBuses` | List event buses in name order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 | `PutRule` | Create or update a rule with a schedule or event pattern |
 | `DeleteRule` | Delete a rule |
 | `DescribeRule` | Get rule details |
@@ -21,20 +21,20 @@
 | `DisableRule` | Disable a rule |
 | `PutTargets` | Add targets to a rule |
 | `RemoveTargets` | Remove targets from a rule |
-| `ListTargetsByRule` | List targets for a rule |
+| `ListTargetsByRule` | List a rule's targets in `Id` order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 | `ListRuleNamesByTarget` | Find rule names whose targets contain an exact ARN, with bus selection and pagination |
 | `PutEvents` | Publish custom events to an event bus |
 | `TestEventPattern` | Test whether a sample event matches a given pattern (no targets fired) |
-| `ListTagsForResource` | - |
-| `TagResource` | - |
-| `UntagResource` | - |
+| `ListTagsForResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
+| `TagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
+| `UntagResource` | On an archive ARN, existing or not, answers 400 `UnknownOperationException` "Operation is disabled in this region.", as AWS does |
 | `PutPermission` | - |
 | `RemovePermission` | - |
-| `CreateArchive` | - |
+| `CreateArchive` | A non-empty `Tags` list answers 400 `UnknownOperationException` "Operation is disabled in this region." and creates nothing; an empty list is accepted |
 | `DescribeArchive` | - |
 | `UpdateArchive` | - |
 | `DeleteArchive` | - |
-| `ListArchives` | - |
+| `ListArchives` | List archives in name order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 | `CreateConnection` | Create a connection for API destinations (credential values are stored but never returned) |
 | `DescribeConnection` | Get connection details with credential values stripped |
 | `UpdateConnection` | Update connection description, auth type, or auth parameters |
@@ -48,12 +48,16 @@
 | `StartReplay` | - |
 | `DescribeReplay` | - |
 | `CancelReplay` | - |
-| `ListReplays` | - |
+| `ListReplays` | List replays in name order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 <!-- floci:actions:end -->
 
-`ListRules` and `ListConnections` accept `NextToken` values of 1 to 2048
+`ListRules`, `ListConnections`, `ListArchives` and `ListReplays` accept `NextToken` values of 1 to 2048
 characters. Empty or overlong tokens return `ValidationException`; unrecognized
 cursors within those bounds return `InvalidToken`.
+
+`ListRules` for an `EventBusName`, given by name or ARN, that names no event bus in the caller's
+account and Region answers `ResourceNotFoundException` (`Event bus <name> does not exist.`), as
+`ListRuleNamesByTarget` does. Omitting `EventBusName` lists the default bus.
 
 ## Find rules by target
 
@@ -162,9 +166,15 @@ aws events put-events \
 ## Target Settings
 
 `PutTargets` defaults omitted ECS `TaskCount` to `1`, and `EnableECSManagedTags` and
-`EnableExecuteCommand` to `false`. Explicit values are preserved. A task count below
-one or a malformed target `RoleArn` or `DeadLetterConfig.Arn` returns a
-`ValidationException` before any targets in the request are stored.
+`EnableExecuteCommand` to `false`. Explicit values are preserved. When the rule fires, the
+target's `Group`, `Tags`, `PropagateTags`, `EnableECSManagedTags`, `EnableExecuteCommand`,
+`PlatformVersion`, `ReferenceId` and `CapacityProviderStrategy` go to `RunTask` with the task
+definition, the count, the launch type and the network configuration; `PlacementConstraints` and
+`PlacementStrategy` are stored only. A target with both `LaunchType` and `CapacityProviderStrategy` is
+stored, but `RunTask` refuses the pair, so the rule launches no task: leave the launch type out. A task count below
+one, an ECS tag key over 128 or value over 256 characters, or a malformed target `RoleArn` or `DeadLetterConfig.Arn` returns a
+`ValidationException` before any targets in the request are stored. An ECS `CapacityProviderStrategy`
+or `Tags` that is not a list is refused with a `SerializationException`, whose wording was not measured on AWS.
 Role ARNs must identify an IAM role with a non-empty name; dead-letter ARNs must
 identify an SQS queue with a region. Both require a published AWS partition and a
 12-digit account ID. Queue names are limited to 80 characters, including a FIFO
@@ -335,7 +345,15 @@ aws events put-targets \
 `Sqls` selects `BatchExecuteStatement`; otherwise the target submits `Sql` with
 `ExecuteStatement`. `SecretManagerArn` maps to the Data API's `SecretArn`. The target's ARN provides
 the region used for execution; statements run in the rule's account. The stored `RoleArn` is passed
-as the Data API principal.
+as the Data API principal, and the statement runs as that role: on a Serverless workgroup without
+`SecretManagerArn`, or a cluster with neither `DbUser` nor `SecretManagerArn`, the database user is
+`IAMR:<role name>`, whoever put the event. With `DbUser` or `SecretManagerArn` it is that user. A
+target with no role, which runs only with IAM enforcement off, gets `IAMR:floci` there instead.
+
+Delivery succeeds once the Data API accepts the statement. A request it refuses fails the delivery,
+which the dispatcher retries or dead-letters by its error (`ActiveStatementsExceededException` is
+retried as throttling), while a SQL error afterwards is recorded on the statement and is neither
+retried nor dead-lettered.
 
 With IAM enforcement on (`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`), a delivery runs only when the role
 of the target can do what EventBridge does with it:
@@ -346,17 +364,17 @@ of the target can do what EventBridge does with it:
   on the cluster or workgroup ARN of the target;
 - it is allowed the action that authenticates the statement: `secretsmanager:GetSecretValue` on the
   secret for `SecretManagerArn`, `redshift-serverless:GetCredentials` on the workgroup for a Serverless
-  target, or `redshift:GetClusterCredentials` on the database user and the database for `DbUser`.
+  target, `redshift:GetClusterCredentials` on the database user and the database for `DbUser`, or
+  `redshift:GetClusterCredentialsWithIAM` on the database for a cluster target with neither.
 
 The role's identity policies, permissions boundary and the account's service control policies all apply.
 A refused delivery fails with `AccessDeniedException`, which the dispatcher records as `NO_PERMISSIONS`
-and sends to the dead-letter queue without retrying. A target with no role is refused as well. The role is
+and sends to the dead-letter queue without retrying. A target with no role, or a role that does not trust
+EventBridge, is refused as in [Target Roles](#target-roles). The role is
 checked before a bad JSONPath in `Sql`, `Sqls` or `StatementName` is reported, but after the paths in
 `Database`, `DbUser` and `SecretManagerArn` are resolved, since the permissions depend on them. A
 `SecretManagerArn` that is not an ARN adds no permission to check: the Data API rejects it as an invalid
-`SecretArn`. The check
-does not cover `redshift:GetClusterCredentialsWithIAM`, and it does not assume the role: the statement
-runs as the stored `RoleArn`. With enforcement off the role is not checked.
+`SecretArn`. With enforcement off the role is not checked.
 
 String parameters, including entries in `Sqls`, can be complete JSONPath references such as
 `$.detail.database`, `$.detail.query` or `$.detail.queries[0]`. Paths resolve against the original event, before
@@ -372,11 +390,22 @@ cross-account event-bus target with the same ID and ARN retains its previous
 role, as documented by AWS.
 
 The value must be between 1 and 1600 characters when supplied.
-With IAM enforcement on, [AppSync targets](#appsync-targets) and
-[Redshift Data API targets](#redshift-data-api-targets) check the role's existence,
-trust and permissions, including source-rule conditions. With enforcement off,
-these checks are skipped. Other target types store the role as
-configuration without assuming it or enforcing its IAM policies.
+With IAM enforcement on, a rule reaches a target through the target's resource-based
+policy only where the EventBridge user guide gives one for that kind of target: Lambda
+functions, SNS topics, SQS queues, CloudWatch Logs and API Gateway. Every other target
+(an event bus in the same or another account, a Kinesis stream, a Step Functions state
+machine, an ECS cluster, a Batch job queue, a Firehose stream, an API destination, and
+so on) is delivered to only when its `RoleArn` names a role of the rule's account that
+trusts `events.amazonaws.com`, with a trust condition on `aws:SourceArn` or
+`aws:SourceAccount` matched against the rule. A delivery without such a role fails with
+`FAILED_TO_ASSUME_ROLE`, the dead-letter `ERROR_CODE` AWS gives a role it cannot assume, and is
+sent to the dead-letter queue without retrying. [AppSync targets](#appsync-targets) and
+[Redshift Data API targets](#redshift-data-api-targets) also check the role's
+permissions; for the other targets only its existence and trust are checked. A role on a
+target reached through its resource-based policy is stored but not assumed. A rule an
+AWS service manages (its `ManagedBy`, such as the one an EventBridge V2 event source
+puts on the default bus) needs no role on its targets, since the service, not the
+account, sets them. With enforcement off, none of this is checked.
 
 ## API Destination Targets
 
@@ -471,7 +500,8 @@ refuses it. Across accounts the bus policy and the caller's identity policies bo
 ## Current Behavior
 
 - `PutRule` validates schedule expressions before creating or updating a rule, including disabled rules and rules with an event pattern. Rate values must be positive integers, with singular `minute`, `hour` or `day` for 1 and plural units for larger values. Invalid expressions return `ValidationException` without changing an existing rule or its timer.
-- An event pattern's `wildcard` filter matches a string value, each `*` covering any run of characters, an empty one included, with `\*` and `\\` standing for a literal `*` and `\`, as EventBridge's comparison operators page describes it. Inside `anything-but`, `prefix`, `suffix`, `equals-ignore-case` and `wildcard` each take one string or a list of strings, and exclude a value that any of them matches. A field that is absent or not a string never matches an `anything-but` object.
+- An event pattern's `wildcard` filter matches a string value, each `*` covering any run of characters, an empty one included, with `\*` and `\\` standing for a literal `*` and `\`, as EventBridge's comparison operators page describes it. Inside `anything-but`, `prefix`, `suffix`, `equals-ignore-case` and `wildcard` each take one string or a list of strings, and exclude a value that any of them matches. A field that is absent or not a string never matches an `anything-but` object. A `prefix` or `suffix` given as `{"equals-ignore-case": "..."}` matches its string in any case; any other object there matches nothing.
+- An event pattern's `cidr` filter matches a string value that is a full IPv4 or IPv6 address inside the block, and a `/0` block matches every address of both families. As on AWS, `PutRule` and `TestEventPattern` refuse a malformed block, an IPv4 block of `/32` and an IPv6 block of `/128` with `InvalidEventPatternException`.
 - `PutEvents` reports success once the source bus accepts an event. Target delivery failures are retried and dead-lettered as described above, and otherwise surface only as a `WARN` in the Floci logs.
 - A `PutEvents` entry for an event bus that does not exist is answered as AWS answers it: with an event id, not counted in `FailedEntryCount`, and dropped, as no rule matches it. Floci logs the drop at `INFO`. Floci's own deliveries to a bus, for a rule, a pipe or a schedule, are unchanged: an entry for a bus that does not exist fails there.
 - A `Detail` forwarded to an event bus must be a JSON object, as in AWS; anything else is dropped, including an `InputPath` selecting a scalar such as `$.detail.orderId` or an envelope carrying `"detail": null`.

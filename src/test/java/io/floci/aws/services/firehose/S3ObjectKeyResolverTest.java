@@ -7,7 +7,9 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.Map;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -17,7 +19,6 @@ class S3ObjectKeyResolverTest {
 
     private static final Instant INSTANT = Instant.parse("2026-07-13T10:42:07Z");
     private static final ZonedDateTime TIME = ZonedDateTime.ofInstant(INSTANT, ZoneOffset.UTC);
-    private static final String UUID_REGEX = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
     @Test
     void nullPrefixEvaluatesToDefaultTimePrefix() {
@@ -99,7 +100,7 @@ class S3ObjectKeyResolverTest {
     @Test
     void objectNameSuffixFollowsAwsFormat() {
         String suffix = S3ObjectKeyResolver.objectNameSuffix("my-stream", "1", TIME);
-        assertTrue(suffix.matches("my-stream-1-2026-07-13-10-42-07-" + UUID_REGEX), suffix);
+        assertTrue(suffix.matches("my-stream-1-2026-07-13-10-42-07-" + UUID_PATTERN), suffix);
     }
 
     private static S3Destination destination(String prefix, String customTimeZone, String fileExtension) {
@@ -114,14 +115,14 @@ class S3ObjectKeyResolverTest {
     void resolveKeyConcatenatesEvaluatedPrefixAndSuffix() {
         String key = S3ObjectKeyResolver.resolveKey(destination("legacy", null, null), "my-stream", "3",
                 INSTANT, FirehoseCompression.UNCOMPRESSED);
-        assertTrue(key.matches("legacy2026/07/13/10/my-stream-3-2026-07-13-10-42-07-" + UUID_REGEX), key);
+        assertTrue(key.matches("legacy2026/07/13/10/my-stream-3-2026-07-13-10-42-07-" + UUID_PATTERN), key);
     }
 
     @Test
     void customTimeZoneShiftsPrefixAndSuffixAcrossTheDayBoundary() {
         String key = S3ObjectKeyResolver.resolveKey(destination(null, "Europe/Madrid", null), "s", "1",
                 Instant.parse("2026-01-01T23:30:00Z"), FirehoseCompression.UNCOMPRESSED);
-        assertTrue(key.matches("2026/01/02/00/s-1-2026-01-02-00-30-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("2026/01/02/00/s-1-2026-01-02-00-30-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -175,7 +176,7 @@ class S3ObjectKeyResolverTest {
         String key = S3ObjectKeyResolver.resolveErrorKey(s3, "my-stream", "2", INSTANT,
                 "format-conversion-failed");
         assertTrue(key.matches("errors/format-conversion-failed/2026/"
-                + "my-stream-2-2026-07-13-10-42-07-" + UUID_REGEX), key);
+                + "my-stream-2-2026-07-13-10-42-07-" + UUID_PATTERN), key);
     }
 
     /** Unlike the data prefix, an absent ErrorOutputPrefix gets no default time prefix. */
@@ -183,7 +184,7 @@ class S3ObjectKeyResolverTest {
     void absentErrorOutputPrefixYieldsABareSuffixAtTheBucketRoot() {
         String key = S3ObjectKeyResolver.resolveErrorKey(destination(null, null, null), "s", "1",
                 INSTANT, "format-conversion-failed");
-        assertTrue(key.matches("s-1-2026-07-13-10-42-07-" + UUID_REGEX), key);
+        assertTrue(key.matches("s-1-2026-07-13-10-42-07-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -192,5 +193,14 @@ class S3ObjectKeyResolverTest {
         assertEquals(ZoneOffset.UTC, S3ObjectKeyResolver.resolveZone("  "));
         assertEquals(ZoneOffset.UTC, S3ObjectKeyResolver.resolveZone("Not/AZone"));
         assertEquals(ZoneId.of("Europe/Madrid"), S3ObjectKeyResolver.resolveZone("Europe/Madrid"));
+    }
+
+    @Test
+    void partitionOfResolvesOnlyTheLambdaKeysThePrefixUses() {
+        String prefix = "data/tenant=!{partitionKeyFromLambda:tenant}/!{timestamp:yyyy}/";
+
+        assertEquals("data/tenant=t1/!{timestamp:yyyy}/",
+                S3ObjectKeyResolver.partitionOf(prefix, Map.of("tenant", "t1", "unused", "x")));
+        assertEquals(prefix, S3ObjectKeyResolver.partitionOf(prefix, Map.of()));
     }
 }

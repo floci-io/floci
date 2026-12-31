@@ -2,6 +2,8 @@ package io.floci.aws.services.verifiedpermissions;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.docker.FlociSidecarManager;
+import io.floci.aws.core.common.docker.FlociSidecarManager.Response;
 import io.floci.aws.services.verifiedpermissions.model.Policy;
 import io.floci.aws.services.verifiedpermissions.model.PolicyTemplate;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -11,10 +13,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -90,24 +89,15 @@ public class CedarSidecarClient {
 
     private JsonNode post(String path, JsonNode body, String operation) {
         try {
-            String baseUrl = manager.ensureReady();
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(baseUrl + path))
-                    .timeout(Duration.ofSeconds(30))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            JsonNode responseBody = response.body() == null || response.body().isBlank()
-                    ? mapper.createObjectNode() : mapper.readTree(response.body());
-            if (response.statusCode() == 400) {
-                throw VerifiedPermissionsService.validation(JsonNodes.asText(responseBody.path("error"), "Cedar " + operation + " failed."));
+            Response response = FlociSidecarManager.post(httpClient, mapper, manager.ensureReady(), path, body);
+            if (response.status() == 400) {
+                throw VerifiedPermissionsService.validation(JsonNodes.asText(response.body().path("error"), "Cedar " + operation + " failed."));
             }
-            if (response.statusCode() != 200) {
+            if (response.status() != 200) {
                 throw new AwsException("InternalServerException",
-                        "Cedar sidecar " + operation + " failed with HTTP " + response.statusCode() + ".", 500);
+                        "Cedar sidecar " + operation + " failed with HTTP " + response.status() + ".", 500);
             }
-            return responseBody;
+            return response.body();
         } catch (AwsException e) {
             throw e;
         } catch (InterruptedException e) {
@@ -115,13 +105,8 @@ public class CedarSidecarClient {
             throw new AwsException("InternalServerException", "Cedar sidecar " + operation + " was interrupted.", 500);
         } catch (Exception e) {
             throw new AwsException("InternalServerException",
-                    "Failed to call Cedar sidecar for " + operation + ": " + safeMessage(e), 500);
+                    "Failed to call Cedar sidecar for " + operation + ": " + FlociSidecarManager.describe(e), 500);
         }
-    }
-
-    private static String safeMessage(Exception e) {
-        String message = e.getMessage();
-        return message == null || message.isBlank() ? e.getClass().getSimpleName() : message;
     }
 
     public record ParsedPolicy(String effect, JsonNode ast) {}

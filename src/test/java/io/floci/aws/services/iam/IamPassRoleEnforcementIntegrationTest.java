@@ -7,6 +7,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -32,6 +33,7 @@ import java.util.zip.GZIPOutputStream;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -101,6 +103,50 @@ class IamPassRoleEnforcementIntegrationTest {
         user.lambda().body(body).post("/2015-03-31/functions").then().statusCode(201);
         cleanup.register(() -> admin("lambda").contentType("application/json")
                 .delete("/2015-03-31/functions/{name}", name));
+    }
+
+    // Catches: a role of another account passed to a service on the caller's own grant, which the IAM user guide
+    // rules out whatever that grant says: "You can only use the PassRole permission to pass an IAM role to a service
+    // that shares the same AWS account."
+    @Test
+    void anotherAccountsRoleIsNotPassedOnAWildcardPassRoleGrant() {
+        String foreign = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), TestAccounts.randomId(), "/",
+                "fn-exec-foreign-" + suffix(), "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                        + "\"Action\":\"s3:*\",\"Resource\":\"*\"}]}");
+        String own = role("fn-exec-own");
+        User user = user("passrole-foreign-fn");
+        String name = "passrole-fn-" + suffix();
+        String body = """
+                {"FunctionName":"%s","Runtime":"nodejs20.x","Handler":"index.handler","Role":"%s"}""";
+        user.policy(allow("lambda:CreateFunction", "*") + "," + allow("iam:PassRole", "*"));
+
+        denied(user.lambda().body(body.formatted(name, foreign)).post("/2015-03-31/functions").then());
+
+        // The same grant passes a role of the caller's own account.
+        user.lambda().body(body.formatted(name, own)).post("/2015-03-31/functions").then().statusCode(201);
+        cleanup.register(() -> admin("lambda").contentType("application/json")
+                .delete("/2015-03-31/functions/{name}", name));
+    }
+
+    // Catches: a role of another account passed to an operation whose service refuses one, answered by IAM's PassRole
+    // check where AWS's evaluation suite records the service's own refusal, whether or not the caller may pass it.
+    @Test
+    void anotherAccountsRoleIsRefusedByAServiceThatRefusesOneWhateverItsPassRoleGrant() {
+        String foreign = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), TestAccounts.randomId(), "/",
+                "eks-foreign-" + suffix(), EnforcementFixtures.serviceTrust("eks.amazonaws.com"),
+                EnforcementFixtures.policyOf(allow("s3:*", "*")));
+        User user = user("passrole-foreign-eks");
+        String body = "{\"name\":\"passrole-foreign-" + suffix() + "\",\"roleArn\":\"" + foreign + "\"}";
+
+        user.policy(allow("eks:CreateCluster", "*"));
+        user.rest("eks").body(body).post("/clusters").then().statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", equalTo("Cross-account pass role is not allowed."));
+
+        user.policy(allow("eks:CreateCluster", "*") + "," + allow("iam:PassRole", "*"));
+        user.rest("eks").body(body).post("/clusters").then().statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", equalTo("Cross-account pass role is not allowed."));
     }
 
     @Test
@@ -282,6 +328,44 @@ class IamPassRoleEnforcementIntegrationTest {
         denied(user.rest("airflow").body(patch).patch("/environments/" + name).then());
         user.policy(update + "," + passRole(other, "airflow.amazonaws.com"));
         user.rest("airflow").body(patch).patch("/environments/" + name).then().statusCode(200);
+    }
+
+    @Test
+    void appConfigNeedsPassRoleOnTheRolesAProfileOrAnEnvironmentNamesForAppConfig() {
+        // The Service Reference passes a configuration profile's RetrievalRoleArn and each environment monitor's
+        // AlarmRoleArn to AppConfig, and the role is no resource of the operation: a grant on the application is enough.
+        // Floci serves no extension, whose actions' roles PassedRolesTest reads.
+        String role = role("appconfig-retrieval");
+        User user = user("passrole-appconfig");
+        String application = admin("appconfig").contentType("application/json")
+                .body("{\"Name\":\"passrole-app-" + suffix() + "\"}")
+                .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> admin("appconfig").delete("/applications/" + application));
+        String applicationArn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application;
+        String profiles = "/applications/" + application + "/configurationprofiles";
+        String profile = "{\"Name\":\"passrole-profile\",\"LocationUri\":\"hosted\",\"RetrievalRoleArn\":\"" + role
+                + "\"}";
+        String createProfile = allow("appconfig:CreateConfigurationProfile", applicationArn);
+
+        user.policy(createProfile);
+        denied(user.rest("appconfig").body(profile).post(profiles).then());
+        user.policy(createProfile + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.rest("appconfig").body(profile).post(profiles).then());
+        user.policy(createProfile + "," + passRole(role, "appconfig.amazonaws.com"));
+        String profileId = user.rest("appconfig").body(profile).post(profiles).then().statusCode(201)
+                .extract().path("Id");
+        cleanup.register(() -> admin("appconfig").delete(profiles + "/" + profileId));
+
+        String environments = "/applications/" + application + "/environments";
+        String environment = "{\"Name\":\"passrole-environment\",\"Monitors\":[{\"AlarmArn\":"
+                + "\"arn:aws:cloudwatch:us-east-1:" + ACCOUNT + ":alarm:passrole\",\"AlarmRoleArn\":\"" + role + "\"}]}";
+        String createEnvironment = allow("appconfig:CreateEnvironment", applicationArn);
+        user.policy(createEnvironment);
+        denied(user.rest("appconfig").body(environment).post(environments).then());
+        user.policy(createEnvironment + "," + passRole(role, "appconfig.amazonaws.com"));
+        String environmentId = user.rest("appconfig").body(environment).post(environments).then().statusCode(201)
+                .extract().path("Id");
+        cleanup.register(() -> admin("appconfig").delete(environments + "/" + environmentId));
     }
 
     @Test
@@ -718,8 +802,8 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void aScheduleNeedsTheSchedulerActionOnItsArnAndPassRoleOnItsTargetsRole() {
-        String role = role("scheduler");
-        String other = role("scheduler-other");
+        String role = roleTrusting(SCHEDULER, "scheduler");
+        String other = roleTrusting(SCHEDULER, "scheduler-other");
         User user = user("passrole-scheduler");
         String name = "passrole-schedule-" + suffix();
         String path = "/schedules/" + name;
@@ -788,6 +872,98 @@ class IamPassRoleEnforcementIntegrationTest {
         denied(user.rest("fis").body(update).patch("/experimentTemplates/" + id).then());
         user.policy(allow("fis:UpdateExperimentTemplate", "*") + "," + passRole(other, FIS));
         user.rest("fis").body(update).patch("/experimentTemplates/" + id).then().statusCode(200);
+    }
+
+    @Test
+    void anElasticsearchDomainNeedsPassRoleOnItsCognitoRoleButNotOnItsSamlMasterBackendRole() {
+        // The Service Reference passes CreateElasticsearchDomain's role to OpenSearch Service alone. Its SAML master
+        // backend role is the identity provider's group the master user is mapped to, so no role is passed for it,
+        // even one written as a role's ARN.
+        String role = role("es-cognito");
+        String backend = role("es-saml-backend");
+        User user = user("passrole-es");
+        String name = "passrole-es-" + suffix();
+        String domain = """
+                {"DomainName":"%s","ElasticsearchVersion":"7.10",
+                 "CognitoOptions":{"Enabled":true,"UserPoolId":"us-east-1_passrole","IdentityPoolId":
+                  "us-east-1:00000000-0000-0000-0000-000000000000","RoleArn":"%s"},
+                 "AdvancedSecurityOptions":{"Enabled":true,"InternalUserDatabaseEnabled":false,
+                  "SAMLOptions":{"Enabled":true,"MasterBackendRole":"%s"}}}""".formatted(name, role, backend);
+        String create = allow("es:CreateElasticsearchDomain", "*");
+
+        user.policy(create);
+        denied(user.rest("es").body(domain).post("/2015-01-01/es/domain").then());
+        user.policy(create + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.rest("es").body(domain).post("/2015-01-01/es/domain").then());
+        user.policy(create + "," + passRole(role, "es.amazonaws.com"));
+        user.rest("es").body(domain).post("/2015-01-01/es/domain").then().statusCode(200);
+        cleanup.register(() -> admin("es").delete("/2015-01-01/es/domain/" + name));
+    }
+
+    @Test
+    void anOpenSearchDomainNeedsPassRoleOnItsCognitoRoleForOpenSearchService() {
+        // The Service Reference lists the opensearch client's CreateDomain in an opensearch document of its own, while
+        // the client signs as es: the request is authorized as es:CreateDomain, and its role passed to OpenSearch
+        // Service.
+        String role = role("os-cognito");
+        User user = user("passrole-os");
+        String name = "passrole-os-" + suffix();
+        String domain = """
+                {"DomainName":"%s",
+                 "CognitoOptions":{"Enabled":true,"UserPoolId":"us-east-1_passrole","IdentityPoolId":
+                  "us-east-1:00000000-0000-0000-0000-000000000000","RoleArn":"%s"}}""".formatted(name, role);
+        String create = allow("es:CreateDomain", "*");
+
+        user.policy(create);
+        denied(user.rest("es").body(domain).post("/2021-01-01/opensearch/domain").then());
+        user.policy(create + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.rest("es").body(domain).post("/2021-01-01/opensearch/domain").then());
+        user.policy(create + "," + passRole(role, "es.amazonaws.com"));
+        user.rest("es").body(domain).post("/2021-01-01/opensearch/domain").then().statusCode(200);
+        cleanup.register(() -> admin("es").delete("/2021-01-01/opensearch/domain/" + name));
+    }
+
+    @Test
+    void aQuickSightDataSourceNeedsPassRoleOnlyOnTheRoleItsOwnParametersGiveIt() {
+        // An Athena data source's role is passed to QuickSight. The consumer account role is one QuickSight assumes
+        // through it, and the roles of the credentials' alternate parameters are an allow list the request's own
+        // parameters are compared with, so neither is passed. A Snowflake data source's DatabaseAccessControlRole is
+        // a role of the database, whose default the database takes when the request names none, so no role is passed
+        // for it either, even one written as a role's ARN.
+        String role = role("qs-athena");
+        String consumer = role("qs-consumer");
+        String alternate = role("qs-alternate");
+        String database = role("qs-snowflake");
+        User user = user("passrole-qs");
+        String path = "/accounts/" + ACCOUNT + "/data-sources";
+        String athenaId = "passrole-qs-" + suffix();
+        String athena = """
+                {"DataSourceId":"%s","Name":"athena","Type":"ATHENA",
+                 "DataSourceParameters":{"AthenaParameters":{"WorkGroup":"primary","RoleArn":"%s",
+                  "ConsumerAccountRoleArn":"%s"}},
+                 "Credentials":{"CredentialPair":{"Username":"reader","Password":"secret",
+                  "AlternateDataSourceParameters":[{"AthenaParameters":{"WorkGroup":"other","RoleArn":"%s"}}]}}}"""
+                .formatted(athenaId, role, consumer, alternate);
+        String create = allow("quicksight:CreateDataSource", "*");
+
+        // QuickSight's model sends AccessDeniedException as a 401.
+        user.policy(create);
+        user.rest("quicksight").body(athena).post(path).then().statusCode(401).body(containsString("iam:PassRole"));
+        user.policy(create + "," + passRole(role, "ec2.amazonaws.com"));
+        user.rest("quicksight").body(athena).post(path).then().statusCode(401).body(containsString("iam:PassRole"));
+        user.policy(create + "," + passRole(role, "quicksight.amazonaws.com"));
+        user.rest("quicksight").body(athena).post(path).then().statusCode(202);
+        cleanup.register(() -> admin("quicksight").delete(path + "/" + athenaId));
+
+        String snowflakeId = "passrole-qs-" + suffix();
+        String snowflake = """
+                {"DataSourceId":"%s","Name":"snowflake","Type":"SNOWFLAKE",
+                 "DataSourceParameters":{"SnowflakeParameters":{"Host":"example.snowflakecomputing.com",
+                  "Database":"sales","Warehouse":"reporting","DatabaseAccessControlRole":"%s"}}}"""
+                .formatted(snowflakeId, database);
+        user.policy(create);
+        user.rest("quicksight").body(snowflake).post(path).then().statusCode(202);
+        cleanup.register(() -> admin("quicksight").delete(path + "/" + snowflakeId));
     }
 
     @Test
@@ -1063,9 +1239,50 @@ class IamPassRoleEnforcementIntegrationTest {
         cleanup.register(() -> admin("lambda").delete("/2026-04-04/network-connectors/" + connector));
     }
 
+    /**
+     * A Cloud Control request is checked as the {@code cloudformation:} action of its name, and one naming a role in
+     * {@code RoleArn} ("The Amazon Resource Name (ARN) of the Identity and Access Management (IAM) role for Cloud
+     * Control API to use when performing this resource operation.") needs PassRole on it for CloudFormation.
+     */
+    @Test
+    void aCloudControlRequestNamingARoleNeedsPassRoleOnItForCloudFormation() {
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
+                "cloudcontrol-" + suffix(), """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                          "Principal":{"Service":"cloudformation.amazonaws.com"},"Action":"sts:AssumeRole"}]}""",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[" + allow("s3:*", "*") + "]}");
+        User user = user("passrole-cloudcontrol");
+        String list = "{\"TypeName\":\"AWS::S3::Bucket\",\"RoleArn\":\"" + role + "\"}";
+        String actions = allow("cloudformation:ListResources", "*");
+
+        // A grant to pass the role to Lambda does not cover CloudFormation; with no role the request passes none.
+        user.policy(actions + "," + passRole(role, LAMBDA));
+        deniedJson(cloudControl(user, "ListResources").body(list).post("/").then());
+        cloudControl(user, "ListResources").body("{\"TypeName\":\"AWS::S3::Bucket\"}").post("/").then()
+                .statusCode(200);
+        user.policy(actions + "," + passRole(role, "cloudformation.amazonaws.com"));
+        cloudControl(user, "ListResources").body(list).post("/").then().statusCode(200);
+    }
+
+    // Catches: a role of another account that CloudFormation may assume, passed to an operation whose service records
+    // no refusal of its own (Cloud Control), let through by a PassRole grant on every resource: the account owning the
+    // role grants nobody to pass it, so IAM refuses it as it does any request on another account's resource.
+    @Test
+    void aCloudControlRequestNamingAnotherAccountsRoleIsRefusedWhateverItsPassRoleGrant() {
+        String foreign = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), TestAccounts.randomId(), "/",
+                "cloudcontrol-foreign-" + suffix(), EnforcementFixtures.serviceTrust("cloudformation.amazonaws.com"),
+                EnforcementFixtures.policyOf(allow("s3:*", "*")));
+        User user = user("passrole-cloudcontrol-foreign");
+
+        user.policy(allow("cloudformation:ListResources", "*") + "," + allow("iam:PassRole", "*"));
+        deniedJson(cloudControl(user, "ListResources")
+                .body("{\"TypeName\":\"AWS::S3::Bucket\",\"RoleArn\":\"" + foreign + "\"}").post("/").then());
+    }
+
     @Test
     void aStackNeedsPassRoleOnAServiceRoleTheRequestNames() {
-        String role = role("cloudformation");
+        // A stack refuses a role CloudFormation cannot assume.
+        String role = roleTrusting("cloudformation.amazonaws.com", "cloudformation");
         User user = user("passrole-stack");
         String stack = "passrole-stack-" + suffix();
         String stacks = allow("cloudformation:CreateStack", "*") + "," + allow("cloudformation:DeleteStack", "*");
@@ -1086,7 +1303,8 @@ class IamPassRoleEnforcementIntegrationTest {
     @Test
     void aSelfManagedStackSetPassesTheAdministrationRoleItNamesOrTheDefaultOne() {
         String defaultRole = "arn:aws:iam::" + ACCOUNT + ":role/AWSCloudFormationStackSetAdministrationRole";
-        String custom = role("stackset-admin");
+        // An administration role has to trust CloudFormation, or the operation naming it is refused.
+        String custom = roleTrusting("cloudformation.amazonaws.com", "stackset-admin");
         User user = user("passrole-stackset");
         String name = "passrole-stackset-" + suffix();
         String stackSets = allow("cloudformation:CreateStackSet", "*") + ","
@@ -1331,10 +1549,12 @@ class IamPassRoleEnforcementIntegrationTest {
                 + "{\"namespaceName\":\"%s\",\"snapshotNamePrefix\":\"nightly\"}}}")
                 .formatted(action, namespace, role, namespace);
         String updateAction = "{\"scheduledActionName\":\"%s\",\"roleArn\":\"%s\"}".formatted(action, role);
+        // A scheduled action whose target creates a snapshot needs redshift-serverless:CreateSnapshot too.
         String actions = allow("redshift-serverless:CreateNamespace", "*") + ","
                 + allow("redshift-serverless:UpdateNamespace", "*") + ","
                 + allow("redshift-serverless:CreateScheduledAction", "*") + ","
-                + allow("redshift-serverless:UpdateScheduledAction", "*");
+                + allow("redshift-serverless:UpdateScheduledAction", "*") + ","
+                + allow("redshift-serverless:CreateSnapshot", "*");
 
         // A grant to pass the role to Redshift does not cover Redshift Serverless.
         user.policy(actions + "," + passRole(role, REDSHIFT));
@@ -1621,6 +1841,111 @@ class IamPassRoleEnforcementIntegrationTest {
                 .statusCode(400).body(containsString("AssociationDoesNotExist"));
         ssm(user, "SendCommand").body(command).post("/").then()
                 .statusCode(400).body(containsString("InvalidInstanceId"));
+    }
+
+    @Test
+    void theDefaultHostManagementSettingNeedsPassRoleOnTheRoleItNamesForSsm() {
+        String name = "dhmc-" + suffix();
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/service-role/", name,
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
+                        + "\"Resource\":\"*\"}]}");
+        User user = user("passrole-dhmc");
+        String setting = "/ssm/managed-instance/default-ec2-instance-management-role";
+        cleanup.register(() -> ssmAdmin("ResetServiceSetting", "{\"SettingId\":\"" + setting + "\"}"));
+        String update = allow("ssm:UpdateServiceSetting", "*");
+        String[] settingIds = {setting, "arn:aws:ssm:us-east-1:" + ACCOUNT + ":servicesetting" + setting};
+
+        // The setting names its role by name, under the role's path, whether the request gives the setting by its id
+        // or its ARN; a grant to pass the role to Lambda does not cover SSM.
+        user.policy(update + "," + passRole(role, LAMBDA));
+        for (String settingId : settingIds) {
+            deniedJson(ssm(user, "UpdateServiceSetting").body(dhmcUpdate(settingId, name)).post("/").then());
+        }
+        user.policy(update + "," + passRole(role, SSM));
+        for (String settingId : settingIds) {
+            ssm(user, "UpdateServiceSetting").body(dhmcUpdate(settingId, name)).post("/").then().statusCode(200);
+        }
+        ssmAdmin("GetServiceSetting", "{\"SettingId\":\"" + setting + "\"}")
+                .body(containsString("\"service-role/" + name + "\""));
+    }
+
+    private static String dhmcUpdate(String settingId, String roleName) {
+        return "{\"SettingId\":\"" + settingId + "\",\"SettingValue\":\"service-role/" + roleName + "\"}";
+    }
+
+    private static ValidatableResponse ssmAdmin(String operation, String body) {
+        return admin("ssm").header("X-Amz-Target", "AmazonSSM." + operation)
+                .contentType("application/x-amz-json-1.1").body(body).post("/").then().statusCode(200);
+    }
+
+    @Test
+    void creatingAnAutomationRunbookNeedsPassRoleOnTheConstantRoleItAssumesForSsm() {
+        String role = role("runbook-create");
+        User user = user("passrole-runbook-create");
+        // YAML opening with a quoted key, its role in a block ending in a line break.
+        String runbook = "\"schemaVersion\": '0.3'\nassumeRole: |\n  " + role + "\nmainSteps:\n- name: wait\n"
+                + "  action: aws:sleep\n  inputs:\n    Duration: PT1S\n";
+        String create = allow("ssm:CreateDocument", "*");
+
+        // A grant to pass the role to Lambda does not cover SSM.
+        user.policy(create + "," + passRole(role, LAMBDA));
+        deniedJson(ssm(user, "CreateDocument").body(automationRunbook("passrole-" + suffix(), runbook))
+                .post("/").then());
+        user.policy(create + "," + passRole(role, SSM));
+        createRunbook(user, runbook);
+    }
+
+    @Test
+    void startingARunbookAwsOwnsNeedsPassRoleOnTheRoleItsRoleParameterIsGivenForSsm() {
+        String role = role("runbook-owned");
+        User user = user("passrole-runbook-owned");
+        String start = "{\"DocumentName\":\"AWS-RestartEC2Instance\",\"Parameters\":{\"AutomationAssumeRole\":[\""
+                + role + "\"],\"InstanceId\":[\"i-0123456789abcdef0\"]}}";
+        String asCaller = "{\"DocumentName\":\"AWS-RestartEC2Instance\",\"Parameters\":{\"InstanceId\":"
+                + "[\"i-0123456789abcdef0\"]}}";
+        String actions = allow("ssm:StartAutomationExecution", "*");
+
+        // A grant to pass the role to Lambda does not cover SSM; with no role given the runbook runs as its caller.
+        user.policy(actions + "," + passRole(role, LAMBDA));
+        deniedJson(ssm(user, "StartAutomationExecution").body(start).post("/").then());
+        ssm(user, "StartAutomationExecution").body(asCaller).post("/").then()
+                .body(not(containsString("iam:PassRole")));
+        // With one for SSM the request reaches SSM.
+        user.policy(actions + "," + passRole(role, SSM));
+        ssm(user, "StartAutomationExecution").body(start).post("/").then()
+                .body(not(containsString("iam:PassRole")));
+    }
+
+    /**
+     * AWSEC2-SQLServerDBRestore's page names its role parameter only in its required permissions ("The
+     * AutomationAssumeRole parameter requires the following actions to successfully use the runbook."), and starting
+     * it needs PassRole on the role that parameter is given, for SSM, as for any runbook AWS owns.
+     */
+    @Test
+    void startingARunbookWhosePageNamesItsRoleOnlyInItsRequiredPermissionsNeedsPassRoleForSsm() {
+        String role = role("runbook-restore");
+        User user = user("passrole-runbook-restore");
+        String start = "{\"DocumentName\":\"AWSEC2-SQLServerDBRestore\",\"Parameters\":{\"AutomationAssumeRole\":[\""
+                + role + "\"]}}";
+        String actions = allow("ssm:StartAutomationExecution", "*");
+
+        user.policy(actions + "," + passRole(role, LAMBDA));
+        deniedJson(ssm(user, "StartAutomationExecution").body(start).post("/").then());
+        user.policy(actions + "," + passRole(role, SSM));
+        ssm(user, "StartAutomationExecution").body(start).post("/").then()
+                .body(not(containsString("iam:PassRole")));
+    }
+
+    /** Creates the YAML Automation runbook as the user, under a fresh name deleted after the test. */
+    private void createRunbook(User user, String content) {
+        String name = "passrole-" + suffix();
+        ssm(user, "CreateDocument").body(automationRunbook(name, content)).post("/").then().statusCode(200);
+        cleanup.register(() -> ssmAdmin("DeleteDocument", "{\"Name\":\"" + name + "\"}"));
+    }
+
+    private static String automationRunbook(String name, String content) {
+        return JacksonConfig.jsonMapper().createObjectNode().put("Name", name).put("Content", content)
+                .put("DocumentType", "Automation").put("DocumentFormat", "YAML").toString();
     }
 
     @Test
@@ -1912,6 +2237,11 @@ class IamPassRoleEnforcementIntegrationTest {
                 .formParam("RoleArn", role).formParam("OutputFormat", "json");
     }
 
+    /** Cloud Control speaks JSON 1.0. */
+    private static RequestSpecification cloudControl(User user, String operation) {
+        return user.json("cloudcontrolapi", "CloudApiService." + operation).contentType("application/x-amz-json-1.0");
+    }
+
     private static RequestSpecification ssm(User user, String operation) {
         return user.json("ssm", "AmazonSSM." + operation);
     }
@@ -2028,6 +2358,11 @@ class IamPassRoleEnforcementIntegrationTest {
         return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, path, name + "-" + suffix(),
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
                         + "\"Resource\":\"*\"}]}");
+    }
+
+    private String roleTrusting(String service, String name) {
+        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", name + "-" + suffix(),
+                EnforcementFixtures.serviceTrust(service), EnforcementFixtures.policyOf(allow("s3:*", "*")));
     }
 
     private String instanceProfile(String roleName) {

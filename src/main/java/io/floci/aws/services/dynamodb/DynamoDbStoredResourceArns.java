@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -11,8 +12,8 @@ import java.util.Optional;
 
 /**
  * What IAM asks DynamoDB of the resources a request names: the tags of the table an ARN names, or of the table whose
- * index it names, from the selected backend, and the verb, table and index of a PartiQL statement, as execution
- * parses it.
+ * index it names, from the selected backend, the table an ARN names as DescribeTable describes it, the verb, table and
+ * index of a PartiQL statement, as execution parses it, and the stream a shard iterator reads.
  */
 @ApplicationScoped
 public class DynamoDbStoredResourceArns implements StoredResourceArns {
@@ -40,10 +41,15 @@ public class DynamoDbStoredResourceArns implements StoredResourceArns {
     };
 
     private final DynamoDbTableAccess tables;
+    private final DynamoDbStreamService streams;
+    private final NativeDynamoDbJsonHandler descriptions;
 
     @Inject
-    public DynamoDbStoredResourceArns(DynamoDbTableAccess tables) {
+    public DynamoDbStoredResourceArns(DynamoDbTableAccess tables, DynamoDbStreamService streams,
+                                      NativeDynamoDbJsonHandler descriptions) {
         this.tables = tables;
+        this.streams = streams;
+        this.descriptions = descriptions;
     }
 
     @Override
@@ -57,9 +63,29 @@ public class DynamoDbStoredResourceArns implements StoredResourceArns {
         return Optional.empty();
     }
 
+    /** The stream a {@code ShardIterator} reads. */
+    @Override
+    public List<String> through(String member, String value, String region) {
+        if (!"ShardIterator".equals(member)) {
+            return List.of();
+        }
+        try {
+            return List.of(streams.streamArnOf(value));
+        } catch (AwsException ignored) {
+            // GetRecords refuses a malformed iterator itself, after the check.
+            return List.of();
+        }
+    }
+
     @Override
     public Map<String, String> storedTags(String arn) {
         return tables.storedTags(arn);
+    }
+
+    /** The table {@code arn} names, as DescribeTable describes it ({@code Table}); empty for an index's or another. */
+    @Override
+    public Optional<Object> heldRecord(String arn) {
+        return tables.storedTable(arn).map(descriptions::description);
     }
 
     /** A PartiQL statement's verb and the table and index it names, as execution parses it. */

@@ -5,6 +5,7 @@ import org.jboss.logmanager.ExtLogRecord;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
@@ -19,6 +20,7 @@ import java.util.logging.Logger;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -78,6 +80,97 @@ class LogCaptureTest {
         });
 
         assertEquals(List.of("from this thread"), records.stream().map(LogRecord::getMessage).toList());
+    }
+
+    @Test
+    void formattedReadsWhatEveryThreadLogs() {
+        Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
+
+        List<String> logged = LogCapture.formatted(LogCaptureTest.class, () -> {
+            logger.log(Level.INFO, "from {0}", "this thread");
+            Thread other = new Thread(() -> logger.log(Level.INFO, "from {0}", "another thread"));
+            other.start();
+            try {
+                other.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        });
+
+        assertEquals(List.of("from this thread", "from another thread"), logged);
+    }
+
+    @Test
+    void formattedCallingReadsWhatACallThatMayThrowLogs() {
+        Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
+
+        List<String> logged = LogCapture.formattedCalling(LogCaptureTest.class, () -> {
+            logger.log(Level.INFO, "called {0}", "once");
+            return null;
+        });
+
+        assertEquals(List.of("called once"), logged);
+    }
+
+    @Test
+    void formattedContainingKeepsOnlyTheLinesNamingTheNeedle() {
+        Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
+
+        List<String> logged = LogCapture.formattedContaining(LogCaptureTest.class, "role/a", () -> {
+            logger.log(Level.INFO, "refused {0}", "role/a");
+            logger.log(Level.INFO, "refused {0}", "role/b");
+            return null;
+        });
+
+        assertEquals(List.of("refused role/a"), logged);
+    }
+
+    @Test
+    void formattedCallingRethrowsACheckedExceptionWrapped() {
+        Exception checked = new Exception("checked");
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> LogCapture.formattedCalling(LogCaptureTest.class, () -> {
+                    throw checked;
+                }));
+
+        assertEquals(checked, thrown.getCause());
+    }
+
+    @Test
+    void formattedCallingRethrowsAnUncheckedExceptionAsItIs() {
+        IllegalArgumentException unchecked = new IllegalArgumentException("unchecked");
+
+        IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class,
+                () -> LogCapture.formattedCalling(LogCaptureTest.class, () -> {
+                    throw unchecked;
+                }));
+
+        assertSame(unchecked, thrown);
+    }
+
+    @Test
+    void listenFromThisThreadHandsOverEachRecordAsItIsLoggedAndLeavesOutAnotherThread() {
+        Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
+        List<String> events = new ArrayList<>();
+
+        LogCapture.listenFromThisThread(LogCaptureTest.class, record -> events.add("log " + record.getMessage()), () -> {
+            events.add("before");
+            logger.info("first");
+            Thread other = new Thread(() -> logger.info("from another thread"));
+            other.start();
+            try {
+                other.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+            events.add("between");
+            logger.info("second");
+        });
+
+        assertEquals(List.of("before", "log first", "between", "log second"), events);
     }
 
     @Test
@@ -147,6 +240,22 @@ class LogCaptureTest {
 
         assertEquals("=== Floci 2.5.0 Starting ===", LogCapture.formatted(printf));
         assertEquals("broker orders is now RUNNING", LogCapture.formatted(messageFormat));
+    }
+
+    /** Warnings and errors are kept, formatted and in order, whichever logging backend's Level they carry. */
+    @Test
+    void warningsKeepsTheFormattedRecordsAtWarnOrAbove() {
+        LogRecord info = new LogRecord(Level.INFO, "started {0}");
+        info.setParameters(new Object[]{"helper"});
+        LogRecord warning = new LogRecord(Level.WARNING, "loop {0} is marked");
+        warning.setParameters(new Object[]{"/dev/loop3"});
+        ExtLogRecord jbossWarn = new ExtLogRecord(org.jboss.logmanager.Level.WARN, "volume {0} lost",
+                ExtLogRecord.FormatStyle.MESSAGE_FORMAT, LogCaptureTest.class.getName());
+        jbossWarn.setParameters(new Object[]{"vol-1"});
+        LogRecord severe = new LogRecord(Level.SEVERE, "failed");
+
+        assertEquals(List.of("loop /dev/loop3 is marked", "volume vol-1 lost", "failed"),
+                LogCapture.warnings(List.of(info, warning, jbossWarn, severe)));
     }
 
     /** A pattern MessageFormat cannot read, an empty parameter list and no message at all don't throw. */

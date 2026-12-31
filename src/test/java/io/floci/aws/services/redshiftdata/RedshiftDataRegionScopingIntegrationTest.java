@@ -47,7 +47,7 @@ class RedshiftDataRegionScopingIntegrationTest {
 
     @BeforeEach
     void setUp() throws SQLException {
-        when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:000000000000:cluster:regional", "127.0.0.1", 5439, "dev", "admin", "x",
                 new SpectrumSession("000000000000", "000000000000:regional", "dev", List.of(), false)));
         when(connectionFactory.open(any())).thenThrow(new SQLException("connection refused"));

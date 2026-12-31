@@ -1,0 +1,47 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-prereq.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/logging-using-cloudtrail.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_Operations_Amazon_Bedrock_Runtime.html"
+    ],
+    "fetcher": "tools/aws/fetch_bedrock_prompt_permissions.py",
+    "retrieved": "2026-12-18",
+    "note": "The action the prerequisites for model inference give as required to invoke a prompt from Prompt management, with their sentence; the operations the CloudTrail page says it renders prompts for, each `Name(Suffix)` of its sentence both the name and the name with the suffix; and the path of each string member of each request of the client one of whose items in the API reference says it takes the prompt's ARN, `/label` for a label of the request's URI."
+  },
+  "action": {
+    "action": "bedrock:RenderPrompt",
+    "sentence": "bedrock:RenderPrompt \u2013 Required to invoke a prompt from Prompt management."
+  },
+  "renders": {
+    "sentence": "RenderPrompt is a permission-only action that renders prompts, created using Prompt management, for model invocation (InvokeModel(WithResponseStream) and Converse(Stream)).",
+    "operations": [
+      "Converse",
+      "ConverseStream",
+      "InvokeModel",
+      "InvokeModelWithResponseStream"
+    ]
+  },
+  "members": [
+    {
+      "operation": "Converse",
+      "path": "/modelId",
+      "sentence": "If you use a prompt created through Prompt management, specify the ARN of the prompt version."
+    },
+    {
+      "operation": "ConverseStream",
+      "path": "/modelId",
+      "sentence": "If you use a prompt created through Prompt management, specify the ARN of the prompt version."
+    },
+    {
+      "operation": "InvokeModel",
+      "path": "/modelId",
+      "sentence": "If you use a prompt created through Prompt management, specify the ARN of the prompt version."
+    },
+    {
+      "operation": "InvokeModelWithResponseStream",
+      "path": "/modelId",
+      "sentence": "If you use a prompt created through Prompt management, specify the ARN of the prompt version."
+    }
+  ]
+}

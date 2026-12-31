@@ -255,12 +255,8 @@ final class EksAutoModeNodeClaims {
     }
 
     private static void condition(ArrayNode conditions, String type, String status, String now) {
-        ObjectNode condition = conditions.addObject();
-        condition.put("type", type);
-        condition.put("status", status);
-        condition.put("reason", "True".equals(status) ? type : "AwaitingReconciliation");
-        condition.put("message", "");
-        condition.put("lastTransitionTime", now);
+        EksAutoModeNodes.addCondition(conditions, type, status, "True".equals(status) ? type : "AwaitingReconciliation",
+                "", now);
     }
 
     private static String wrap(ObjectNode status) {

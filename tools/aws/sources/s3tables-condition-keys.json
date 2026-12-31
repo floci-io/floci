@@ -1,0 +1,15 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3tables.html",
+    "fetcher": "tools/aws/fetch_s3tables_conditions.py",
+    "retrieved": "2026-12-10",
+    "note": "Each S3 Tables key whose row of the page's table of condition keys filters on a member of the tables in the table bucket, with the member the row names and the row, copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "s3tables:tableName",
+      "member": "name",
+      "row": "Filters access by the name of the tables in the table bucket"
+    }
+  ]
+}

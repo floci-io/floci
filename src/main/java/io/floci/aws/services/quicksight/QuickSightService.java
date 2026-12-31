@@ -7,11 +7,12 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.quicksight.model.QuickSightResource;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -489,7 +490,8 @@ public class QuickSightService implements Resettable, StoredResourceArns {
         for (JsonNode permission : resource.path("Permissions")) {
             if (principal.equals(JsonNodes.asText(permission.path("Principal")))) {
                 for (JsonNode action : permission.path("Actions")) {
-                    if ("quicksight:DescribeDashboard".equals(JsonNodes.asText(action))) {
+                    if (IamAuthorizedActions.actionFor("quicksight", "DescribeDashboard")
+                            .equals(JsonNodes.asText(action))) {
                         return true;
                     }
                 }

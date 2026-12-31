@@ -6,8 +6,7 @@ EMR Serverless is an AWS service that provides serverless data analytics environ
 
 | Key | Description | Default |
 |-----|-------------|---------|
-| `floci.emrserverless.enabled` | Whether the EMR Serverless API is enabled | `true` |
-| `floci.emrserverless.port` | The port the service is exposed on | `4566` |
+| `floci.services.emrserverless.enabled` | Whether the EMR Serverless API is enabled | `true` |
 | `floci.services.emrserverless.job-run-duration-seconds` | How long a `BATCH` job run stays `RUNNING` before it succeeds; `0` makes it `SUCCESS` as soon as it starts | `0` |
 | `floci.services.emrserverless.runner-mode` | `immediate` moves job runs and sessions through their states without running anything; `docker` runs each job run, and each session's Spark Connect server, in a container (see [Running Spark job runs](#running-spark-job-runs), [Running Hive job runs](#running-hive-job-runs) and [Running a session's Spark Connect server](#running-a-sessions-spark-connect-server)) | `immediate` |
 | `floci.services.emrserverless.docker-network` | Docker network for job run containers | the global default |
@@ -229,6 +228,14 @@ runner mode a Spark run executes; see [Running Spark job runs](#running-spark-jo
   Like the rest of Floci, no link asks for credentials. AWS's link, by a user's report, opens a limited number of times
   ("This URL has already been used the maximum number of times. Please generate a new URL."); Floci's open as often as
   asked within their hour. `accessSystemProfileLogs`, for jobs on Lake Formation, changes nothing.
+* **Events**: each state a run enters is sent to the default EventBridge bus of the run's account and Region as an
+  `EMR Serverless Job Run State Change` event from `aws.emr-serverless`, with the detail of the user guide's example:
+  `jobRunId`, `applicationId`, `arn`, `releaseLabel`, `state`, `previousState`, `createdBy`, `updatedAt` and
+  `createdAt`, plus `flexEnabled: true` for a run whose `flexExecution` is enabled, and no `resources`. The first
+  state Floci gives a run (`RUNNING`, `SCHEDULED` or `QUEUED`) has no `previousState`. A retried run's failed attempt
+  is not sent as `FAILED`: the run goes back to `SCHEDULED`. In the `immediate` mode a run's later states are sent as
+  it settles, by the next call that reads its application's runs; with the default duration of `0` that is the
+  `StartJobRun` call itself.
 
 ## Sessions
 
@@ -410,10 +417,9 @@ worker of its own on EMR Serverless (see **Executors** below).
   job's own SDK clients reach Floci too. A run's `executionIamPolicy.policy` scopes that session as an
   assumed role's session policy does, so with IAM enforcement on "The resulting job IAM role permissions will be
   an intersection of this policy and the policy associated with your job execution role". Its `policyArns` are
-  kept and given back but not applied, as Floci's IAM applies no managed session policy, an assumed role's
-  included. `StartJobRun` refuses an inline policy outside 1 to 2,048 characters, more than 10 policy ARNs, or
-  one outside 20 to 2,048 characters, with the framework's `ValidationException`, and either member of another
-  JSON type with `SerializationException`. Only those two members are kept.
+  kept and given back but not applied. `StartJobRun` refuses an inline policy outside 1 to 2,048 characters,
+  more than 10 policy ARNs, or one outside 20 to 2,048 characters, with the framework's `ValidationException`,
+  and either member of another JSON type with `SerializationException`. Only those two members are kept.
 * **HTTPS**: with [TLS](../configuration/tls.md) on, the container also gets Floci's CA bundle as a
   Java trust store, `/etc/floci-ca-bundle.p12`, which every JVM in it uses through
   `JAVA_TOOL_OPTIONS`, each saying so on its standard error (`Picked up JAVA_TOOL_OPTIONS: ...`); a
@@ -514,6 +520,6 @@ application's `imageConfiguration`; a `TezTask` image is not used, as Tez's task
   directory; Spark alone unpacks the others, into its own files folder. Floci reads an archive itself,
   whatever the execution role may read, though Spark's own read of it uses the role's credentials.
 * **Custom images**: Floci does not check an `imageUri` against the model's pattern, which would refuse the repository URIs Floci's own ECR hands out, nor that the image was built from its release's base image (AWS refuses one that was not from `emr-7.14.0` and `emr-spark-8.1.0` on), nor the image's size. An image that cannot be pulled fails the run, not the request that names it. An image's digest is resolved as the application starts where its `applicationLevelDigestResolution` is true, or left unset on EMR 7.13 or earlier, as the user guide's table has it, and AWS's "Custom images are resolved to a digest at application start; that digest is used for all jobs until the application restarts": the application's image configuration gets the digest of the image in Floci's ECR as its `resolvedImageDigest`, and each run pulls the image by it until the application starts again; a stopped application reports none. An image outside ECR, one in another account's repository (Floci does not check that the application may pull it), or one Floci's ECR does not hold or cannot read without Docker, has no digest to read and is resolved for each run, as every image is from 7.14 on; any other answer from Floci's ECR fails `StartApplication` with `InternalServerException`; such a run's digest comes from its attempt's own pull (see **Image** above), and a job run's image configurations carry no `applicationLevelDigestResolution`.
-* **Not emulated**: the "EMR Serverless Job Run Retry" event, as Floci sends no EMR Serverless events, the account's limit of 2000 `QUEUED` runs, a session's `totalResourceUtilization` and `billedResourceUtilization`, and a Hive run's (see **Resource utilization**), and Flex capacity (`flexExecution` is kept and given back only).
+* **Not emulated**: the "EMR Serverless Application State Change", "EMR Serverless Job Run Retry" and "EMR Serverless Job Resource Utilization Update" events, the `SUBMITTED` and `PENDING` states AWS passes a run through before it is `SCHEDULED` (and, in the `immediate` mode, `SCHEDULED` too), the account's limit of 2000 `QUEUED` runs, a session's `totalResourceUtilization` and `billedResourceUtilization`, and a Hive run's (see **Resource utilization**), and Flex capacity (`flexExecution` is kept and given back only).
 * **Instant Start/Stop**: Floci marks the application `STARTED` or `STOPPED` immediately without provisioning actual compute capacity in the background.
 * **Sessions in the `immediate` mode run nothing**: a session is kept with its lifecycle, but no Spark driver runs for it, and a Spark Connect call to it is refused; the `docker` mode runs one (see [Running a session's Spark Connect server](#running-a-sessions-spark-connect-server)).

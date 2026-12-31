@@ -148,8 +148,10 @@ public class DelegationNotifier {
 
     private void publishToTopic(Notice notice, String region) {
         String topicArn = notice.topicArn();
-        if (serviceCallAuthorizer.authorize("iam", "sns:Publish", topicArn, sourceArn(notice),
-                notice.requestorAccountId()) != IamPolicyEvaluator.Decision.ALLOW) {
+        // The actions the IAM user guide's topic policy statement allows IAM, "SNS:Publish".
+        List<String> actions = IamAuthorizedActions.grantedTo("iam", "sns");
+        if (actions.isEmpty() || !actions.stream().allMatch(action -> serviceCallAuthorizer.authorize("iam", action,
+                topicArn, sourceArn(notice), notice.requestorAccountId()) == IamPolicyEvaluator.Decision.ALLOW)) {
             return;
         }
         snsService.publish(topicArn, null, message(notice), null, region);

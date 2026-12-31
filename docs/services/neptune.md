@@ -138,7 +138,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
-      FLOCI_SERVICES_DOCKER_NETWORK: my-project_default
+      FLOCI_DOCKER_NETWORK: my-project_default
 ```
 
 For private registry authentication and other Docker settings see [Docker Configuration](../configuration/docker.md).

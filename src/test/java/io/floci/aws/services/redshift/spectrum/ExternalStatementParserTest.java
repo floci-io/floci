@@ -242,6 +242,113 @@ class ExternalStatementParserTest {
     }
 
     @Test
+    void parsesCreateExternalSchemaFromPostgres() {
+        ExternalStatement.CreateFederatedSchema schema = (ExternalStatement.CreateFederatedSchema) parser.parse(
+                "CREATE EXTERNAL SCHEMA Apg FROM POSTGRES DATABASE 'orders' SCHEMA 'sales' "
+                        + "URI 'db.cluster-abc.us-east-1.rds.amazonaws.com' PORT 5433 "
+                        + "IAM_ROLE 'arn:aws:iam::000000000000:role/R' "
+                        + "SECRET_ARN 'arn:aws:secretsmanager:us-east-1:000000000000:secret:pg-AbCdEf';").orElseThrow();
+        assertThat(schema.schemaName(), equalTo("apg"));
+        assertThat(schema.engine(), equalTo(FederatedEngine.POSTGRES));
+        assertThat(schema.database(), equalTo("orders"));
+        assertThat(schema.federatedSchema(), equalTo("sales"));
+        assertThat(schema.uri(), equalTo("db.cluster-abc.us-east-1.rds.amazonaws.com"));
+        assertThat(schema.port(), equalTo(5433));
+        assertThat(schema.iamRoleArn(), equalTo("arn:aws:iam::000000000000:role/R"));
+        assertThat(schema.secretArn(), equalTo("arn:aws:secretsmanager:us-east-1:000000000000:secret:pg-AbCdEf"));
+        assertThat(schema.ifNotExists(), equalTo(false));
+    }
+
+    @Test
+    void defaultsThePostgresSchemaAndPort() {
+        ExternalStatement.CreateFederatedSchema schema = (ExternalStatement.CreateFederatedSchema) parser.parse(
+                "create external schema if not exists \"Apg\"\nfrom postgres\n"
+                        + "database 'orders' uri 'localhost'\n"
+                        + "iam_role 'arn:aws:iam::000000000000:role/R' "
+                        + "secret_arn 'arn:aws:secretsmanager:us-east-1:000000000000:secret:s'")
+                .orElseThrow();
+        assertThat(schema.schemaName(), equalTo("Apg"));
+        assertThat(schema.federatedSchema(), equalTo("public"));
+        assertThat(schema.port(), equalTo(5432));
+        assertThat(schema.ifNotExists(), equalTo(true));
+    }
+
+    @Test
+    void parsesCreateExternalSchemaFromMysqlWithItsDefaultPort() {
+        ExternalStatement.CreateFederatedSchema schema = (ExternalStatement.CreateFederatedSchema) parser.parse(
+                "-- leading comment\nCREATE EXTERNAL SCHEMA ams FROM MYSQL /* inline */ DATABASE 'shop' "
+                        + "URI 'mysql.cluster-abc.us-east-1.rds.amazonaws.com' "
+                        + "IAM_ROLE 'arn:aws:iam::000000000000:role/O''Brien' "
+                        + "SECRET_ARN 'arn:aws:secretsmanager:us-east-1:000000000000:secret:my'").orElseThrow();
+        assertThat(schema.engine(), equalTo(FederatedEngine.MYSQL));
+        assertThat(schema.database(), equalTo("shop"));
+        assertThat(schema.federatedSchema(), nullValue());
+        assertThat(schema.port(), equalTo(3306));
+        assertThat(schema.iamRoleArn(), equalTo("arn:aws:iam::000000000000:role/O'Brien"));
+    }
+
+    @Test
+    void acceptsASecretArnOfAnyPartition() {
+        ExternalStatement.CreateFederatedSchema schema = (ExternalStatement.CreateFederatedSchema) parser.parse(
+                "CREATE EXTERNAL SCHEMA apg FROM POSTGRES DATABASE 'orders' URI 'localhost' "
+                        + "IAM_ROLE 'arn:aws-us-gov:iam::000000000000:role/R' "
+                        + "SECRET_ARN 'arn:aws-us-gov:secretsmanager:us-gov-west-1:000000000000:secret:pg-AbCdEf'")
+                .orElseThrow();
+        assertThat(schema.secretArn(), equalTo("arn:aws-us-gov:secretsmanager:us-gov-west-1:000000000000:secret:pg-AbCdEf"));
+    }
+
+    @Test
+    void parsesTheRenameOfADatabase() {
+        assertThat(parser.parse("ALTER DATABASE Dev RENAME TO \"Dw\";").orElseThrow(),
+                equalTo(new ExternalStatement.RenameDatabase("dev", "Dw")));
+        assertThat(parser.parse("ALTER DATABASE dev OWNER TO bob").isPresent(), equalTo(false));
+    }
+
+    @Test
+    void rejectsTheDefaultRoleOfAFederatedSchema() {
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> parser.parse(
+                "CREATE EXTERNAL SCHEMA apg FROM POSTGRES DATABASE 'orders' URI 'localhost' IAM_ROLE default "
+                        + "SECRET_ARN 'arn:aws:secretsmanager:us-east-1:000000000000:secret:s'"));
+        assertThat(error.sqlState(), equalTo("0A000"));
+    }
+
+    @Test
+    void rejectsMalformedOrIncompleteFederatedSchemas() {
+        String role = " IAM_ROLE 'arn:aws:iam::000000000000:role/R'";
+        String secret = " SECRET_ARN 'arn:aws:secretsmanager:us-east-1:000000000000:secret:s'";
+        String pg = "CREATE EXTERNAL SCHEMA apg FROM POSTGRES";
+        String my = "CREATE EXTERNAL SCHEMA ams FROM MYSQL";
+        for (String sql : List.of(
+                pg + " URI 'localhost'" + role + secret,
+                pg + " DATABASE 'orders'" + role + secret,
+                pg + " DATABASE 'orders' URI 'localhost'" + secret,
+                pg + " DATABASE 'orders' URI 'localhost'" + role,
+                pg + " DATABASE orders URI 'localhost'" + role + secret,
+                pg + " DATABASE '' URI 'localhost'" + role + secret,
+                pg + " DATABASE 'orders' URI localhost" + role + secret,
+                pg + " DATABASE 'orders' SCHEMA sales URI 'localhost'" + role + secret,
+                pg + " DATABASE 'orders' URI 'localhost' PORT '5432'" + role + secret,
+                pg + " DATABASE 'orders' URI 'localhost' PORT 0" + role + secret,
+                pg + " DATABASE 'orders' URI 'localhost' PORT 65536" + role + secret,
+                pg + " DATABASE 'orders' URI 'localhost' PORT",
+                pg + " DATABASE 'orders' URI 'localhost' SECRET_ARN unquoted" + role,
+                pg + " DATABASE 'orders' DATABASE 'other' URI 'localhost'" + role + secret,
+                pg + " DATABASE 'orders' URI 'localhost'" + role + secret + secret,
+                pg + " DATABASE 'orders' URI 'localhost'" + role + secret + " CLUSTER_ARN 'x'",
+                pg + " DATABASE 'orders' URI 'localhost'" + role + secret + "; DROP TABLE x",
+                pg + " DATABASE 'orders' URI 'localhost'" + role + secret + " SCHEMA 'unterminated",
+                pg + " DATABASE 'orders' URI 'localhost'" + role + " SECRET_ARN 'not-an-arn'",
+                pg + " DATABASE 'orders' URI 'localhost'" + role
+                        + " SECRET_ARN 'arn:aws:kms:us-east-1:000000000000:key/1234'",
+                pg + " DATABASE 'orders' URI 'localhost'" + role
+                        + " SECRET_ARN 'arn:aws:secretsmanager:us-east-1:000000000000:secret:'",
+                my + " DATABASE 'shop' SCHEMA 'sales' URI 'localhost'" + role + secret)) {
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> parser.parse(sql));
+            assertThat(sql, error.sqlState(), equalTo("42601"));
+        }
+    }
+
+    @Test
     void otherCreateExternalStatementsAreReportedAsUnsupported() {
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
                 () -> parser.parse("CREATE EXTERNAL MODEL m FROM 's3://bucket/model'"));
@@ -405,5 +512,49 @@ class ExternalStatementParserTest {
     void leavesPlainCreateDatabaseToTheBackend() {
         assertThat(parser.parse("CREATE DATABASE dw").isPresent(), equalTo(false));
         assertThat(parser.parse("CREATE DATABASE dw WITH OWNER admin").isPresent(), equalTo(false));
+    }
+
+    @Test
+    void parsesACatalogRoleBetweenTheDataRoleAndTheDatabaseClause() {
+        String dataRoles = "arn:aws:iam::000000000000:role/R,arn:aws:iam::111122223333:role/Data";
+        String catalogRoles = "arn:aws:iam::000000000000:role/C,arn:aws:iam::444455556666:role/Catalog";
+        ExternalStatement.CreateSchema schema = (ExternalStatement.CreateSchema) parser.parse(
+                "CREATE EXTERNAL SCHEMA lake FROM DATA CATALOG DATABASE 'sales' REGION 'us-east-1'\n"
+                        + "IAM_ROLE '" + dataRoles + "'\ncatalog_role '" + catalogRoles + "'\n"
+                        + "CREATE EXTERNAL DATABASE IF NOT EXISTS;").orElseThrow();
+        assertThat(schema.iamRoleArn(), equalTo(dataRoles));
+        assertThat(schema.catalogRoleArn(), equalTo(catalogRoles));
+        assertThat(schema.createDatabaseIfNotExists(), equalTo(true));
+    }
+
+    @Test
+    void aSchemaWithoutACatalogRoleHasNone() {
+        ExternalStatement.CreateSchema schema = (ExternalStatement.CreateSchema) parser.parse(
+                "CREATE EXTERNAL SCHEMA lake FROM DATA CATALOG DATABASE 'sales' "
+                        + "IAM_ROLE 'arn:aws:iam::000000000000:role/R'").orElseThrow();
+        assertThat(schema.catalogRoleArn(), nullValue());
+    }
+
+    @Test
+    void rejectsTheCatalogOptionsOfAFederatedSession() {
+        String create = "CREATE EXTERNAL SCHEMA lake FROM DATA CATALOG DATABASE 'sales' IAM_ROLE ";
+        String role = "'arn:aws:iam::000000000000:role/R'";
+        for (String options : List.of("'SESSION'", role + " CATALOG_ROLE 'session'", role + " CATALOG_ROLE default",
+                role + " CATALOG_ROLE " + role + " CATALOG_ID '111122223333'")) {
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                    () -> parser.parse(create + options));
+            assertThat(options, error.sqlState(), equalTo("0A000"));
+        }
+    }
+
+    @Test
+    void rejectsACatalogRoleThatIsNotAQuotedArn() {
+        for (String role : List.of("''", "' '", "catalog")) {
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> parser.parse(
+                    "CREATE EXTERNAL SCHEMA lake FROM DATA CATALOG DATABASE 'sales' "
+                            + "IAM_ROLE 'arn:aws:iam::000000000000:role/R' CATALOG_ROLE " + role));
+            assertThat(role, error.sqlState(), equalTo("42601"));
+            assertThat(error.getMessage(), equalTo("CATALOG_ROLE must be a single quoted role ARN"));
+        }
     }
 }

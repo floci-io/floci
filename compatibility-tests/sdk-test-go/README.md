@@ -25,7 +25,7 @@ Compatibility tests for [Floci](https://github.com/hectorvent/floci) using the *
 
 ## Requirements
 
-- Go 1.24+
+- Go 1.25+
 
 ## Running
 

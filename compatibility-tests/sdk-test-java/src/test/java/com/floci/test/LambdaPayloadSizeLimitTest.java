@@ -52,6 +52,10 @@ class LambdaPayloadSizeLimitTest {
 
     // ── Request payload limits ──────────────────────────────────────────────
 
+    private static SdkBytes jsonOfSize(int size) {
+        return SdkBytes.fromUtf8String("\"" + "a".repeat(size - 2) + "\"");
+    }
+
     @Test
     @DisplayName("sync invoke with payload > 6 MB returns 413 RequestTooLargeException")
     void syncInvoke_payloadExceeds6MB_throwsRequestTooLargeException() {
@@ -71,7 +75,7 @@ class LambdaPayloadSizeLimitTest {
         InvokeResponse resp = lambda.invoke(InvokeRequest.builder()
                 .functionName(FN)
                 .invocationType(InvocationType.DRY_RUN)
-                .payload(SdkBytes.fromByteArray(new byte[_6_MB]))
+                .payload(jsonOfSize(_6_MB))
                 .build());
 
         assertThat(resp.statusCode()).isEqualTo(204);
@@ -95,7 +99,7 @@ class LambdaPayloadSizeLimitTest {
         InvokeResponse resp = lambda.invoke(InvokeRequest.builder()
                 .functionName(FN)
                 .invocationType(InvocationType.EVENT)
-                .payload(SdkBytes.fromByteArray(new byte[_1_MB]))
+                .payload(jsonOfSize(_1_MB))
                 .build());
 
         assertThat(resp.statusCode()).isEqualTo(202);

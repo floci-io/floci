@@ -9,6 +9,7 @@
  * fetch API for execute-api invocations (which are plain HTTP, not SDK calls).
  */
 
+import { isIP } from 'node:net';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import {
   APIGatewayClient,
@@ -404,7 +405,8 @@ describe('API Gateway v1 — execute-api data plane', () => {
     it('should include requestContext.identity.sourceIp', () => {
       const ctx = receivedEvent.requestContext as Record<string, unknown>;
       const identity = ctx.identity as Record<string, string>;
-      expect(identity.sourceIp).toBe('127.0.0.1');
+      // The address the request came from, behind Floci's TLS proxy as on AWS: any IPv4 or IPv6 address.
+      expect(isIP(identity.sourceIp), `sourceIp ${identity.sourceIp}`).not.toBe(0);
     });
 
     it('should include requestContext.resourcePath', () => {

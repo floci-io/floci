@@ -13,11 +13,10 @@ import java.util.regex.Pattern;
 /**
  * The {@code iam:} condition keys an IAM request carries in its own members, those read from the
  * role or user it names, and those read from the record of the resource it names, generated from the
- * AWS Service Reference and pinned botocore by {@code tools/aws/regen_iam_condition_keys.py}.
+ * AWS Service Reference and pinned botocore by {@code tools/aws/regen_iam_condition_keys.py}. The request's tags and
+ * tag keys are not among them: {@link TagOnCreate} reads them, for IAM's tagging operations as for its creates.
  */
 final class IamConditionKeys {
-
-    record RequestTags(String member, String keyMember, String valueMember) {}
 
     /**
      * A key the reference publishes on a resource type: the type, the member of its record the value is read
@@ -42,7 +41,6 @@ final class IamConditionKeys {
     private record Table(Map<String, Map<String, String>> members, Map<String, Map<String, String>> targets,
                          Map<String, Map<String, Resource>> resources,
                          Map<String, Map<String, MapKeyPart>> mapKeyParts,
-                         Map<String, Map<String, RequestTags>> requestTags,
                          Map<String, Set<String>> unreadTagPrefixes) {}
 
     private static final String TAG_KEY = "${TagKey}";
@@ -56,9 +54,6 @@ final class IamConditionKeys {
                                 text(entry, "member"),
                                 RequestResourceMembers.pattern(text(entry, "arn")))),
                         section(document.path("fromMapKeys"), IamConditionKeys::mapKeyPart),
-                        section(document.path("requestTags"), entry -> new RequestTags(text(entry, "member"),
-                                entry.has("keyMember") ? text(entry, "keyMember") : null,
-                                entry.has("keyMember") ? text(entry, "valueMember") : null)),
                         unreadTagPrefixes(document.path("notRead")));
             });
 
@@ -140,10 +135,6 @@ final class IamConditionKeys {
      */
     static Map<String, MapKeyPart> mapKeyParts(String action) {
         return TABLE.mapKeyParts().getOrDefault(action, Map.of());
-    }
-
-    static Map<String, RequestTags> requestTags(String action) {
-        return TABLE.requestTags().getOrDefault(action, Map.of());
     }
 
     /**

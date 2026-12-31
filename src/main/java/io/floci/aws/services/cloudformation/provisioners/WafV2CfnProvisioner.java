@@ -3,12 +3,12 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.WebAcl;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -17,11 +17,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 @ApplicationScoped
 public class WafV2CfnProvisioner implements CfnResourceProvisioner {
 
-    private static final Logger LOG = Logger.getLogger(WafV2CfnProvisioner.class);
     private static final String WEB_ACL = "AWS::WAFv2::WebACL";
     private static final String WEB_ACL_ASSOCIATION = "AWS::WAFv2::WebACLAssociation";
     private static final String IP_SET = "AWS::WAFv2::IPSet";
@@ -81,18 +81,6 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             reconcileTags(acl.getArn(), desired.getTags());
         } else {
             acl = wafV2Service.createWebAcl(desired, scope, name, ctx.region());
-            setReferences(resource, acl);
-            if (existing != null) {
-                try {
-                    wafV2Service.deleteWebAcl(existing.getScope(), existing.getId(), existing.getName(),
-                            existing.getLockToken());
-                } catch (RuntimeException e) {
-                    // old ACL may still be associated with a resource; new ACL is already tracked
-                    LOG.warnv("WAFv2 CFN replacement cleanup of {0}|{1}|{2} tolerated: {3}",
-                            existing.getName(), existing.getId(), existing.getScope(), e.getMessage());
-                }
-            }
-            return;
         }
         setReferences(resource, acl);
     }
@@ -107,11 +95,14 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         String webAclArn = required(text(resolved, "WebACLArn"), WEB_ACL_ASSOCIATION, "WebACLArn");
         Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
         String physicalId = resourceArn + "|" + webAclArn;
-        if (!ctx.reusesPriorEntity(physicalId)) {
+        NamedChange change = ctx.changes(WEB_ACL_ASSOCIATION, props, physicalId, resource.getLogicalId(),
+                0, false, UnaryOperator.identity());
+        boolean inPlace = ctx.isUpdate() && !change.replaces();
+        if (!inPlace) {
             wafV2Service.associateWebAcl(webAclArn, resourceArn);
         }
-        resource.setPhysicalId(physicalId);
-        ReplacementCleanup.record(resource, ctx, attributesBefore);
+        resource.setPhysicalId(change.name());
+        ReplacementCleanup.record(resource, ctx, attributesBefore, change.replaces());
     }
 
     /**
@@ -163,7 +154,10 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", LOGGING_CONFIGURATION + " requires LogDestinationConfigs", 400);
         }
         Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
-        if (ctx.isUpdate() && resourceArn.equals(ctx.priorPhysicalId())) {
+        NamedChange change = ctx.changes(LOGGING_CONFIGURATION, props, resourceArn, resource.getLogicalId(),
+                0, false, UnaryOperator.identity());
+        boolean inPlace = ctx.isUpdate() && !change.replaces();
+        if (inPlace) {
             try {
                 String previous = wafV2Service.getLoggingConfiguration(resourceArn);
                 if (previous == null) {
@@ -181,9 +175,9 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             rejectExistingLoggingConfiguration(resourceArn);
         }
         wafV2Service.putLoggingConfiguration(resourceArn, resolved.toString());
-        resource.setPhysicalId(resourceArn);
+        resource.setPhysicalId(change.name());
         resource.getAttributes().put("ManagedByFirewallManager", "false");
-        ReplacementCleanup.record(resource, ctx, attributesBefore);
+        ReplacementCleanup.record(resource, ctx, attributesBefore, change.replaces());
     }
 
     private void rejectExistingLoggingConfiguration(String resourceArn) {
@@ -288,7 +282,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             }
             return true;
         }
-        if (IP_SET.equals(resource.getResourceType())) {
+        if (IP_SET.equals(resource.getResourceType()) || WEB_ACL.equals(resource.getResourceType())) {
             return ReplacementCleanup.rollback(resource, this::delete);
         }
         if (LOGGING_CONFIGURATION.equals(resource.getResourceType())) {
@@ -326,6 +320,10 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         acl.setChallengeConfig(raw(props, "ChallengeConfig"));
         acl.setAssociationConfig(raw(props, "AssociationConfig"));
         acl.setDataProtectionConfig(raw(props, "DataProtectionConfig"));
+        acl.setOnSourceDDoSProtectionConfig(raw(props, "OnSourceDDoSProtectionConfig"));
+        acl.setApplicationConfig(raw(props, "ApplicationConfig"));
+        acl.setMonetizationConfig(raw(props, "MonetizationConfig"));
+        acl.setAnalyticsConfig(raw(props, "AnalyticsConfig"));
         List<String> tokenDomains = new ArrayList<>();
         JsonNode tokens = props.path("TokenDomains");
         if (tokens.isArray()) {

@@ -15,6 +15,8 @@ import java.util.Map;
  * <ul>
  *   <li>{@code floci.services.s3.enforce-auth=true} makes S3 verify every signature and run its own
  *   access checks, bucket policies among them, beside IAM's.
+ *   {@code S3AccessPointIamEnforcementIntegrationTest},
+ *   {@code S3AclCrossAccountEnforceAuthIntegrationTest},
  *   {@code S3BucketPolicyEnforcementIntegrationTest},
  *   {@code S3BucketCollisionIamEnforcementIntegrationTest},
  *   {@code S3CopyObjectSourcePermissionIntegrationTest},
@@ -27,9 +29,12 @@ import java.util.Map;
  *   <li>{@code floci.services.s3.global-bucket-namespace=true} resolves a bucket name in the
  *   account that owns it, whoever calls.
  *   {@code ResourcePolicyPrincipalTypeEnforcementIntegrationTest},
+ *   {@code S3AccessPointIamEnforcementIntegrationTest},
+ *   {@code S3AclCrossAccountEnforceAuthIntegrationTest},
  *   {@code S3BucketPolicyEnforcementIntegrationTest},
  *   {@code S3BucketCollisionIamEnforcementIntegrationTest},
- *   {@code S3CopyObjectSourcePermissionIntegrationTest} and
+ *   {@code S3CopyObjectSourcePermissionIntegrationTest},
+ *   {@code S3CrossAccountWriteNotificationIntegrationTest} and
  *   {@code S3DeleteObjectsSignedIamEnforcementIntegrationTest} call another account's bucket, and
  *   {@code StsIssuedSessionEnforcementIntegrationTest} reads one anonymously, which Floci serves as
  *   the default account.</li>

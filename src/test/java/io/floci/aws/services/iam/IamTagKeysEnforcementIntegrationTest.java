@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testutil.UrlEncodedTagSets;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -52,8 +53,13 @@ class IamTagKeysEnforcementIntegrationTest {
                 .body("Response.Errors.Error.Code", equalTo("UnauthorizedOperation"));
     }
 
+    /**
+     * A PutBucketTagging carries no {@code aws:TagKeys}: the Service Reference gives {@code s3:PutBucketTagging} no tag
+     * key, and the S3 user guide names TagResource and CreateBucket as the operations whose tags the global keys
+     * restrict. A {@code ForAllValues} condition on the absent key holds, so either tag set is served.
+     */
     @Test
-    void s3BucketTaggingRejectsAnUnlistedKeyWithoutNullGuard() {
+    void s3BucketTaggingCarriesNoTagKeys() {
         String bucket = bucket();
         String key = scopedUser("s3:PutBucketTagging", "aws:TagKeys");
         String allowed = "<Tag><Key>Team</Key><Value>payments</Value></Tag>";
@@ -63,7 +69,7 @@ class IamTagKeysEnforcementIntegrationTest {
         given().header("Authorization", auth(key, "s3")).queryParam("tagging", "")
                 .body("<Tagging><TagSet>" + allowed
                         + "<Tag><Key>Admin</Key><Value>true</Value></Tag></TagSet></Tagging>")
-                .put("/" + bucket).then().statusCode(403).body(containsString("AccessDenied"));
+                .put("/" + bucket).then().statusCode(204);
     }
 
     @ParameterizedTest
@@ -86,6 +92,21 @@ class IamTagKeysEnforcementIntegrationTest {
         // No tags retain the vacuous ForAllValues match; there is no Null guard.
         given().header("Authorization", auth(key, "s3")).body("untagged").put(path)
                 .then().statusCode(200);
+    }
+
+    /**
+     * An upload is authorized before S3 checks its tags against the 10 an object takes, as IAM authorizes a principal
+     * before it "can perform actions or operations on resources": eleven tags are AccessDenied to a caller the policy
+     * refuses them to, and S3's BadRequest to one it allows.
+     */
+    @Test
+    void s3ObjectUploadIsAuthorizedBeforeItsTagLimitIsChecked() {
+        String path = "/" + bucket() + "/object";
+        String eleven = "Team=payments&" + UrlEncodedTagSets.header(UrlEncodedTagSets.numbered(10));
+        given().header("Authorization", auth(scopedUploader(), "s3")).header("x-amz-tagging", eleven)
+                .body("tagged").put(path).then().statusCode(403).body(containsString("AccessDenied"));
+        given().header("Authorization", auth("test", "s3")).header("x-amz-tagging", eleven)
+                .body("tagged").put(path).then().statusCode(400).body(containsString("BadRequest"));
     }
 
     @ParameterizedTest

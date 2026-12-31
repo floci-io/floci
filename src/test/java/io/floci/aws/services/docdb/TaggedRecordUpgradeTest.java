@@ -2,6 +2,7 @@ package io.floci.aws.services.docdb;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.docdb.model.DocDbCluster;
+import io.floci.aws.services.docdb.model.DocDbClusterSnapshot;
 import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbParameterGroup;
@@ -35,6 +36,14 @@ class TaggedRecordUpgradeTest {
 
         cluster.getTags().put("env", "added-after-upgrade");
         assertEquals(Map.of("env", "added-after-upgrade"), cluster.getTags());
+    }
+
+    @Test
+    void recordsPersistedWithoutZonesReadAsEmptyLists() throws Exception {
+        assertTrue(MAPPER.readValue("{\"dbClusterIdentifier\":\"legacy\"}", DocDbCluster.class)
+                .getAvailabilityZones().isEmpty());
+        assertTrue(MAPPER.readValue("{\"dbClusterSnapshotIdentifier\":\"legacy\"}", DocDbClusterSnapshot.class)
+                .getAvailabilityZones().isEmpty());
     }
 
     @Test

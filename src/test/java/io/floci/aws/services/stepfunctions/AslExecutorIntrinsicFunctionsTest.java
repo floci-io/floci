@@ -13,6 +13,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -506,7 +507,7 @@ class AslExecutorIntrinsicFunctionsTest {
         assertTrue(executor.resolvePath("States.ArrayContains($.arr, $.v)",
                 mapper.readTree("{\"arr\":[1,2,3],\"v\":2}")).asBoolean());
         assertTrue(executor.resolvePath("States.UUID()", obj()).asString()
-                .matches("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"));
+                .matches("^" + UUID_PATTERN + "$"));
         JsonNode merged = executor.resolvePath("States.JsonMerge($.a, $.b, false)",
                 mapper.readTree("{\"a\":{\"x\":1},\"b\":{\"y\":2}}"));
         assertEquals(1, merged.path("x").asInt());

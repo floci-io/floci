@@ -1,6 +1,6 @@
 # Storage Modes
 
-Floci supports four storage backends. You can set a global default and override it per service.
+Floci supports four storage backends. You can set a global default and override it for [many of the services](./environment-variables.md#per-service-storage-overrides).
 
 ## Modes
 
@@ -39,10 +39,8 @@ This is a batch/replay guarantee, not a claim of hardware power-loss durability.
 |---|---|---|
 | `FLOCI_STORAGE_MODE` | `memory` | Storage backend (`memory`, `persistent`, `hybrid`, `wal`) |
 | `FLOCI_STORAGE_PERSISTENT_PATH` | `./data` | Base directory for all persistent data |
+| `FLOCI_STORAGE_REGION_MIGRATION_FILE` | _(none)_ | JSON ownership mappings for versioned regional storage upgrades; see below |
 | `FLOCI_STORAGE_WAL_COMPACTION_INTERVAL_MS` | `30000` | WAL compaction interval (milliseconds) |
-
-!!! note "Code default vs shipped default"
-    The Java `@WithDefault` for `storage.mode` is `hybrid`, but the published Docker image ships with `memory` set in `application.yml`. Running the stock image gives you `memory` unless you set `FLOCI_STORAGE_MODE`.
 
 ### Journaled stores under `persistent` mode
 
@@ -58,6 +56,72 @@ object in every bucket. After a clean shutdown the JSON file holds every entry; 
 one compaction interval behind, and the journal is replayed on the next start. An existing
 `cwlogs-events.json`, `cwmetrics.json` or `s3-objects.json` from an older version is picked up as the first snapshot
 without any migration.
+
+## WAL recovery archives
+
+When a checkpoint or background compaction recovers pending removals after a failed WAL append, it can preserve the uncertain journal as a sibling `<name>.wal.recovery-<id>` file. These diagnostic archives are not replay inputs and can contain old or deleted values. Treat them like the original stored data and include them in your retention and secure cleanup procedures.
+
+This also applies to the journaled stores under `persistent` mode described above.
+
+## A `journal.wal` that cannot be read
+
+In `wal` mode, Rekognition's indexed faces, Security Hub findings and DynamoDB items kept per table are journaled in the `journal.wal` of the store's folder. When it holds a record that cannot be read, for example because a newer version wrote it, Floci does not open the store and leaves its files as they are. It then does not start, or, when the store is opened by the first request to its service, answers the requests that need it with an error. The log names the journal and the place in it. Start the newer version again, or stop Floci and move the journal away to go on without the changes in it. This also applies to a journal left behind when the mode was changed. Only what a crash leaves at the end, an incomplete record or one that is zero from some byte on, is cut off.
+
+## Versioned regional datasets
+
+Services using the shared regional storage view keep new data in a versioned dataset under
+`regional-v2/` inside the data directory. Region ownership is framed explicitly, including for
+custom labels enabled with `FLOCI_PARTITIONS_ALLOW_UNKNOWN_REGIONS`. Account isolation remains
+unchanged. This format applies to those shared views, not to every service's storage layout.
+
+On first open, the factory copies existing regional records into a new generation, checkpoints
+it, then atomically publishes `ready.json`. Original files remain as upgrade inputs and backups.
+Live reads use only the completed generation, so deleting an imported record cannot restore an
+old backup value. An interrupted import without a ready receipt is retried from the original
+input. A ready receipt with missing or invalid data fails to open instead of silently restoring
+older state. Memory mode performs the same ownership conversion in memory without disk metadata.
+
+Published Region prefixes retain their previous interpretation. Other legacy keys belong to
+the default Region, even when their first path segment resembles a custom Region. For example,
+`lab-cd-1/item` stays a default-Region logical key unless explicitly mapped. Its original format
+cannot distinguish that key from an old custom-Region record named `item`.
+
+To recover known custom-Region ownership, set `FLOCI_STORAGE_REGION_MIGRATION_FILE` to a JSON file
+(`floci.storage.region-migration-file` in YAML):
+
+```json
+[
+  {
+    "file": "appconfig-applications.json",
+    "accountId": "000000000000",
+    "sourceRegion": "us-east-1",
+    "sourceKey": "lab-cd-1/application-id",
+    "targetRegion": "lab-cd-1",
+    "targetKey": "application-id"
+  }
+]
+```
+
+`file` identifies the original dataset filename. Keys are logical keys inside their named
+account and Region. Inspect the original record before assigning ownership: mappings move
+storage identities and preserve values, including any stored ARN or Region fields. They are
+not a cross-Region resource-copy API.
+
+Mappings apply when the dataset opens after a restart. Missing sources, duplicate sources or
+targets, and occupied targets stop the migration before a new generation becomes active.
+Mappings added later are applied to the current generation, preserving newer writes, rather
+than rebuilding from the old backup. Completed mappings are recorded in the receipt and do not
+run again. Removing a completed mapping from the input does not reverse it; a subsequent move
+must name the record's current account, Region and key.
+
+Keep enough disk space for the original input and a complete new generation. Floci removes the
+generations `ready.json` does not name, such as the staging copy of a failed import or the
+generation a later mapping import replaced, so at most one extra generation exists while an
+import runs. Retain the entire
+versioned directory when backing up data. Do not delete a readiness receipt to force another
+import: newer writes exist only in the versioned dataset. Older binaries do not read this layout;
+keep a pre-upgrade backup for any downgrade. Existing backend write, deletion and atomic-batch
+semantics continue to apply after migration.
 
 ## Per-Service Override
 
@@ -173,6 +237,7 @@ floci-aws-rds-a1b2c3         # RDS instance container and volume
 floci-aws-opensearch-b4c5d6  # OpenSearch domain container and volume
 floci-aws-msk-e7f8a9         # MSK cluster container and volume
 floci-aws-ecr-registry-data  # ECR shared registry volume (singleton)
+floci-aws-aps-cortex-data    # AMP shared Cortex volume (singleton, persistent storage modes only)
 ```
 
 ### Upgrading from a version that used the `floci-` prefix

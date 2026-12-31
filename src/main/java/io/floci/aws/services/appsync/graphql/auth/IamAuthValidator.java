@@ -3,14 +3,18 @@ package io.floci.aws.services.appsync.graphql.auth;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.auth.SessionTokenCheck;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -24,9 +28,11 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_KEY;
@@ -64,16 +70,20 @@ public class IamAuthValidator {
 
     private final IamService iamService;
     private final IamPolicyEvaluator iamPolicyEvaluator;
+    private final CurrentVertxRequest currentVertxRequest;
     private final Clock clock;
 
     @Inject
-    public IamAuthValidator(IamService iamService, IamPolicyEvaluator iamPolicyEvaluator) {
-        this(iamService, iamPolicyEvaluator, Clock.systemUTC());
+    public IamAuthValidator(IamService iamService, IamPolicyEvaluator iamPolicyEvaluator,
+                            CurrentVertxRequest currentVertxRequest) {
+        this(iamService, iamPolicyEvaluator, currentVertxRequest, Clock.systemUTC());
     }
 
-    IamAuthValidator(IamService iamService, IamPolicyEvaluator iamPolicyEvaluator, Clock clock) {
+    IamAuthValidator(IamService iamService, IamPolicyEvaluator iamPolicyEvaluator,
+                     CurrentVertxRequest currentVertxRequest, Clock clock) {
         this.iamService = iamService;
         this.iamPolicyEvaluator = iamPolicyEvaluator;
+        this.currentVertxRequest = currentVertxRequest;
         this.clock = clock;
     }
 
@@ -82,17 +92,6 @@ public class IamAuthValidator {
             throw AppSyncAuth.unauthorized();
         }
         String accessKeyId = verifySignature(authorization.trim(), apiId, info);
-        if (!isEmulatorAllow(accessKeyId)) {
-            CallerContext caller = iamService.resolveCallerContext(accessKeyId);
-            if (caller != null) {
-                String resource = requestArn(info.region(), info.accountId(), apiId);
-                IamPolicyEvaluator.Decision decision = iamPolicyEvaluator.evaluate(
-                        caller, null, "appsync:GraphQL", resource, null);
-                if (decision == IamPolicyEvaluator.Decision.DENY) {
-                    throw AppSyncAuth.permissionDenied();
-                }
-            }
-        }
         String userArn = iamService.resolveCallerArn(accessKeyId).orElseGet(
                 () -> isEmulatorAllow(accessKeyId)
                         ? AwsArnUtils.Arn.global(AwsRegions.partitionFor(info.region()), "iam", nullToEmpty(info.accountId()), "root").toString()
@@ -305,7 +304,8 @@ public class IamAuthValidator {
         return value == null || value.isBlank();
     }
 
-    public boolean isFieldDenied(String accessKeyId, String fieldArn) {
+    /** Whether the caller's policies do not allow it to query {@code resourceArn}, an API's everything or a field. */
+    public boolean isDenied(String accessKeyId, String resourceArn) {
         if (accessKeyId == null || isEmulatorAllow(accessKeyId)) {
             return false;
         }
@@ -313,8 +313,25 @@ public class IamAuthValidator {
         if (caller == null) {
             return false;
         }
-        return iamPolicyEvaluator.evaluate(caller, null, "appsync:GraphQL", fieldArn, null)
-                == IamPolicyEvaluator.Decision.DENY;
+        String action = IamAuthorizedActions.graphqlAction();
+        return iamPolicyEvaluator.evaluate(caller, null, action, resourceArn,
+                conditionKeys(accessKeyId, action, resourceArn)) == IamPolicyEvaluator.Decision.DENY;
+    }
+
+    /** The keys of the caller, of the request and of the connection it arrived on, for a policy's conditions. */
+    private Map<String, List<String>> conditionKeys(String accessKeyId, String action, String resourceArn) {
+        AwsArnUtils.Arn resource = AwsArnUtils.parse(resourceArn);
+        Map<String, List<String>> callerKeys = new HashMap<>();
+        String callerAccount = resource.accountId();
+        Optional<IamService.CallerArns> caller = iamService.resolveCallerArns(accessKeyId);
+        if (caller.isPresent()) {
+            caller.get().putPrincipalKeys(callerKeys);
+            callerAccount = AwsArnUtils.parse(caller.get().principalArn()).accountId();
+        }
+        Map<String, List<String>> keys = IamConditionContextResolver.withGlobalContext(callerKeys, resourceArn,
+                resource.region(), callerAccount, resource.accountId(), action);
+        IamConditionContextResolver.putConnectionKeys(keys, RequestConnection.ofCurrent(currentVertxRequest), action);
+        return keys;
     }
 
     static boolean isEmulatorAllow(String accessKeyId) {

@@ -63,7 +63,6 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         // A snapshot describes the update in flight; one an earlier update left behind is stale.
         r.getAttributes().remove(CfnRollback.EVENT_INVOKE_CONFIG_SNAPSHOT_ATTR);
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         String functionName = required(ctx.resolveOptional(props, "FunctionName"), "FunctionName");
         String qualifier = required(ctx.resolveOptional(props, "Qualifier"), "Qualifier");
         Map<String, Object> settings = settings(props, ctx);
@@ -78,7 +77,6 @@ public class LambdaEventInvokeConfigCfnProvisioner implements CfnResourceProvisi
             lambdaService.putEventInvokeConfig(ctx.region(), functionName, qualifier, settings);
             r.setPhysicalId(functionName + "|" + qualifier);
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     /**

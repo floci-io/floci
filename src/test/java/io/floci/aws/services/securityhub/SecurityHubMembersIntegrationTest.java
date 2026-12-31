@@ -299,6 +299,36 @@ class SecurityHubMembersIntegrationTest {
     }
 
     @Test
+    void theAdministratorsAutomationRulesApplyToItsMembersFindings() {
+        String management = "947100000101";
+        String administrator = "947100000102";
+        String member = "947100000103";
+        createOrganization(management, administrator, member);
+        designateAdministrator(management, administrator);
+        createMembers(administrator, "[{\"AccountId\":\"" + member + "\"}]").then().statusCode(200);
+        String rule = """
+                {"RuleName":"r","RuleOrder":1,"Description":"d",
+                 "Criteria":{"AwsAccountId":[{"Value":"%s","Comparison":"EQUALS"}]},
+                 "Actions":[{"Type":"FINDING_FIELDS_UPDATE","FindingFieldsUpdate":{"Confidence":7}}]}"""
+                .formatted(member);
+        given().contentType("application/json").header("Authorization", auth(member)).body(rule)
+                .post("/automationrules/create").then().statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"));
+        given().contentType("application/json").header("Authorization", auth(administrator)).body(rule)
+                .post("/automationrules/create").then().statusCode(200);
+
+        given().contentType("application/json").header("Authorization", auth(member)).body("""
+                {"Findings":[{"SchemaVersion":"2018-10-08","Id":"f","Title":"t","Description":"d",
+                 "ProductArn":"arn:aws:securityhub:us-east-1:%1$s:product/%1$s/default","GeneratorId":"tests",
+                 "AwsAccountId":"%1$s","Types":["Software and Configuration Checks"],
+                 "CreatedAt":"2026-01-01T00:00:00Z","UpdatedAt":"2026-01-01T00:00:00Z",
+                 "Severity":{"Label":"LOW"},"Resources":[{"Type":"AwsS3Bucket","Id":"b"}]}]}""".formatted(member))
+                .post("/findings/import").then().statusCode(200).body("SuccessCount", equalTo(1));
+        given().contentType("application/json").header("Authorization", auth(member)).body("{}")
+                .post("/findings").then().statusCode(200).body("Findings[0].Confidence", equalTo(7));
+    }
+
+    @Test
     void presignedMemberRequestsUseTheCredentialScope() {
         String administrator = "947100000091";
         enableSecurityHub(administrator);

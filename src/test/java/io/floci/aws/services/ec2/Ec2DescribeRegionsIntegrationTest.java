@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -68,6 +69,58 @@ class Ec2DescribeRegionsIntegrationTest {
         Response response = describeRegions("us-east-1", "RegionName.1", "ap-east-1", "RegionName.2", "us-west-2");
         List<String> names = response.xmlPath().getList("DescribeRegionsResponse.regionInfo.item.regionName");
         assertEquals(List.of("ap-east-1", "us-west-2"), names);
+    }
+
+    @Test
+    void regionNameFilterKeepsTheMatchingRegions() {
+        Response response = describeRegions("us-east-1", "Filter.1.Name", "region-name",
+                "Filter.1.Value.1", "eu-west-2", "Filter.1.Value.2", "us-west-*");
+        assertEquals(List.of("eu-west-2", "us-west-1", "us-west-2"),
+                response.xmlPath().getList("DescribeRegionsResponse.regionInfo.item.regionName"));
+    }
+
+    @Test
+    void endpointFilterKeepsTheRegionWithThatEndpoint() {
+        Response response = describeRegions("us-east-1", "Filter.1.Name", "endpoint",
+                "Filter.1.Value.1", "ec2.eu-west-1.amazonaws.com");
+        assertEquals(List.of("eu-west-1"),
+                response.xmlPath().getList("DescribeRegionsResponse.regionInfo.item.regionName"));
+    }
+
+    @Test
+    void optInStatusFilterSplitsTheRegionsAllRegionsLists() {
+        Response notOptedIn = describeRegions("us-east-1", "AllRegions", "true",
+                "Filter.1.Name", "opt-in-status", "Filter.1.Value.1", "not-opted-in");
+        List<String> optIn = notOptedIn.xmlPath().getList("DescribeRegionsResponse.regionInfo.item.regionName");
+        assertEquals(19, optIn.size(), optIn.toString());
+        assertTrue(optIn.contains("ap-east-1"), optIn.toString());
+        assertFalse(optIn.contains("us-east-1"), optIn.toString());
+
+        Response optedIn = describeRegions("us-east-1", "Filter.1.Name", "opt-in-status",
+                "Filter.1.Value.1", "opted-in");
+        assertEquals(List.of(), optedIn.xmlPath().getList("DescribeRegionsResponse.regionInfo.item.regionName"));
+    }
+
+    @Test
+    void everyFilterMustMatch() {
+        Response response = describeRegions("us-east-1", "Filter.1.Name", "region-name",
+                "Filter.1.Value.1", "eu-west-1", "Filter.2.Name", "endpoint",
+                "Filter.2.Value.1", "ec2.us-east-1.amazonaws.com");
+        assertEquals(List.of(), response.xmlPath().getList("DescribeRegionsResponse.regionInfo.item.regionName"));
+    }
+
+    @Test
+    void anUnknownFilterIsRefused() {
+        given()
+                .header("Authorization", PartitionMatrix.sigV4Auth("us-east-1", "ec2"))
+                .formParam("Action", "DescribeRegions")
+                .formParam("Version", "2016-11-15")
+                .formParam("Filter.1.Name", "zone-name")
+                .formParam("Filter.1.Value.1", "us-east-1a")
+                .when().post("/")
+                .then().statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"))
+                .body("Response.Errors.Error.Message", equalTo("The filter 'zone-name' is invalid"));
     }
 
     @Test

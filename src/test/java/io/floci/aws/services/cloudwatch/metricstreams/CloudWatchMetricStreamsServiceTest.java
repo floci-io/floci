@@ -3,10 +3,10 @@ package io.floci.aws.services.cloudwatch.metricstreams;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStream;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStreamFilter;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStreamStatisticsConfiguration;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -78,8 +78,13 @@ class CloudWatchMetricStreamsServiceTest {
         MetricStream missingRole = stream("ops");
         missingRole.setRoleArn(null);
         AwsException e = assertThrows(AwsException.class, () -> service.putMetricStream(missingRole, REGION));
-        assertEquals("MissingParameter", e.getErrorCode());
+        assertEquals("ValidationError", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
+
+        MetricStream blankRole = stream("ops");
+        blankRole.setRoleArn(" ");
+        assertEquals("MissingParameter",
+                assertThrows(AwsException.class, () -> service.putMetricStream(blankRole, REGION)).getErrorCode());
 
         MetricStream badFormat = stream("ops");
         badFormat.setOutputFormat("csv");
@@ -126,23 +131,15 @@ class CloudWatchMetricStreamsServiceTest {
     }
 
     @Test
-    void stopRequiresNamesAndReportsAMissingStream() {
-        assertEquals("MissingParameter",
-                assertThrows(AwsException.class, () -> service.stopMetricStreams(List.of(), REGION)).getErrorCode());
-        // The model declares ResourceNotFoundException on GetMetricStream alone.
-        assertEquals("InvalidParameterValue",
-                assertThrows(AwsException.class, () -> service.stopMetricStreams(List.of("nope"), REGION)).getErrorCode());
-    }
-
-    @Test
-    void aBatchNamingAMissingStreamChangesNothing() {
+    void stopAndStartSkipAMissingNameAndAcceptAnEmptyList() {
         service.putMetricStream(stream("ops"), REGION);
 
-        AwsException e = assertThrows(AwsException.class,
-                () -> service.stopMetricStreams(List.of("ops", "nope"), REGION));
+        service.stopMetricStreams(List.of(), REGION);
+        service.startMetricStreams(List.of(), REGION);
+        service.stopMetricStreams(List.of("ops", "nope"), REGION);
 
-        assertEquals("InvalidParameterValue", e.getErrorCode());
-        assertEquals(MetricStream.STATE_RUNNING, service.getMetricStream("ops", REGION).getState());
+        assertEquals(MetricStream.STATE_STOPPED, service.getMetricStream("ops", REGION).getState());
+        assertThrows(AwsException.class, () -> service.getMetricStream("nope", REGION));
     }
 
     @Test

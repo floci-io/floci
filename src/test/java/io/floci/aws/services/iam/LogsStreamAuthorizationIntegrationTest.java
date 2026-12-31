@@ -28,8 +28,6 @@ import java.util.UUID;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.hasItem;
-import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -163,6 +161,29 @@ class LogsStreamAuthorizationIntegrationTest {
         call(endpoint.getPort(), caller, action, groupCall(action, other))
                 .statusCode(400).body(containsString("AccessDeniedException"));
         call(endpoint.getPort(), caller, action, groupCall(action, group)).statusCode(200);
+    }
+
+    /**
+     * A FilterLogEvents setting {@code unmask} needs {@code logs:Unmask} on the group beside its own action, as the
+     * Service Reference lists it for the operation ("you must be signed into an account with the logs:Unmask
+     * permission"); one not setting it needs only its own.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void unmaskingAGroupsEventsNeedsUnmaskOnTheGroup(boolean granted) {
+        String group = group(Map.of());
+        String arn = "arn:aws:logs:" + REGION + ":" + ACCOUNT + ":log-group:" + group;
+        String own = policy("Allow", "FilterLogEvents", arn, "");
+        String caller = user(granted ? own + "," + policy("Allow", "Unmask", arn, "") : own);
+        call(endpoint.getPort(), caller, "FilterLogEvents", Map.of("logGroupName", group, "unmask", false))
+                .statusCode(200);
+        ValidatableResponse unmasked = call(endpoint.getPort(), caller, "FilterLogEvents",
+                Map.of("logGroupName", group, "unmask", true));
+        if (granted) {
+            unmasked.statusCode(200);
+        } else {
+            unmasked.statusCode(400).body(containsString("AccessDeniedException"));
+        }
     }
 
     private static Map<String, ?> events(String action, String group, String stream) {
@@ -363,7 +384,8 @@ class LogsStreamAuthorizationIntegrationTest {
                         .statusCode(200).body("events[0].message", equalTo("protected-sibling-event")),
                 () -> call(endpoint.getPort(), ACCOUNT, "GetLogEvents",
                         Map.of("logGroupName", group, "logStreamName", "s"))
-                        .statusCode(200).body("events.message", not(hasItem("selected-event"))));
+                        .statusCode(400).body(containsString("ResourceNotFoundException"))
+                        .body(containsString("The specified log stream does not exist.")));
     }
 
     /** Existing service storage APIs seed historical invalid names without bypassing the HTTP request under test. */

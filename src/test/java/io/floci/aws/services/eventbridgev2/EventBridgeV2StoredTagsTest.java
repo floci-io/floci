@@ -53,7 +53,8 @@ class EventBridgeV2StoredTagsTest {
                 mock(KmsService.class));
         buses = AccountAwareStorageBackend.inMemory(ACCOUNT);
         subscribers = AccountAwareStorageBackend.inMemory(ACCOUNT);
-        service = new EventBridgeV2Service(buses, subscribers, regionResolver, mock(EventBridgeV2Delivery.class),
+        service = new EventBridgeV2Service(buses, subscribers,
+                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, mock(EventBridgeV2Delivery.class),
                 eventSources, clock, true);
         busArn = service.createEventBus(json("{\"Name\":\"orders\",\"Tags\":{\"b\":\"2\",\"a\":\"1\"}}"), REGION)
                 .getArn();

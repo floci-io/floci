@@ -7,7 +7,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.RegionScopedStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.iceberg.IcebergGlueTables;
 import io.floci.aws.services.glue.model.Database;
@@ -20,6 +19,7 @@ import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
 import io.floci.aws.services.s3tables.model.TableBucket;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -88,12 +88,12 @@ public class GlueCatalogService {
 
     public synchronized void createCatalog(String name, JsonNode input, Map<String, String> tags, String region) {
         if (name == null || !CATALOG_NAME.matcher(name).matches()) {
-            throw invalid("Catalog name must be 1 to 64 characters with no '.', '/' or '\\\\' and must not start "
+            throw GlueErrors.invalidInput("Catalog name must be 1 to 64 characters with no '.', '/' or '\\\\' and must not start "
                     + "with 'aws:': " + name);
         }
         if (ACCOUNT_ID.matcher(name).matches() || ACCOUNT_QUALIFIER.matcher(name).lookingAt()) {
             // A catalog id names the account this way, so such a name could never be read back.
-            throw invalid("Catalog name must not be an account id or start with one followed by ':': " + name);
+            throw GlueErrors.invalidInput("Catalog name must not be an account id or start with one followed by ':': " + name);
         }
         requireInput(input);
         if (catalogStore.get(name).isPresent()) {
@@ -238,7 +238,7 @@ public class GlueCatalogService {
                                                 List<GlueService.SearchSort> sortCriteria,
                                                 Integer maxResults, String nextToken, String region) {
         Federated federated = federated(catalogId, region)
-                .orElseThrow(() -> invalid("Catalog not found or unsupported: " + catalogId));
+                .orElseThrow(() -> GlueErrors.invalidInput("Catalog not found or unsupported: " + catalogId));
         List<S3Table> s3TableList = s3Tables.listTables(federated.bucket().getArn(), null, null, region);
         if ((searchText == null || searchText.isBlank()) && (filters == null || filters.isEmpty())
                 && (sortCriteria == null || sortCriteria.isEmpty())) {
@@ -276,11 +276,14 @@ public class GlueCatalogService {
     }
 
     /**
-     * The catalog {@code catalogId} names: {@code [<account>:]<catalog>[/<child>]}. An account other than the
-     * caller's names a catalog the caller cannot see here.
+     * The catalog {@code catalogId} names: {@code [<account>:]<catalog>[/<child>]}, the default one for none, the
+     * account's id alone, or the account's id in front of nothing else. What follows an account's id and its colon is
+     * a catalog's path, as IAM reads it into the ARNs it checks, so an account's id there names a catalog of that name
+     * rather than the default one, and so does a blank id. An account other than the caller's names a catalog the
+     * caller cannot see here.
      */
     private CatalogPath path(String catalogId) {
-        if (catalogId == null || catalogId.isBlank()) {
+        if (catalogId == null || catalogId.isEmpty()) {
             return new CatalogPath(null, null);
         }
         String id = catalogId;
@@ -290,8 +293,10 @@ public class GlueCatalogService {
                 throw notFound(catalogId);
             }
             id = id.substring(colon + 1);
-        }
-        if (id.isEmpty() || id.equals(regionResolver.getAccountId())) {
+            if (id.isEmpty()) {
+                return new CatalogPath(null, null);
+            }
+        } else if (id.equals(regionResolver.getAccountId())) {
             return new CatalogPath(null, null);
         }
         int slash = id.indexOf('/');
@@ -301,7 +306,7 @@ public class GlueCatalogService {
     private GlueCatalog createdCatalog(String catalogId) {
         CatalogPath path = path(catalogId);
         if (path.isDefault() || path.child() != null) {
-            throw invalid("Only a catalog created with CreateCatalog can be changed or deleted: " + catalogId);
+            throw GlueErrors.invalidInput("Only a catalog created with CreateCatalog can be changed or deleted: " + catalogId);
         }
         return catalogStore.get(path.name()).orElseThrow(() -> notFound(catalogId));
     }
@@ -349,7 +354,7 @@ public class GlueCatalogService {
         String prefix = AwsArnUtils.Arn.of("s3tables", region, regionResolver.getAccountId(), "bucket/").toString();
         if (!(identifier instanceof String value) || !value.startsWith(prefix) || value.length() == prefix.length()
                 || (value.endsWith("*") && !value.equals(prefix + "*"))) {
-            throw invalid("FederatedCatalog.Identifier for the aws:s3tables connection must be " + prefix
+            throw GlueErrors.invalidInput("FederatedCatalog.Identifier for the aws:s3tables connection must be " + prefix
                     + "* or a table bucket ARN of this account and Region: " + identifier);
         }
     }
@@ -440,7 +445,7 @@ public class GlueCatalogService {
 
     private static void requireInput(JsonNode input) {
         if (input == null || input.isNull() || !input.isObject()) {
-            throw invalid("CatalogInput is required.");
+            throw GlueErrors.invalidInput("CatalogInput is required.");
         }
     }
 
@@ -450,7 +455,7 @@ public class GlueCatalogService {
         if (input.has("AllowFullTableExternalDataAccess")) {
             allowFullTableExternalDataAccess = JsonNodes.asText(input.get("AllowFullTableExternalDataAccess"));
             if (!allowFullTableExternalDataAccess.equals("True") && !allowFullTableExternalDataAccess.equals("False")) {
-                throw invalid("AllowFullTableExternalDataAccess must be True or False: "
+                throw GlueErrors.invalidInput("AllowFullTableExternalDataAccess must be True or False: "
                         + allowFullTableExternalDataAccess);
             }
         }
@@ -508,9 +513,5 @@ public class GlueCatalogService {
 
     private static AwsException notFound(String catalogId) {
         return new AwsException("EntityNotFoundException", "Catalog not found: " + catalogId, 400);
-    }
-
-    private static AwsException invalid(String message) {
-        return new AwsException("InvalidInputException", message, 400);
     }
 }

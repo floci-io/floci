@@ -18,6 +18,17 @@ final class SsmJsonDeserialization {
         return JsonNumberCoercion.truncateAndClampToInt(node);
     }
 
+    /** A string member, or null when absent; any other JSON type fails to deserialize, as on AWS. */
+    static String optionalString(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        if (!node.isString()) {
+            throw serializationException(node, "a String");
+        }
+        return node.stringValue(null);
+    }
+
     static AwsException serializationException(JsonNode node, String targetDescription) {
         String token = switch (node.getNodeType()) {
             case STRING -> "STRING_VALUE";

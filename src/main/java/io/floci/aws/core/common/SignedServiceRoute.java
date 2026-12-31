@@ -1,9 +1,11 @@
 package io.floci.aws.core.common;
 
 import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriBuilder;
+import jakarta.ws.rs.core.UriInfo;
 
 import java.net.URI;
 import java.util.Optional;
@@ -87,6 +89,16 @@ public final class SignedServiceRoute {
         return SigV4CredentialScope.serviceName(ctx.getHeaderString("Authorization"))
                 .or(() -> SigV4CredentialScope.serviceNameFromCredential(
                         ResteasyRequests.queryParameters(ctx).getFirst("X-Amz-Credential")));
+    }
+
+    /**
+     * {@link #signingService(ContainerRequestContext)} for a resource method, from its headers and URI: how a
+     * controller serving one path for two signing names tells their requests apart.
+     */
+    public static Optional<String> signingService(HttpHeaders headers, UriInfo uriInfo) {
+        return SigV4CredentialScope.serviceName(headers.getHeaderString(HttpHeaders.AUTHORIZATION))
+                .or(() -> SigV4CredentialScope.serviceNameFromCredential(
+                        uriInfo.getQueryParameters().getFirst("X-Amz-Credential")));
     }
 
     /**

@@ -2,16 +2,17 @@ package io.floci.aws.services.s3tables;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
 import io.floci.aws.services.s3tables.model.TableBucket;
 import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -27,7 +28,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -39,9 +39,13 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.testing.TagFixtures.numberedTags;
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -57,10 +61,11 @@ class S3TablesServiceTest {
             + "or equal to 1]";
     private static final String VALUE_LENGTH = "Value at 'tags' failed to satisfy constraint: Map value must satisfy "
             + "constraint: [Member must have length less than or equal to 256]";
-    private static final Pattern UUID_FORM = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    private static final Pattern UUID_FORM = Pattern.compile(UUID_PATTERN);
 
     private S3TablesService service;
     private S3Service s3Service;
+    private IcebergTableMetadataWriter icebergMetadata;
     private AccountAwareStorageBackend<TableBucket> store;
 
     @BeforeEach
@@ -79,7 +84,9 @@ class S3TablesServiceTest {
                 Mockito.any(), Mockito.any())).thenReturn(new S3Service.ListObjectsResult(List.of(), List.of(), false, null));
         Mockito.when(s3Service.listObjectVersions(Mockito.anyString(), Mockito.any(), Mockito.any(), Mockito.anyInt(),
                 Mockito.any(), Mockito.any())).thenReturn(new S3Service.ListVersionsResult(List.of(), List.of(), false, null, null));
-        service = new S3TablesService(storageFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service);
+        icebergMetadata = Mockito.mock(IcebergTableMetadataWriter.class);
+        service = new S3TablesService(storageFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service,
+                icebergMetadata);
     }
 
     /**
@@ -101,6 +108,25 @@ class S3TablesServiceTest {
         assertEquals(Map.of(), service.storedTags("arn:aws:s3:::" + BUCKET));
     }
 
+    /**
+     * The policies IAM evaluates a resource under: the bucket's on the bucket, the bucket's and the table's on a table
+     * of it, and the bucket's alone on a table of it not stored yet, as a create's table is; none outside a bucket.
+     */
+    @Test
+    void storedPoliciesReadsTheBucketsOnEveryTableOfIt() {
+        TableBucket bucket = service.createTableBucket(BUCKET, null, null, Map.of(), REGION);
+        service.createNamespace(bucket.getArn(), List.of("analytics"), REGION);
+        S3Table table = service.createTable(bucket.getArn(), "analytics", "events", "ICEBERG", null, null, null,
+                Map.of(), REGION);
+        service.putTableBucketPolicy(bucket.getArn(), "bucket-policy", REGION);
+        service.putTablePolicy(bucket.getArn(), "analytics", "events", "table-policy", REGION);
+
+        assertEquals(List.of("bucket-policy"), service.storedPolicies(bucket.getArn()));
+        assertEquals(List.of("bucket-policy", "table-policy"), service.storedPolicies(table.getArn()));
+        assertEquals(List.of("bucket-policy"), service.storedPolicies(bucket.getArn() + "/table/*"));
+        assertEquals(List.of(), service.storedPolicies(bucket.getArn().replace(REGION, "eu-west-1") + "/table/*"));
+    }
+
     /** A bucket stored before storage was account-aware is read in place for the default account, never migrated. */
     @Test
     void storedTagsReadsAPreMultiAccountBucketOfTheDefaultAccountInPlace() {
@@ -113,7 +139,8 @@ class S3TablesServiceTest {
                 return (AccountAwareStorageBackend<V>) new AccountAwareStorageBackend<>(raw, null, ACCOUNT_ID);
             }
         };
-        S3TablesService legacy = new S3TablesService(legacyFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service);
+        S3TablesService legacy = new S3TablesService(legacyFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service,
+                icebergMetadata);
         String arn = "arn:aws:s3tables:" + REGION + ":" + ACCOUNT_ID + ":bucket/" + BUCKET;
         raw.put(REGION + "::" + BUCKET, new TableBucket(BUCKET, arn, "2026-01-01T00:00:00Z", ACCOUNT_ID, null, null,
                 Map.of("team", "data")));
@@ -137,6 +164,103 @@ class S3TablesServiceTest {
 
         assertTrue(updated.getWarehouseLocation().matches("s3://[0-9a-f-]{36}--table-s3"), updated.getWarehouseLocation());
         Mockito.verify(s3Service, Mockito.times(3)).createBucket(Mockito.endsWith("--table-s3"), Mockito.eq(REGION));
+    }
+
+    @Test
+    void listTablesPagesByMaxTablesAndResumesWithTheTokenItIssued() {
+        String arn = createBucketWithNamespace("analytics");
+        for (String name : List.of("tab1", "tab2", "tab3", "tab4")) {
+            createTable(arn, "analytics", name);
+        }
+
+        PaginatedResult<S3Table> first = service.listTables(arn, "analytics", null, 2, null, REGION);
+        assertEquals(List.of("tab1", "tab2"), tableNames(first.items()));
+        assertNotNull(first.nextToken());
+
+        PaginatedResult<S3Table> second = service.listTables(arn, "analytics", null, 2, first.nextToken(), REGION);
+        assertEquals(List.of("tab3", "tab4"), tableNames(second.items()));
+        assertNull(second.nextToken());
+    }
+
+    @Test
+    void listTablesWithoutAPageSizeReturnsEveryTable() {
+        String arn = createBucketWithNamespace("analytics");
+        for (String name : List.of("tab1", "tab2", "tab3")) {
+            createTable(arn, "analytics", name);
+        }
+
+        PaginatedResult<S3Table> page = service.listTables(arn, "analytics", null, null, null, REGION);
+
+        assertEquals(List.of("tab1", "tab2", "tab3"), tableNames(page.items()));
+        assertNull(page.nextToken());
+    }
+
+    @Test
+    void listTablesRefusesAPageSizeOutsideTheModelledRange() {
+        String arn = createBucketWithNamespace("analytics");
+        createTable(arn, "analytics", "tab1");
+
+        for (Integer maxTables : List.of(0, 1001)) {
+            assertError("BadRequestException",
+                    () -> service.listTables(arn, "analytics", null, maxTables, null, REGION));
+        }
+    }
+
+    @Test
+    void listTablesRefusesATokenItDidNotIssue() {
+        String arn = createBucketWithNamespace("analytics");
+        createTable(arn, "analytics", "tab1");
+
+        assertError("BadRequestException",
+                () -> service.listTables(arn, "analytics", null, 1, "not-a-token", REGION));
+        assertEquals(List.of("tab1"), tableNames(service.listTables(arn, "analytics", null, null, null, REGION).items()));
+    }
+
+    @Test
+    void aListTablesTokenCarriesThePrefixThePageWasCutFrom() {
+        String arn = createBucketWithNamespace("analytics");
+        for (String name : List.of("tab1", "tab2", "other")) {
+            createTable(arn, "analytics", name);
+        }
+
+        PaginatedResult<S3Table> first = service.listTables(arn, "analytics", "tab", 1, null, REGION);
+        assertEquals(List.of("tab1"), tableNames(first.items()));
+        assertNotNull(first.nextToken());
+
+        assertError("BadRequestException",
+                () -> service.listTables(arn, "analytics", null, 1, first.nextToken(), REGION));
+        assertEquals(List.of("tab2"),
+                tableNames(service.listTables(arn, "analytics", "tab", 1, first.nextToken(), REGION).items()));
+    }
+
+    @Test
+    void aBucketWidePageResumesBothTablesOfANameTwoNamespacesShare() {
+        String arn = createBucketWithNamespace("analytics");
+        service.createNamespace(arn, List.of("sales"), REGION);
+        createTable(arn, "analytics", "events");
+        createTable(arn, "analytics", "logs");
+        createTable(arn, "sales", "logs");
+
+        PaginatedResult<S3Table> first = service.listTables(arn, null, null, 2, null, REGION);
+        assertEquals(List.of("analytics/events", "analytics/logs"), qualifiedNames(first.items()));
+        assertNotNull(first.nextToken());
+
+        PaginatedResult<S3Table> second = service.listTables(arn, null, null, 2, first.nextToken(), REGION);
+        assertEquals(List.of("sales/logs"), qualifiedNames(second.items()));
+        assertNull(second.nextToken());
+    }
+
+    @Test
+    void aCursorNamedByNamespaceStillPagesInTableNameOrder() {
+        String arn = createBucketWithNamespace("first");
+        service.createNamespace(arn, List.of("second"), REGION);
+        createTable(arn, "second", "tab-x");
+        createTable(arn, "first", "tab");
+        createTable(arn, "first", "tab0");
+
+        PaginatedResult<S3Table> page = service.listTables(arn, null, null, null, null, REGION);
+
+        assertEquals(List.of("first/tab", "second/tab-x", "first/tab0"), qualifiedNames(page.items()));
     }
 
     @Test
@@ -406,6 +530,41 @@ class S3TablesServiceTest {
     }
 
     @Test
+    void aFailedSaveLeavesTheBucketEncryptionAndItsTablesAsTheyWere() {
+        String arn = createBucketWithNamespace("analytics");
+        createTable(arn, "analytics", "events");
+        Map<String, String> kms = Map.of("sseAlgorithm", "aws:kms",
+                "kmsKeyArn", "arn:aws:kms:us-east-1:000000000000:key/9f135f7d-d012-4be8-951a-e8517782f780");
+        Mockito.doThrow(new IllegalStateException("disk full")).when(store).put(Mockito.anyString(), Mockito.any());
+
+        assertThrows(IllegalStateException.class, () -> service.putTableBucketEncryption(arn, kms, REGION));
+
+        Mockito.doCallRealMethod().when(store).put(Mockito.anyString(), Mockito.any());
+        assertEquals(Map.of("sseAlgorithm", "AES256"), service.getTableBucketEncryption(arn, REGION));
+        assertNull(service.getTable(arn, "analytics", "events", REGION).getEncryptionConfiguration());
+        service.putTableBucketEncryption(arn, kms, REGION);
+        Mockito.doThrow(new IllegalStateException("disk full")).when(store).put(Mockito.anyString(), Mockito.any());
+
+        assertThrows(IllegalStateException.class, () -> service.deleteTableBucketEncryption(arn, REGION));
+
+        Mockito.doCallRealMethod().when(store).put(Mockito.anyString(), Mockito.any());
+        assertEquals(kms, service.getTableBucketEncryption(arn, REGION));
+    }
+
+    @Test
+    void putTableBucketEncryptionRefusesAnUnknownAlgorithmOrAKmsConfigurationWithoutAKey() {
+        String arn = createBucket().getArn();
+
+        assertBadRequest("encryptionConfiguration is required.",
+                () -> service.putTableBucketEncryption(arn, null, REGION));
+        assertBadRequest("sseAlgorithm must be AES256 or aws:kms.",
+                () -> service.putTableBucketEncryption(arn, Map.of("sseAlgorithm", "bogus"), REGION));
+        assertBadRequest("kmsKeyArn is required when sseAlgorithm is aws:kms.",
+                () -> service.putTableBucketEncryption(arn, Map.of("sseAlgorithm", "aws:kms"), REGION));
+        assertEquals(Map.of("sseAlgorithm", "AES256"), service.getTableBucketEncryption(arn, REGION));
+    }
+
+    @Test
     void aRenamedTableKeepsItsTagsUnderItsArn() {
         String arn = createBucketWithNamespace("analytics");
         S3Table table = createTable(arn, "analytics", "events");
@@ -468,13 +627,13 @@ class S3TablesServiceTest {
     @Test
     void tagResourceCountsTheTagsTheResourceAlreadyHasAgainstTheLimitOfFifty() {
         String arn = createBucket().getArn();
-        service.tagResource(arn, numberedTags(0, 49), REGION);
+        service.tagResource(arn, numberedTags(0, 49, "key-", "value"), REGION);
         service.tagResource(arn, Map.of("key-0", "replaced"), REGION);
 
         assertBadRequest(TOO_MANY_TAGS,
-                () -> service.tagResource(arn, numberedTags(49, 51), REGION));
+                () -> service.tagResource(arn, numberedTags(49, 51, "key-", "value"), REGION));
         assertEquals(49, service.listTagsForResource(arn, REGION).size());
-        service.tagResource(arn, numberedTags(49, 50), REGION);
+        service.tagResource(arn, numberedTags(49, 50, "key-", "value"), REGION);
         assertEquals(50, service.listTagsForResource(arn, REGION).size());
     }
 
@@ -483,21 +642,13 @@ class S3TablesServiceTest {
         assertBadRequest("Tags beginning with 'aws:' are reserved for system use.",
                 () -> service.createTableBucket(BUCKET, null, null, Map.of("aws:team", "data"), REGION));
         assertBadRequest(TOO_MANY_TAGS,
-                () -> service.createTableBucket(BUCKET, null, null, numberedTags(0, 51), REGION));
+                () -> service.createTableBucket(BUCKET, null, null, numberedTags(0, 51, "key-", "value"), REGION));
         assertEquals(List.of(), service.listTableBuckets(null, REGION));
         String arn = createBucketWithNamespace("analytics");
         assertBadRequest("Tags beginning with 'aws:' are reserved for system use.",
                 () -> service.createTable(arn, "analytics", "events", "ICEBERG", null, null, null,
                         Map.of("aws:team", "data"), REGION));
         assertError("NotFoundException", () -> service.getTable(arn, "analytics", "events", REGION));
-    }
-
-    private static Map<String, String> numberedTags(int from, int to) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (int i = from; i < to; i++) {
-            tags.put("key-" + i, "value");
-        }
-        return tags;
     }
 
     private static String oneViolation(String violation) {
@@ -602,7 +753,7 @@ class S3TablesServiceTest {
                 return (AccountAwareStorageBackend<V>) persisted(backend);
             }
         };
-        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT_ID), s3Service);
+        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT_ID), s3Service, icebergMetadata);
     }
 
     private TableBucket createBucket() {
@@ -613,6 +764,15 @@ class S3TablesServiceTest {
         TableBucket bucket = createBucket();
         service.createNamespace(bucket.getArn(), List.of(namespace), REGION);
         return bucket.getArn();
+    }
+
+    private List<String> tableNames(List<S3Table> tables) {
+        return tables.stream().map(S3Table::getName).toList();
+    }
+
+    /** A bucket-wide listing holds one name in several namespaces, so a page is told apart by both. */
+    private List<String> qualifiedNames(List<S3Table> tables) {
+        return tables.stream().map(table -> table.getNamespace() + "/" + table.getName()).toList();
     }
 
     private S3Table createTable(String arn, String namespace, String name) {

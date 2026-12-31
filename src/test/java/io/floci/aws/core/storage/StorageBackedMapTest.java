@@ -1,5 +1,7 @@
 package io.floci.aws.core.storage;
 
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackedMap;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;

@@ -1,11 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.RequestShapeModel.Shape;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectWriter;
+import tools.jackson.databind.cfg.JsonNodeFeature;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.BooleanNode;
 import tools.jackson.databind.node.IntNode;
@@ -16,6 +20,7 @@ import tools.jackson.databind.node.StringNode;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +58,8 @@ final class CfnPropertyTypes {
     private static final Pattern SIGNED_WHOLE_NUMBER = Pattern.compile("[+-]?\\d+");
     private static final Set<String> TRUE_TEXT = Set.of("true", "True", "TRUE");
     private static final Set<String> FALSE_TEXT = Set.of("false", "False", "FALSE");
+    private static final ObjectWriter SORTED_MEMBERS = JacksonConfig.jsonMapper().writer()
+            .with(JsonNodeFeature.WRITE_PROPERTIES_SORTED);
     static final String INTEGER_RANGE_HINT = ". This may occur when a numeric value exceeds 32-bit"
             + " integer max (2147483647). Consider using 'number' type or ensure value fits in integer range.";
 
@@ -71,6 +78,61 @@ final class CfnPropertyTypes {
             throw notVendored(resourceType + "." + property);
         }
         return shape;
+    }
+
+    /**
+     * The properties {@code props} of {@code resourceType}, resolved, as its resource handler receives them: template
+     * validation checks each property's type first, as {@link Reader} does, then the handler's model validation checks
+     * the members the schema requires and its string and list constraints, as {@link HandlerReader} does.
+     */
+    static JsonNode readValidated(String resourceType, JsonNode props, CloudFormationTemplateEngine engine) {
+        String properties = Holder.MODEL.operations().get(resourceType);
+        if (properties == null) {
+            throw notVendored(resourceType);
+        }
+        Reader types = new Reader(engine);
+        for (String property : Holder.MODEL.shapes().get(properties).members().keySet()) {
+            types.readProperty(resourceType, props, property);
+        }
+        types.finish();
+        return new HandlerReader(engine).read(resourceType, props);
+    }
+
+    /**
+     * {@code properties} of {@code resourceType}, as {@link #readValidated} returns them, with their members named in
+     * the lower camel case of an API. The keys of a map are the template's own, so they stay as they are.
+     */
+    static JsonNode withApiNames(String resourceType, JsonNode properties) {
+        String shape = Holder.MODEL.operations().get(resourceType);
+        if (shape == null) {
+            throw notVendored(resourceType);
+        }
+        return withApiNamesOf(shape, properties);
+    }
+
+    private static JsonNode withApiNamesOf(String shapeName, JsonNode value) {
+        Shape shape = Holder.MODEL.shapes().get(shapeName);
+        switch (shape.type()) {
+            case "structure", "map" -> {
+                boolean named = "structure".equals(shape.type());
+                ObjectNode out = JsonNodeFactory.instance.objectNode();
+                for (Map.Entry<String, JsonNode> entry : value.properties()) {
+                    String of = named ? shape.members().get(entry.getKey()) : shape.element();
+                    out.set(named ? ApiShapeConverter.lowerFirst(entry.getKey()) : entry.getKey(), of == null
+                            ? ApiShapeConverter.convert(entry.getValue(), ApiShapeConverter.OMIT_NULL_PROPERTIES)
+                            : withApiNamesOf(of, entry.getValue()));
+                }
+                return out;
+            }
+            case "list" -> {
+                ArrayNode out = JsonNodeFactory.instance.arrayNode();
+                value.forEach(item -> out.add(withApiNamesOf(shape.element(), item)));
+                return out;
+            }
+            default -> {
+                return ApiShapeConverter.convert(value, ApiShapeConverter.OMIT_NULL_PROPERTIES);
+            }
+        }
     }
 
     /** The shape the vendored shape {@code shapeName} declares for its member {@code member}. */
@@ -96,6 +158,22 @@ final class CfnPropertyTypes {
      * Refuses a value of another type than {@code expected}, an object or a list, with template
      * validation's message, where a number or a boolean reads as a String.
      */
+    /**
+     * Whether no item of {@code items} repeats another, as a schema's {@code uniqueItems} compares them: objects alike
+     * whatever the order of their members. Each item is keyed by its JSON with sorted members, not by the node: a
+     * node's hash is easy to make collide and a node has no order, so a set of nodes compares each item with every
+     * colliding one, while colliding strings are ordered and found in a few comparisons.
+     */
+    static boolean allDistinct(Iterable<JsonNode> items) {
+        Set<String> seen = new HashSet<>();
+        for (JsonNode item : items) {
+            if (!seen.add(SORTED_MEMBERS.writeValueAsString(item))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static void requireType(String property, JsonNode value, JsonNodeType expected) {
         if (value.getNodeType() != expected) {
             throw templateMismatch(property, expected == JsonNodeType.OBJECT ? "JSONObject" : LIST,
@@ -169,6 +247,18 @@ final class CfnPropertyTypes {
         void checkString(String path, Shape shape, String value) {
         }
 
+        /** Where the violations of a list about to be read start, so its own can go ahead of its items'. */
+        int mark() {
+            return 0;
+        }
+
+        /**
+         * Checks the list at {@code path}, {@code count} items long and read as {@code items}, against the constraints
+         * of {@code shape}, its violations going at {@code mark}; nothing by default.
+         */
+        void checkList(String path, Shape shape, int count, ArrayNode items, int mark) {
+        }
+
         /** Checks the members {@code shape} requires of the object {@code value} at {@code path}; none by default. */
         void checkRequired(String path, JsonNode value, Shape shape) {
         }
@@ -188,7 +278,7 @@ final class CfnPropertyTypes {
             }
             Shape shape = model.shapes().get(shapeName);
             if ("list".equals(shape.type()) && "string".equals(model.shapes().get(shape.element()).type())) {
-                return readStringList(path, property, raw);
+                return readStringList(path, property, raw, shape);
             }
             JsonNode value = raw.isContainer() && !CloudFormationTemplateEngine.callsIntrinsic(raw)
                     ? raw : engine.resolveNode(raw);
@@ -198,7 +288,7 @@ final class CfnPropertyTypes {
             return switch (shape.type()) {
                 case "structure" -> readObject(path, property, value, shape);
                 case "map" -> readMap(path, property, value, shape.element());
-                case "list" -> readList(path, property, value, shape.element());
+                case "list" -> readList(path, property, value, shape);
                 case "string" -> readString(path, property, value, shape);
                 case "integer" -> readInteger(path, property, value);
                 case "boolean" -> readBoolean(path, property, value);
@@ -245,17 +335,19 @@ final class CfnPropertyTypes {
             return out;
         }
 
-        private JsonNode readList(String path, String property, JsonNode value, String itemShape) {
+        private JsonNode readList(String path, String property, JsonNode value, Shape shape) {
             if (!expect(path, property, value, JsonNodeType.ARRAY)) {
                 return null;
             }
+            int mark = mark();
             ArrayNode out = JsonNodeFactory.instance.arrayNode();
             for (int i = 0; i < value.size(); i++) {
-                JsonNode read = read(child(path, String.valueOf(i)), String.valueOf(i), value.get(i), itemShape);
+                JsonNode read = read(child(path, String.valueOf(i)), String.valueOf(i), value.get(i), shape.element());
                 if (read != null) {
                     out.add(read);
                 }
             }
+            checkList(path, shape, value.size(), out, mark);
             return out;
         }
 
@@ -264,7 +356,8 @@ final class CfnPropertyTypes {
          * passes it on, and an item that is an object or a list is refused by its index, as for any
          * string; any other value is read as {@link CfnPropertyTypes#readStringList} says.
          */
-        private JsonNode readStringList(String path, String property, JsonNode raw) {
+        private JsonNode readStringList(String path, String property, JsonNode raw, Shape shape) {
+            int mark = mark();
             List<String> values;
             if (raw.isArray()) {
                 boolean strings = true;
@@ -288,6 +381,7 @@ final class CfnPropertyTypes {
             }
             ArrayNode out = JsonNodeFactory.instance.arrayNode();
             values.forEach(out::add);
+            checkList(path, shape, out.size(), out, mark);
             return out;
         }
 
@@ -405,8 +499,8 @@ final class CfnPropertyTypes {
      * (#/ContainerDefinitions/0/Memory: expected type: Integer, found: String. This may occur ...
      * \n#/ContainerDefinitions/0/LinuxParameters/Capabilities/Add: expected type: JSONArray, found:
      * String)". At each object its missing required members come first, then its members in the
-     * schema's order. When every value converts, missing required members and each failing string
-     * constraint are grouped where their paths meet as the schema validator groups them: "Model
+     * schema's order. When every value converts, missing required members and each failing string or
+     * list constraint are grouped where their paths meet as the schema validator groups them: "Model
      * validation failed (#/ContainerDefinitions: 2 schema violations found)\n#/ContainerDefinitions/0:
      * required key [Name] not found (#/ContainerDefinitions/0)\n...".
      */
@@ -500,6 +594,37 @@ final class CfnPropertyTypes {
             if (shape.pattern() != null && !Pattern.compile(shape.pattern()).matcher(value).find()) {
                 record(new Violation(path, "failed validation constraint for keyword [pattern]", true), true);
             }
+        }
+
+        @Override
+        int mark() {
+            return violations.size();
+        }
+
+        /**
+         * The list's own violations, ahead of its items', in the order the schema validator checks them: too few
+         * items, too many, then two the same, as "Model validation failed (#/SensitiveInformationPolicyConfig/
+         * RegexesConfig: expected minimum item count: 1, found: 0)". The ECS handler, which takes members the schema
+         * does not declare, checks none of them.
+         */
+        @Override
+        void checkList(String path, Shape shape, int count, ArrayNode items, int mark) {
+            if (preserveEcsHandlerSemantics) {
+                return;
+            }
+            List<Violation> broken = new ArrayList<>();
+            if (shape.minItems() != null && count < shape.minItems()) {
+                broken.add(new Violation(path, "expected minimum item count: " + shape.minItems() + ", found: "
+                        + count, true));
+            }
+            if (shape.maxItems() != null && count > shape.maxItems()) {
+                broken.add(new Violation(path, "expected maximum item count: " + shape.maxItems() + ", found: "
+                        + count, true));
+            }
+            if (shape.uniqueItems() && !allDistinct(items)) {
+                broken.add(new Violation(path, "array items are not unique", true));
+            }
+            violations.addAll(mark, broken);
         }
 
         @Override
@@ -610,6 +735,14 @@ final class CfnPropertyTypes {
     /** The resource handler's model validation failure; {@code violations} ends with its closing parenthesis. */
     static AwsException modelValidation(String violations) {
         return new AwsException("InvalidRequest", "Model validation failed (" + violations, 400);
+    }
+
+    /** {@code value} of the resource's own property {@code name}, refused as the model does when it is missing. */
+    static String requireText(String name, String value) {
+        if (value == null || value.isBlank()) {
+            throw modelValidation("#: required key [" + name + "] not found)");
+        }
+        return value;
     }
 
     static AwsException templateMismatch(String property, String expected, String found) {

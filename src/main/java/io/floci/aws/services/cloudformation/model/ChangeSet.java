@@ -20,15 +20,23 @@ public class ChangeSet {
     private String statusReason;
     private String templateBody;
     private String includedTemplateBody;
+    private String processedTemplateBody;
     private Map<String, String> parameters;
     private List<String> capabilities;
+    // The resource types the request said it works with (ResourceTypes): a template resource of any other type fails
+    // the stack when the change set executes. Empty for every type, as when the request names none.
+    private List<String> resourceTypes;
     private Map<String, String> tags;
     private String changeSetType; // CREATE or UPDATE
     private Instant creationTime = Instant.now();
     // AWS change sets carry no stack policy; this is the policy a CreateStack or UpdateStack
     // applies with its change set.
     private String stackPolicyBody;
+    private String roleArn;
 
+    /** The {@code RoleARN} the request creating this change set named, which its execution gives the stack. */
+    public String getRoleArn() { return roleArn; }
+    public void setRoleArn(String roleArn) { this.roleArn = roleArn; }
     public String getChangeSetId() { return changeSetId; }
     public void setChangeSetId(String changeSetId) { this.changeSetId = changeSetId; }
     public String getChangeSetName() { return changeSetName; }
@@ -48,6 +56,9 @@ public class ChangeSet {
     public String getIncludedTemplateBody() { return includedTemplateBody; }
     public void setIncludedTemplateBody(String includedTemplateBody) { this.includedTemplateBody = includedTemplateBody; }
 
+    public String getProcessedTemplateBody() { return processedTemplateBody; }
+    public void setProcessedTemplateBody(String processedTemplateBody) { this.processedTemplateBody = processedTemplateBody; }
+
     public String templateForExecution() {
         return includedTemplateBody != null ? includedTemplateBody : templateBody;
     }
@@ -56,6 +67,10 @@ public class ChangeSet {
     public void setParameters(Map<String, String> parameters) { this.parameters = parameters; }
     public List<String> getCapabilities() { return capabilities; }
     public void setCapabilities(List<String> capabilities) { this.capabilities = capabilities; }
+    public List<String> getResourceTypes() { return resourceTypes == null ? List.of() : resourceTypes; }
+    public void setResourceTypes(List<String> resourceTypes) {
+        this.resourceTypes = resourceTypes == null ? null : List.copyOf(resourceTypes);
+    }
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags == null ? null : new LinkedHashMap<>(tags); }
     public String getChangeSetType() { return changeSetType; }

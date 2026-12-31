@@ -52,6 +52,14 @@ public final class ElastiCacheBackendAcl {
         return initialized;
     }
 
+    /**
+     * The username and password that sign a connection of Floci's own in as the backend's administrator once its
+     * default user is off, as reading the server's statistics for its metrics needs; empty while it is on.
+     */
+    synchronized List<String> administrator() {
+        return initialized ? List.of(administrator, administratorPassword) : List.of();
+    }
+
     public synchronized void authenticate(Socket backend, String username, Supplier<String> accessStringSupplier)
             throws IOException {
         String accessString = accessStringSupplier.get();
@@ -173,9 +181,14 @@ public final class ElastiCacheBackendAcl {
         while ((value = in.read()) != -1 && value != '\r' && response.length() < 4096) {
             response.append((char) value);
         }
-        if (value != '\r' || in.read() != '\n' || !"+OK".contentEquals(response)) {
-            // Never include server responses, access strings or credentials in this error.
-            throw new IOException("Could not establish the backend cache user's permissions");
+        boolean complete = value == '\r' && in.read() == '\n';
+        if (complete && "+OK".contentEquals(response)) {
+            return;
         }
+        // Server errors can echo the command arguments, including credentials.
+        if (complete && "ACL".equals(arguments.getFirst()) && response.toString().startsWith("-ERR unknown command ")) {
+            throw new IOException("Backend ACL command unavailable. Use an ACL-enabled Valkey or Redis 6+ image.");
+        }
+        throw new IOException("Could not establish the backend cache user's permissions");
     }
 }

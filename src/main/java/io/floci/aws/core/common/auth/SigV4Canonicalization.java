@@ -7,7 +7,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.IntPredicate;
 import java.util.function.UnaryOperator;
 
@@ -87,6 +89,26 @@ public final class SigV4Canonicalization {
             candidates.add(doubleEncoded.toString());
         }
         return candidates;
+    }
+
+    /**
+     * The first value of each parameter of {@code rawQuery}, name and value decoded as
+     * {@link #canonicalQueryString} decodes them: a literal {@code +} is a plus, as the signature
+     * covers it, not a space. Empty for a blank query.
+     */
+    public static Map<String, String> queryParameters(String rawQuery) {
+        Map<String, String> parameters = new HashMap<>();
+        if (isBlank(rawQuery)) {
+            return parameters;
+        }
+        for (String pair : rawQuery.split("&")) {
+            if (!pair.isEmpty()) {
+                int equals = pair.indexOf('=');
+                parameters.putIfAbsent(decodeQueryComponent(equals >= 0 ? pair.substring(0, equals) : pair),
+                        decodeQueryComponent(equals >= 0 ? pair.substring(equals + 1) : ""));
+            }
+        }
+        return parameters;
     }
 
     /**

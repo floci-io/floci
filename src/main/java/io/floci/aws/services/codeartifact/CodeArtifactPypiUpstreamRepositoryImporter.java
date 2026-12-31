@@ -103,9 +103,15 @@ public class CodeArtifactPypiUpstreamRepositoryImporter {
             }
             try {
                 List<String> versions = packageVersionsAt(candidateRepoId, domain, candidate, packageName);
+                // What the candidate's own index leaves out stays out of this one: an Unlisted version there is
+                // still downloadable, so the checks below let it through, but it "is not included in the list of
+                // versions returned to package managers". Its files the candidate's connection offers stay out too.
+                Set<String> leftOffAtCandidate = service.containerBackedVersionsLeftOffPackageLists(owner, region,
+                        domain, candidate, "pypi", null, packageName);
                 List<CodeArtifactPypiExternalConnectionImporter.ExternalIndexFile> additional = new ArrayList<>();
                 for (String version : versions) {
-                    if (!downloadable(owner, region, domain, repository, packageName, version, repoId)
+                    if (leftOffAtCandidate.contains(version)
+                            || !downloadable(owner, region, domain, repository, packageName, version, repoId)
                             || !downloadable(owner, region, domain, candidate, packageName, version, candidateRepoId)) {
                         continue;
                     }
@@ -123,7 +129,8 @@ public class CodeArtifactPypiUpstreamRepositoryImporter {
                     additional.forEach(file -> known.add(file.filename()));
                     additional.addAll(externalConnectionImporter.additionalExternalFilenames(region, domain, owner,
                             candidate, candidateRepoId, packageName, known,
-                            version -> downloadable(owner, region, domain, repository, packageName, version, repoId)));
+                            version -> !leftOffAtCandidate.contains(version)
+                                    && downloadable(owner, region, domain, repository, packageName, version, repoId)));
                 }
                 if (!additional.isEmpty()) {
                     return additional;

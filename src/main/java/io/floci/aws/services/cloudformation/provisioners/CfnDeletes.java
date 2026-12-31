@@ -1,8 +1,10 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import org.jboss.logging.Logger;
 
+import java.util.Collection;
 import java.util.Set;
 
 /**
@@ -43,5 +45,18 @@ public final class CfnDeletes {
             }
             LOG.debugv("{0} already gone, treating as deleted: {1}", description, physicalId);
         }
+    }
+
+    /**
+     * Whether another of {@code stackResources} that is not deleted has the type and the physical ID of
+     * {@code resource}, for {@link CfnResourceProvisioner#isDeclaredElsewhere} of a type whose create takes over what
+     * is there. The physical ID has to name the entity by itself, not within a parent.
+     */
+    static boolean isUnderAnotherLogicalId(StackResource resource, Collection<StackResource> stackResources) {
+        return stackResources.stream().anyMatch(other -> other.getPhysicalId() != null
+                && other.getPhysicalId().equals(resource.getPhysicalId())
+                && other.getResourceType().equals(resource.getResourceType())
+                && !other.getLogicalId().equals(resource.getLogicalId())
+                && !"DELETE_COMPLETE".equals(other.getStatus()));
     }
 }

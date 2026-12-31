@@ -54,14 +54,22 @@ public class GlueViewDdlBuilder {
         return build(contextDatabase, null);
     }
 
+    /** As {@link #build(String, String, boolean)}, for a query of engine version 3. */
+    public String build(String contextDatabase, String query) {
+        return build(contextDatabase, query, false);
+    }
+
     /**
      * Views for the Glue tables {@code query} names, or for every table when {@code query} is null,
      * reads {@code information_schema} or is a {@code SHOW} statement, all of which list tables.
      * DuckDB binds each view of the batch before the query runs, so a table whose view cannot bind
      * (files that do not match its declared schema) fails only the queries that read it rather than
      * every query.
+     *
+     * @param duckDbSql whether the query runs in a DuckDB work group, which reads no table with partition projection:
+     *                  the view of one fails the query that reads it
      */
-    public String build(String contextDatabase, String query) {
+    public String build(String contextDatabase, String query, boolean duckDbSql) {
         ViewFilter wanted = viewFilter(query);
         // A table read through its registered partitions is built once for its qualified and unqualified views.
         Map<String, String> partitionReads = new HashMap<>();
@@ -81,9 +89,9 @@ public class GlueViewDdlBuilder {
                 sb.append("CREATE SCHEMA IF NOT EXISTS ").append(quote(schema)).append(";\n");
                 try {
                     List<Table> tables = glueService.getTables(schema);
-                    appendViews(sb, setup, schema, tables, true, wanted, partitionReads);
+                    appendViews(sb, setup, schema, tables, true, wanted, partitionReads, duckDbSql);
                     if (schema.equals(contextDatabase)) {
-                        appendViews(sb, setup, schema, tables, false, wanted, partitionReads);
+                        appendViews(sb, setup, schema, tables, false, wanted, partitionReads, duckDbSql);
                         contextDbHandled = true;
                     }
                 } catch (Exception e) {
@@ -95,7 +103,7 @@ public class GlueViewDdlBuilder {
         if (!contextDbHandled && contextDatabase != null && !contextDatabase.isBlank()) {
             try {
                 List<Table> tables = glueService.getTables(contextDatabase);
-                appendViews(sb, setup, contextDatabase, tables, false, wanted, partitionReads);
+                appendViews(sb, setup, contextDatabase, tables, false, wanted, partitionReads, duckDbSql);
             } catch (Exception e) {
                 LOG.debugv("Could not fetch tables for context database {0}: {1}", contextDatabase, e.getMessage());
             }
@@ -112,7 +120,8 @@ public class GlueViewDdlBuilder {
 
     /** Appends a view for each of {@code tables} that {@code wanted} names, adding to {@code setup} what they need. */
     private void appendViews(StringBuilder sb, Set<SessionSetup> setup, String schemaOrNull, List<Table> tables,
-                             boolean qualified, ViewFilter wanted, Map<String, String> partitionReads) {
+                             boolean qualified, ViewFilter wanted, Map<String, String> partitionReads,
+                             boolean duckDbSql) {
         if (tables == null) {
             return;
         }
@@ -130,6 +139,14 @@ public class GlueViewDdlBuilder {
                         || t.getStorageDescriptor().getLocation().isBlank()) {
                     continue;
                 }
+                String target = qualified
+                        ? quote(schemaOrNull) + "." + quote(t.getName())
+                        : quote(t.getName());
+                String refused = duckDbSql ? GlueTableResolver.refusedProjection(schemaOrNull, t) : null;
+                if (refused != null) {
+                    sb.append("CREATE OR REPLACE VIEW ").append(target).append(" AS ").append(refused).append(";\n");
+                    continue;
+                }
                 // Athena fails every query on such a table, and only those (AthenaService checks
                 // for it). A view can't bind the key the template omits, and one view failing to
                 // bind fails the whole batch, so the table gets none.
@@ -142,9 +159,6 @@ public class GlueViewDdlBuilder {
                 String normalizedLocation = location.endsWith("/")
                         ? location.substring(0, location.length() - 1)
                         : location;
-                String target = qualified
-                        ? quote(schemaOrNull) + "." + quote(t.getName())
-                        : quote(t.getName());
                 String fromClause;
                 if (GlueTableResolver.isIcebergTable(t) && GlueTableResolver.icebergMetadataLocation(t) != null
                         && !GlueTableResolver.icebergMetadataLocation(t).isBlank()) {
@@ -297,7 +311,8 @@ public class GlueViewDdlBuilder {
     /**
      * The dotted names {@code query} references, each part lowercased, a quoted part decoded ({@code "a""b"} is
      * {@code a"b}), in the order they appear: keywords too, since a table may share a keyword's name. String
-     * literals and comments are skipped, so a name only they hold is no reference.
+     * literals and comments are skipped, so a name only they hold is no reference; a comment counts as whitespace, so a
+     * name may span one around its dots.
      */
     static List<List<String>> references(String query) {
         List<List<String>> names = new ArrayList<>();
@@ -310,11 +325,11 @@ public class GlueViewDdlBuilder {
             if (c == '-' && i + 1 < n && query.charAt(i + 1) == '-') {
                 int end = query.indexOf('\n', i);
                 i = end < 0 ? n : end + 1;
-                current = null;
+                continue;
             } else if (c == '/' && i + 1 < n && query.charAt(i + 1) == '*') {
                 int end = query.indexOf("*/", i + 2);
                 i = end < 0 ? n : end + 2;
-                current = null;
+                continue;
             } else if (c == '\'') {
                 i = skipQuoted(query, i, '\'');
                 current = null;
@@ -345,7 +360,7 @@ public class GlueViewDdlBuilder {
                 i++;
                 continue;
             } else if (Character.isWhitespace(c)) {
-                // A name may span whitespace around its dots (db . t); anything else between parts ends it.
+                // A name may span whitespace or a comment around its dots (db . t); anything else between parts ends it.
                 i++;
                 continue;
             } else {

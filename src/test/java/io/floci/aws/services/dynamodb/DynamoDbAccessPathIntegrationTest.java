@@ -429,7 +429,8 @@ class DynamoDbAccessPathIntegrationTest {
                 """.formatted(TABLE))
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
-            .body("message", equalTo("The provided starting key is invalid"));
+            .body("message", equalTo("The provided starting key is invalid: Supplied AttributeValue is empty, "
+                    + "must contain exactly one of the supported datatypes"));
 
         request("DynamoDB_20120810.Scan", """
                 {
@@ -456,7 +457,7 @@ class DynamoDbAccessPathIntegrationTest {
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
             .body("message", equalTo(
-                    "The provided starting key is outside query boundaries based on provided condition"));
+                    "The provided starting key is outside query boundaries based on provided conditions"));
 
         request("DynamoDB_20120810.Query", """
                 {
@@ -470,7 +471,7 @@ class DynamoDbAccessPathIntegrationTest {
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
             .body("message", equalTo(
-                    "The provided starting key is outside query boundaries based on provided condition"));
+                    "The provided starting key is outside query boundaries based on provided conditions"));
 
         request("DynamoDB_20120810.Query", """
                 {

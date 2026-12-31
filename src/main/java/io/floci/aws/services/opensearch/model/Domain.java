@@ -8,6 +8,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 @RegisterForReflection
@@ -51,6 +52,10 @@ public class Domain {
 
     @JsonProperty("VPCOptions")
     private VpcOptions vpcOptions;
+
+    /** The principals that can create VPC endpoints for the domain, besides its own account. */
+    @JsonProperty("AuthorizedPrincipals")
+    private List<AuthorizedPrincipal> authorizedPrincipals;
 
     @JsonProperty("AdvancedSecurityOptions")
     private AdvancedSecurityOptions advancedSecurityOptions;
@@ -117,6 +122,46 @@ public class Domain {
      */
     @JsonProperty("DataDirectory")
     private String dataDirectory;
+
+    /**
+     * Whether the domain's current container runs the OpenSearch Security plugin, decided when the container
+     * started; null on records written before this field existed, whose containers never ran it.
+     */
+    @JsonProperty("SecurityPluginEnabled")
+    private Boolean securityPluginEnabled;
+
+    /**
+     * The master user the Security plugin's internal user database is first written with, kept at creation, since a
+     * later update can leave {@code MasterUserOptions} out.
+     */
+    @JsonProperty("SecurityPluginMasterUser")
+    private String securityPluginMasterUser;
+
+    /**
+     * The bcrypt hash of the master user's password, from which the Security plugin's internal user database is
+     * first written; never the password itself, and never answered.
+     */
+    @JsonProperty("MasterUserPasswordHash")
+    private String masterUserPasswordHash;
+
+    /**
+     * The IAM ARN the Security plugin maps as the master user, kept at creation from {@code MasterUserARN}, since a
+     * later update can leave {@code MasterUserOptions} out.
+     */
+    @JsonProperty("SecurityPluginMasterArn")
+    private String securityPluginMasterArn;
+
+    /**
+     * The key, base64, the Security plugin verifies the tokens of the domain's SigV4 front with: written into its
+     * configuration at the first start, and kept so the front signs with it after a restart. Null on a domain whose
+     * plugin has no such front, and never answered.
+     */
+    @JsonProperty("SecurityPluginSigningKey")
+    private String securityPluginSigningKey;
+
+    /** The port the domain's SigV4 front listens on, kept so its endpoint stays the same when Floci restarts. */
+    @JsonProperty("SecurityFrontPort")
+    private Integer securityFrontPort;
 
     @JsonProperty("CreatedAt")
     @JsonFormat(shape = JsonFormat.Shape.NUMBER)
@@ -338,6 +383,62 @@ public class Domain {
 
     public void setDataDirectory(String dataDirectory) {
         this.dataDirectory = dataDirectory;
+    }
+
+    public Boolean getSecurityPluginEnabled() {
+        return securityPluginEnabled;
+    }
+
+    public void setSecurityPluginEnabled(Boolean securityPluginEnabled) {
+        this.securityPluginEnabled = securityPluginEnabled;
+    }
+
+    public String getSecurityPluginMasterUser() {
+        return securityPluginMasterUser;
+    }
+
+    public void setSecurityPluginMasterUser(String securityPluginMasterUser) {
+        this.securityPluginMasterUser = securityPluginMasterUser;
+    }
+
+    public String getMasterUserPasswordHash() {
+        return masterUserPasswordHash;
+    }
+
+    public void setMasterUserPasswordHash(String masterUserPasswordHash) {
+        this.masterUserPasswordHash = masterUserPasswordHash;
+    }
+
+    public String getSecurityPluginMasterArn() {
+        return securityPluginMasterArn;
+    }
+
+    public void setSecurityPluginMasterArn(String securityPluginMasterArn) {
+        this.securityPluginMasterArn = securityPluginMasterArn;
+    }
+
+    public String getSecurityPluginSigningKey() {
+        return securityPluginSigningKey;
+    }
+
+    public void setSecurityPluginSigningKey(String securityPluginSigningKey) {
+        this.securityPluginSigningKey = securityPluginSigningKey;
+    }
+
+    public Integer getSecurityFrontPort() {
+        return securityFrontPort;
+    }
+
+    public void setSecurityFrontPort(Integer securityFrontPort) {
+        this.securityFrontPort = securityFrontPort;
+    }
+
+    public List<AuthorizedPrincipal> getAuthorizedPrincipals() {
+        return authorizedPrincipals == null ? List.of() : authorizedPrincipals;
+    }
+
+    public void setAuthorizedPrincipals(List<AuthorizedPrincipal> authorizedPrincipals) {
+        this.authorizedPrincipals = authorizedPrincipals;
     }
 
     public Instant getCreatedAt() {

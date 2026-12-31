@@ -5,30 +5,40 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.lifecycle.ShutdownOrder;
+import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
+import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.StorageBackend;
+import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import tools.jackson.core.type.TypeReference;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -51,25 +61,116 @@ class OpenSearchServiceTest {
     private static final String US_EAST_1 = "us-east-1";
     private static final String EU_WEST_1 = "eu-west-1";
     private static final String OTHER_ACCOUNT = "111111111111";
+    private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/LambdaRole";
 
     private OpenSearchService service;
     private AccountAwareStorageBackend<Domain> domainStore;
     private OpenSearchDomainManager domainManager;
+    private EmulatorConfig config;
+    private RegionResolver regionResolver;
     private EmulatorConfig.OpenSearchServiceConfig osConfig;
+    private EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig fineGrainedAccessControl;
+
+    @TempDir
+    Path tempDir;
 
     @BeforeEach
     void setUp() {
         domainManager = mock(OpenSearchDomainManager.class);
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
         osConfig = mock(EmulatorConfig.OpenSearchServiceConfig.class);
         when(config.services()).thenReturn(servicesConfig);
         when(servicesConfig.opensearch()).thenReturn(osConfig);
         when(osConfig.mock()).thenReturn(false);
+        fineGrainedAccessControl = mock(EmulatorConfig.OpenSearchServiceConfig.FineGrainedAccessControlConfig.class);
+        when(osConfig.fineGrainedAccessControl()).thenReturn(fineGrainedAccessControl);
 
-        RegionResolver regionResolver = new RegionResolver(US_EAST_1, ACCOUNT);
+        regionResolver = new RegionResolver(US_EAST_1, ACCOUNT);
         domainStore = AccountAwareStorageBackend.inMemory(ACCOUNT);
-        service = new OpenSearchService(domainStore, config, regionResolver, domainManager);
+        service = new OpenSearchService(domainStore, config, regionResolver, domainManager,
+                new OpenSearchConnectionStore(new InMemoryStorageFactory(ACCOUNT)),
+                new OpenSearchPackageStore(new InMemoryStorageFactory(ACCOUNT)));
+    }
+
+    @Test
+    void anOptedInFineGrainedDomainKeepsOnlyItsMasterUserAndItsPasswordsHash() {
+        when(fineGrainedAccessControl.enabled()).thenReturn(true);
+
+        Domain domain = service.createDomain("secured", "OpenSearch_2.19", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, fineGrained("Master-Pass1!"), null, null, null), US_EAST_1);
+
+        assertEquals("master", domain.getSecurityPluginMasterUser());
+        assertTrue(OpenBSDBCrypt.checkPassword(domain.getMasterUserPasswordHash(), "Master-Pass1!".toCharArray()));
+        assertNull(domain.getAdvancedSecurityOptions().getMasterUserOptions().getMasterUserPassword());
+        assertEquals(32, Base64.getDecoder().decode(domain.getSecurityPluginSigningKey()).length,
+                "the key its SigV4 front signs with");
+        assertNull(domain.getSecurityPluginMasterArn());
+
+        String hash = domain.getMasterUserPasswordHash();
+        String signingKey = domain.getSecurityPluginSigningKey();
+        service.updateDomainConfig("secured", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, fineGrained("Other-Pass2!"), null, null, null), US_EAST_1);
+        Domain updated = service.describeDomain("secured", US_EAST_1);
+        assertEquals(hash, updated.getMasterUserPasswordHash(), "the plugin's user database is written once");
+        assertEquals(signingKey, updated.getSecurityPluginSigningKey());
+        assertEquals("master", updated.getSecurityPluginMasterUser());
+        assertNull(updated.getAdvancedSecurityOptions().getMasterUserOptions().getMasterUserPassword());
+
+        AdvancedSecurityOptions withoutMaster = new AdvancedSecurityOptions();
+        withoutMaster.setEnabled(true);
+        service.updateDomainConfig("secured", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, withoutMaster, null, null, null), US_EAST_1);
+        assertEquals("master", service.describeDomain("secured", US_EAST_1).getSecurityPluginMasterUser(),
+                "an update that leaves MasterUserOptions out keeps the plugin's master user");
+    }
+
+    @Test
+    void withoutTheOptInADomainKeepsNoTraceOfItsMasterPassword() {
+        Domain domain = service.createDomain("open", "OpenSearch_2.19", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, fineGrained("Master-Pass1!"), null, null, null), US_EAST_1);
+
+        assertNull(domain.getSecurityPluginMasterUser());
+        assertNull(domain.getMasterUserPasswordHash());
+        assertNull(domain.getSecurityPluginSigningKey());
+        assertNull(domain.getAdvancedSecurityOptions().getMasterUserOptions().getMasterUserPassword());
+
+        Domain iamMaster = service.createDomain("open-iam", "OpenSearch_2.19", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, iamMaster(ROLE_ARN), null, null, null), US_EAST_1);
+        assertNull(iamMaster.getSecurityPluginMasterArn());
+        assertNull(iamMaster.getSecurityPluginSigningKey());
+    }
+
+    @Test
+    void anOptedInDomainWithAnIamMasterKeepsItsArnAndTheKeyItsFrontSignsWith() {
+        when(fineGrainedAccessControl.enabled()).thenReturn(true);
+
+        Domain domain = service.createDomain("iam-secured", "OpenSearch_2.19", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, iamMaster(ROLE_ARN), null, null, null), US_EAST_1);
+
+        assertEquals(ROLE_ARN, domain.getSecurityPluginMasterArn());
+        assertEquals(32, Base64.getDecoder().decode(domain.getSecurityPluginSigningKey()).length);
+        assertNull(domain.getSecurityPluginMasterUser());
+        assertNull(domain.getMasterUserPasswordHash());
+        assertTrue(OpenSearchSecurityPlugin.hasFront(domain));
+
+        service.updateDomainConfig("iam-secured", null, null, null, null, new OpenSearchService.DomainOptions(null,
+                iamMaster("arn:aws:iam::000000000000:role/Other"), null, null, null), US_EAST_1);
+        assertEquals(ROLE_ARN, service.describeDomain("iam-secured", US_EAST_1).getSecurityPluginMasterArn(),
+                "the plugin's role mappings are written once");
+    }
+
+    @Test
+    void anOptedInDomainWithoutAMasterPasswordIsCreatedWithNothingForThePluginToStartFrom() {
+        when(fineGrainedAccessControl.enabled()).thenReturn(true);
+
+        Domain domain = service.createDomain("nopassword", "OpenSearch_2.19", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, fineGrained(null), null, null, null), US_EAST_1);
+
+        assertTrue(domain.getAdvancedSecurityOptions().isEnabled());
+        assertNull(domain.getSecurityPluginMasterUser());
+        assertNull(domain.getMasterUserPasswordHash());
+        assertNull(domain.getSecurityPluginSigningKey());
     }
 
     @Test
@@ -94,34 +195,282 @@ class OpenSearchServiceTest {
     void concurrentCreatesOfOneNameStartOneContainerAndRefuseTheSecond() throws Exception {
         CountDownLatch firstStarting = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
-        CountDownLatch secondStarting = new CountDownLatch(1);
-        AtomicInteger starts = new AtomicInteger();
         when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
-            if (starts.incrementAndGet() == 1) {
-                firstStarting.countDown();
-                assertTrue(releaseFirst.await(10, TimeUnit.SECONDS), "the test never released the first start");
-            } else {
-                secondStarting.countDown();
-            }
+            firstStarting.countDown();
+            assertTrue(releaseFirst.await(10, TimeUnit.SECONDS), "the test never released the first start");
             return true;
-        });
+        }).thenReturn(true);
 
         CompletableFuture<Domain> first = CompletableFuture.supplyAsync(() -> service.createDomain(
                 "raced-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
-        assertTrue(firstStarting.await(10, TimeUnit.SECONDS), "the first create never started its container");
-        CompletableFuture<Domain> second = CompletableFuture.supplyAsync(() -> service.createDomain(
-                "raced-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (secondStarting.getCount() > 0 && !second.isDone() && System.nanoTime() < deadline) {
-            Thread.sleep(10);
+        try {
+            assertTrue(firstStarting.await(10, TimeUnit.SECONDS), "the first create never started its container");
+            AwsException refused = assertThrows(AwsException.class, () -> service.createDomain(
+                    "raced-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+            assertEquals("ResourceAlreadyExistsException", refused.getErrorCode());
+        } finally {
+            releaseFirst.countDown();
         }
-        releaseFirst.countDown();
-
         first.get(10, TimeUnit.SECONDS);
-        ExecutionException refused = assertThrows(ExecutionException.class, () -> second.get(10, TimeUnit.SECONDS));
-        AwsException cause = assertInstanceOf(AwsException.class, refused.getCause());
-        assertEquals("ResourceAlreadyExistsException", cause.getErrorCode());
-        assertEquals(1, starts.get());
+        verify(domainManager).tryStartDomain(any());
+    }
+
+    private void holdStartOpen(CountDownLatch starting, CountDownLatch release) throws Exception {
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            starting.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS), "the test never released the start");
+            return true;
+        });
+    }
+
+    @Test
+    void createDomainIsDescribableAndListedWhileItsContainerStarts() throws Exception {
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        holdStartOpen(starting, release);
+
+        CompletableFuture<Domain> create = CompletableFuture.supplyAsync(() -> service.createDomain(
+                "starting-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+        try {
+            assertTrue(starting.await(10, TimeUnit.SECONDS), "the create never started its container");
+            assertTrue(service.describeDomain("starting-domain", US_EAST_1).isProcessing());
+            assertTrue(service.findDomain("starting-domain", US_EAST_1).isPresent());
+            assertEquals(List.of("starting-domain"), service.listDomainNames(null, US_EAST_1).stream()
+                    .map(Domain::getDomainName).toList());
+        } finally {
+            release.countDown();
+        }
+        create.get(10, TimeUnit.SECONDS);
+        assertTrue(service.describeDomain("starting-domain", US_EAST_1).isProcessing());
+    }
+
+    @Test
+    void deleteDuringTheStartOfACreateRemovesTheDomainOnceItIsUp() throws Exception {
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        holdStartOpen(starting, release);
+
+        CompletableFuture<Domain> create = CompletableFuture.supplyAsync(() -> service.createDomain(
+                "deleted-while-starting", "OpenSearch_2.11", null, null, null, US_EAST_1));
+        try {
+            assertTrue(starting.await(10, TimeUnit.SECONDS), "the create never started its container");
+            service.deleteDomain("deleted-while-starting", US_EAST_1);
+        } finally {
+            release.countDown();
+        }
+        create.get(10, TimeUnit.SECONDS);
+        assertTrue(service.findDomain("deleted-while-starting", US_EAST_1).isEmpty());
+        verify(domainManager).removeDomainContainers(any());
+    }
+
+    /**
+     * A create whose start shutdown overtook, and whose container Docker then gives up, leaves no domain behind. The
+     * caller is refused the create, so a record kept under that name would read as a domain coming up for a client
+     * that has none, and come back as one when Floci starts again.
+     */
+    @Test
+    void createWhoseStartShutdownOvertakesLeavesNoDomainBehind() {
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            throw new OpenSearchDomainManager.ShuttingDownException("interrupted-domain");
+        });
+
+        assertThrows(OpenSearchDomainManager.ShuttingDownException.class, () -> service.createDomain(
+                "interrupted-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+
+        assertTrue(service.findDomain("interrupted-domain", US_EAST_1).isEmpty(),
+                "a create the caller was refused from still names a domain");
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> service.describeDomain(
+                "interrupted-domain", US_EAST_1)).getErrorCode());
+        verify(domainManager).removeDomainContainers(any());
+        verify(domainManager).removeDomainStorage(any());
+    }
+
+    /**
+     * A create whose container Docker would not give up keeps its record, marked deleted. The record is the only thing
+     * naming that container and its volume, and a domain read as deleted is finished off by the next start rather than
+     * coming back up as though its caller had not been refused.
+     */
+    @Test
+    void createWhoseContainerWillNotGoKeepsItsRecordMarkedDeleted() {
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            throw new OpenSearchDomainManager.ShuttingDownException("stuck-domain");
+        });
+        Mockito.doThrow(new IllegalStateException("Docker kept the container"))
+                .when(domainManager).removeDomainContainers(any());
+
+        assertThrows(OpenSearchDomainManager.ShuttingDownException.class, () -> service.createDomain(
+                "stuck-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+
+        assertTrue(domainStore.getForAccount(ACCOUNT, US_EAST_1 + "::stuck-domain").orElseThrow().isDeleted(),
+                "the record naming the container Docker kept");
+        assertTrue(service.listDomainNames(null, US_EAST_1).isEmpty(),
+                "a create the caller was refused from is listed as a domain");
+        verify(domainManager, Mockito.never()).removeDomainStorage(any());
+    }
+
+    /**
+     * A create whose record went while shutdown refused it leaves that name alone. A container is named for its
+     * domain, not for the create that started it, so any domain created under the name since keeps its own: only a
+     * container this create holds the ID of can go.
+     */
+    @Test
+    void createWhoseRecordWentLeavesTheContainerNameToWhoeverHoldsIt() {
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            domainStore.deleteForAccount(ACCOUNT, US_EAST_1 + "::reclaimed-domain");
+            throw new OpenSearchDomainManager.ShuttingDownException("reclaimed-domain");
+        });
+
+        assertThrows(OpenSearchDomainManager.ShuttingDownException.class, () -> service.createDomain(
+                "reclaimed-domain", "OpenSearch_2.11", null, null, null, US_EAST_1));
+
+        verify(domainManager, Mockito.never()).removeDomainContainers(any());
+        verify(domainManager).stopDomain(any());
+    }
+
+    /**
+     * The cleanup of a create shutdown interrupted is written while its store still takes writes.
+     * {@link OpenSearchShutdownHook} runs the shutdown as a step ahead of the lifecycle's storage shutdown, and the
+     * step waits on the create itself rather than on a poll: the create leaves the count it is waited for only once its
+     * record is gone, so the write is through before the WAL writer closes. Bean destruction, which is where this
+     * cleanup used to run, comes after that step: there the write is refused, the caller reads a storage failure
+     * instead of the shutdown refusal it was refused for, and the domain it was refused comes back as one at the next
+     * start.
+     */
+    @Test
+    void shutdownWritesTheCleanupOfAnInterruptedCreateBeforeTheStoreCloses() throws Exception {
+        when(osConfig.enabled()).thenReturn(true);
+        TypeReference<Map<String, Domain>> domains = new TypeReference<>() {};
+        StorageBackend<String, Domain> wal = StorageTestBackends.create("wal",
+                tempDir.resolve("opensearch-domains.json"), tempDir.resolve("opensearch-domains.wal"),
+                domains, 600_000);
+        wal.load();
+        AccountAwareStorageBackend<Domain> walStore = new AccountAwareStorageBackend<>(wal, null, ACCOUNT);
+        OpenSearchService walService = new OpenSearchService(walStore, config, regionResolver, domainManager,
+                new OpenSearchConnectionStore(new InMemoryStorageFactory(ACCOUNT)),
+                new OpenSearchPackageStore(new InMemoryStorageFactory(ACCOUNT)));
+        CountDownLatch starting = new CountDownLatch(1);
+        CountDownLatch refusing = new CountDownLatch(1);
+        Mockito.doAnswer(invocation -> {
+            refusing.countDown();
+            return null;
+        }).when(domainManager).markShuttingDown();
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> {
+            // As in startDomain, which takes the lock markShuttingDown holds once its container is up: the create is
+            // inside its start, with its record stored, while shutdown runs its steps.
+            starting.countDown();
+            assertTrue(refusing.await(10, TimeUnit.SECONDS), "shutdown never reached the domain manager");
+            throw new OpenSearchDomainManager.ShuttingDownException("wal-domain");
+        });
+        AtomicReference<Throwable> refusedWith = new AtomicReference<>();
+        Thread create = Thread.ofVirtual().start(() -> {
+            try {
+                walService.createDomain("wal-domain", "OpenSearch_2.11", null, null, null, US_EAST_1);
+            } catch (Throwable failure) {
+                refusedWith.set(failure);
+            }
+        });
+        assertTrue(starting.await(10, TimeUnit.SECONDS), "the create never started its container");
+        OpenSearchShutdownHook hook = new OpenSearchShutdownHook(config, walService);
+        assertTrue(hook.shutdownOrder() < ShutdownOrder.STORAGE_SHUTDOWN, "the step runs once storage is closed");
+
+        hook.onShutdown();
+        assertTrue(walStore.getForAccount(ACCOUNT, US_EAST_1 + "::wal-domain").isEmpty(),
+                "the step ended with the cleanup of the create it refused still to write");
+        StorageTestBackends.close(wal);
+        create.join(TimeUnit.SECONDS.toMillis(10));
+        assertTrue(refusedWith.get() instanceof OpenSearchDomainManager.ShuttingDownException,
+                "the caller read " + refusedWith.get() + " instead of the shutdown refusal");
+
+        StorageBackend<String, Domain> reopened = StorageTestBackends.create("wal",
+                tempDir.resolve("opensearch-domains.json"), tempDir.resolve("opensearch-domains.wal"),
+                domains, 600_000);
+        reopened.load();
+        try {
+            assertTrue(new AccountAwareStorageBackend<Domain>(reopened, null, ACCOUNT)
+                    .getForAccount(ACCOUNT, US_EAST_1 + "::wal-domain").isEmpty(),
+                    "the create the caller was refused from came back as a domain");
+        } finally {
+            StorageTestBackends.close(reopened);
+        }
+    }
+
+    /**
+     * The wait is for the creates whose caller waits for its container, not for every start in flight. A domain whose
+     * container comes up after its caller was answered owes that caller no cleanup, so shutdown is not held by it:
+     * waiting for it would cost every shutdown up to the bound, which is longer than a container stop takes.
+     */
+    @Test
+    void shutdownDoesNotWaitForAStartWhoseCallerWasAlreadyAnswered() throws Exception {
+        CountDownLatch downloading = new CountDownLatch(1);
+        when(domainManager.needsImagePull(any())).thenReturn(true);
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> downloading.await(30, TimeUnit.SECONDS));
+        service.createDomain("pulling-domain", "OpenSearch_2.11", null, null, null, US_EAST_1);
+
+        long startedAt = System.nanoTime();
+        service.shutdown();
+
+        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt) < 2_000,
+                "shutdown waited for a start its caller had no part in");
+        downloading.countDown();
+    }
+
+    @Test
+    void readinessPollDoesNotBringBackADomainDeletedWhileItIsChecked() {
+        when(domainManager.tryStartDomain(any())).thenReturn(true);
+        service.createDomain("polled-domain", "OpenSearch_2.11", null, null, null, US_EAST_1);
+        when(domainManager.isReady(any())).thenAnswer(invocation -> {
+            service.deleteDomain("polled-domain", US_EAST_1);
+            return true;
+        });
+
+        service.pollReadiness();
+
+        assertTrue(service.findDomain("polled-domain", US_EAST_1).isEmpty());
+    }
+
+    @Test
+    void createDomainAnswersWhileItsImageIsDownloadedAndADeleteMeanwhileRemovesIt() throws Exception {
+        CountDownLatch downloaded = new CountDownLatch(1);
+        when(domainManager.needsImagePull(any())).thenReturn(true);
+        when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> downloaded.await(10, TimeUnit.SECONDS));
+        when(domainManager.isReady(any())).thenReturn(true);
+
+        Domain domain = service.createDomain("pulled-domain", "OpenSearch_2.11", null, null, null, US_EAST_1);
+
+        assertTrue(domain.isProcessing());
+        service.pollReadiness();
+        assertTrue(service.describeDomain("pulled-domain", US_EAST_1).isProcessing(), "nothing runs for it yet");
+        service.deleteDomain("pulled-domain", US_EAST_1);
+        downloaded.countDown();
+        await().atMost(10, TimeUnit.SECONDS)
+                .until(() -> service.findDomain("pulled-domain", US_EAST_1).isEmpty());
+        verify(domainManager, Mockito.never()).tryRestartDomain(any());
+    }
+
+    @Test
+    void createDomainWhoseImageCannotBeDownloadedLeavesNoDomain() {
+        when(domainManager.needsImagePull(any())).thenReturn(true);
+        when(domainManager.tryStartDomain(any())).thenThrow(new IllegalStateException("no such image"));
+
+        service.createDomain("unpulled-domain", "OpenSearch_2.11", null, null, null, US_EAST_1);
+
+        await().atMost(10, TimeUnit.SECONDS)
+                .until(() -> service.findDomain("unpulled-domain", US_EAST_1).isEmpty());
+        verify(domainManager).removeDomainStorage(any());
+    }
+
+    @Test
+    void createDomainIsReadyOnceItsImageIsDownloaded() {
+        when(domainManager.needsImagePull(any())).thenReturn(true);
+        when(domainManager.tryStartDomain(any())).thenReturn(true);
+        when(domainManager.isReady(any())).thenReturn(true);
+
+        service.createDomain("pulled-ready", "OpenSearch_2.11", null, null, null, US_EAST_1);
+
+        await().atMost(10, TimeUnit.SECONDS).until(() -> {
+            service.pollReadiness();
+            return !service.describeDomain("pulled-ready", US_EAST_1).isProcessing();
+        });
     }
 
     @Test
@@ -731,6 +1080,21 @@ class OpenSearchServiceTest {
     }
 
     /** A domain stored in {@code account} and {@code region} whose record names the container it ran on. */
+    // Catches: a lookup outside a request that reads the request's account instead of the one it is given, so an AMP
+    // scraper of one account would collect from another's domain, or miss its own.
+    @Test
+    void aDomainIsFoundByItsArnInTheAccountGivenRatherThanTheRequests() {
+        Domain home = storedDomain("logs", ACCOUNT, US_EAST_1);
+        Domain away = storedDomain("logs", OTHER_ACCOUNT, US_EAST_1);
+
+        assertEquals(OTHER_ACCOUNT, service.findDomainForAccount(OTHER_ACCOUNT, away.getArn()).orElseThrow()
+                .getAccountId());
+        assertEquals(ACCOUNT, service.findDomainForAccount(ACCOUNT, home.getArn()).orElseThrow().getAccountId());
+        assertTrue(service.findDomainForAccount(ACCOUNT, away.getArn()).isEmpty(), "another account's ARN");
+        assertTrue(service.findDomainForAccount(OTHER_ACCOUNT, home.getArn()).isEmpty(), "another account's ARN");
+        assertTrue(service.findDomainByArn(away.getArn()).isEmpty(), "the request's account is " + ACCOUNT);
+    }
+
     private Domain storedDomain(String name, String account, String region) {
         Domain domain = new Domain();
         domain.setDomainName(name);
@@ -743,5 +1107,26 @@ class OpenSearchServiceTest {
         domain.setContainerId("old-" + name);
         domainStore.putForAccount(account, region + "::" + name, domain);
         return domain;
+    }
+
+    private static AdvancedSecurityOptions iamMaster(String masterArn) {
+        AdvancedSecurityOptions.MasterUserOptions master = new AdvancedSecurityOptions.MasterUserOptions();
+        master.setMasterUserArn(masterArn);
+        AdvancedSecurityOptions options = new AdvancedSecurityOptions();
+        options.setEnabled(true);
+        options.setInternalUserDatabaseEnabled(false);
+        options.setMasterUserOptions(master);
+        return options;
+    }
+
+    private static AdvancedSecurityOptions fineGrained(String masterPassword) {
+        AdvancedSecurityOptions.MasterUserOptions master = new AdvancedSecurityOptions.MasterUserOptions();
+        master.setMasterUserName("master");
+        master.setMasterUserPassword(masterPassword);
+        AdvancedSecurityOptions options = new AdvancedSecurityOptions();
+        options.setEnabled(true);
+        options.setInternalUserDatabaseEnabled(true);
+        options.setMasterUserOptions(master);
+        return options;
     }
 }

@@ -60,6 +60,12 @@ class IdentityStorePersistenceTest {
         membershipRequest.put("GroupId", group.groupId());
         membershipRequest.putObject("MemberId").put("UserId", user.userId());
         Membership membership = service.createMembership(membershipRequest);
+
+        ObjectNode storeRequest = mapper.createObjectNode();
+        storeRequest.put("IdentityStoreId", STORE);
+        storeRequest.putObject("NetworkConfiguration").put("VpceAccessRequired", true)
+                .putArray("ApiAllowSourceIps").add("203.0.113.0/24");
+        service.updateIdentityStore(storeRequest);
         return new Seeded(user, group, membership);
     }
 
@@ -79,6 +85,10 @@ class IdentityStorePersistenceTest {
         assertEquals(seeded.membership().membershipId(),
                 reloaded.listGroupMemberships(idRequest("GroupId", seeded.group().groupId()))
                         .items().get(0).membershipId());
+
+        ObjectNode network = reloaded.networkConfiguration(STORE).orElseThrow();
+        assertTrue(network.path("VpceAccessRequired").asBoolean(false));
+        assertEquals("203.0.113.0/24", network.path("ApiAllowSourceIps").path(0).asString());
     }
 
     private static void copyTree(Path from, Path to) throws IOException {
@@ -126,7 +136,7 @@ class IdentityStorePersistenceTest {
             try (Stream<Path> files = Files.list(dirB)) {
                 wals = files.filter(path -> path.getFileName().toString().endsWith(".wal")).toList();
             }
-            assertEquals(3, wals.size());
+            assertEquals(4, wals.size());
             for (Path wal : wals) {
                 assertTrue(Files.size(wal) > 0, wal + " must hold the journaled records");
             }

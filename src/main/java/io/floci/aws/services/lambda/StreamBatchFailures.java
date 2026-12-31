@@ -2,6 +2,7 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -58,15 +59,17 @@ public class StreamBatchFailures {
     private final SqsService sqsService;
     private final SnsService snsService;
     private final S3Service s3Service;
+    private final FailedBatchBucketAccess bucketAccess;
     private final ObjectMapper objectMapper;
     private final String baseUrl;
 
     @Inject
     public StreamBatchFailures(SqsService sqsService, SnsService snsService, S3Service s3Service,
-                               ObjectMapper objectMapper, EmulatorConfig config) {
+                               FailedBatchBucketAccess bucketAccess, ObjectMapper objectMapper, EmulatorConfig config) {
         this.sqsService = sqsService;
         this.snsService = snsService;
         this.s3Service = s3Service;
+        this.bucketAccess = bucketAccess;
         this.objectMapper = objectMapper;
         this.baseUrl = config.effectiveBaseUrl();
     }
@@ -78,14 +81,31 @@ public class StreamBatchFailures {
 
     /** {@code invokeCount} is 1 + the retries so far. An unset or {@code -1} limit never runs out. */
     static boolean retryAttemptsExhausted(EventSourceMapping esm, int invokeCount) {
-        Integer maximum = esm.getMaximumRetryAttempts();
-        return maximum != null && maximum >= 0 && invokeCount > maximum;
+        return retryAttemptsExhausted(esm.getMaximumRetryAttempts(), invokeCount);
+    }
+
+    /**
+     * {@code invokeCount} is 1 + the retries so far, against a {@code MaximumRetryAttempts} that never runs
+     * out when unset or {@code -1}. Shared with EventBridge Pipes, whose stream sources have the same setting.
+     */
+    public static boolean retryAttemptsExhausted(Integer maximumRetryAttempts, int invokeCount) {
+        return maximumRetryAttempts != null && maximumRetryAttempts >= 0 && invokeCount > maximumRetryAttempts;
     }
 
     /** An unset or {@code -1} limit never expires a batch. */
     static boolean maximumRecordAgeExceeded(EventSourceMapping esm, Instant oldestArrival, long nowMillis) {
-        Integer maximum = esm.getMaximumRecordAgeInSeconds();
-        return maximum != null && maximum > 0 && nowMillis - oldestArrival.toEpochMilli() >= maximum * 1_000L;
+        return maximumRecordAgeExceeded(esm.getMaximumRecordAgeInSeconds(), oldestArrival.toEpochMilli(), nowMillis);
+    }
+
+    /**
+     * Whether a batch whose oldest record arrived at {@code oldestArrivalMillis} is past a
+     * {@code MaximumRecordAgeInSeconds} that never expires a batch when unset or {@code -1}. Shared with
+     * EventBridge Pipes, whose stream sources have the same setting.
+     */
+    public static boolean maximumRecordAgeExceeded(Integer maximumRecordAgeInSeconds, long oldestArrivalMillis,
+                                                   long nowMillis) {
+        return maximumRecordAgeInSeconds != null && maximumRecordAgeInSeconds > 0
+                && nowMillis - oldestArrivalMillis >= maximumRecordAgeInSeconds * 1_000L;
     }
 
     /**
@@ -122,10 +142,11 @@ public class StreamBatchFailures {
 
     /**
      * Sends the invocation record of a discarded batch to the mapping's OnFailure destination, if it
-     * has one. A refused send is logged and the batch is dropped all the same, as AWS does.
+     * has one. An S3 destination is written with {@code roleArn}, the execution role of the function that failed
+     * the batch. A refused send is logged and the batch is dropped all the same, as AWS does.
      */
-    void sendToOnFailureDestination(EventSourceMapping esm, DiscardedBatch batch, InvokeResult invokeResult,
-                                    int invokeCount, String condition) {
+    void sendToOnFailureDestination(EventSourceMapping esm, String roleArn, DiscardedBatch batch,
+                                    InvokeResult invokeResult, int invokeCount, String condition) {
         if (esm.getDestinationConfig() == null || esm.getDestinationConfig().getOnFailure() == null) {
             return;
         }
@@ -138,26 +159,30 @@ public class StreamBatchFailures {
         // its account-aware store is read.
         String destinationAccount = AwsArnUtils.accountOrDefault(destinationArn, esm.getAccountId());
         try {
-            if (destinationArn.contains(":sqs:")) {
+            if (AwsArnUtils.isArnFor(destinationArn, "sqs")) {
                 String region = AwsArnUtils.regionOrDefault(destinationArn, esm.getRegion());
                 String queueUrl = AwsArnUtils.arnToQueueUrl(destinationArn, baseUrl);
                 String record = invocationRecord(esm, batch, invokeResult, invokeCount, condition, false);
-                RequestScopes.runAs(destinationAccount, () -> sqsService.sendMessage(queueUrl, record, 0, region));
-            } else if (destinationArn.contains(":sns:")) {
+                RequestScopes.runAs(destinationAccount, () -> sqsService.sendMessage(queueUrl, record, null, region));
+            } else if (AwsArnUtils.isArnFor(destinationArn, "sns")) {
                 String region = AwsArnUtils.regionOrDefault(destinationArn, esm.getRegion());
                 String record = invocationRecord(esm, batch, invokeResult, invokeCount, condition, false);
                 RequestScopes.runAs(destinationAccount, () ->
                         snsService.publish(destinationArn, null, record, "ESM OnFailure", region));
-            } else if (destinationArn.contains(":s3:")) {
+            } else if (AwsArnUtils.isArnFor(destinationArn, "s3")) {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(destinationArn);
-                if (!"s3".equals(arn.service()) || arn.resource().isBlank()) {
+                if (arn.resource().isBlank()) {
                     throw new IllegalArgumentException("Invalid S3 destination ARN: " + destinationArn);
                 }
                 String key = s3Key(esm.getUuid(), batch.shardId(), Instant.now(), UUID.randomUUID());
                 byte[] body = invocationRecord(esm, batch, invokeResult, invokeCount, condition, true)
                         .getBytes(StandardCharsets.UTF_8);
-                RequestScopes.runAs(esm.getAccountId(), () ->
-                        s3Service.putObject(arn.resource(), key, body, "application/json", Map.of()));
+                RequestScopes.runAs(esm.getAccountId(), () -> {
+                    bucketAccess.writeRefusal(roleArn, destinationArn, key, esm.getRegion()).ifPresent(refusal -> {
+                        throw new AwsException("AccessDenied", refusal, 403);
+                    });
+                    s3Service.putObject(arn.resource(), key, body, "application/json", Map.of());
+                });
             } else {
                 LOG.warnv("ESM {0}: unsupported OnFailure destination {1}, discarding the batch",
                         esm.getUuid(), destinationArn);

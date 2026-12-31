@@ -20,7 +20,6 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -58,6 +57,7 @@ public class SnsJsonHandler {
             case "DeleteSMSSandboxPhoneNumber" -> handleDeleteSmsSandboxPhoneNumber(request, region);
             case "ListSMSSandboxPhoneNumbers" -> handleListSmsSandboxPhoneNumbers(request, region);
             case "CheckIfPhoneNumberIsOptedOut" -> handleCheckIfPhoneNumberIsOptedOut(request);
+            case "ListOriginationNumbers" -> handleListOriginationNumbers(request);
             case "ListPhoneNumbersOptedOut" -> handleListPhoneNumbersOptedOut();
             case "OptInPhoneNumber" -> handleOptInPhoneNumber(request);
             case "Subscribe" -> handleSubscribe(request, region);
@@ -111,14 +111,15 @@ public class SnsJsonHandler {
     }
 
     private Response handleListTopics(JsonNode request, String region) {
-        List<Topic> topics = snsService.listTopics(region);
+        PaginatedResult<Topic> page = snsService.listTopics(nextToken(request), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode topicsArray = response.putArray("Topics");
-        for (Topic t : topics) {
+        for (Topic t : page.items()) {
             ObjectNode entry = objectMapper.createObjectNode();
             entry.put("TopicArn", t.getTopicArn());
             topicsArray.add(entry);
         }
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
@@ -203,8 +204,8 @@ public class SnsJsonHandler {
 
     private Response handleListSmsSandboxPhoneNumbers(JsonNode request, String region) {
         PaginatedResult<SmsSandboxPhoneNumber> page = snsService.listSmsSandboxPhoneNumbers(
-                Pagination.parseMaxResults(JsonNodes.asText(request.path("MaxResults"), null), "InvalidParameter"),
-                JsonNodes.asText(request.path("NextToken"), null), region);
+                Pagination.parseMaxResults(request, "MaxResults", "InvalidParameter"),
+                Pagination.parseNextToken(request, "NextToken", "InvalidParameter"), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode numbers = response.putArray("PhoneNumbers");
         for (SmsSandboxPhoneNumber number : page.items()) {
@@ -221,6 +222,16 @@ public class SnsJsonHandler {
     private Response handleCheckIfPhoneNumberIsOptedOut(JsonNode request) {
         ObjectNode response = objectMapper.createObjectNode();
         response.put("isOptedOut", snsService.isPhoneNumberOptedOut(JsonNodes.asText(request.path("phoneNumber"), null)));
+        return Response.ok(response).build();
+    }
+
+    private Response handleListOriginationNumbers(JsonNode request) {
+        PaginatedResult<String> page = snsService.listOriginationNumbers(
+                Pagination.parseMaxResults(request, "MaxResults", "InvalidParameter"),
+                Pagination.parseNextToken(request, "NextToken", "InvalidParameter"));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode numbers = response.putArray("PhoneNumbers");
+        page.items().forEach(number -> numbers.addObject().put("PhoneNumber", number));
         return Response.ok(response).build();
     }
 
@@ -254,24 +265,38 @@ public class SnsJsonHandler {
     }
 
     private Response handleListSubscriptions(JsonNode request, String region) {
-        List<Subscription> subs = snsService.listSubscriptions(region);
+        PaginatedResult<Subscription> page =
+                snsService.listSubscriptions(nextToken(request), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Subscriptions");
-        for (Subscription s : subs) {
+        for (Subscription s : page.items()) {
             items.add(subscriptionToNode(s));
         }
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
     private Response handleListSubscriptionsByTopic(JsonNode request, String region) {
         String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
-        List<Subscription> subs = snsService.listSubscriptionsByTopic(topicArn, region);
+        PaginatedResult<Subscription> page = snsService.listSubscriptionsByTopic(topicArn,
+                nextToken(request), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode subsArray = response.putArray("Subscriptions");
-        for (Subscription s : subs) {
+        for (Subscription s : page.items()) {
             subsArray.add(subscriptionToNode(s));
         }
+        putNextToken(response, page);
         return Response.ok(response).build();
+    }
+
+    private static String nextToken(JsonNode request) {
+        return Pagination.parseNextToken(request, "NextToken", "InvalidParameter");
+    }
+
+    private static void putNextToken(ObjectNode response, PaginatedResult<?> page) {
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
     }
 
     private Response handlePublish(JsonNode request, String region) {
@@ -335,30 +360,23 @@ public class SnsJsonHandler {
 
     private Response handlePublishBatch(JsonNode request, String region) {
         String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
-        List<Map<String, Object>> entries = new ArrayList<>();
-        List<String[]> entryAttributeFailures = new ArrayList<>();
+        List<Map<String, Object>> entries = null;
 
         JsonNode entriesNode = request.path("PublishBatchRequestEntries");
         if (entriesNode.isArray()) {
+            entries = new ArrayList<>();
             for (JsonNode entryNode : entriesNode) {
-                String id = JsonNodes.asText(entryNode.path("Id"), null);
                 Map<String, Object> entry = new HashMap<>();
-                entry.put("Id", id);
+                entry.put("Id", JsonNodes.asText(entryNode.path("Id"), null));
                 entry.put("Message", JsonNodes.asText(entryNode.path("Message"), null));
                 entry.put("Subject", JsonNodes.asText(entryNode.path("Subject"), null));
+                entry.put("MessageStructure", JsonNodes.asText(entryNode.path("MessageStructure"), null));
                 entry.put("MessageGroupId", JsonNodes.asText(entryNode.path("MessageGroupId"), null));
                 entry.put("MessageDeduplicationId", JsonNodes.asText(entryNode.path("MessageDeduplicationId"), null));
 
                 JsonNode attrsNode = entryNode.path("MessageAttributes");
                 if (attrsNode.isObject()) {
-                    try {
-                        entry.put("MessageAttributes", SnsMessageAttributes.parse(attrsNode));
-                    } catch (AwsException e) {
-                        // Real AWS SNS surfaces per-entry attribute errors as Failed entries
-                        // and keeps processing the rest of the batch, instead of aborting.
-                        entryAttributeFailures.add(new String[]{id, e.getErrorCode(), e.getMessage(), "true"});
-                        continue;
-                    }
+                    entry.put("MessageAttributes", SnsMessageAttributes.parse(attrsNode));
                 }
 
                 entries.add(entry);
@@ -376,9 +394,7 @@ public class SnsJsonHandler {
             successful.add(item);
         }
         ArrayNode failed = response.putArray("Failed");
-        List<String[]> allFailed = new ArrayList<>(result.failed());
-        allFailed.addAll(entryAttributeFailures);
-        for (String[] f : allFailed) {
+        for (String[] f : result.failed()) {
             ObjectNode item = objectMapper.createObjectNode();
             item.put("Id", f[0]);
             item.put("Code", f[1]);

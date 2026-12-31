@@ -177,10 +177,10 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
     @Test
     void rollbackOfAStubMigrationDeletesTheCreatedConfig() {
         when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any())).thenReturn(stored());
-        StackResource r = config();
-        r.setPhysicalId("Csc-0a1b2c3d");
-        r.getAttributes().put("Arn", "arn:aws:stub:::Csc");
-        provisioner.provision(r, props(), ctx("Csc-0a1b2c3d"));
+        StackResource previous = config();
+        previous.setPhysicalId("Csc-0a1b2c3d");
+        previous.getAttributes().put("Arn", "arn:aws:stub:::Csc");
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, previous, props(), ctx("Csc-0a1b2c3d"));
 
         assertTrue(provisioner.rollbackUpdate(r));
 
@@ -193,10 +193,10 @@ class LambdaCodeSigningConfigCfnProvisionerTest {
         when(configs.create(eq(REGION), eq(ACCOUNT), any(), any(), any())).thenReturn(stored());
         doThrow(new AwsException("ResourceConflictException", "attached", 409)).doNothing()
                 .when(lambda).deleteCodeSigningConfig(REGION, ACCOUNT, CSC_ARN);
-        StackResource r = config();
-        r.setPhysicalId("Csc-0a1b2c3d");
-        r.getAttributes().put("Arn", "arn:aws:stub:::Csc");
-        provisioner.provision(r, props(), ctx("Csc-0a1b2c3d"));
+        StackResource previous = config();
+        previous.setPhysicalId("Csc-0a1b2c3d");
+        previous.getAttributes().put("Arn", "arn:aws:stub:::Csc");
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, previous, props(), ctx("Csc-0a1b2c3d"));
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
 
         assertTrue(provisioner.hasReplacementUpdate(r));

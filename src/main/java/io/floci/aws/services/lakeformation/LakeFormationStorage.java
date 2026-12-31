@@ -1,6 +1,13 @@
 package io.floci.aws.services.lakeformation;
 
-import io.floci.aws.services.lakeformation.model.*;
+import io.floci.aws.services.lakeformation.model.DataLakePrincipal;
+import io.floci.aws.services.lakeformation.model.DataLakeSettings;
+import io.floci.aws.services.lakeformation.model.FilterCondition;
+import io.floci.aws.services.lakeformation.model.LFTag;
+import io.floci.aws.services.lakeformation.model.LFTagPair;
+import io.floci.aws.services.lakeformation.model.PrincipalResourcePermissions;
+import io.floci.aws.services.lakeformation.model.Resource;
+import io.floci.aws.services.lakeformation.model.ResourceInfo;
 
 import java.util.List;
 import java.util.Optional;

@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.MinuteMetricsPublisher;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import io.floci.aws.services.cloudwatch.metrics.model.VendedResource;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
@@ -22,6 +23,8 @@ import java.util.List;
 public class RedshiftMetricsPublisher {
 
     static final String NAMESPACE = "AWS/Redshift";
+    /** A cluster, as the user guide's "Supported resources and metrics" page for OTel enrichment names it. */
+    static final String RESOURCE_TYPE = "AWS::Redshift::Cluster";
 
     private final MinuteMetricsPublisher<RedshiftMetricTarget> publisher;
 
@@ -63,6 +66,11 @@ public class RedshiftMetricsPublisher {
             @Override
             protected String targetName(RedshiftMetricTarget target) {
                 return target.cluster().getClusterIdentifier();
+            }
+
+            @Override
+            protected VendedResource resource(RedshiftMetricTarget target) {
+                return new VendedResource(RESOURCE_TYPE, target.clusterArn(), target.cluster().getTags());
             }
         };
     }

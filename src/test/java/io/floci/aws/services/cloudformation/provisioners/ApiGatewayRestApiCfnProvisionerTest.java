@@ -9,6 +9,10 @@ import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.Deployment;
 import io.floci.aws.services.apigateway.model.EndpointConfiguration;
 import io.floci.aws.services.apigateway.model.EndpointType;
+import io.floci.aws.services.apigateway.model.Integration;
+import io.floci.aws.services.apigateway.model.IntegrationResponse;
+import io.floci.aws.services.apigateway.model.MethodConfig;
+import io.floci.aws.services.apigateway.model.MethodResponse;
 import io.floci.aws.services.apigateway.model.Model;
 import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
@@ -31,13 +35,16 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -202,6 +209,34 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void restApiUpdatePatchesOnlyTheSettingsThatChange() throws Exception {
+        existingApi(restApiWithSettings(List.of("image/png", "image/gif"), "AUTHORIZER", 1024));
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("""
+                {"Name": "shop", "BinaryMediaTypes": ["image/png", "application/x~y"],
+                 "ApiKeySourceType": "AUTHORIZER", "MinimumCompressionSize": 0}
+                """), ctx("api-1"));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                Map.of("op", "remove", "path", "/binaryMediaTypes/image~1gif"),
+                Map.of("op", "add", "path", "/binaryMediaTypes/application~1x~0y"),
+                op("replace", "/minimumCompressionSize", "0")));
+    }
+
+    @Test
+    void restApiUpdatePutsBackTheDefaultOnlyOfASettingTheTemplateDrops() throws Exception {
+        existingApi(restApiWithSettings(List.of("image/png"), "AUTHORIZER", 1024));
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("{\"Name\": \"shop\"}"),
+                ctx("api-1", props("{\"Name\": \"shop\", \"ApiKeySourceType\": \"AUTHORIZER\"}")));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/apiKeySource", "HEADER")));
+    }
+
+    @Test
     void restApiRollbackOfAnUpdateThatAppliedABodyIsNotImplemented() throws Exception {
         existingApi(restApi("api-1", "shop", "v1", "REGIONAL"));
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
@@ -258,10 +293,11 @@ class ApiGatewayRestApiCfnProvisionerTest {
     void restApiUpdateReportsARollbackFailureOnceItsDocumentWasApplied() throws Exception {
         StackResource r = updateWhoseReapplyFailsAfterItsDocumentWasApplied();
 
-        // The patch is put back, but the definition the document replaced cannot be, which is
-        // reported rather than claimed restored.
+        // The patch and the policy are put back, but the definition the document replaced cannot
+        // be, which is reported rather than claimed restored.
         verify(api).updateRestApi("us-east-1", "api-1", List.of(
-                op("replace", "/name", "shop"), op("replace", "/description", "v1")));
+                op("replace", "/name", "shop"), op("replace", "/description", "v1"),
+                op("replace", "/policy", "")));
         assertTrue(r.getAttributes().getOrDefault(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, "")
                 .contains("OpenAPI document was already applied"));
         verify(api, never()).deleteRestApi(anyString(), anyString());
@@ -484,15 +520,102 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
-    void rollbackOfAKeptMethodIsNotImplemented() throws Exception {
+    void rollbackOfAKeptMethodRestoresItsCompletePriorConfiguration() throws Exception {
+        MethodConfig prior = priorMethod();
+        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET")).thenReturn(prior);
         StackResource r = resource("AWS::ApiGateway::Method", "Get");
         provisioner.provision(r, props("""
                 {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET"}
                 """), ctx("a1b2c3-d4e5f6-GET"));
 
-        // putMethod rewrote the method in place, and nothing kept what it was before.
-        assertFalse(provisioner.rollbackUpdate(r));
+        prior.getMethodIntegration().setCredentials("role-b");
+        assertTrue(provisioner.rollbackUpdate(r));
+        ArgumentCaptor<MethodConfig> restored = ArgumentCaptor.forClass(MethodConfig.class);
+        verify(api).restoreMethod(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("GET"),
+                restored.capture());
+        assertEquals("role-a", restored.getValue().getMethodIntegration().getCredentials());
+        assertEquals(Map.of("application/json", "OldModel"), restored.getValue().getRequestModels());
+        assertEquals(Map.of("method.response.header.X-Old", true),
+                restored.getValue().getMethodResponses().get("200").responseParameters());
+        assertEquals("old-body", restored.getValue().getMethodIntegration()
+                .getIntegrationResponses().get("200").responseTemplates().get("application/json"));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.APIGW_METHOD_UPDATE_SNAPSHOT_ATTR));
         verify(api, never()).deleteMethod(anyString(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void rollbackRemovesAMethodRecreatedAfterThePreviousOneWentMissing() throws Exception {
+        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET"))
+                .thenThrow(new AwsException("NotFoundException", "Invalid method specified", 404));
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+
+        provisioner.provision(r, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET"}
+                """), ctx("a1b2c3-d4e5f6-GET"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(api).deleteMethod("us-east-1", "a1b2c3", "d4e5f6", "GET");
+        verify(api, never()).restoreMethod(anyString(), anyString(), anyString(), anyString(), any());
+        assertFalse(r.getAttributes().containsKey(CfnRollback.APIGW_METHOD_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void rollbackOfAMethodWhoseResourceIsGoneHasNothingToRemove() throws Exception {
+        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET"))
+                .thenThrow(new AwsException("NotFoundException", "Invalid Resource identifier specified", 404));
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+        provisioner.provision(r, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET"}
+                """), ctx("a1b2c3-d4e5f6-GET"));
+        doThrow(new AwsException("NotFoundException", "Invalid Resource identifier specified", 404))
+                .when(api).deleteMethod("us-east-1", "a1b2c3", "d4e5f6", "GET");
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        assertFalse(r.getAttributes().containsKey(CfnRollback.APIGW_METHOD_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void failedMethodIntegrationUpdateRestoresThePriorMethodImmediately() throws Exception {
+        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET")).thenReturn(priorMethod());
+        AwsException rejected = new AwsException("BadRequestException", "integration rejected", 400);
+        when(api.putIntegration(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("GET"), anyMap()))
+                .thenThrow(rejected);
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET",
+                 "Integration": {"Type": "AWS", "Credentials": "role-b"}}
+                """), ctx("a1b2c3-d4e5f6-GET")));
+
+        assertSame(rejected, failure);
+        verify(api).restoreMethod(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("GET"), any());
+        assertFalse(r.getAttributes().containsKey(CfnRollback.APIGW_METHOD_UPDATE_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void failedMethodRestoreCarriesItsSnapshotForRollbackRetry() throws Exception {
+        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET")).thenReturn(priorMethod());
+        AwsException rejected = new AwsException("BadRequestException", "integration rejected", 400);
+        when(api.putIntegration(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("GET"), anyMap()))
+                .thenThrow(rejected);
+        AwsException restoreFailure = new AwsException("InternalFailure", "restore failed", 500);
+        doThrow(restoreFailure).doNothing().when(api).restoreMethod(eq("us-east-1"), eq("a1b2c3"),
+                eq("d4e5f6"), eq("GET"), any());
+        StackResource attempted = resource("AWS::ApiGateway::Method", "Get");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(attempted, props("""
+                {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET",
+                 "Integration": {"Type": "AWS", "Credentials": "role-b"}}
+                """), ctx("a1b2c3-d4e5f6-GET")));
+
+        assertSame(rejected, failure);
+        assertSame(restoreFailure, failure.getSuppressed()[0]);
+        StackResource previous = resource("AWS::ApiGateway::Method", "Get");
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        assertTrue(previous.getAttributes().containsKey(CfnRollback.APIGW_METHOD_UPDATE_SNAPSHOT_ATTR));
+        assertTrue(provisioner.rollbackUpdate(previous));
+        assertFalse(previous.getAttributes().containsKey(CfnRollback.APIGW_METHOD_UPDATE_SNAPSHOT_ATTR));
+        verify(api, times(2)).restoreMethod(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("GET"), any());
     }
 
     @Test
@@ -592,6 +715,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
     @Test
     void methodUpdateOfTheSameMethodDeletesNothing() throws Exception {
+        when(api.getMethod("us-east-1", "a1b2c3", "d4e5f6", "GET")).thenReturn(priorMethod());
         StackResource r = resource("AWS::ApiGateway::Method", "Get");
         provisioner.provision(r, props("""
                 {"RestApiId": "a1b2c3", "ResourceId": "d4e5f6", "HttpMethod": "GET"}
@@ -600,6 +724,9 @@ class ApiGatewayRestApiCfnProvisionerTest {
         assertEquals("a1b2c3-d4e5f6-get", r.getPhysicalId());
         verify(api).putMethodReplacing(eq("us-east-1"), eq("a1b2c3"), eq("d4e5f6"), eq("GET"), anyMap());
         assertFalse(provisioner.hasReplacementUpdate(r));
+        assertTrue(r.getAttributes().containsKey(CfnRollback.APIGW_METHOD_UPDATE_SNAPSHOT_ATTR));
+        provisioner.completeUpdate(r);
+        assertFalse(r.getAttributes().containsKey(CfnRollback.APIGW_METHOD_UPDATE_SNAPSHOT_ATTR));
     }
 
     @Test
@@ -626,6 +753,20 @@ class ApiGatewayRestApiCfnProvisionerTest {
         verify(api).putMethodReplacing(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("PUT"), request.capture());
         assertEquals("val-1", request.getValue().get("requestValidatorId"));
         assertEquals(Map.of("application/json", "Item"), request.getValue().get("requestModels"));
+    }
+
+    @Test
+    void methodDeclaresItsRequestParameters() throws Exception {
+        StackResource r = resource("AWS::ApiGateway::Method", "Get");
+        provisioner.provision(r, props("""
+                {"RestApiId": "api-1", "ResourceId": "res-1", "HttpMethod": "GET",
+                 "RequestParameters": {"method.request.path.id": true, "method.request.querystring.q": "false"}}
+                """), ctx());
+
+        ArgumentCaptor<Map<String, Object>> request = ArgumentCaptor.forClass(Map.class);
+        verify(api).putMethodReplacing(eq("us-east-1"), eq("api-1"), eq("res-1"), eq("GET"), request.capture());
+        assertEquals(Map.of("method.request.path.id", true, "method.request.querystring.q", false),
+                request.getValue().get("requestParameters"));
     }
 
     @Test
@@ -909,7 +1050,37 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         assertEquals("dep-1", r.getPhysicalId());
         assertEquals("dep-1", r.getAttributes().get("DeploymentId"));
-        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap());
+        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap(), isNull());
+    }
+
+    @Test
+    void theInlineStageOfADeploymentTakesItsCertificateAndDocumentationVersion() throws Exception {
+        when(api.createDeployment(anyString(), anyString(), anyMap()))
+                .thenReturn(new Deployment("dep-1", "", System.currentTimeMillis()));
+        provisioner.provision(resource("AWS::ApiGateway::Deployment", "Deployment"), props("""
+                {"RestApiId": "api-1", "StageName": "prod",
+                 "StageDescription": {"ClientCertificateId": "cert-1", "DocumentationVersion": "v1"}}
+                """), ctx());
+
+        verify(api).createStage(eq("us-east-1"), eq("api-1"),
+                argThat(request -> "v1".equals(request.get("documentationVersion"))), eq("cert-1"));
+    }
+
+    @Test
+    void aDeploymentWhoseInlineStageIsRefusedIsNotKept() throws Exception {
+        when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
+                .thenReturn(new Deployment("dep-1", null, 0L));
+        when(api.createStage(anyString(), anyString(), anyMap(), eq("gone")))
+                .thenThrow(new AwsException("BadRequestException", "Invalid client certificate id specified", 400));
+        StackResource r = resource("AWS::ApiGateway::Deployment", "Dep");
+        JsonNode properties = props("""
+                {"RestApiId": "api-1", "StageName": "prod", "StageDescription": {"ClientCertificateId": "gone"}}
+                """);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, properties, ctx()));
+
+        verify(api).deleteDeployment("us-east-1", "api-1", "dep-1");
+        assertNull(r.getPhysicalId());
     }
 
     @Test
@@ -920,7 +1091,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx());
 
         assertEquals("prod", r.getPhysicalId());
-        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap());
+        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap(), isNull());
     }
 
     @Test
@@ -961,6 +1132,22 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
     private ProvisionContext ctx() {
         return ctx(null);
+    }
+
+    private static MethodConfig priorMethod() {
+        MethodConfig method = new MethodConfig();
+        method.setHttpMethod("GET");
+        method.setAuthorizationType("NONE");
+        method.setRequestModels(Map.of("application/json", "OldModel"));
+        method.getMethodResponses().put("200", new MethodResponse("200",
+                Map.of("method.response.header.X-Old", true)));
+        Integration integration = new Integration();
+        integration.setType("AWS");
+        integration.setCredentials("role-a");
+        integration.getIntegrationResponses().put("200", new IntegrationResponse("200", null,
+                Map.of(), Map.of("application/json", "old-body")));
+        method.setMethodIntegration(integration);
+        return method;
     }
 
     private ProvisionContext ctx(String priorPhysicalId) {
@@ -1033,6 +1220,15 @@ class ApiGatewayRestApiCfnProvisionerTest {
         endpoint.setTypes(List.of(EndpointType.valueOf(endpointType)));
         endpoint.setVpcEndpointIds(List.of(vpcEndpointIds));
         restApi.setEndpointConfiguration(endpoint);
+        return restApi;
+    }
+
+    private static RestApi restApiWithSettings(List<String> binaryMediaTypes, String apiKeySource,
+                                               Integer minimumCompressionSize) {
+        RestApi restApi = restApi("api-1", "shop", null, "REGIONAL");
+        restApi.setBinaryMediaTypes(binaryMediaTypes);
+        restApi.setApiKeySource(apiKeySource);
+        restApi.setMinimumCompressionSize(minimumCompressionSize);
         return restApi;
     }
 

@@ -201,4 +201,47 @@ class AthenaDelimitedTextSidecarIntegrationTest {
         table.setPartitionKeys(List.of(column("dt", "string")));
         return table;
     }
+
+    /** LazySimpleSerDe reads a quote as text, so a JSON document in a column keeps every one of its quotes. */
+    @Test
+    void quotesInDelimitedTextAreKept() {
+        glue.put("documents/dt=2026-11-16/part-00000.tsv", "1\t{\"code\":\"\",\"x\":\"y\"}\n2\t\"\n");
+        glue.add(tsvTable("documents", "documents"));
+        register("documents", "2026-11-16", null);
+
+        assertEquals(List.of(Map.of("id", "1", "name", "{\"code\":\"\",\"x\":\"y\"}"), Map.of("id", "2", "name", "\"")),
+                glue.query("SELECT id, name FROM " + glue.view("documents") + " ORDER BY id"));
+    }
+
+    /** {@code ESCAPED BY} keeps a delimiter in a field that nothing quotes. */
+    @Test
+    void anEscapedDelimiterStaysInItsField() {
+        glue.put("escaped/dt=2026-11-16/part-00000.tsv", "1\ta\\\tb\n2\tx\\\\y\n");
+        Table table = tsvTable("escaped", "escaped");
+        table.getStorageDescriptor().getSerdeInfo().setParameters(Map.of("field.delim", "\t", "escape.delim", "\\"));
+        glue.add(table);
+        register("escaped", "2026-11-16", null);
+
+        assertEquals(List.of(Map.of("id", "1", "name", "a\tb"), Map.of("id", "2", "name", "x\\y")),
+                glue.query("SELECT id, name FROM " + glue.view("escaped") + " ORDER BY id"));
+    }
+
+    /** Files whose names start with an underscore or a dot are hidden, at any depth, and alone leave a table empty. */
+    @Test
+    void hiddenFilesAreNotRead() {
+        glue.put("job/part-00000.tsv", "1\talice\n");
+        glue.put("job/_SUCCESS", "9\tmarker\n");
+        glue.put("job/nested/.part.crc", "8\tchecksum\n");
+        glue.put("job/nested/part-00001.tsv", "2\tbob\n");
+        glue.put("only_marker/_SUCCESS", new byte[0]);
+        for (String name : List.of("job", "only_marker")) {
+            Table table = tsvTable(name, name);
+            table.setPartitionKeys(List.of());
+            glue.add(table);
+        }
+
+        assertEquals(List.of(Map.of("id", "1"), Map.of("id", "2")),
+                glue.query("SELECT id FROM " + glue.view("job") + " ORDER BY id"));
+        assertEquals(List.of(Map.of("n", "0")), glue.query("SELECT count(*) AS n FROM " + glue.view("only_marker")));
+    }
 }

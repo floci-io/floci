@@ -3,6 +3,8 @@ package io.floci.aws.services.elb;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.AwsQueryLists;
+import io.floci.aws.core.common.AwsQueryLists.IndexedMember;
 import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.elb.model.ClassicHealthCheck;
@@ -22,6 +24,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -96,6 +99,7 @@ public class ElbClassicQueryHandler {
                             + "(floci.services.elb.enabled=false).", 503);
         }
         try {
+            AwsQueryLists.requireIndexes(params);
             return switch (action) {
                 case "CreateLoadBalancer"        -> createLoadBalancer(params, region);
                 case "DeleteLoadBalancer"        -> deleteLoadBalancer(params, region);
@@ -247,12 +251,11 @@ public class ElbClassicQueryHandler {
     private Response modifyAttributes(MultivaluedMap<String, String> p, String region) {
         String prefix = "LoadBalancerAttributes.";
         Map<String, String> additional = new LinkedHashMap<>();
-        int i = 1;
-        while (true) {
-            String key = p.getFirst(prefix + "AdditionalAttributes.member." + i + ".Key");
-            if (key == null) break;
-            additional.put(key, p.getFirst(prefix + "AdditionalAttributes.member." + i + ".Value"));
-            i++;
+        for (IndexedMember attribute : AwsQueryLists.members(p, prefix + "AdditionalAttributes", null)) {
+            String key = p.getFirst(attribute.prefix() + ".Key");
+            if (key != null) {
+                additional.put(key, p.getFirst(attribute.prefix() + ".Value"));
+            }
         }
         ElbClassicService.AttributeUpdate update = new ElbClassicService.AttributeUpdate(
                 boolOrNull(p.getFirst(prefix + "CrossZoneLoadBalancing.Enabled")),
@@ -326,15 +329,8 @@ public class ElbClassicQueryHandler {
     }
 
     private Response removeTags(MultivaluedMap<String, String> p, String region) {
-        // RemoveTags carries TagKeyOnly members — Key without Value.
-        List<String> keys = new ArrayList<>();
-        int i = 1;
-        while (true) {
-            String key = p.getFirst("Tags.member." + i + ".Key");
-            if (key == null) break;
-            keys.add(key);
-            i++;
-        }
+        // RemoveTags carries TagKeyOnly members: Key without Value.
+        List<String> keys = memberFields(p, "Tags", "Key");
         service.removeTags(region, memberList(p, "LoadBalancerNames"), keys);
         return emptyResult("RemoveTags");
     }
@@ -523,61 +519,41 @@ public class ElbClassicQueryHandler {
         return name;
     }
 
-    private static List<String> memberList(MultivaluedMap<String, String> p, String prefix) {
-        List<String> result = new ArrayList<>();
-        int i = 1;
-        while (true) {
-            String value = p.getFirst(prefix + ".member." + i);
-            if (value == null) break;
-            result.add(value);
-            i++;
-        }
-        return result;
+    /** The values of a list of the request: every one it numbers, past a gap, as IAM reads the list. */
+    private static List<String> memberList(MultivaluedMap<String, String> p, String list) {
+        return AwsQueryLists.sentValues(p, list, null);
+    }
+
+    /** The value of {@code field} in each structure of a list of the request that gives it. */
+    private static List<String> memberFields(MultivaluedMap<String, String> p, String list, String field) {
+        return AwsQueryLists.members(p, list, null).stream()
+                .map(member -> p.getFirst(member.prefix() + "." + field))
+                .filter(Objects::nonNull)
+                .toList();
     }
 
     private static List<String> parseInstanceIds(MultivaluedMap<String, String> p) {
-        List<String> result = new ArrayList<>();
-        int i = 1;
-        while (true) {
-            String id = p.getFirst("Instances.member." + i + ".InstanceId");
-            if (id == null) break;
-            result.add(id);
-            i++;
-        }
-        return result;
+        return memberFields(p, "Instances", "InstanceId");
     }
 
-    private static List<ClassicListener> parseListeners(MultivaluedMap<String, String> p, String prefix) {
+    private static List<ClassicListener> parseListeners(MultivaluedMap<String, String> p, String list) {
         List<ClassicListener> result = new ArrayList<>();
-        int i = 1;
-        while (true) {
-            String base = prefix + ".member." + i + ".";
-            String protocol = p.getFirst(base + "Protocol");
-            String lbPort = p.getFirst(base + "LoadBalancerPort");
-            if (protocol == null && lbPort == null) break;
+        for (IndexedMember member : AwsQueryLists.members(p, list, null)) {
+            String base = member.prefix() + ".";
             ClassicListener listener = new ClassicListener();
-            listener.setProtocol(protocol);
-            listener.setLoadBalancerPort(intOrNull(lbPort));
+            listener.setProtocol(p.getFirst(base + "Protocol"));
+            listener.setLoadBalancerPort(intOrNull(p.getFirst(base + "LoadBalancerPort")));
             listener.setInstanceProtocol(p.getFirst(base + "InstanceProtocol"));
             listener.setInstancePort(intOrNull(p.getFirst(base + "InstancePort")));
             listener.setSslCertificateId(p.getFirst(base + "SSLCertificateId"));
             result.add(listener);
-            i++;
         }
         return result;
     }
 
     private static Map<String, String> parseTags(MultivaluedMap<String, String> p) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        int i = 1;
-        while (true) {
-            String key = p.getFirst("Tags.member." + i + ".Key");
-            if (key == null) break;
-            String value = p.getFirst("Tags.member." + i + ".Value");
-            tags.put(key, value != null ? value : "");
-            i++;
-        }
-        return tags;
+        AwsQueryLists.requireField(p, "Tags", "Key");
+        return AwsQueryLists.keyValues(p, "Tags");
     }
 
     private static Integer intOrNull(String s) {

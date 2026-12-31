@@ -8,13 +8,14 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.rekognition.model.CollectionUser;
 import io.floci.aws.services.rekognition.model.FaceCollection;
 import io.floci.aws.services.rekognition.model.FaceCollection.IndexedFace;
+import io.floci.core.lifecycle.Resettable;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -32,6 +33,9 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -41,8 +45,16 @@ public class RekognitionCollectionService implements Resettable {
 
     private static final String COLLECTION_PREFIX = "collection/";
     static final String MODEL_VERSION = "7.0";
+    private static final String INVALID_PARAMETERS = "Request has invalid parameters";
+    private static final int MAX_LISTED = 1000;
+    private static final int MAX_USERS_LISTED = 500;
+    private static final int MAX_FACES_PER_USER = 100;
+    /** The most ListTagsForResource can answer, by its model. */
+    private static final int MAX_TAGS = 200;
     private final StorageBackend<String, FaceCollection> collections;
     private final AccountAwareStorageBackend<Map<String, IndexedFace>> indexedFaces;
+    private final AccountAwareStorageBackend<Map<String, CollectionUser>> users;
+    private final IdempotentUserRequests userRequests = new IdempotentUserRequests();
     private final SignedMarkers markers = new SignedMarkers(255);
     private final ObjectMapper mapper;
     private final RegionResolver regionResolver;
@@ -54,6 +66,8 @@ public class RekognitionCollectionService implements Resettable {
         this.collections = storageFactory.create("rekognition", "rekognition-collections.json", new TypeReference<>() {});
         this.indexedFaces = storageFactory.createPartitioned("rekognition", "rekognition-faces.json",
                 new TypeReference<Map<String, Map<String, IndexedFace>>>() {}, IndexedFace.class, 32);
+        this.users = storageFactory.createPartitioned("rekognition", "rekognition-users.json",
+                new TypeReference<Map<String, Map<String, CollectionUser>>>() {}, CollectionUser.class, 32);
         this.mapper = mapper;
         this.regionResolver = regionResolver;
         this.mocks = mocks;
@@ -76,49 +90,90 @@ public class RekognitionCollectionService implements Resettable {
     }
 
     /**
-     * The tags the caller's collection the ARN names was created with, in the ARN's Region; none for an ARN of another
-     * account, partition or kind, or naming no collection this service holds, the collection's own ARN being the one
-     * asked about. Read in place, no legacy entry moved.
+     * The tags of the caller's collection the ARN names, in the ARN's Region; none for an ARN of another account,
+     * partition or kind, or naming no collection this service holds. Read in place, no legacy entry moved.
      */
     public synchronized Map<String, String> storedTags(String arn) {
+        return named(arn).map(FaceCollection::tags).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+    }
+
+    /** The caller's collection whose own ARN is {@code arn}. */
+    private Optional<FaceCollection> named(String arn) {
         AwsArnUtils.Arn parsed;
         try {
             parsed = AwsArnUtils.parse(arn);
         } catch (IllegalArgumentException expected) {
             // Not an ARN: it names no Rekognition collection.
-            return Map.of();
+            return Optional.empty();
         }
         String account = regionResolver.getAccountId();
         String resource = parsed.resource();
         if (!"rekognition".equals(parsed.service()) || !account.equals(parsed.accountId())
                 || parsed.region().isBlank() || !resource.startsWith(COLLECTION_PREFIX)
                 || resource.length() == COLLECTION_PREFIX.length()) {
-            return Map.of();
+            return Optional.empty();
         }
         return AccountAwareStorageBackend.readInAccount(collections, account,
                         key(parsed.region(), resource.substring(COLLECTION_PREFIX.length())))
-                .filter(collection -> arn.equals(collection.arn()))
-                .map(FaceCollection::tags).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+                .filter(collection -> arn.equals(collection.arn()));
+    }
+
+    public synchronized ObjectNode tagResource(JsonNode request, String region) {
+        FaceCollection collection = requireTagged(request, region);
+        Map<String, String> tags = new HashMap<>(collection.tags());
+        tags.putAll(tags(request));
+        if (tags.size() > MAX_TAGS) {
+            throw new AwsException("ServiceQuotaExceededException",
+                    "A collection can have at most " + MAX_TAGS + " tags.", 400);
+        }
+        collections.put(key(region, collection.id()), collection.withTags(Map.copyOf(tags)));
+        return mapper.createObjectNode();
+    }
+
+    public synchronized ObjectNode untagResource(JsonNode request, String region) {
+        FaceCollection collection = requireTagged(request, region);
+        Map<String, String> tags = new HashMap<>(collection.tags());
+        JsonNodes.asTexts(request.path("TagKeys")).forEach(tags::remove);
+        collections.put(key(region, collection.id()), collection.withTags(Map.copyOf(tags)));
+        return mapper.createObjectNode();
+    }
+
+    public synchronized ObjectNode listTagsForResource(JsonNode request, String region) {
+        ObjectNode result = mapper.createObjectNode();
+        ObjectNode tags = result.putObject("Tags");
+        new TreeMap<>(requireTagged(request, region).tags()).forEach(tags::put);
+        return result;
+    }
+
+    private FaceCollection requireTagged(JsonNode request, String region) {
+        String arn = JsonNodes.asText(request.path("ResourceArn"));
+        if (!AwsArnUtils.isArnFor(arn, "rekognition")) {
+            throw invalid(INVALID_PARAMETERS);
+        }
+        return named(arn).filter(collection -> region.equals(AwsArnUtils.parse(arn).region())).orElseThrow(() ->
+                new AwsException("ResourceNotFoundException", "Resource not found: " + arn, 400));
     }
 
     public synchronized ObjectNode describeCollection(JsonNode request, String region) {
-        FaceCollection collection = requireCollection(request, region);
+        FaceCollection collection = requireNamedCollection(request, region);
         return mapper.createObjectNode().put("CollectionARN", collection.arn())
                 .put("CreationTimestamp", collection.creationTimestamp())
-                .put("FaceCount", faces(region, collection).size()).put("UserCount", 0)
+                .put("FaceCount", faces(region, collection).size()).put("UserCount", users(region, collection).size())
                 .put("FaceModelVersion", collection.modelVersion());
     }
 
     public synchronized ObjectNode deleteCollection(JsonNode request, String region) {
-        FaceCollection collection = requireCollection(request, region);
+        FaceCollection collection = requireNamedCollection(request, region);
         indexedFaces.delete(key(region, collection.id()));
+        users.delete(key(region, collection.id()));
+        userRequests.forgetCollection(collection.arn());
         collections.delete(key(region, collection.id()));
         return mapper.createObjectNode().put("StatusCode", 200);
     }
 
     public synchronized ObjectNode listCollections(JsonNode request, String region) {
         List<FaceCollection> all = collections.scan(key -> key.startsWith(region + ":"));
-        PaginatedResult<FaceCollection> page = page(all, FaceCollection::id, request,
+        PaginatedResult<FaceCollection> page = page(all, FaceCollection::id, request, MAX_LISTED,
                 "collections:" + regionResolver.getAccountId() + ":" + region);
         ObjectNode result = mapper.createObjectNode();
         ArrayNode ids = result.putArray("CollectionIds");
@@ -178,11 +233,7 @@ public class RekognitionCollectionService implements Resettable {
             record.set("Face", indexed.face().deepCopy());
             record.set("FaceDetail", indexed.detail().deepCopy());
         }
-        if (indexedFaces.writesEntries()) {
-            additions.forEach((id, face) -> indexedFaces.putEntry(collectionKey, id, face));
-        } else if (!additions.isEmpty()) {
-            indexedFaces.put(collectionKey, Map.copyOf(faces));
-        }
+        putEntries(indexedFaces, collectionKey, faces, additions);
         return result;
     }
 
@@ -192,9 +243,9 @@ public class RekognitionCollectionService implements Resettable {
         String userId = JsonNodes.asText(request.path("UserId"), null);
         List<IndexedFace> faces = faces(region, collection).values().stream()
                 .filter(face -> ids == null || ids.contains(JsonNodes.asText(face.face().path("FaceId"))))
-                .filter(face -> userId == null || userId.equals(JsonNodes.asText(face.face().path("UserId"), null))).toList();
+                .filter(face -> userId == null || userId.equals(userOf(face))).toList();
         PaginatedResult<IndexedFace> page = page(faces, face -> JsonNodes.asText(face.face().path("FaceId")), request,
-                "faces:" + collection.arn() + ":" + Digests.sha256Hex(String.valueOf(ids) + ":" + userId));
+                MAX_LISTED, "faces:" + collection.arn() + ":" + Digests.sha256Hex(String.valueOf(ids) + ":" + userId));
         ObjectNode result = mapper.createObjectNode().put("FaceModelVersion", collection.modelVersion());
         ArrayNode entries = result.putArray("Faces");
         page.items().forEach(face -> entries.add(face.face().deepCopy()));
@@ -208,22 +259,195 @@ public class RekognitionCollectionService implements Resettable {
         ObjectNode result = mapper.createObjectNode();
         ArrayNode deleted = result.putArray("DeletedFaces");
         ArrayNode unsuccessful = result.putArray("UnsuccessfulFaceDeletions");
-        String collectionKey = key(region, collection.id());
-        Map<String, IndexedFace> remaining = new HashMap<>(faces(region, collection));
+        Map<String, IndexedFace> faces = faces(region, collection);
+        Set<String> removed = new LinkedHashSet<>();
         for (String id : new LinkedHashSet<>(ids)) {
-            if (remaining.remove(id) != null) {
+            IndexedFace face = faces.get(id);
+            if (face == null) {
+                // AWS leaves an unknown face out of both lists.
+                continue;
+            }
+            String userId = userOf(face);
+            if (userId == null) {
+                removed.add(id);
                 deleted.add(id);
-                if (indexedFaces.writesEntries()) {
-                    indexedFaces.removeEntry(collectionKey, id);
-                }
             } else {
-                unsuccessful.addObject().put("FaceId", id).putArray("Reasons").add("FACE_NOT_FOUND");
+                unsuccessful.addObject().put("FaceId", id).put("UserId", userId)
+                        .putArray("Reasons").add("ASSOCIATED_TO_AN_EXISTING_USER");
             }
         }
-        if (!indexedFaces.writesEntries() && !deleted.isEmpty()) {
-            indexedFaces.put(collectionKey, Map.copyOf(remaining));
-        }
+        removeEntries(indexedFaces, key(region, collection.id()), faces, removed);
         return result;
+    }
+
+    public synchronized ObjectNode createUser(JsonNode request, String region) {
+        FaceCollection collection = requireCollection(request, region);
+        ObjectNode repeated = userRequests.repeated(collection.arn(), "CreateUser", request);
+        if (repeated != null) {
+            return repeated;
+        }
+        String id = JsonNodes.asText(request.path("UserId"));
+        Map<String, CollectionUser> held = users(region, collection);
+        if (held.containsKey(id)) {
+            throw new AwsException("ConflictException", "A User with the same Id already exists within the collection.",
+                    400);
+        }
+        putEntries(users, key(region, collection.id()), held,
+                Map.of(id, new CollectionUser(id, CollectionUser.CREATED)));
+        userRequests.forgetUser(collection.arn(), id);
+        return userRequests.remember(collection.arn(), "CreateUser", request, mapper.createObjectNode());
+    }
+
+    /** Deletes a user, once its faces are free again. */
+    public synchronized ObjectNode deleteUser(JsonNode request, String region) {
+        FaceCollection collection = requireCollection(request, region);
+        ObjectNode repeated = userRequests.repeated(collection.arn(), "DeleteUser", request);
+        if (repeated != null) {
+            return repeated;
+        }
+        String id = JsonNodes.asText(request.path("UserId"));
+        Map<String, CollectionUser> held = users(region, collection);
+        if (!held.containsKey(id)) {
+            // What AWS answers, although its reference has ResourceNotFoundException here.
+            throw invalid(INVALID_PARAMETERS);
+        }
+        Map<String, IndexedFace> faces = faces(region, collection);
+        Map<String, IndexedFace> freed = new HashMap<>();
+        faces.forEach((faceId, face) -> {
+            if (id.equals(userOf(face))) {
+                freed.put(faceId, withUser(face, null));
+            }
+        });
+        putEntries(indexedFaces, key(region, collection.id()), faces, freed);
+        removeEntries(users, key(region, collection.id()), held, Set.of(id));
+        userRequests.forgetUser(collection.arn(), id);
+        return userRequests.remember(collection.arn(), "DeleteUser", request, mapper.createObjectNode());
+    }
+
+    public synchronized ObjectNode listUsers(JsonNode request, String region) {
+        FaceCollection collection = requireCollection(request, region);
+        PaginatedResult<CollectionUser> page = page(List.copyOf(users(region, collection).values()),
+                CollectionUser::id, request, MAX_USERS_LISTED, "users:" + collection.arn());
+        ObjectNode result = mapper.createObjectNode();
+        ArrayNode entries = result.putArray("Users");
+        page.items().forEach(user -> entries.addObject().put("UserId", user.id()).put("UserStatus", user.status()));
+        putToken(result, page.nextToken());
+        return result;
+    }
+
+    /**
+     * Associates faces with a user. A face of this user is passed over, and one of another user or not in the
+     * collection is reported. Faces are not compared, so any face meets {@code UserMatchThreshold}.
+     */
+    public synchronized ObjectNode associateFaces(JsonNode request, String region) {
+        FaceCollection collection = requireCollection(request, region);
+        ObjectNode repeated = userRequests.repeated(collection.arn(), "AssociateFaces", request);
+        if (repeated != null) {
+            return repeated;
+        }
+        CollectionUser user = requireUser(request, region, collection);
+        Map<String, IndexedFace> faces = faces(region, collection);
+        ObjectNode result = mapper.createObjectNode();
+        ArrayNode associated = result.putArray("AssociatedFaces");
+        ArrayNode unsuccessful = result.putArray("UnsuccessfulFaceAssociations");
+        Map<String, IndexedFace> changed = new HashMap<>();
+        for (String id : new LinkedHashSet<>(faceIds(request))) {
+            IndexedFace face = faces.get(id);
+            String holder = face == null ? null : userOf(face);
+            if (face == null || holder != null && !holder.equals(user.id())) {
+                addUnsuccessful(unsuccessful, id, holder);
+            } else if (holder == null) {
+                changed.put(id, withUser(face, user.id()));
+                associated.addObject().put("FaceId", id);
+            }
+        }
+        long held = faces.values().stream().filter(face -> user.id().equals(userOf(face))).count();
+        if (!changed.isEmpty() && held + changed.size() > MAX_FACES_PER_USER) {
+            throw new AwsException("ServiceQuotaExceededException", "A user can have at most " + MAX_FACES_PER_USER
+                    + " associated faces.", 400);
+        }
+        CollectionUser updated = changed.isEmpty() ? user : new CollectionUser(user.id(), CollectionUser.ACTIVE);
+        String collectionKey = key(region, collection.id());
+        putEntries(indexedFaces, collectionKey, faces, changed);
+        if (!updated.equals(user)) {
+            putEntries(users, collectionKey, users(region, collection), Map.of(user.id(), updated));
+        }
+        result.put("UserStatus", updated.status());
+        return userRequests.remember(collection.arn(), "AssociateFaces", request, result);
+    }
+
+    /** Frees faces of a user. A face of no user is passed over, and one of another user or unknown is reported. */
+    public synchronized ObjectNode disassociateFaces(JsonNode request, String region) {
+        FaceCollection collection = requireCollection(request, region);
+        ObjectNode repeated = userRequests.repeated(collection.arn(), "DisassociateFaces", request);
+        if (repeated != null) {
+            return repeated;
+        }
+        CollectionUser user = requireUser(request, region, collection);
+        Map<String, IndexedFace> faces = faces(region, collection);
+        ObjectNode result = mapper.createObjectNode();
+        ArrayNode disassociated = result.putArray("DisassociatedFaces");
+        ArrayNode unsuccessful = result.putArray("UnsuccessfulFaceDisassociations");
+        Map<String, IndexedFace> changed = new HashMap<>();
+        for (String id : new LinkedHashSet<>(faceIds(request))) {
+            IndexedFace face = faces.get(id);
+            String holder = face == null ? null : userOf(face);
+            if (user.id().equals(holder)) {
+                changed.put(id, withUser(face, null));
+                disassociated.addObject().put("FaceId", id);
+            } else if (face == null || holder != null) {
+                addUnsuccessful(unsuccessful, id, holder);
+            }
+        }
+        putEntries(indexedFaces, key(region, collection.id()), faces, changed);
+        result.put("UserStatus", user.status());
+        return userRequests.remember(collection.arn(), "DisassociateFaces", request, result);
+    }
+
+    /** Reports a face that is of another user, {@code holder}, or in no collection when that is null. */
+    private static void addUnsuccessful(ArrayNode unsuccessful, String faceId, String holder) {
+        ObjectNode entry = unsuccessful.addObject().put("FaceId", faceId);
+        if (holder != null) {
+            entry.put("UserId", holder);
+        }
+        entry.putArray("Reasons").add(holder == null ? "FACE_NOT_FOUND" : "ASSOCIATED_TO_A_DIFFERENT_USER");
+    }
+
+    private static String userOf(IndexedFace face) {
+        return JsonNodes.asText(face.face().path("UserId"), null);
+    }
+
+    private static IndexedFace withUser(IndexedFace face, String userId) {
+        ObjectNode next = face.face().deepCopy();
+        if (userId == null) {
+            next.remove("UserId");
+        } else {
+            next.put("UserId", userId);
+        }
+        return new IndexedFace(face.imageKey(), face.position(), next, face.detail());
+    }
+
+    /** Writes the changed entries of a collection's map, alone where the backend can. */
+    private static <E> void putEntries(AccountAwareStorageBackend<Map<String, E>> store, String collectionKey,
+                                       Map<String, E> held, Map<String, E> changed) {
+        if (store.writesEntries()) {
+            changed.forEach((id, entry) -> store.putEntry(collectionKey, id, entry));
+        } else if (!changed.isEmpty()) {
+            Map<String, E> next = new HashMap<>(held);
+            next.putAll(changed);
+            store.put(collectionKey, Map.copyOf(next));
+        }
+    }
+
+    private static <E> void removeEntries(AccountAwareStorageBackend<Map<String, E>> store, String collectionKey,
+                                          Map<String, E> held, Set<String> removed) {
+        if (store.writesEntries()) {
+            removed.forEach(id -> store.removeEntry(collectionKey, id));
+        } else if (!removed.isEmpty()) {
+            Map<String, E> next = new HashMap<>(held);
+            next.keySet().removeAll(removed);
+            store.put(collectionKey, Map.copyOf(next));
+        }
     }
 
     public synchronized ObjectNode searchFaces(JsonNode request, String region) {
@@ -232,7 +456,7 @@ public class RekognitionCollectionService implements Resettable {
         Map<String, IndexedFace> faces = faces(region, collection);
         IndexedFace source = faces.get(id);
         if (source == null) {
-            throw invalid("FaceId is not indexed in this collection.");
+            throw invalid("faceId was not found in the collection.");
         }
         ObjectNode result = matches(collection, faces, source.imageKey(), source.position(), id, request);
         return result.put("SearchedFaceId", id);
@@ -293,11 +517,12 @@ public class RekognitionCollectionService implements Resettable {
         return Digests.sha256Hex(JsonNodes.asText(s3.path("Bucket")) + "\n" + JsonNodes.asText(s3.path("Name")) + "\n" + JsonNodes.asText(s3.path("Version")));
     }
 
-    private <T> PaginatedResult<T> page(List<T> all, Function<T, String> cursor, JsonNode request, String scope) {
-        int limit = JsonNodes.asInt(request.path("MaxResults"), 1000);
+    private <T> PaginatedResult<T> page(List<T> all, Function<T, String> cursor, JsonNode request, int defaultLimit,
+                                        String scope) {
+        int limit = JsonNodes.asInt(request.path("MaxResults"), defaultLimit);
         String token = JsonNodes.asText(request.path("NextToken"), null);
         PaginatedResult<T> page = Pagination.slice(all, cursor, Math.max(1, limit), token, markers, scope,
-                ignored -> new AwsException("InvalidPaginationTokenException", "Invalid NextToken.", 400));
+                ignored -> new AwsException("InvalidPaginationTokenException", "Invalid pagination token", 400));
         if (limit == 0) {
             String continuation = page.items().isEmpty() ? null : token == null ? markers.issue(scope, "") : token;
             return new PaginatedResult<>(List.of(), continuation);
@@ -311,10 +536,33 @@ public class RekognitionCollectionService implements Resettable {
         }
     }
 
+    /** The collection a request about its faces or users names. */
     private FaceCollection requireCollection(JsonNode request, String region) {
+        return requireCollection(request, region, "The collection id: %s does not exist");
+    }
+
+    /** The collection a request about the collection itself names, which AWS words its refusal for differently. */
+    private FaceCollection requireNamedCollection(JsonNode request, String region) {
+        return requireCollection(request, region, "Collection:%s not found!");
+    }
+
+    private FaceCollection requireCollection(JsonNode request, String region, String refusal) {
         String id = JsonNodes.asText(request.path("CollectionId"));
         return collections.get(key(region, id)).orElseThrow(() ->
-                new AwsException("ResourceNotFoundException", "Collection not found: " + id, 400));
+                new AwsException("ResourceNotFoundException", refusal.formatted(id), 400));
+    }
+
+    private CollectionUser requireUser(JsonNode request, String region, FaceCollection collection) {
+        String id = JsonNodes.asText(request.path("UserId"));
+        CollectionUser user = users(region, collection).get(id);
+        if (user == null) {
+            throw new AwsException("ResourceNotFoundException", "The user id: " + id + " does not exist", 400);
+        }
+        return user;
+    }
+
+    private Map<String, CollectionUser> users(String region, FaceCollection collection) {
+        return users.get(key(region, collection.id())).orElse(Map.of());
     }
 
     private Map<String, IndexedFace> faces(String region, FaceCollection collection) {
@@ -349,6 +597,8 @@ public class RekognitionCollectionService implements Resettable {
 
     @Override
     public synchronized void clear() {
+        userRequests.clear();
+        users.clear();
         indexedFaces.clear();
         collections.clear();
     }

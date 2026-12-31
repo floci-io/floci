@@ -3,17 +3,18 @@ package io.floci.aws.services.route53;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DomainNames;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConditionSpelling;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ChangeInfo;
+import io.floci.aws.services.route53.model.CidrCollection;
+import io.floci.aws.services.route53.model.CidrRoutingConfig;
 import io.floci.aws.services.route53.model.DelegationSet;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
@@ -21,6 +22,8 @@ import io.floci.aws.services.route53.model.HostedZone;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
+import io.floci.core.lifecycle.Resettable;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -43,6 +46,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static io.floci.aws.core.common.Strings.blankToNull;
 
 @ApplicationScoped
 public class Route53Service implements Resettable, RequestConditionSpelling {
@@ -52,6 +58,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     private static final List<String> DEFAULT_NAME_SERVERS = List.of("ns-1.awsdns-01.org", "ns-2.awsdns-02.net",
             "ns-3.awsdns-03.com", "ns-4.awsdns-04.co.uk");
     private static final List<String> NAME_SERVER_TLDS = List.of("org", "net", "com", "co.uk");
+    private static final int MAX_HEALTH_CHECK_ID_LENGTH = 64;
     private static final int MAX_VPC_ASSOCIATIONS_PER_ZONE = 300;
     private static final int MAX_VPC_ASSOCIATION_AUTHORIZATIONS = 1000;
 
@@ -65,6 +72,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     private final StorageBackend<String, ChangeInfo> changeStore;
     private final StorageBackend<String, Map<String, String>> tagStore;
     private final StorageBackend<String, List<VpcAssociation>> vpcAuthorizationStore;
+    private final CidrCollections cidrCollections;
     private final List<String> nameServers;
     private final List<Boolean> configuredNameServerSlots;
     private final String defaultAccountId;
@@ -93,6 +101,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
                 new TypeReference<Map<String, Map<String, String>>>() {});
         this.vpcAuthorizationStore = factory.create("route53", "route53-vpc-association-authorizations.json",
                 new TypeReference<Map<String, List<VpcAssociation>>>() {});
+        this.cidrCollections = new CidrCollections(factory, regionResolver);
 
         EmulatorConfig.Route53ServiceConfig r53 = config.services().route53();
         List<Optional<String>> configuredNames = List.of(
@@ -115,7 +124,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         this.vpcAssociationControlPlaneDelayMs = Math.max(0, r53.vpcAssociationControlPlaneDelayMs());
         for (OwnedZone owned : allHostedZonesAcrossAccounts()) {
             zoneNameCounts(owned.zone().isPrivateZone()).merge(
-                    normalizeName(owned.zone().getName()).toLowerCase(), 1, Integer::sum);
+                    lowerName(owned.zone().getName()), 1, Integer::sum);
         }
     }
 
@@ -284,7 +293,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         if (vpcAssociation != null) {
             vpcAssociation.setOwnerAccountId(callerAccountId);
         }
-        zoneNameCounts(zone.isPrivateZone()).merge(normalizedName.toLowerCase(), 1, Integer::sum);
+        zoneNameCounts(zone.isPrivateZone()).merge(normalizedName, 1, Integer::sum);
         zoneStore.put(id, zone);
         recordStore.put(id, buildDefaultRecords(normalizedName, zone.getDelegationNameServers()));
         ChangeInfo change = newChange(null);
@@ -335,7 +344,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         recordStore.delete(id);
         tagStore.delete("hostedzone/" + id);
         vpcAuthorizationStore.delete(id);
-        zoneNameCounts(zone.isPrivateZone()).computeIfPresent(normalizeName(zone.getName()).toLowerCase(),
+        zoneNameCounts(zone.isPrivateZone()).computeIfPresent(lowerName(zone.getName()),
                 (k, v) -> v > 1 ? v - 1 : null);
         return newChange(null);
     }
@@ -633,7 +642,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         for (Map<String, Object> change : changes) {
             String action = (String) change.get("action");
             ResourceRecordSet rrs = (ResourceRecordSet) change.get("rrs");
-            validateChange(action, rrs, current, zone.getName());
+            validateChange(action, rrs, current, zone);
             applyChange(action, rrs, current);
         }
 
@@ -645,6 +654,17 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
 
     public List<ResourceRecordSet> listResourceRecordSets(String zoneId, String startName,
                                                            String startType, int maxItems) {
+        return listResourceRecordSets(zoneId, startName, startType, null, maxItems);
+    }
+
+    /**
+     * Record sets in the order the listing returns them: the name lowercased and decoded, then the type, then the
+     * routing set identifier, because one name and type can hold several weighted, latency, failover or geolocation
+     * record sets. A page that ends inside such a group can only name where the next one starts through
+     * {@code NextRecordIdentifier}, so the identifier joins the order and the start filter alike.
+     */
+    public List<ResourceRecordSet> listResourceRecordSets(String zoneId, String startName, String startType,
+                                                          String startIdentifier, int maxItems) {
         getHostedZone(zoneId);
         List<ResourceRecordSet> records = new ArrayList<>(
                 recordStore.get(zoneId).orElse(List.of()));
@@ -652,20 +672,27 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         records.sort((a, b) -> {
             int cmp = Route53RecordName.sortKey(a.getName()).compareTo(Route53RecordName.sortKey(b.getName()));
             if (cmp != 0) return cmp;
-            return a.getType().compareTo(b.getType());
+            cmp = a.getType().compareTo(b.getType());
+            if (cmp != 0) {
+                return cmp;
+            }
+            return identifierSortKey(a.getSetIdentifier()).compareTo(identifierSortKey(b.getSetIdentifier()));
         });
 
         if (startName != null && !startName.isEmpty()) {
             String startKey = Route53RecordName.sortKey(startName);
+            String startId = blankToNull(startIdentifier);
             final String finalStartType = startType;
             records = records.stream()
                     .filter(r -> {
                         int cmp = Route53RecordName.sortKey(r.getName()).compareTo(startKey);
-                        if (cmp > 0) return true;
                         if (cmp == 0 && finalStartType != null && !finalStartType.isEmpty()) {
-                            return r.getType().compareTo(finalStartType) >= 0;
+                            cmp = r.getType().compareTo(finalStartType);
+                            if (cmp == 0 && startId != null) {
+                                return identifierSortKey(r.getSetIdentifier()).compareTo(startId) >= 0;
+                            }
                         }
-                        return cmp == 0;
+                        return cmp >= 0;
                     })
                     .toList();
             records = new ArrayList<>(records);
@@ -675,6 +702,11 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
             return records.subList(0, maxItems);
         }
         return records;
+    }
+
+    /** The routing set identifier as listed: an absent or blank one holds the first place in its group. */
+    private static String identifierSortKey(String setIdentifier) {
+        return blankToNull(setIdentifier) == null ? "" : setIdentifier;
     }
 
     // ── Changes ───────────────────────────────────────────────────────────────
@@ -707,6 +739,10 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         HealthCheck hc = new HealthCheck(id, callerReference, cfg, requestSettings);
         healthCheckStore.put(id, hc);
         return hc;
+    }
+
+    public long getHealthCheckCount() {
+        return healthCheckStore.keys().size();
     }
 
     public HealthCheck getHealthCheck(String id) {
@@ -742,11 +778,25 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     // ── Tags ──────────────────────────────────────────────────────────────────
 
     public Map<String, String> listTagsForResource(String resourceType, String resourceId) {
+        requireTaggedResource(resourceType, resourceId);
         return tagStore.get(resourceType + "/" + resourceId).orElse(Collections.emptyMap());
+    }
+
+    /** The tags of each of {@code resourceIds}, in the order given; one that does not exist fails them all. */
+    public Map<String, Map<String, String>> listTagsForResources(String resourceType, List<String> resourceIds) {
+        Map<String, Map<String, String>> tags = new LinkedHashMap<>();
+        for (String resourceId : resourceIds) {
+            if ("healthcheck".equals(resourceType)) {
+                Route53RequestShapes.requireLength("healthCheckId", resourceId, MAX_HEALTH_CHECK_ID_LENGTH);
+            }
+            tags.put(resourceId, listTagsForResource(resourceType, resourceId));
+        }
+        return tags;
     }
 
     public void changeTagsForResource(String resourceType, String resourceId,
                                       List<Map<String, String>> addTags, List<String> removeTagKeys) {
+        requireTaggedResource(resourceType, resourceId);
         String key = resourceType + "/" + resourceId;
         Map<String, String> tags = new LinkedHashMap<>(tagStore.get(key).orElse(new LinkedHashMap<>()));
         if (removeTagKeys != null) {
@@ -763,9 +813,22 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     }
 
     /**
+     * A hosted zone or health check the tag operations name must exist, as {@code NoSuchHostedZone} and
+     * {@code NoSuchHealthCheck} in the API reference of {@code ChangeTagsForResource} and {@code ListTagsForResource}.
+     * Any other resource type keeps its tags unchecked.
+     */
+    private void requireTaggedResource(String resourceType, String resourceId) {
+        Object ignored = switch (resourceType) {
+            case "hostedzone" -> getHostedZoneOwnedByCaller(resourceId);
+            case "healthcheck" -> getHealthCheck(resourceId);
+            default -> null;
+        };
+    }
+
+    /**
      * The tags Route 53 keeps on the resource of {@code accountId} an ARN names as {@code <type>/<id>}, the key
      * {@code ChangeTagsForResource} keeps them under, read in place; empty for a type Route 53 holds no resource of, or
-     * an id naming none. {@code ChangeTagsForResource} keeps tags under any type and id, a resource behind them or
+     * an id naming none. {@code ChangeTagsForResource} keeps tags under any other type, a resource behind it or
      * not, so they count only for a resource this service holds: a hosted zone or a health check. A health check
      * source, a type the tag operations already take, has its tags read here once this service holds one.
      */
@@ -781,6 +844,81 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         return AccountAwareStorageBackend.readInAccount(tagStore, accountId, type + "/" + id)
                 .<Map<String, String>>map(LinkedHashMap::new)
                 .orElse(Map.of());
+    }
+
+    // ── CIDR collections ──────────────────────────────────────────────────────
+
+    synchronized CidrCollection createCidrCollection(String name, String callerReference) {
+        return cidrCollections.create(name, callerReference);
+    }
+
+    synchronized ChangeInfo changeCidrCollection(String id, Long version, List<CidrCollections.Change> changes) {
+        cidrCollections.change(id, version, changes);
+        return newChange(null);
+    }
+
+    synchronized void deleteCidrCollection(String id) {
+        cidrCollections.delete(id, recordStore.scan(zoneId -> true).stream()
+                .flatMap(List::stream)
+                .map(ResourceRecordSet::getCidrRoutingConfig)
+                .anyMatch(routing -> routing != null && id.equals(routing.collectionId())));
+    }
+
+    PaginatedResult<CidrCollection> listCidrCollections(String maxResults, String nextToken) {
+        return cidrCollections.list(maxResults, nextToken);
+    }
+
+    PaginatedResult<String> listCidrLocations(String id, String maxResults, String nextToken) {
+        return cidrCollections.locations(id, maxResults, nextToken);
+    }
+
+    PaginatedResult<CidrCollections.Block> listCidrBlocks(String id, String locationName, String maxResults,
+                                                          String nextToken) {
+        return cidrCollections.blocks(id, locationName, maxResults, nextToken);
+    }
+
+    /**
+     * A record set routed by CIDR names a location of a collection, the one its siblings, the record sets of the same
+     * name and type, name. They are all routed by CIDR or none is, and a private hosted zone cannot route by CIDR.
+     */
+    private void validateCidrRouting(ResourceRecordSet rrs, List<ResourceRecordSet> current, HostedZone zone) {
+        CidrRoutingConfig routing = rrs.getCidrRoutingConfig();
+        String name = normalizeRecordName(rrs.getName());
+        List<ResourceRecordSet> siblings = current.stream()
+                .filter(sibling -> !sameRecord(sibling, rrs) && rrs.getType().equals(sibling.getType())
+                        && name.equals(normalizeRecordName(sibling.getName())))
+                .toList();
+        if (siblings.stream().anyMatch(sibling -> (sibling.getCidrRoutingConfig() == null) != (routing == null))) {
+            throw refusedRecordSet(name, rrs, " cannot be created because IP-based and other RRSets cannot have the "
+                    + "same name and type");
+        }
+        if (routing == null) {
+            return;
+        }
+        if (blankToNull(rrs.getSetIdentifier()) == null) {
+            throw refusedRecordSet(name, rrs, " has a CidrRoutingConfig and requires a SetIdentifier");
+        }
+        if (zone.isPrivateZone()) {
+            throw refusedRecordSet(name, rrs, " cannot use IP-based routing in a private hosted zone");
+        }
+        for (ResourceRecordSet sibling : siblings) {
+            CidrRoutingConfig held = sibling.getCidrRoutingConfig();
+            if (!held.collectionId().equals(routing.collectionId())) {
+                throw refusedRecordSet(name, rrs, ", SetIdentifier " + sibling.getSetIdentifier()
+                        + ", and routing to CidrCollectionId=" + routing.collectionId() + " CidrLocationId="
+                        + routing.locationName() + " cannot be created because a CIDR RRSets with a different "
+                        + "collection id (" + held.collectionId() + ") already exist");
+            }
+        }
+        if (!cidrCollections.holds(routing)) {
+            throw refusedRecordSet(name, rrs, " routes to CidrCollectionId=" + routing.collectionId()
+                    + " CidrLocationId=" + routing.locationName() + ", which does not exist");
+        }
+    }
+
+    private static AwsException refusedRecordSet(String name, ResourceRecordSet rrs, String reason) {
+        return new AwsException("InvalidChangeBatch",
+                "[RRSet with DNS name " + name + ", type " + rrs.getType() + reason + "]", 400);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -844,7 +982,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
 
     public List<ResourceRecordSet> findPrivateRecordsForName(String qname, ClientVpc origin) {
         List<OwnedZone> zones = privateDnsZones(qname, origin);
-        return zones.isEmpty() ? List.of() : findRecordsForName(normalizeName(qname).toLowerCase(),
+        return zones.isEmpty() ? List.of() : findRecordsForName(lowerName(qname),
                 zones.stream().map(owned -> getRecordsForZoneAcrossAccounts(
                         owned.accountId(), owned.zone().getId())).toList());
     }
@@ -854,17 +992,17 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         if (zones.isEmpty()) {
             return false;
         }
-        String suffix = "." + normalizeName(qname).toLowerCase();
+        String suffix = "." + lowerName(qname);
         return zones.stream().flatMap(owned -> getRecordsForZoneAcrossAccounts(
                         owned.accountId(), owned.zone().getId()).stream())
-                .anyMatch(record -> normalizeName(record.getName()).toLowerCase().endsWith(suffix));
+                .anyMatch(record -> lowerName(record.getName()).endsWith(suffix));
     }
 
     private List<OwnedZone> privateDnsZones(String qname, ClientVpc origin) {
         if (qname == null || qname.isBlank()) {
             return List.of();
         }
-        return mostSpecificZones(normalizeName(qname).toLowerCase(), true, owned -> origin == null
+        return mostSpecificZones(lowerName(qname), true, owned -> origin == null
                 || owned.zone().getVpcAssociations().stream().anyMatch(association ->
                         origin.vpcId().equals(association.getVpcId())
                                 && origin.region().equals(association.getVpcRegion())
@@ -881,7 +1019,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         for (List<ResourceRecordSet> records : zoneRecords) {
             List<ResourceRecordSet> zoneWildcards = new ArrayList<>();
             for (ResourceRecordSet rrs : records) {
-                String rName = normalizeName(rrs.getName()).toLowerCase();
+                String rName = lowerName(rrs.getName());
                 if (rName.equals(normalizedQname)) {
                     nameMatches.add(rrs);
                 } else if (wildcardSuffix(rName) != null) {
@@ -890,13 +1028,13 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
             }
             if (nameMatches.isEmpty()) {
                 for (ResourceRecordSet rrs : zoneWildcards) {
-                    String rName = normalizeName(rrs.getName()).toLowerCase();
+                    String rName = lowerName(rrs.getName());
                     String wildcardSuffix = wildcardSuffix(rName); // e.g. "corp.internal."
                     if (normalizedQname.endsWith("." + wildcardSuffix)) {
                         // A wildcard cannot match when the name or an ancestor closer than the wildcard's
                         // parent exists, and a name with records only beneath it exists too (RFC 4592 2.2)
                         boolean closerNameExists = records.stream()
-                                .map(r -> normalizeName(r.getName()).toLowerCase())
+                                .map(r -> lowerName(r.getName()))
                                 .anyMatch(n -> sharedSuffixLength(n, normalizedQname) > wildcardSuffix.length());
                         if (!closerNameExists) {
                             wildcardMatches.add(rrs);
@@ -938,7 +1076,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     record PublicDnsZone(String name, List<ResourceRecordSet> matchingRecords, List<ResourceRecordSet> records) {}
 
     List<PublicDnsZone> publicDnsZones(String qname) {
-        String normalized = normalizeName(qname).toLowerCase();
+        String normalized = lowerName(qname);
         return mostSpecificZones(normalized, false).stream()
                 .map(owned -> {
                     List<ResourceRecordSet> records = getRecordsForZoneAcrossAccounts(
@@ -947,6 +1085,67 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
                             findRecordsForName(normalized, List.of(records)), records);
                 })
                 .toList();
+    }
+
+    /**
+     * The record sets of {@code type} that answer for {@code name} in the public hosted zone authoritative for
+     * it, whichever account holds that zone: what Floci's DNS server answers a public lookup of the name from.
+     * Empty when no zone is: none contains the name, two equally specific ones do, or the name lies at or below
+     * a delegation in the zone, which the DNS server refuses to answer for as well.
+     */
+    public List<ResourceRecordSet> publicRecordSets(String name, String type) {
+        return authoritativePublicZone(name)
+                .map(zone -> zone.matchingRecords().stream()
+                        .filter(record -> type.equalsIgnoreCase(record.getType()))
+                        .toList())
+                .orElse(List.of());
+    }
+
+    /** Whether {@code name} is the apex of the public hosted zone authoritative for it. */
+    public boolean isPublicZoneApex(String name) {
+        String normalized = normalizeName(name).toLowerCase(Locale.ROOT);
+        return authoritativePublicZone(name)
+                .filter(zone -> normalizeName(zone.name()).toLowerCase(Locale.ROOT).equals(normalized))
+                .isPresent();
+    }
+
+    /** Whether a public hosted zone is authoritative for {@code name}: the zone {@link #publicRecordSets} reads. */
+    public boolean hasAuthoritativePublicZone(String name) {
+        return authoritativePublicZone(name).isPresent();
+    }
+
+    /**
+     * The name servers that the closest public hosted zone above {@code name} delegates it to, none when it does not.
+     * Empty when no public zone is authoritative there.
+     */
+    public Optional<List<String>> delegatedNameServers(String name) {
+        String normalized = normalizeName(name).toLowerCase(Locale.ROOT);
+        return authoritativePublicZone(normalized.substring(normalized.indexOf('.') + 1))
+                .map(zone -> zone.records().stream()
+                        .filter(record -> "NS".equals(record.getType())
+                                && normalizeName(record.getName()).equalsIgnoreCase(normalized))
+                        .flatMap(record -> Stream.ofNullable(record.getRecords()).flatMap(List::stream))
+                        .map(ResourceRecord::getValue).toList());
+    }
+
+    private Optional<PublicDnsZone> authoritativePublicZone(String name) {
+        List<PublicDnsZone> zones = publicDnsZones(name);
+        if (zones.size() != 1 || isDelegated(zones.getFirst(), name)) {
+            return Optional.empty();
+        }
+        return Optional.of(zones.getFirst());
+    }
+
+    /**
+     * Whether {@code name} lies at or below an NS record set of {@code zone} other than the apex one: a delegation
+     * that ends the zone's authority for the name.
+     */
+    static boolean isDelegated(PublicDnsZone zone, String name) {
+        String normalized = normalizeName(name).toLowerCase(Locale.ROOT);
+        String apex = normalizeName(zone.name());
+        return zone.records().stream().anyMatch(record -> "NS".equals(record.getType())
+                && !normalizeName(record.getName()).equalsIgnoreCase(apex)
+                && DomainNames.isWithin(normalized, normalizeName(record.getName())));
     }
 
     private Map<String, Integer> zoneNameCounts(boolean privateZone) {
@@ -971,7 +1170,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
             if (zone.isPrivateZone() != privateZone || !visible.test(owned)) {
                 continue;
             }
-            String zoneName = normalizeName(zone.getName()).toLowerCase();
+            String zoneName = lowerName(zone.getName());
             if (!DomainNames.isWithin(normalizedQname, zoneName)) {
                 continue;
             }
@@ -1205,7 +1404,8 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     }
 
     private void validateChange(String action, ResourceRecordSet rrs,
-                                List<ResourceRecordSet> current, String zoneName) {
+                                List<ResourceRecordSet> current, HostedZone hostedZone) {
+        String zoneName = hostedZone.getName();
         String recordName = normalizeRecordName(rrs.getName());
         String zone = normalizeRecordName(zoneName);
         if (!".".equals(zone) && !DomainNames.isWithin(recordName, zone)) {
@@ -1216,6 +1416,9 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         if ("DELETE".equals(action) && isApexSoaOrNs(rrs, zoneName)) {
             throw new AwsException("InvalidChangeBatch",
                     "Invalid resource record set: Deleting the SOA or NS record at the zone apex is not permitted.", 400);
+        }
+        if (!"DELETE".equals(action)) {
+            validateCidrRouting(rrs, current, hostedZone);
         }
         if ("CREATE".equals(action)) {
             boolean exists = current.stream().anyMatch(r -> sameRecord(r, rrs));
@@ -1269,10 +1472,6 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
                 && Objects.equals(blankToNull(a.getSetIdentifier()), blankToNull(b.getSetIdentifier()));
     }
 
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
-    }
-
     /**
      * One DELETE removes one record. An earlier version could store the same record both undotted and
      * dotted, possibly for two owners, so prefer the copy named exactly as the request names it.
@@ -1298,6 +1497,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
                 && Objects.equals(a.getFailover(), b.getFailover())
                 && Objects.equals(a.getHealthCheckId(), b.getHealthCheckId())
                 && Objects.equals(a.getMultiValueAnswer(), b.getMultiValueAnswer())
+                && Objects.equals(a.getCidrRoutingConfig(), b.getCidrRoutingConfig())
                 && aliasTargetsMatch(a.getAliasTarget(), b.getAliasTarget())
                 && recordValuesMatch(a.getRecords(), b.getRecords());
     }
@@ -1318,12 +1518,10 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     /** Lowercase only: {@code normalizeRecordName} would escape characters such as {@code ~} and a backslash. */
     private static String lowerName(String name) {
         String normalized = normalizeName(name);
-        return normalized == null ? null : normalized.chars()
-                .collect(StringBuilder::new, (b, c) -> b.append(asciiLower((char) c)), StringBuilder::append).toString();
-    }
-
-    private static char asciiLower(char c) {
-        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
+        if (normalized == null) {
+            return null;
+        }
+        return DomainNames.asciiLowerCase(normalized);
     }
 
     private static boolean recordValuesMatch(List<ResourceRecord> a, List<ResourceRecord> b) {

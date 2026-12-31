@@ -2,8 +2,6 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.CreateTableRequest;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.TableSettings;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
@@ -12,6 +10,8 @@ import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -50,24 +50,23 @@ class DynamoDbKinesisUpdateServiceTest {
 
     @ParameterizedTest
     @EnumSource(Mode.class)
-    void updatedPrecisionAndOmittedUpdateSurviveTheStorageLifecycle(Mode mode, @TempDir Path directory) {
+    void updatedPrecisionSurvivesTheStorageLifecycle(Mode mode, @TempDir Path directory) {
         StorageBackend<String, TableDefinition> storage = storage(mode, directory);
         try {
             DynamoDbStreamService streams = new DynamoDbStreamService(JacksonConfig.jsonMapper(), storage);
             DynamoDbService dynamoDb = new DynamoDbService(storage, null,
                     new RegionResolver(REGION, "000000000000"), streams, mock(KinesisStreamingForwarder.class));
             NativeDynamoDbTableService tables = new NativeDynamoDbTableService(
-                    dynamoDb, streams, mock(KinesisService.class));
+                    dynamoDb, streams, mock(KinesisService.class), null);
             TableDefinition created = tables.createTable(new CreateTableRequest(TABLE,
                     new ArrayList<>(List.of(new KeySchemaElement("id", "HASH"))),
                     new ArrayList<>(List.of(new AttributeDefinition("id", "S"))),
                     null, List.of(), List.of(), List.of(), Map.of(),
-                    new TableSettings("PAY_PER_REQUEST", null, null, null, null, null, null, null, null), null),
+                    new TableSettings("PAY_PER_REQUEST", null, null, null, null, null, null, null, null), null, null),
                     "ACTIVE", REGION);
             tables.enableKinesisStreamingDestination(TABLE, STREAM, "MILLISECOND", REGION);
             storage.flush();
             tables.updateKinesisStreamingDestination(created.getTableArn(), STREAM, "MICROSECOND", REGION);
-            tables.updateKinesisStreamingDestination(TABLE, STREAM, null, REGION);
             storage.flush();
             if (mode != Mode.MEMORY) {
                 StorageTestBackends.close(storage);
@@ -92,12 +91,12 @@ class DynamoDbKinesisUpdateServiceTest {
         DynamoDbService dynamoDb = new DynamoDbService(storage, null,
                 new RegionResolver(REGION, "000000000000"), streams, mock(KinesisStreamingForwarder.class));
         NativeDynamoDbTableService tables = new NativeDynamoDbTableService(
-                dynamoDb, streams, mock(KinesisService.class));
+                dynamoDb, streams, mock(KinesisService.class), null);
         String tableArn = tables.createTable(new CreateTableRequest(TABLE,
                 new ArrayList<>(List.of(new KeySchemaElement("id", "HASH"))),
                 new ArrayList<>(List.of(new AttributeDefinition("id", "S"))),
                 null, List.of(), List.of(), List.of(), Map.of(),
-                new TableSettings("PAY_PER_REQUEST", null, null, null, null, null, null, null, null), null),
+                new TableSettings("PAY_PER_REQUEST", null, null, null, null, null, null, null, null), null, null),
                 "ACTIVE", REGION).getTableArn();
         if (!"enable".equals(operation)) {
             tables.enableKinesisStreamingDestination(TABLE, STREAM, "MILLISECOND", REGION);

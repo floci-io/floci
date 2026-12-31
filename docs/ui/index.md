@@ -30,17 +30,18 @@ Console container logs are streamed into CloudWatch Logs under the log group `/f
 Port `4500` is bound on the host by Docker, not by Floci, so it needs **no** `ports:` entry in your
 `docker-compose.yml`. See [Ports Reference](../configuration/ports.md).
 
-Docker publishes it on every interface, the same as a bare `"4500:4500"` mapping. If you
-deliberately keep Floci itself on loopback, with a `"127.0.0.1:4566:4566"` mapping rather than
-`"4566:4566"`, set the console to match:
+The console is unauthenticated and can drive every emulated service, so Docker publishes it only as
+widely as Floci's own API is reachable: on `127.0.0.1` when Floci keeps its port on loopback, with a
+`"127.0.0.1:4566:4566"` mapping or in a run outside a container, and on every interface with a bare
+`"4566:4566"`. The [Ports Reference](../configuration/ports.md#which-host-interface-a-direct-binding-uses)
+describes the rule. To publish the console on an address of its own, whatever Floci does, set:
 
 ```yaml
 environment:
   FLOCI_SERVICES_UI_BIND_ADDRESS: "127.0.0.1"
 ```
 
-The console is unauthenticated and can drive every emulated service, so without this it would be
-reachable from the network that the API mapping was narrowed to keep it off.
+A console an earlier Floci left running on another interface is replaced when Floci adopts it.
 
 ## Configuration
 
@@ -49,12 +50,12 @@ All keys live under `floci.services.ui.*`, so `FLOCI_SERVICES_UI_*` as environme
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_UI_ENABLED` | `true` | Enable the console sidecar |
-| `FLOCI_SERVICES_UI_IMAGE` | `floci/floci-ui:0.9.0` | Console image to run |
+| `FLOCI_SERVICES_UI_IMAGE` | `floci/floci-ui:0.12.0` | Console image to run |
 | `FLOCI_SERVICES_UI_CONTAINER_NAME` | `floci-ui` | Name of the sidecar container |
 | `FLOCI_SERVICES_UI_PORT` | `4500` | Host port the console is published on |
-| `FLOCI_SERVICES_UI_BIND_ADDRESS` | _(none)_ | Host interface that port is published on (see [Ports](#ports)) |
+| `FLOCI_SERVICES_UI_BIND_ADDRESS` | _(none)_ | Host interface that port is published on, instead of following Floci's own (see [Ports](#ports)) |
 | `FLOCI_SERVICES_UI_KEEP_RUNNING_ON_SHUTDOWN` | `false` | Leave the sidecar running when Floci stops |
-| `FLOCI_SERVICES_UI_DOCKER_NETWORK` | _(none)_ | Docker network for the sidecar (overrides `FLOCI_SERVICES_DOCKER_NETWORK`) |
+| `FLOCI_SERVICES_UI_DOCKER_NETWORK` | _(none)_ | Docker network for the sidecar (overrides `FLOCI_DOCKER_NETWORK`) |
 | `FLOCI_SERVICES_UI_ENDPOINT` | _(derived)_ | Floci endpoint handed to the console, instead of deriving it from the Docker host and TLS settings |
 | `FLOCI_SERVICES_UI_EXTRA_ENV` | _(none)_ | Extra `KEY=VALUE` entries for the console, comma-separated (escape a literal comma as `\,`). Applied last, so an entry may override an injected default |
 | `FLOCI_SERVICES_UI_INSECURE_SKIP_TLS_VERIFY` | `false` | Have the console skip TLS verification on its connection to Floci |
@@ -156,7 +157,7 @@ previous run that it is pointing at a dead address.
 !!! note "The page says the image is unavailable"
 
     Floci could not pull the console image. Pull it yourself to see the real error:
-    `docker pull floci/floci-ui:0.9.0`.
+    `docker pull floci/floci-ui:0.12.0`.
 
 !!! note "The page says Floci could not reach the container runtime"
 

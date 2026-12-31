@@ -10,9 +10,9 @@ import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
@@ -101,9 +101,13 @@ class DynamoDbReturnValuesAuthorizationIntegrationTest {
         assertChanged("Update", table);
     }
 
+    /**
+     * A write's {@code ReturnValuesOnConditionCheckFailure} gives {@code dynamodb:ReturnValues} no value: the key holds
+     * what its {@code ReturnValues} names, as AWS's emulator of DynamoDB reads the request.
+     */
     @ParameterizedTest
     @ValueSource(strings = {"Put", "Update", "Delete"})
-    void strictNonePolicyCannotExposeAConditionalFailureImage(String operation) {
+    void aNonePolicyIsDecidedOnReturnValuesAloneNotOnTheFailureMode(String operation) {
         String table = fixtures.table();
         String caller = fixtures.user(policy("dynamodb:" + operation + "Item",
                 ",\"Condition\":{\"StringEquals\":{\"dynamodb:ReturnValues\":\"NONE\"}}"));
@@ -112,7 +116,8 @@ class DynamoDbReturnValuesAuthorizationIntegrationTest {
                 + ",\"ReturnValuesOnConditionCheckFailure\":\"ALL_OLD\","
                 + "\"ConditionExpression\":\"attribute_not_exists(PK)\"}";
         fixtures.request(caller, operation + "Item", body).statusCode(400)
-                .body(containsString("AccessDeniedException"));
+                .body(containsString("ConditionalCheckFailedException"))
+                .body("Item.value.S", equalTo("original"));
         assertOriginal(table);
     }
 
@@ -132,22 +137,11 @@ class DynamoDbReturnValuesAuthorizationIntegrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"UPDATED_NEW,true", "UPDATED_NEW,false", "ALL_OLD,true", "ALL_OLD,false"})
-    void differingModesCannotBeAuthorizedByOnlyOneGrant(String grant, boolean succeeds) {
-        String table = fixtures.table();
-        String caller = fixtures.user(policy("dynamodb:UpdateItem",
-                ",\"Condition\":{\"StringEquals\":{\"dynamodb:ReturnValues\":\"" + grant + "\"}}"));
-        fixtures.request(caller, "UpdateItem", conditionalBody("Update", table, "UPDATED_NEW", succeeds))
-                .statusCode(400).body(containsString("AccessDeniedException"));
-        assertOriginal(table);
-    }
-
-    @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void aGrantCoveringBothModesAllowsTheActualResult(boolean succeeds) {
+    void aGrantOfTheReturnValuesModeAllowsTheWriteWhateverItsFailureMode(boolean succeeds) {
         String table = fixtures.table();
         String caller = fixtures.user(policy("dynamodb:UpdateItem",
-                ",\"Condition\":{\"StringEquals\":{\"dynamodb:ReturnValues\":[\"UPDATED_NEW\",\"ALL_OLD\"]}}"));
+                ",\"Condition\":{\"StringEquals\":{\"dynamodb:ReturnValues\":\"UPDATED_NEW\"}}"));
         ValidatableResponse response = fixtures.request(caller, "UpdateItem",
                 conditionalBody("Update", table, "UPDATED_NEW", succeeds));
         if (succeeds) {
@@ -162,35 +156,62 @@ class DynamoDbReturnValuesAuthorizationIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"Put", "Update", "Delete"})
-    void noneSuccessAndOldFailureNeedOnlyTheOldGrant(String operation) {
+    void aGrantOfTheFailureModeAloneDoesNotAllowTheWrite(String operation) {
         String caller = fixtures.user(policy("dynamodb:" + operation + "Item",
                 ",\"Condition\":{\"StringEquals\":{\"dynamodb:ReturnValues\":\"ALL_OLD\"}}"));
         for (boolean succeeds : new boolean[]{true, false}) {
             String table = fixtures.table();
-            ValidatableResponse response = fixtures.request(caller, operation + "Item",
-                    conditionalBody(operation, table, "NONE", succeeds));
-            if (succeeds) {
-                response.statusCode(200).body(equalTo("{}"));
-                assertChanged(operation, table);
-            } else {
-                response.statusCode(400).body(containsString("ConditionalCheckFailedException"))
-                        .body("Item.value.S", equalTo("original"));
-                assertOriginal(table);
-            }
+            fixtures.request(caller, operation + "Item", conditionalBody(operation, table, "NONE", succeeds))
+                    .statusCode(400).body(containsString("AccessDeniedException"));
+            assertOriginal(table);
         }
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void anExplicitDenyOfTheFailureModeOverridesTheBroadGrant(boolean succeeds) {
+    void aDenyOfTheReturnValuesModeOverridesTheBroadGrant(boolean succeeds) {
         String table = fixtures.table();
         String caller = fixtures.user("{\"Version\":\"2012-10-17\",\"Statement\":["
                 + "{\"Effect\":\"Allow\",\"Action\":\"dynamodb:UpdateItem\",\"Resource\":\"*\"},"
                 + "{\"Effect\":\"Deny\",\"Action\":\"dynamodb:UpdateItem\",\"Resource\":\"*\","
-                + "\"Condition\":{\"StringEquals\":{\"dynamodb:ReturnValues\":\"ALL_OLD\"}}}]}");
+                + "\"Condition\":{\"StringEquals\":{\"dynamodb:ReturnValues\":\"UPDATED_NEW\"}}}]}");
         fixtures.request(caller, "UpdateItem", conditionalBody("Update", table, "UPDATED_NEW", succeeds))
                 .statusCode(400).body(containsString("AccessDeniedException"));
         assertOriginal(table);
+    }
+
+    /** A Deny on the capacity reports a write may ask for refuses the write asking one, and no other. */
+    @ParameterizedTest
+    @ValueSource(strings = {"Put", "Update", "Delete"})
+    void aDenyOnReturnConsumedCapacityRefusesOnlyTheWriteAskingIt(String operation) {
+        String caller = fixtures.user("{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":\"dynamodb:" + operation + "Item\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"dynamodb:" + operation + "Item\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"dynamodb:ReturnConsumedCapacity\":[\"TOTAL\",\"INDEXES\"]}}}]}");
+        String table = fixtures.table();
+        fixtures.request(caller, operation + "Item", withCapacity(itemBody(operation, table), "TOTAL"))
+                .statusCode(400).body(containsString("AccessDeniedException"));
+        assertOriginal(table);
+        fixtures.request(caller, operation + "Item", withCapacity(itemBody(operation, table), "NONE"))
+                .statusCode(200);
+        assertChanged(operation, table);
+        String other = fixtures.table();
+        fixtures.request(caller, operation + "Item", itemBody(operation, other)).statusCode(200);
+        assertChanged(operation, other);
+    }
+
+    /** A grant on one capacity report serves the read asking that report, as given, and no other or none. */
+    @Test
+    void aGrantOnReturnConsumedCapacityServesTheReadAskingThatReport() {
+        String table = fixtures.table();
+        String caller = fixtures.user(policy("dynamodb:GetItem",
+                ",\"Condition\":{\"StringEquals\":{\"dynamodb:ReturnConsumedCapacity\":\"INDEXES\"}}"));
+        fixtures.request(caller, "GetItem", withCapacity(keyBody(table), "INDEXES"))
+                .statusCode(200).body("Item.value.S", equalTo("original"));
+        fixtures.request(caller, "GetItem", withCapacity(keyBody(table), "TOTAL"))
+                .statusCode(400).body(containsString("AccessDeniedException"));
+        fixtures.request(caller, "GetItem", keyBody(table))
+                .statusCode(400).body(containsString("AccessDeniedException"));
     }
 
     private static String conditionalBody(String operation, String table, String successfulMode, boolean succeeds) {
@@ -211,6 +232,10 @@ class DynamoDbReturnValuesAuthorizationIntegrationTest {
         } else {
             response.body("Item.value.S", equalTo("changed"));
         }
+    }
+
+    private static String withCapacity(String body, String report) {
+        return body.substring(0, body.length() - 1) + ",\"ReturnConsumedCapacity\":\"" + report + "\"}";
     }
 
     private static String withReturnValues(String operation, String table, String value) {

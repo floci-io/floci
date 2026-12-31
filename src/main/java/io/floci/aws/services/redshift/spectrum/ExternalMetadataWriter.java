@@ -1,13 +1,13 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.core.common.PostgresWire;
-import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Partition;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
@@ -21,26 +21,27 @@ import java.util.Map;
 @ApplicationScoped
 public class ExternalMetadataWriter {
     private static final Logger LOG = Logger.getLogger(ExternalMetadataWriter.class);
+    /** The {@code eskind} that SVV_EXTERNAL_SCHEMAS gives a federated schema over Aurora or RDS PostgreSQL. */
+    private static final int POSTGRES_SCHEMA_KIND = 3;
+    /** The {@code eskind} that SVV_EXTERNAL_SCHEMAS gives a federated schema over a MySQL database. */
+    private static final int MYSQL_SCHEMA_KIND = 8;
     /** The {@code eskind} that SVV_EXTERNAL_SCHEMAS gives a schema over an Amazon Kinesis data stream. */
     private static final int KINESIS_SCHEMA_KIND = 9;
     /** The {@code eskind} that SVV_EXTERNAL_SCHEMAS gives a schema over an Amazon MSK cluster. */
     private static final int MSK_SCHEMA_KIND = 10;
-    private final GlueService glueService;
+    private final ExternalGlueCatalog catalog;
     private final ObjectMapper objectMapper;
 
-    public ExternalMetadataWriter(GlueService glueService, ObjectMapper objectMapper) {
-        this.glueService = glueService;
+    @Inject
+    public ExternalMetadataWriter(ExternalGlueCatalog catalog, ObjectMapper objectMapper) {
+        this.catalog = catalog;
         this.objectMapper = objectMapper;
     }
 
-    public void refresh(BackendSql backend, String accountId, ExternalSchemaBinding binding) {
-        List<Table> tables = RequestScopes.callAs(accountId, () -> glueService.getTables(binding.glueDatabase()));
-        Map<String, List<Partition>> partitions = new LinkedHashMap<>();
-        for (Table table : tables) {
-            partitions.put(table.getName(), RequestScopes.callAs(accountId,
-                    () -> glueService.getPartitions(binding.glueDatabase(), table.getName())));
-        }
-        run(backend, refreshSql(binding, tables, partitions), false);
+    /** Lists the schema's tables and partitions, or none when Redshift cannot assume its catalog role. */
+    public void refresh(BackendSql backend, RedshiftRoleCaller caller, ExternalSchemaBinding binding) {
+        ExternalGlueCatalog.Listing listing = catalog.listing(binding, caller);
+        run(backend, refreshSql(binding, listing.tables(), listing.partitions()), false);
     }
 
     public void refreshKinesis(BackendSql backend, KinesisSchemaBinding binding) {
@@ -51,8 +52,34 @@ public class ExternalMetadataWriter {
         run(backend, refreshMskSql(binding), false);
     }
 
+    record FederatedColumnMetadata(String columnName, String externalType, boolean nullable) { }
+
+    record FederatedTableMetadata(String tableName, String tableType, List<FederatedColumnMetadata> columns) { }
+
+    public void refreshFederated(BackendSql backend, FederatedSchemaBinding binding) {
+        refreshFederated(backend, binding, List.of());
+    }
+
+    public void refreshFederated(BackendSql backend, FederatedSchemaBinding binding,
+                                 List<FederatedTableMetadata> tables) {
+        run(backend, refreshFederatedSql(binding, tables), false);
+    }
+
     public void purge(BackendSql backend, String schemaName) {
         run(backend, purgeSql(schemaName), true);
+    }
+
+    String upsertMlModelSql(ModelBinding binding) {
+        return "SELECT floci_internal.upsert_ml_model(" + literal(binding.schemaName()) + ", "
+                + literal(binding.modelName()) + ", " + literal(binding.owner()) + ", 'Model is Ready', 'READY', 0)";
+    }
+
+    String deleteMlModelSql(String schemaName, String modelName) {
+        return "SELECT floci_internal.delete_ml_model(" + literal(schemaName) + ", " + literal(modelName) + ")";
+    }
+
+    String deleteMlModelsInSchemaSql(String schemaName) {
+        return "SELECT floci_internal.delete_ml_models_in_schema(" + literal(schemaName) + ")";
     }
 
     private void run(BackendSql backend, String sql, boolean tolerateMissingBootstrapTables) {
@@ -75,7 +102,7 @@ public class ExternalMetadataWriter {
      * A schema over a Kinesis stream lists as kind 9 with no tables.
      */
     String refreshKinesisSql(KinesisSchemaBinding binding) {
-        return refreshStreamingSql(binding.schemaName(), KINESIS_SCHEMA_KIND,
+        return refreshTablelessSql(binding.schemaName(), KINESIS_SCHEMA_KIND, "",
                 Map.of("IAM_ROLE", binding.iamRoleArn()));
     }
 
@@ -83,27 +110,99 @@ public class ExternalMetadataWriter {
      * A schema over an Amazon MSK cluster lists as kind 10 with no tables.
      */
     String refreshMskSql(MskSchemaBinding binding) {
-        Map<String, Object> options = row(
-                "IAM_ROLE", binding.iamRoleArn(),
-                "AUTHENTICATION", binding.authentication(),
-                "CLUSTER_ARN", binding.clusterArn());
-        return refreshStreamingSql(binding.schemaName(), MSK_SCHEMA_KIND, options);
+        Map<String, Object> options = new LinkedHashMap<>();
+        if (binding.iamRoleArn() != null) {
+            options.put("IAM_ROLE", binding.iamRoleArn());
+        }
+        options.put("AUTHENTICATION", binding.authentication());
+        options.put("CLUSTER_ARN", binding.clusterArn());
+        return refreshTablelessSql(binding.schemaName(), MSK_SCHEMA_KIND, "", options);
     }
 
     /**
-     * Streaming external schemas list with no tables: their streams or topics are read only through a
-     * streaming materialized view, and Redshift documents no external database name for them.
+     * A federated schema lists as kind 3 (PostgreSQL) or 8 (MySQL), with the source database as its database
+     * name. Its tables and columns are populated when introspected.
      */
-    private String refreshStreamingSql(String schemaName, int kind, Map<String, ?> options) {
+    String refreshFederatedSql(FederatedSchemaBinding binding) {
+        return refreshFederatedSql(binding, List.of());
+    }
+
+    String refreshFederatedSql(FederatedSchemaBinding binding, List<FederatedTableMetadata> tables) {
+        Map<String, Object> options = new LinkedHashMap<>();
+        if (binding.federatedSchema() != null) {
+            options.put("SCHEMA", binding.federatedSchema());
+        }
+        options.put("URI", binding.uri());
+        options.put("PORT", binding.port());
+        options.put("IAM_ROLE", binding.iamRoleArn());
+        options.put("SECRET_ARN", binding.secretArn());
+        int kind = switch (binding.engine()) {
+            case POSTGRES -> POSTGRES_SCHEMA_KIND;
+            case MYSQL -> MYSQL_SCHEMA_KIND;
+        };
+        List<Map<String, Object>> tableRows = new ArrayList<>();
+        List<Map<String, Object>> columnRows = new ArrayList<>();
+        if (tables != null) {
+            for (FederatedTableMetadata table : tables) {
+                tableRows.add(row(
+                        "tablename", table.tableName(),
+                        "tabletype", table.tableType(),
+                        "location", "",
+                        "input_format", "",
+                        "output_format", "",
+                        "serialization_lib", "",
+                        "serde_parameters", "{}",
+                        "compressed", 0,
+                        "parameters", "{}"));
+                int number = 1;
+                if (table.columns() != null) {
+                    for (FederatedColumnMetadata column : table.columns()) {
+                        columnRows.add(row(
+                                "tablename", table.tableName(),
+                                "columnname", column.columnName(),
+                                "external_type", column.externalType(),
+                                "columnnum", number++,
+                                "part_key", 0,
+                                "is_nullable", column.nullable() ? "true" : "false"));
+                    }
+                }
+            }
+        }
         Map<String, Object> payload = row(
                 "eskind", kind,
-                "databasename", "",
+                "databasename", binding.federatedDatabase(),
+                "esoptions", json(options),
+                "tables", tableRows,
+                "columns", columnRows,
+                "partitions", List.of());
+        return "SELECT floci_internal.refresh_external_catalog(" + literal(binding.schemaName()) + ", "
+                + literal(json(payload)) + "::jsonb)";
+    }
+
+    /**
+     * An external schema whose tables are not listed. Streaming schemas have none to list, their streams or topics
+     * being read only through a streaming materialized view, and Redshift documents no external database name for
+     * them, so theirs is empty.
+     */
+    private String refreshTablelessSql(String schemaName, int kind, String databaseName, Map<String, ?> options) {
+        Map<String, Object> payload = row(
+                "eskind", kind,
+                "databasename", databaseName,
                 "esoptions", json(options),
                 "tables", List.of(),
                 "columns", List.of(),
                 "partitions", List.of());
         return "SELECT floci_internal.refresh_external_catalog(" + literal(schemaName) + ", "
                 + literal(json(payload)) + "::jsonb)";
+    }
+
+    private static Map<String, Object> dataCatalogOptions(ExternalSchemaBinding binding) {
+        Map<String, Object> options = new LinkedHashMap<>();
+        options.put("IAM_ROLE", binding.iamRoleArn());
+        if (binding.catalogRoleArn() != null) {
+            options.put("CATALOG_ROLE", binding.catalogRoleArn());
+        }
+        return options;
     }
 
     String refreshSql(ExternalSchemaBinding binding, List<Table> tables,
@@ -136,7 +235,7 @@ public class ExternalMetadataWriter {
         }
         Map<String, Object> payload = row(
                 "databasename", binding.glueDatabase(),
-                "esoptions", json(Map.of("IAM_ROLE", binding.iamRoleArn())),
+                "esoptions", json(dataCatalogOptions(binding)),
                 "tables", tableRows,
                 "columns", columnRows,
                 "partitions", partitionRows);

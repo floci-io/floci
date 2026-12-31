@@ -232,6 +232,21 @@ final class EmrSessions {
     }
 
     /**
+     * When the session ends, for its cluster's idle time: when it ended, where it has; else, where it waits idle, once
+     * its idle timeout has passed since it went idle, as {@link #settle} or its server's check ends it (from when it
+     * was made, for one with no server to start); null while its server starts, takes a call or stops.
+     */
+    static Instant endsBy(EmrSession session) {
+        if (ENDED.contains(session.getState())) {
+            return session.getEndedAt();
+        }
+        Instant idleSince = IDLE.equals(session.getState()) ? session.getIdleSince()
+                : SUBMITTED.equals(session.getState()) && !session.isContainerSession() ? session.getCreatedAt() : null;
+        return idleSince == null ? null
+                : idleSince.plus(Duration.ofMinutes(session.getSessionIdleTimeoutInMinutes()));
+    }
+
+    /**
      * The one of a cluster's {@code sessions} with that id, or InvalidRequestException, the model's error, in Floci's
      * own wording.
      */

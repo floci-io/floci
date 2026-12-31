@@ -1,9 +1,10 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.Resettable;
+import io.floci.aws.services.dynamodb.DynamoDbStreamService;
 import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
@@ -11,6 +12,7 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
+import io.floci.core.lifecycle.Resettable;
 import io.vertx.core.Vertx;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -107,7 +109,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
 
     public void startPersistedPollers() {
         for (EventSourceMapping esm : esmStore.listAll()) {
-            if (esm.getEventSourceArn() != null && esm.getEventSourceArn().contains(":dynamodb:")) {
+            if (AwsArnUtils.isArnFor(esm.getEventSourceArn(), "dynamodb")) {
                 if (streamReader.checkpointLifetime() == DynamoDbStreamReader.CheckpointLifetime.PROCESS) {
                     discardStaleShardCheckpoints(esm);
                 }
@@ -345,6 +347,21 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
         if (now < retryNotBefore.getOrDefault(batchKey, 0L)) {
             return;
         }
+        Instant nowInstant = Instant.ofEpochMilli(now);
+        int gone = DynamoDbStreamService.leadingRecordsWritten(
+                records.stream().map(DynamoDbStreamReader.Record::awsRecord).toList(),
+                created -> DynamoDbStreamService.pastRetention(created, nowInstant));
+        if (gone > 0) {
+            // On AWS a record past the stream's 24 hours has left it. Floci's stream still holds it while its
+            // retention is off, so the mapping skips it as if the stream had trimmed it, and the next poll reads a
+            // new batch with fresh retries.
+            LOG.warnv("DynamoDB Streams ESM {0}: {1} record(s) from {2} on {3} are older than the 24 hours a "
+                            + "stream keeps a record; they were skipped undelivered",
+                    esm.getUuid(), gone, records.get(0).sequenceNumber(), shardId);
+            clearBatchState(batchKey);
+            advanceCheckpoint(esm, shardId, records.get(gone - 1).sequenceNumber());
+            return;
+        }
 
         LOG.infov("DynamoDB Streams ESM {0}: delivering {1} of {2} record(s) to {3}",
                 esm.getUuid(), matched.size(), records.size(), esm.getFunctionName());
@@ -401,12 +418,12 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
             if (hasExceededMaximumRecordAge(esm, failedRecords, now)) {
                 LOG.warnv("DynamoDB Streams ESM {0}: maximum record age exceeded for batch ending at {1}",
                         esm.getUuid(), newestFetchedSeq);
-                dispose(esm, shardId, nextBatchKey, new PendingFailure(failedRecords, invokeResult,
+                dispose(esm, fn, shardId, nextBatchKey, new PendingFailure(failedRecords, invokeResult,
                         currentRetries, StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED, newestFetchedSeq));
             } else if (StreamBatchFailures.retryAttemptsExhausted(esm, currentRetries)) {
                 LOG.warnv("DynamoDB Streams ESM {0}: maximum retry attempts ({1}) exhausted for batch ending at {2}",
                         esm.getUuid(), esm.getMaximumRetryAttempts(), newestFetchedSeq);
-                dispose(esm, shardId, nextBatchKey, new PendingFailure(failedRecords, invokeResult,
+                dispose(esm, fn, shardId, nextBatchKey, new PendingFailure(failedRecords, invokeResult,
                         currentRetries, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED, newestFetchedSeq));
             } else {
                 retryNotBefore.put(nextBatchKey, now + retryBackoffMs(currentRetries));
@@ -420,7 +437,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
                 LOG.warnv("DynamoDB Streams ESM {0}: maximum record age exceeded for batch ending at {1}",
                         esm.getUuid(), newestFetchedSeq);
                 clearBatchState(batchKey);
-                dispose(esm, shardId, persistedKey, new PendingFailure(matched, invokeResult,
+                dispose(esm, fn, shardId, persistedKey, new PendingFailure(matched, invokeResult,
                         currentRetries, StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED, newestFetchedSeq));
             } else if (StreamBatchFailures.splitsOnFunctionError(esm, invokeResult, matched.size())) {
                 // ponytail: the halved limit is keyed by checkpoint, so once a good half advances the
@@ -435,7 +452,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
                 LOG.warnv("DynamoDB Streams ESM {0}: maximum retry attempts ({1}) exhausted for batch ending at {2}",
                         esm.getUuid(), esm.getMaximumRetryAttempts(), newestFetchedSeq);
                 clearBatchState(batchKey);
-                dispose(esm, shardId, persistedKey, new PendingFailure(matched, invokeResult,
+                dispose(esm, fn, shardId, persistedKey, new PendingFailure(matched, invokeResult,
                         currentRetries, StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED, newestFetchedSeq));
             } else {
                 retryCounts.put(batchKey, currentRetries);
@@ -455,12 +472,13 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
                                   String condition, String advanceTo) {}
 
     /** Sends a discarded batch to its OnFailure destination and checkpoints past it. */
-    private void dispose(EventSourceMapping esm, String shardId, String key, PendingFailure failure) {
+    private void dispose(EventSourceMapping esm, LambdaFunction fn, String shardId, String key,
+                         PendingFailure failure) {
         if (isStopped(esm)) {
             clearBatchState(key);
             return;
         }
-        batchFailures.sendToOnFailureDestination(esm, discardedBatch(esm, shardId, failure.records()),
+        batchFailures.sendToOnFailureDestination(esm, fn.getRole(), discardedBatch(esm, shardId, failure.records()),
                 failure.invokeResult(), failure.invokeCount(), failure.condition());
         clearBatchState(key);
         advanceCheckpoint(esm, shardId, failure.advanceTo());

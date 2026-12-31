@@ -13,8 +13,13 @@ public class CopyObjectOptions {
     private String contentEncoding;
     private String contentDisposition;
     private String cacheControl;
+    private String websiteRedirectLocation;
     private String serverSideEncryption;
     private String sseKmsKeyId;
+    // The write's x-amz-server-side-encryption-bucket-key-enabled choice, null where it makes none, and the
+    // encryption context pairs its x-amz-server-side-encryption-context provides, null where it sends none.
+    private Boolean bucketKeyEnabled;
+    private Map<String, String> sseKmsEncryptionContext;
     private String sseCustomerAlgorithm;
     private String sseCustomerKey;
     private String sseCustomerKeyMd5;
@@ -66,11 +71,26 @@ public class CopyObjectOptions {
     public String getCacheControl() { return cacheControl; }
     public CopyObjectOptions withCacheControl(String cacheControl) { this.cacheControl = cacheControl; return this; }
 
+    public String getWebsiteRedirectLocation() { return websiteRedirectLocation; }
+    public CopyObjectOptions withWebsiteRedirectLocation(String websiteRedirectLocation) { this.websiteRedirectLocation = websiteRedirectLocation; return this; }
+
     public String getServerSideEncryption() { return serverSideEncryption; }
     public CopyObjectOptions withServerSideEncryption(String serverSideEncryption) { this.serverSideEncryption = serverSideEncryption; return this; }
 
     public String getSseKmsKeyId() { return sseKmsKeyId; }
     public CopyObjectOptions withSseKmsKeyId(String sseKmsKeyId) { this.sseKmsKeyId = sseKmsKeyId; return this; }
+
+    public Boolean getBucketKeyEnabled() { return bucketKeyEnabled; }
+    public CopyObjectOptions withBucketKeyEnabled(Boolean bucketKeyEnabled) {
+        this.bucketKeyEnabled = bucketKeyEnabled;
+        return this;
+    }
+
+    public Map<String, String> getSseKmsEncryptionContext() { return sseKmsEncryptionContext; }
+    public CopyObjectOptions withSseKmsEncryptionContext(Map<String, String> sseKmsEncryptionContext) {
+        this.sseKmsEncryptionContext = sseKmsEncryptionContext;
+        return this;
+    }
 
     public String getSseCustomerAlgorithm() { return sseCustomerAlgorithm; }
     public CopyObjectOptions withSseCustomerAlgorithm(String sseCustomerAlgorithm) { this.sseCustomerAlgorithm = sseCustomerAlgorithm; return this; }

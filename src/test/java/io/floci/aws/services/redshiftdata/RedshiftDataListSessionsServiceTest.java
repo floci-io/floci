@@ -251,7 +251,7 @@ class RedshiftDataListSessionsServiceTest {
             Driver.load();
             context.setAccessKeyId("owner");
             RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-            when(resolver.resolve(any(), any())).thenAnswer(invocation -> {
+            when(resolver.resolve(any(), any(), any())).thenAnswer(invocation -> {
                 JsonNode request = invocation.getArgument(0);
                 String region = invocation.getArgument(1);
                 boolean serverless = request.has("WorkgroupName");

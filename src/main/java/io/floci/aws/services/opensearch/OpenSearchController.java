@@ -4,7 +4,9 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
+import io.floci.aws.services.opensearch.model.AuthorizedPrincipal;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.DomainEndpointOptions;
@@ -16,7 +18,14 @@ import io.floci.aws.services.opensearch.model.OpenSearchVpcEndpoint;
 import io.floci.aws.services.opensearch.model.SoftwareUpdateOptions;
 import io.floci.aws.services.opensearch.model.VpcOptions;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.*;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -59,11 +68,6 @@ public class OpenSearchController {
         this.objectMapper = objectMapper;
     }
 
-    /** For {@link ElasticsearchController}, which delegates the domain operations only. */
-    OpenSearchController(OpenSearchService service, RegionResolver regionResolver, ObjectMapper objectMapper) {
-        this(service, null, regionResolver, objectMapper);
-    }
-
     @POST
     @Path("/opensearch/domain")
     public Response createDomain(@Context HttpHeaders headers, String body) {
@@ -82,7 +86,7 @@ public class OpenSearchController {
                     parseAdvancedSecurityOptions(req.path("AdvancedSecurityOptions")),
                     parseEncryptionAtRestOptions(req.path("EncryptionAtRestOptions")),
                     parseNodeToNodeEncryptionOptions(req.path("NodeToNodeEncryptionOptions")),
-                    parseDomainEndpointOptions(req.path("DomainEndpointOptions")),
+                    parseDomainEndpointOptions(req.path("DomainEndpointOptions"), null),
                     parseAdvancedOptions(req.path("AdvancedOptions")),
                     JsonNodes.asText(req.path("IPAddressType"), null),
                     parseOffPeakWindowOptions(req.path("OffPeakWindowOptions")),
@@ -182,6 +186,7 @@ public class OpenSearchController {
                                         String body) {
         try {
             JsonNode req = objectMapper.readTree(body);
+            boolean dryRun = dryRun(req);
             String engineVersion = JsonNodes.asText(req.path("EngineVersion"), null);
             String accessPolicies = JsonNodes.asText(req.path("AccessPolicies"), null);
             ClusterConfig clusterConfig = parseClusterConfig(req.path("ClusterConfig"));
@@ -192,14 +197,18 @@ public class OpenSearchController {
                     parseAdvancedSecurityOptions(req.path("AdvancedSecurityOptions")),
                     parseEncryptionAtRestOptions(req.path("EncryptionAtRestOptions")),
                     parseNodeToNodeEncryptionOptions(req.path("NodeToNodeEncryptionOptions")),
-                    parseDomainEndpointOptions(req.path("DomainEndpointOptions")),
+                    parseDomainEndpointOptions(req.path("DomainEndpointOptions"),
+                            service.findDomain(domainName, regionResolver.resolveRegion(headers))
+                                    .map(Domain::getDomainEndpointOptions).orElse(null)),
                     parseAdvancedOptions(req.path("AdvancedOptions")),
                     JsonNodes.asText(req.path("IPAddressType"), null),
                     parseOffPeakWindowOptions(req.path("OffPeakWindowOptions")),
                     parseSoftwareUpdateOptions(req.path("SoftwareUpdateOptions")));
 
             Domain domain = service.updateDomainConfig(domainName, engineVersion, clusterConfig,
-                    ebsOptions, accessPolicies, options, regionResolver.resolveRegion(headers));
+                    ebsOptions, accessPolicies, options, regionResolver.resolveRegion(headers), dryRun);
+            String deploymentType = dryRun ? OpenSearchDeploymentTypes.of(objectMapper, domain, engineVersion,
+                    clusterConfig, ebsOptions, accessPolicies, options) : null;
 
             long epochSeconds = domain.getCreatedAt() != null ? domain.getCreatedAt().getEpochSecond() : 0;
             ObjectNode response = objectMapper.createObjectNode();
@@ -218,6 +227,13 @@ public class OpenSearchController {
             versionSection.set("Status", configStatusNode(epochSeconds));
 
             attachDomainOptionConfigs(domainConfig, domain, epochSeconds);
+            if (dryRun) {
+                // The domain's configuration as it is, and the deployment the change would take on AWS.
+                ObjectNode results = response.putObject("DryRunResults").put("DeploymentType", deploymentType);
+                if (OpenSearchDeploymentTypes.BLUE_GREEN.equals(deploymentType)) {
+                    results.put("Message", OpenSearchDeploymentTypes.BLUE_GREEN_MESSAGE);
+                }
+            }
 
             return Response.ok(response).build();
         } catch (AwsException e) {
@@ -225,6 +241,52 @@ public class OpenSearchController {
         } catch (JacksonException e) {
             throw new AwsException("ValidationException", e.getMessage(), 400);
         }
+    }
+
+    /**
+     * {@code DryRun} and {@code DryRunMode}, read before the domain is looked up: AWS refuses a {@code DryRun} that
+     * isn't a boolean (it reads the strings "true" and "false" as booleans), a {@code DryRunMode} that isn't a string,
+     * or an unknown one, ahead of an unknown domain (measured in us-east-1).
+     */
+    private static boolean dryRun(JsonNode req) {
+        JsonNode mode = req.path("DryRunMode");
+        if (!mode.isMissingNode() && !mode.isNull()) {
+            if (!mode.isString()) {
+                throw new AwsException("SerializationException", notAString(mode), 400);
+            }
+            String value = JsonNodes.asText(mode, null);
+            if (!"Basic".equals(value) && !"Verbose".equals(value)) {
+                throw SmithyValidationErrors.validationException("Value '" + value + "' at 'dryRunMode' failed to "
+                        + "satisfy constraint: Member must satisfy enum value set: [Verbose, Basic]");
+            }
+        }
+        JsonNode dryRun = req.path("DryRun");
+        if (dryRun.isMissingNode() || dryRun.isNull()) {
+            return false;
+        }
+        if (dryRun.isBoolean()) {
+            return dryRun.booleanValue();
+        }
+        String text = dryRun.isString() ? JsonNodes.asText(dryRun, null) : null;
+        if ("true".equals(text) || "false".equals(text)) {
+            return Boolean.parseBoolean(text);
+        }
+        throw new AwsException("SerializationException", dryRun.isNumber()
+                ? "NUMBER_VALUE cannot be converted to Boolean" : "Unexpected token received from parser", 400);
+    }
+
+    /** AWS's message for a JSON value given where a string member belongs; an array gets none. */
+    private static String notAString(JsonNode value) {
+        if (value.isObject()) {
+            return "Start of structure or map found where not expected";
+        }
+        if (value.isNumber()) {
+            return "NUMBER_VALUE cannot be converted to String";
+        }
+        if (value.isBoolean()) {
+            return (value.booleanValue() ? "TRUE_VALUE" : "FALSE_VALUE") + " cannot be converted to String";
+        }
+        return null;
     }
 
     @DELETE
@@ -343,7 +405,7 @@ public class OpenSearchController {
                                              @PathParam("engineVersion") String engineVersion) {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode details = response.putArray("InstanceTypeDetails");
-        for (String instanceType : OpenSearchInstanceTypes.listAll()) {
+        for (String instanceType : OpenSearchInstanceTypes.listFor(engineVersion)) {
             OpenSearchInstanceTypes.InstanceTypeSpec spec = OpenSearchInstanceTypes.specOf(instanceType);
             ObjectNode detail = objectMapper.createObjectNode();
             detail.put("InstanceType", spec.instanceType());
@@ -363,6 +425,7 @@ public class OpenSearchController {
     public Response describeInstanceTypeLimits(@Context HttpHeaders headers,
                                                 @PathParam("engineVersion") String engineVersion,
                                                 @PathParam("instanceType") String instanceType) {
+        OpenSearchInstanceTypes.requireSupported(instanceType, engineVersion);
         OpenSearchInstanceTypes.InstanceTypeSpec spec = OpenSearchInstanceTypes.specOf(instanceType);
         if (spec == null) {
             // Generic fallback so freshly announced types don't 404 here.
@@ -455,14 +518,17 @@ public class OpenSearchController {
             JsonNode req = objectMapper.readTree(body);
             String domainName = JsonNodes.asText(req.path("DomainName"), null);
             String targetVersion = JsonNodes.asText(req.path("TargetVersion"), null);
-            Domain domain = service.upgradeDomain(domainName, targetVersion,
-                    regionResolver.resolveRegion(headers));
+            boolean checkOnly = JsonNodes.asBoolean(req.path("PerformCheckOnly"), false);
+            String region = regionResolver.resolveRegion(headers);
+            Domain domain = checkOnly
+                    ? service.requireUpgradable(domainName, targetVersion, region)
+                    : service.upgradeDomain(domainName, targetVersion, region);
 
             ObjectNode response = objectMapper.createObjectNode();
             response.put("UpgradeId", UUID.randomUUID().toString());
             response.put("DomainName", domain.getDomainName());
-            response.put("TargetVersion", domain.getEngineVersion());
-            response.put("PerformCheckOnly", false);
+            response.put("TargetVersion", targetVersion);
+            response.put("PerformCheckOnly", checkOnly);
             return Response.ok(response).build();
         } catch (AwsException e) {
             throw e;
@@ -583,6 +649,48 @@ public class OpenSearchController {
         return vpcEndpointSummaries(vpcEndpoints.listForDomain(domainName, regionResolver.resolveRegion(headers)));
     }
 
+    @POST
+    @Path("/opensearch/domain/{domainName}/authorizeVpcEndpointAccess")
+    public Response authorizeVpcEndpointAccess(@Context HttpHeaders headers,
+                                               @PathParam("domainName") String domainName, String body) {
+        AuthorizedPrincipal principal = vpcEndpoints.authorize(domainName, readBody(body),
+                regionResolver.resolveRegion(headers));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("AuthorizedPrincipal", toAuthorizedPrincipalNode(principal));
+        return Response.ok(response).build();
+    }
+
+    @POST
+    @Path("/opensearch/domain/{domainName}/revokeVpcEndpointAccess")
+    public Response revokeVpcEndpointAccess(@Context HttpHeaders headers,
+                                            @PathParam("domainName") String domainName, String body) {
+        vpcEndpoints.revoke(domainName, readBody(body), regionResolver.resolveRegion(headers));
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    /** A domain has at most ten principals, so one page holds them all. */
+    @GET
+    @Path("/opensearch/domain/{domainName}/listVpcEndpointAccess")
+    public Response listVpcEndpointAccess(@Context HttpHeaders headers, @PathParam("domainName") String domainName) {
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode list = response.putArray("AuthorizedPrincipalList");
+        vpcEndpoints.authorizedPrincipals(domainName, regionResolver.resolveRegion(headers))
+                .forEach(principal -> list.add(toAuthorizedPrincipalNode(principal)));
+        response.putNull("NextToken");
+        return Response.ok(response).build();
+    }
+
+    private ObjectNode toAuthorizedPrincipalNode(AuthorizedPrincipal principal) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("PrincipalType", principal.type());
+        node.put("Principal", principal.principal());
+        if (principal.supportedRegions() != null) {
+            ArrayNode regions = node.putObject("ServiceOptions").putArray("SupportedRegions");
+            principal.supportedRegions().forEach(regions::add);
+        }
+        return node;
+    }
+
     private Response vpcEndpointSummaries(List<OpenSearchVpcEndpoint> endpoints) {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode list = response.putArray("VpcEndpointSummaryList");
@@ -641,8 +749,8 @@ public class OpenSearchController {
         // The Terraform AWS provider's create waiter polls this, not Processing.
         node.put("DomainProcessingStatus",
                 domain.isDeleted() ? "Deleting" : domain.isProcessing() ? "Creating" : "Active");
-        String endpoint = domain.getEndpoint() != null
-                ? domain.getEndpoint().replaceFirst("(?i)^https?://", "") : "";
+        String clientEndpoint = service.clientEndpoint(domain);
+        String endpoint = clientEndpoint != null ? clientEndpoint.replaceFirst("(?i)^https?://", "") : "";
         if (domain.getVpcOptions() == null) {
             node.put("Endpoint", endpoint);
         } else if (!endpoint.isEmpty()) {
@@ -994,8 +1102,10 @@ public class OpenSearchController {
             if (mu.has("MasterUserARN")) {
                 m.setMasterUserArn(JsonNodes.asText(mu.get("MasterUserARN")));
             }
-            // Master password intentionally not stored — AWS never echoes it
-            // back and we have no use for it without a real security plugin.
+            if (mu.has("MasterUserPassword")) {
+                // Held only until the service hashes it; it is never stored or answered.
+                m.setMasterUserPassword(JsonNodes.asText(mu.get("MasterUserPassword")));
+            }
             opts.setMasterUserOptions(m);
         }
         return opts;
@@ -1026,11 +1136,19 @@ public class OpenSearchController {
         return opts;
     }
 
-    private DomainEndpointOptions parseDomainEndpointOptions(JsonNode node) {
+    /** The options a request sets, the ones it leaves out as they are in {@code current}. */
+    private DomainEndpointOptions parseDomainEndpointOptions(JsonNode node, DomainEndpointOptions current) {
         if (node == null || node.isMissingNode() || node.isNull()) {
             return null;
         }
         DomainEndpointOptions opts = new DomainEndpointOptions();
+        if (current != null) {
+            opts.setEnforceHttps(current.isEnforceHttps());
+            opts.setTlsSecurityPolicy(current.getTlsSecurityPolicy());
+            opts.setCustomEndpointEnabled(current.isCustomEndpointEnabled());
+            opts.setCustomEndpoint(current.getCustomEndpoint());
+            opts.setCustomEndpointCertificateArn(current.getCustomEndpointCertificateArn());
+        }
         if (node.has("EnforceHTTPS")) {
             opts.setEnforceHttps(JsonNodes.asBoolean(node.get("EnforceHTTPS"), false));
         }

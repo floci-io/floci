@@ -13,6 +13,7 @@ public final class KmsKeyTypes {
     private final KmsKeyType eccSecgP256k1;
     private final KmsKeyType ed25519;
     private final KmsKeyType mlDsa;
+    private final KmsKeyType mlKem;
     private final KmsKeyType sm2;
 
     public KmsKeyTypes(SecureRandom random) {
@@ -23,6 +24,7 @@ public final class KmsKeyTypes {
         this.eccSecgP256k1 = new EccSecgP256k1KeyType(random);
         this.ed25519 = new Ed25519KeyType();
         this.mlDsa = new MlDsaKeyType();
+        this.mlKem = new MlKemKeyType(random);
         this.sm2 = new Sm2KeyType(random);
     }
 
@@ -38,6 +40,7 @@ public final class KmsKeyTypes {
             case ECC -> spec == KmsKeySpec.ECC_SECG_P256K1 ? eccSecgP256k1 : eccNist;
             case ED25519 -> ed25519;
             case ML_DSA -> mlDsa;
+            case ML_KEM -> mlKem;
             case SM2 -> sm2;
         };
     }

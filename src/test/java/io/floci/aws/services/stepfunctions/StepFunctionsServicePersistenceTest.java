@@ -4,23 +4,27 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.ActivityTask;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
+import io.floci.aws.services.stepfunctions.model.MapRun;
 import io.floci.aws.services.stepfunctions.model.MockedTestCase;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -34,11 +38,13 @@ import java.util.function.BiConsumer;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -112,11 +118,11 @@ class StepFunctionsServicePersistenceTest {
             history.add(succeeded);
             execution.setStatus("SUCCEEDED");
             execution.setOutput("{\"result\":true}");
-            invocation.<BiConsumer<Execution, List<HistoryEvent>>>getArgument(4)
+            invocation.<BiConsumer<Execution, List<HistoryEvent>>>getArgument(5)
                     .accept(execution, history);
             return null;
         }).when(aslExecutor).executeAsync(any(StateMachine.class), any(Execution.class), anyList(),
-                isNull(), any());
+                isNull(), any(DataKeyRenewal.class), any());
 
         StepFunctionsService beforeRestart = serviceWithStorage(storage);
         Execution started = beforeRestart.startExecution(STATE_MACHINE_ARN, "completed", "{}", "us-east-1");
@@ -128,6 +134,65 @@ class StepFunctionsServicePersistenceTest {
         assertEquals("SUCCEEDED", afterRestart.describeExecution(EXECUTION_ARN).getStatus());
         assertEquals("{\"result\":true}", afterRestart.describeExecution(EXECUTION_ARN).getOutput());
         assertHistoryEquals(expectedHistory, afterRestart.getExecutionHistory(EXECUTION_ARN));
+    }
+
+    @Test
+    void startedConfigurationSurvivesReloadAfterTheStateMachineChanges() {
+        PersistentTestStorageFactory storage = new PersistentTestStorageFactory(tempDir);
+        StateMachine stateMachine = stateMachine();
+        AccountAwareStorageBackend<StateMachine> machines = storage.create("stepfunctions",
+                "sfn-state-machines.json", new TypeReference<Map<String, StateMachine>>() {});
+        machines.putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, stateMachine);
+        Mockito.when(regionResolver.buildArn("states", "us-east-1", "execution:TestStateMachine:snapshot"))
+                .thenReturn(EXECUTION_ARN);
+        serviceWithStorage(storage).startExecution(STATE_MACHINE_ARN, "snapshot", "{}", "us-east-1");
+        StateMachine updated = stateMachine();
+        updated.setDefinition("{\"StartAt\":\"Later\",\"States\":{\"Later\":{\"Type\":\"Pass\",\"End\":true}}}");
+        updated.setRoleArn("arn:aws:iam::000000000000:role/later-role");
+        machines.putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, updated);
+        storage.flushAll();
+
+        StateMachine described = serviceWithStorage(new PersistentTestStorageFactory(tempDir))
+                .describeStateMachineForExecution(EXECUTION_ARN);
+
+        assertEquals(STATE_MACHINE_ARN, described.getStateMachineArn());
+        assertEquals(stateMachine.getDefinition(), described.getDefinition());
+        assertEquals(stateMachine.getRoleArn(), described.getRoleArn());
+    }
+
+    @Test
+    void anExecutionRecordedWithoutItsConfigurationFallsBackToTheStateMachine() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        executionStore(storage).putForAccount(DEFAULT_ACCOUNT, EXECUTION_ARN, running(EXECUTION_ARN));
+        StepFunctionsService service = serviceWithStorage(storage);
+
+        AwsException gone = assertThrows(AwsException.class,
+                () -> service.describeStateMachineForExecution(EXECUTION_ARN));
+        assertEquals("ExecutionDoesNotExist", gone.getErrorCode());
+
+        storage.create("stepfunctions", "sfn-state-machines.json",
+                new TypeReference<Map<String, StateMachine>>() {})
+                .putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, stateMachine());
+        assertEquals(stateMachine().getDefinition(),
+                service.describeStateMachineForExecution(EXECUTION_ARN).getDefinition());
+    }
+
+    @Test
+    void anActivitysEncryptionConfigurationIsKeptAfterReload() {
+        PersistentTestStorageFactory storage = new PersistentTestStorageFactory(tempDir);
+        String arn = "arn:aws:states:us-east-1:000000000000:activity:encrypted";
+        Mockito.when(regionResolver.buildArn("states", "us-east-1", "activity:encrypted")).thenReturn(arn);
+        ObjectNode configuration = JacksonConfig.jsonMapper().createObjectNode()
+                .put("type", "CUSTOMER_MANAGED_KMS_KEY")
+                .put("kmsKeyId", "arn:aws:kms:us-east-1:000000000000:key/5d8f2c1e-0000-4000-8000-000000000000");
+        List<EncryptionKey> checked = new ArrayList<>();
+        serviceWithStorage(storage).createActivity("encrypted", "us-east-1", Map.of(), configuration, checked::add);
+        storage.flushAll();
+
+        Activity reloaded = serviceWithStorage(new PersistentTestStorageFactory(tempDir)).describeActivity(arn);
+
+        assertEquals(configuration, reloaded.getEncryptionConfiguration());
+        assertEquals(List.of(new EncryptionKey(configuration.path("kmsKeyId").asString(), arn)), checked);
     }
 
     @Test
@@ -150,9 +215,19 @@ class StepFunctionsServicePersistenceTest {
                 new TypeReference<Map<String, StateMachine>>() {})
                 .putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, stateMachine);
         Execution started = beforeRestart.startExecution(STATE_MACHINE_ARN, "waiting", "{}", "us-east-1");
-        ActivityTask task = beforeRestart.getActivityTask(activity.getActivityArn(), "worker");
+        ActivityTask task = assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> beforeRestart.getActivityTask(activity.getActivityArn(), "worker"));
         String taskToken = task.getTaskToken();
-        List<HistoryEvent> expectedHistory = new ArrayList<>(beforeRestart.getExecutionHistory(started.getExecutionArn()));
+        List<HistoryEvent> liveHistory = beforeRestart.getExecutionHistory(started.getExecutionArn());
+        await().atMost(Duration.ofSeconds(5)).until(() -> {
+            synchronized (liveHistory) {
+                return "ActivityStarted".equals(liveHistory.getLast().getType());
+            }
+        });
+        List<HistoryEvent> expectedHistory;
+        synchronized (liveHistory) {
+            expectedHistory = new ArrayList<>(liveHistory);
+        }
         storage.flushAll();
         realExecutor.stop();
 
@@ -211,6 +286,99 @@ class StepFunctionsServicePersistenceTest {
         assertEquals(Map.of(), aborted.getDetails());
 
         verifyNoInteractions(aslExecutor, mockLoader, regionResolver);
+    }
+
+    @Test
+    void abandonedMapRunIsAbortedOnRestartInItsOwnAccount() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        AccountAwareStorageBackend<MapRun> mapRuns = mapRunStore(storage);
+        MapProgress progress = new MapProgress(3, 3, 1, ToleratedFailures.UNDECLARED);
+        progress.started(1);
+        MapRun running = new ActiveMapRun("map-run", EXECUTION_ARN, EPOCH_SECONDS_2023_11_14, progress).running();
+        mapRuns.putForAccount(OTHER_ACCOUNT, "map-run", running);
+
+        serviceWithStorage(storage).abortAbandonedExecutions();
+
+        MapRun aborted = mapRuns.getForAccount(OTHER_ACCOUNT, "map-run").orElseThrow();
+        assertEquals("ABORTED", aborted.getStatus());
+        assertStopDateInEpochSeconds(aborted.getStopDate());
+        assertTrue(mapRuns.getForAccount(DEFAULT_ACCOUNT, "map-run").isEmpty());
+    }
+
+    @Test
+    void aMapRunInProgressAtAResetLeavesNoRecord() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        StepFunctionsService service = serviceRunningTheExecution(storage);
+        service.openMapRun(mapRunOfThree(ToleratedFailures.UNDECLARED));
+
+        service.clear();
+        mapRunStore(storage).clear();
+        service.closeMapRun("map-run", ActiveMapRun.FAILED);
+
+        assertTrue(mapRunStore(storage).scanAllAccounts().isEmpty());
+    }
+
+    @Test
+    void anExecutionThatAResetTookAwayRecordsNoMapRun() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        StepFunctionsService service = serviceRunningTheExecution(storage);
+        service.clear();
+
+        service.openMapRun(mapRunOfThree(ToleratedFailures.UNDECLARED));
+        service.closeMapRun("map-run", ActiveMapRun.FAILED);
+
+        assertTrue(mapRunStore(storage).scanAllAccounts().isEmpty());
+    }
+
+    @Test
+    void aMapRunThatOpensAsItsExecutionIsStoppedIsAborted() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        StepFunctionsService service = serviceRunningTheExecution(storage);
+        service.stopExecution(EXECUTION_ARN, null, null);
+
+        service.openMapRun(mapRunOfThree(ToleratedFailures.UNDECLARED));
+
+        assertEquals("ABORTED", service.describeMapRun("map-run").getStatus());
+        assertEquals("ABORTED", mapRunStore(storage).getForAccount(DEFAULT_ACCOUNT, "map-run").orElseThrow()
+                .getStatus());
+    }
+
+    @Test
+    void aMapRunWithMoreFailedItemsThanItToleratesNowDoesNotSucceed() {
+        StepFunctionsService service = serviceRunningTheExecution(new SharedStorageFactory());
+        ActiveMapRun run = mapRunOfThree(ToleratedFailures.UNDECLARED.with(1L, null));
+        service.openMapRun(run);
+        run.progress().started(1);
+        run.progress().failed(1);
+        run.progress().update(null, 0L, null);
+
+        assertEquals("The map run failed because a tolerated failure threshold was exceeded. 1 of 3 items failed.",
+                service.completeMapRun("map-run"));
+        assertEquals("RUNNING", service.describeMapRun("map-run").getStatus());
+
+        run.progress().update(null, 1L, null);
+        assertNull(service.completeMapRun("map-run"));
+        assertEquals("SUCCEEDED", service.describeMapRun("map-run").getStatus());
+    }
+
+    private static ActiveMapRun mapRunOfThree(ToleratedFailures tolerated) {
+        return new ActiveMapRun("map-run", EXECUTION_ARN, EPOCH_SECONDS_2023_11_14,
+                new MapProgress(3, 3, 1, tolerated));
+    }
+
+    /** A service whose {@link #EXECUTION_ARN} has started and stays in progress. */
+    private StepFunctionsService serviceRunningTheExecution(StorageFactory storage) {
+        storage.create("stepfunctions", "sfn-state-machines.json", new TypeReference<Map<String, StateMachine>>() {})
+                .putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, stateMachine());
+        Mockito.when(regionResolver.buildArn("states", "us-east-1", "execution:TestStateMachine:HelloWorld"))
+                .thenReturn(EXECUTION_ARN);
+        StepFunctionsService service = serviceWithStorage(storage);
+        service.startExecution(STATE_MACHINE_ARN, "HelloWorld", "{}", "us-east-1");
+        return service;
+    }
+
+    private static AccountAwareStorageBackend<MapRun> mapRunStore(StorageFactory storage) {
+        return storage.create("stepfunctions", "sfn-map-runs.json", new TypeReference<Map<String, MapRun>>() {});
     }
 
     @Test
@@ -354,9 +522,9 @@ class StepFunctionsServicePersistenceTest {
 
         @Override
         public void executeAsync(StateMachine stateMachine, Execution execution,
-                                 List<HistoryEvent> history, MockedTestCase mockedTestCase,
+                                 List<HistoryEvent> history, MockedTestCase mockedTestCase, DataKeyRenewal dataKey,
                                  BiConsumer<Execution, List<HistoryEvent>> onUpdate) {
-            super.executeAsync(stateMachine, execution, history, mockedTestCase,
+            super.executeAsync(stateMachine, execution, history, mockedTestCase, dataKey,
                     (updatedExecution, updatedHistory) -> {
                         try {
                             onUpdate.accept(updatedExecution, updatedHistory);
@@ -391,7 +559,9 @@ class StepFunctionsServicePersistenceTest {
 
     private StepFunctionsService serviceWithStorage(StorageFactory storage, AslExecutor executor) {
         return new StepFunctionsService(storage, regionResolver, executor,
-                JacksonConfig.jsonMapper(), mockLoader, Mockito.mock(StepFunctionsEventPublisher.class));
+                JacksonConfig.jsonMapper(), mockLoader, Mockito.mock(StepFunctionsEventPublisher.class),
+                Mockito.mock(KmsService.class),
+                Mockito.mock(StepFunctionsKeyAuthorizer.class));
     }
 
     private static AccountAwareStorageBackend<Execution> executionStore(StorageFactory storage) {

@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.customDomain;
+import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.jwtPayload;
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.requestCertificate;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
@@ -29,6 +30,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @QuarkusTestResource(value = CognitoFederatedSignInIntegrationTest.GoogleProviderResource.class,
@@ -105,10 +107,11 @@ class CognitoFederatedSignInIntegrationTest {
                     .queryParam("state", queryParameter(location, "state")).queryParam("code", "provider-code")
                     .when().get("/oauth2/idpresponse").then().statusCode(302).extract().header("Location");
             assertEquals("client-state", queryParameter(callback, "state"));
-            given().header("Host", domain).formParam("grant_type", "authorization_code")
+            String idToken = given().header("Host", domain).formParam("grant_type", "authorization_code")
                     .formParam("client_id", clientId).formParam("code", queryParameter(callback, "code"))
                     .formParam("redirect_uri", "https://client.example/callback")
-                    .when().post("/oauth2/token").then().statusCode(200).body("token_type", equalTo("Bearer"));
+                    .when().post("/oauth2/token").then().statusCode(200).body("token_type", equalTo("Bearer"))
+                    .extract().path("id_token");
 
             JsonNode users = cognitoJson("ListUsers", "{\"UserPoolId\":\"%s\"}".formatted(poolId)).path("Users");
             assertEquals(1, users.size());
@@ -130,6 +133,7 @@ class CognitoFederatedSignInIntegrationTest {
             assertEquals("Google", identity.path("providerName").asString());
             assertEquals("Google", identity.path("providerType").asString());
             assertEquals("provider-subject", identity.path("userId").asString());
+            assertIdTokenIdentity(idToken, identity);
         }
 
         cognitoAction("AdminDisableUser", """
@@ -244,7 +248,7 @@ class CognitoFederatedSignInIntegrationTest {
             JsonNode identities = OBJECT_MAPPER.readTree(attributeValue(attributes, "identities")).get(0);
             assertEquals("LocalOidc", identities.path("providerName").asString());
             assertEquals("provider-subject", identities.path("userId").asString());
-            assertFalse(identities.path("primary").asBoolean());
+            assertIdTokenIdentity(tokenResponse.path("id_token"), identities);
             String accessToken = tokenResponse.path("access_token").toString();
             assertFalse(accessToken.isBlank());
 
@@ -256,6 +260,59 @@ class CognitoFederatedSignInIntegrationTest {
                     .body("authorization_endpoint", equalTo("https://" + DOMAIN + "/oauth2/authorize"))
                     .body("grant_types_supported[1]", equalTo("authorization_code"));
         }
+    }
+
+    // Catches: Floci's own request to an identity provider's token endpoint reaching the instance-metadata address.
+    @Test
+    void idpResponseRefusesATokenEndpointOnTheMetadataAddress() throws Exception {
+        String domain = "federated-metadata-" + System.nanoTime() + ".teos.localhost.floci.io";
+        String poolId = cognitoJson("CreateUserPool", "{\"PoolName\":\"MetadataIdpPool\"}")
+                .path("UserPool").path("Id").asString();
+        String clientId = cognitoJson("CreateUserPoolClient", """
+                {"UserPoolId":"%s","ClientName":"metadata-client","AllowedOAuthFlowsUserPoolClient":true,
+                 "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid"],"CallbackURLs":["https://client.example/callback"]}
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
+        cognitoJson("CreateIdentityProvider", """
+                {"UserPoolId":"%s","ProviderName":"MetadataIdp","ProviderType":"OIDC",
+                 "ProviderDetails":{"authorize_url":"https://idp.example/authorize","token_url":"http://169.254.169.254/latest/meta-data/","attributes_url":"http://169.254.169.254/latest/meta-data/iam/","client_id":"provider-client"},
+                 "AttributeMapping":{"username":"sub"}}
+                """.formatted(poolId));
+        cognitoJson("CreateUserPoolDomain", customDomain(domain, poolId, requestCertificate(domain)));
+        String location = given()
+                .redirects().follow(false)
+                .header("Host", domain)
+                .queryParam("client_id", clientId)
+                .queryParam("redirect_uri", "https://client.example/callback")
+                .queryParam("response_type", "code")
+                .queryParam("scope", "openid")
+                .queryParam("identity_provider", "MetadataIdp")
+                .when()
+                .get("/oauth2/authorize")
+                .then().statusCode(302).extract().header("Location");
+
+        given()
+                .redirects().follow(false)
+                .header("Host", domain)
+                .queryParam("state", queryParameter(location, "state"))
+                .queryParam("code", "provider-code")
+                .when()
+                .get("/oauth2/idpresponse")
+                .then()
+                .statusCode(400)
+                .body("error", equalTo("invalid_request"))
+                .body("error_description", equalTo(
+                        "Identity provider MetadataIdp token endpoint resolves to a link-local or metadata address"));
+
+        assertEquals(0, cognitoJson("ListUsers", "{\"UserPoolId\":\"%s\"}".formatted(poolId)).path("Users").size());
+    }
+
+    private static void assertIdTokenIdentity(String idToken, JsonNode attributeIdentity) throws Exception {
+        JsonNode claim = jwtPayload(idToken).path("identities");
+        assertTrue(claim.isArray(), claim.toString());
+        assertEquals(1, claim.size());
+        assertEquals(attributeIdentity, claim.get(0));
+        assertEquals("true", claim.get(0).path("primary").stringValue());
+        assertTrue(Long.parseLong(claim.get(0).path("dateCreated").stringValue()) > 1_600_000_000_000L);
     }
 
     private String queryParameter(String location, String name) {

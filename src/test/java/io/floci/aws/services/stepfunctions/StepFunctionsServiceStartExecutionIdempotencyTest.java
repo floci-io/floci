@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -55,7 +56,8 @@ class StepFunctionsServiceStartExecutionIdempotencyTest {
         eventPublisher = mock(StepFunctionsEventPublisher.class);
         StepFunctionsService svc =
                 new StepFunctionsService(factory, region, null, JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
-                eventPublisher);
+                eventPublisher, mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class));
 
         StateMachine sm = new StateMachine();
         sm.setStateMachineArn(SM_ARN);
@@ -89,6 +91,15 @@ class StepFunctionsServiceStartExecutionIdempotencyTest {
         assertEquals(1234567.0, result.getStartDate());
         // Nothing changed status, so no second RUNNING event is published.
         verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    void anExecutionSavedWithoutAnInputMatchesARepeatedStartWithoutOne() {
+        StepFunctionsService service = buildService("STANDARD");
+        seedExecution("run", null, "RUNNING");
+
+        assertEquals(1234567.0, service.startExecution(SM_ARN, "run", null, REGION).getStartDate());
+        assertEquals(1234567.0, service.startExecution(SM_ARN, "run", "{}", REGION).getStartDate());
     }
 
     @Test

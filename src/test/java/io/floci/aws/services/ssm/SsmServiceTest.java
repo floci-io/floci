@@ -1,12 +1,13 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestResources;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
@@ -17,9 +18,13 @@ import io.floci.aws.services.ssm.model.ParameterStringFilter;
 import io.floci.aws.services.ssm.model.ServiceSetting;
 import io.floci.aws.services.ssm.model.SsmAssociation;
 import io.floci.aws.services.ssm.model.SsmDocument;
+import io.floci.aws.services.ssm.session.SsmSessionService;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -84,11 +89,30 @@ class SsmServiceTest {
         );
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"mi-0123456789abcdef0", "ecs:cluster_container_runtime", "i-*",
-            "i-0123456789abcdef0/suffix", "arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0"})
-    void resolvesNoSessionResourceForAnUnsupportedTarget(String target) {
-        assertEquals(List.of(), ssmService.through("Target", target, "us-east-1"));
+    /** The lookup IAM reads the documents and parameters {@code service} holds through, with no session held. */
+    private static StoredResourceArns lookup(SsmService service) {
+        return new SsmStoredResourceArns(service, mock(SsmSessionService.class));
+    }
+
+    @Test
+    void aDocumentRecordsItsTypeUnderItsOwnArnAndItsAutomationDefinitions() {
+        String arns = "arn:aws:ssm:us-east-1:000000000000:";
+        ssmService.createDocument("Restart", "{}", "Automation", "us-east-1");
+        StoredResourceArns lookup = lookup(ssmService);
+        List<String> members = List.of("DocumentType", "CategoryEnum");
+        Map<String, List<String>> automation = Map.of("DocumentType", List.of("Automation"));
+
+        assertEquals(automation, lookup.recordedValues(arns + "document/Restart", members));
+        assertEquals(automation, lookup.recordedValues(arns + "automation-definition/Restart:$DEFAULT", members));
+        assertEquals(Map.of("DocumentType", List.of("Session")),
+                lookup.recordedValues("arn:aws:ssm:us-east-1::document/AWS-StartSSHSession", members));
+
+        assertEquals(Map.of(), lookup.recordedValues(arns + "document/Restart", List.of("CategoryEnum")));
+        assertEquals(Map.of(), lookup.recordedValues(arns + "document/Missing", members));
+        assertEquals(Map.of(), lookup.recordedValues(arns + "parameter/Restart", members));
+        assertEquals(Map.of(), lookup.recordedValues("arn:aws:ssm:us-west-2:000000000000:document/Restart", members));
+        assertEquals(Map.of(), lookup.recordedValues("arn:aws-cn:ssm:us-east-1:000000000000:document/Restart", members));
+        assertEquals(Map.of(), lookup.recordedValues("arn:aws:ssm:us-east-1::document/Restart", members));
     }
 
     @Test
@@ -97,7 +121,76 @@ class SsmServiceTest {
         assertEquals(List.of("arn:aws:ssm:us-east-1:000000000000:association/" + id),
                 RequestResources.ofBody("ssm:UpdateAssociation",
                         MAPPER.readTree("{\"AssociationId\":\"" + id + "\"}"),
-                        "aws", "us-east-1", "000000000000", ssmService));
+                        "aws", "us-east-1", "000000000000", lookup(ssmService)));
+    }
+
+    @Test
+    void publicParametersAndCatalogPathsResolveWithoutAnAccountUnlessStored() throws Exception {
+        InMemoryStorage<String, Parameter> parameters = new InMemoryStorage<>();
+        SsmService service = new SsmService(parameters, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), 5,
+                new RegionResolver("us-east-1", "000000000000"), new Ec2ImageCatalog(), null);
+        String callerPrefix = "arn:aws:ssm:us-east-1:000000000000:parameter/";
+        String publicPrefix = "arn:aws:ssm:us-east-1::parameter/";
+        String amiName = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64";
+        String publicArn = publicPrefix + "aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64";
+
+        assertEquals(List.of(publicArn), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"" + amiName + "\"}"), "aws", "us-east-1", "000000000000", lookup(service)));
+        assertEquals(List.of(publicArn), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\" " + amiName + " \"}"), "aws", "us-east-1", "000000000000", lookup(service)));
+        assertEquals(List.of(publicArn), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"" + publicArn + "\"}"), "aws", "us-east-1", "000000000000", lookup(service)));
+        assertEquals(List.of("arn:aws-us-gov:ssm:us-gov-west-1::parameter" + amiName), RequestResources.ofBody(
+                "ssm:GetParameter", MAPPER.readTree("{\"Name\":\"" + amiName + "\"}"),
+                "aws-us-gov", "us-gov-west-1", "000000000000", lookup(service)));
+        assertEquals(List.of("arn:aws-cn:ssm:cn-north-1::parameter" + amiName), RequestResources.ofBody(
+                "ssm:GetParameter", MAPPER.readTree("{\"Name\":\"" + amiName + "\"}"),
+                "aws-cn", "cn-north-1", "000000000000", lookup(service)));
+
+        assertEquals(List.of(publicPrefix + "aws/service"), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/aws/service\"}"), "aws", "us-east-1", "000000000000", lookup(service)));
+        assertEquals(List.of(publicPrefix + "aws/service/"), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/aws/service/\"}"), "aws", "us-east-1", "000000000000", lookup(service)));
+        assertEquals(List.of(publicPrefix + "aws/service/ami-amazon-linux-latest"), RequestResources.ofBody(
+                "ssm:GetParametersByPath", MAPPER.readTree("{\"Path\":\"/aws/service/ami-amazon-linux-latest\"}"),
+                "aws", "us-east-1", "000000000000", lookup(service)));
+
+        assertEquals(List.of(callerPrefix + amiName), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"/" + amiName + "\"}"), "aws", "us-east-1", "000000000000", lookup(service)));
+        assertEquals(List.of(callerPrefix + "aws/reference/secretsmanager/secret"), RequestResources.ofBody(
+                "ssm:GetParameter", MAPPER.readTree("{\"Name\":\"/aws/reference/secretsmanager/secret\"}"),
+                "aws", "us-east-1", "000000000000", lookup(service)));
+        assertEquals(List.of(callerPrefix + "aws/service-other/x"), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"/aws/service-other/x\"}"), "aws", "us-east-1", "000000000000", lookup(service)));
+        assertEquals(List.of(callerPrefix + "aws/service/not-in-catalog"), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"/aws/service/not-in-catalog\"}"),
+                "aws", "us-east-1", "000000000000", lookup(service)));
+        assertEquals(List.of(callerPrefix + "aws"), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/aws\"}"), "aws", "us-east-1", "000000000000", lookup(service)));
+        assertEquals(List.of(callerPrefix + "aws/service-other"), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/aws/service-other\"}"), "aws", "us-east-1", "000000000000", lookup(service)));
+        assertEquals(List.of(callerPrefix), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/\"}"), "aws", "us-east-1", "000000000000", lookup(service)));
+
+        assertEquals(List.of(publicArn, callerPrefix + "app/private"), RequestResources.ofBody("ssm:GetParameters",
+                MAPPER.readTree("{\"Names\":[\"" + amiName + "\",\"/app/private\"]}"),
+                "aws", "us-east-1", "000000000000", lookup(service)));
+
+        String retainedName = "/aws/service/retained-x";
+        parameters.put("us-east-1::" + retainedName, new Parameter(retainedName, "v2", "String"));
+        assertEquals(List.of(callerPrefix + "aws/service/retained-x"), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"" + retainedName + "\"}"), "aws", "us-east-1", "000000000000", lookup(service)));
+        assertEquals(List.of(callerPrefix + "aws/service/retained-x"), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"" + retainedName + ":1\"}"),
+                "aws", "us-east-1", "000000000000", lookup(service)));
+        assertEquals(List.of(callerPrefix + "aws/service"), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/aws/service\"}"), "aws", "us-east-1", "000000000000", lookup(service)));
+        assertEquals(List.of(publicPrefix + "aws/service/ami-amazon-linux-latest"), RequestResources.ofBody(
+                "ssm:GetParametersByPath", MAPPER.readTree("{\"Path\":\"/aws/service/ami-amazon-linux-latest\"}"),
+                "aws", "us-east-1", "000000000000", lookup(service)));
+        assertEquals(List.of(publicArn), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"" + amiName + "\"}"), "aws", "us-east-1", "000000000000", lookup(service)));
     }
 
     @Test
@@ -161,6 +254,94 @@ class SsmServiceTest {
         assertEquals("String", param.getType());
         assertEquals(1, param.getVersion());
         assertNotNull(param.getLastModifiedDate());
+    }
+
+    @Test
+    void putParameterCountsTheValueLimitInCharacters() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/limit/ok", "\u00e9" + "a".repeat(4095), "String", null, false, region);
+        AwsException ex = assertThrows(AwsException.class, () ->
+                ssmService.putParameter("/limit/over", "\u00e9" + "a".repeat(4096), "String", null, false, region));
+        assertEquals("ValidationException", ex.getErrorCode());
+    }
+
+    @Test
+    void putParameterWithoutTierTakesTheDefaultTierSetting() {
+        String region = "eu-west-1";
+        ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Advanced", region);
+        ssmService.putParameter("/limit/default-adv", "a".repeat(5000), "String", null, false, region);
+        assertEquals("Advanced", ssmService.getParameter("/limit/default-adv", region).getTier());
+    }
+
+    @Test
+    void putParameterWithoutTierKeepsTheAdvancedLimitOfTheDefaultTierSetting() {
+        String region = "eu-west-1";
+        ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Advanced", region);
+        AwsException ex = assertThrows(AwsException.class, () ->
+                ssmService.putParameter("/limit/default-adv-over", "a".repeat(8193), "String", null, false, region));
+        assertEquals("The specified parameter value is too large. Advanced-tier parameters support a maximum"
+                + " parameter value of 8192 characters.", ex.getMessage());
+    }
+
+    @Test
+    void putParameterWithoutTierIsStandardOnceTheDefaultTierSettingIsReset() {
+        String region = "eu-west-1";
+        ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Advanced", region);
+        ssmService.resetServiceSetting("/ssm/parameter-store/default-parameter-tier", region);
+        assertThrows(AwsException.class, () ->
+                ssmService.putParameter("/limit/default-std", "a".repeat(5000), "String", null, false, region));
+    }
+
+    @Test
+    void overwriteWithoutTierUpgradesAStandardParameterWhenTheDefaultIsIntelligentTiering() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/limit/it-up", "v", "String", null, false, region);
+        ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Intelligent-Tiering", region);
+        ssmService.putParameter("/limit/it-up", "a".repeat(5000), "String", null, true, region);
+        assertEquals("Advanced", ssmService.getParameter("/limit/it-up", region).getTier());
+    }
+
+    @Test
+    void overwriteWithoutTierStaysStandardWhenTheDefaultIsIntelligentTieringAndTheValueFits() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/limit/it-small", "v", "String", null, false, region);
+        ssmService.updateServiceSetting("/ssm/parameter-store/default-parameter-tier", "Intelligent-Tiering", region);
+        ssmService.putParameter("/limit/it-small", "w", "String", null, true, region);
+        assertEquals("Standard", ssmService.getParameter("/limit/it-small", region).getTier());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"text, v, Standard", "url, https://example.com, Advanced", "json, {}, Advanced",
+            "jsonc, {}, Advanced"})
+    void intelligentTieringPicksAdvancedForADataTypeThatNeedsIt(String dataType, String value, String expected) {
+        String region = "eu-west-1";
+        ssmService.putParameter("/tier/new", value, "String", null, false, null, null, null, "Intelligent-Tiering",
+                null, dataType, null, region);
+        assertEquals(expected, ssmService.getParameter("/tier/new", region).getTier());
+
+        // Changing the data type of a Standard parameter upgrades it in the same way.
+        ssmService.putParameter("/tier/changed", "v", "String", null, false, region);
+        ssmService.putParameter("/tier/changed", value, "String", null, true, null, null, null,
+                "Intelligent-Tiering", null, dataType, null, region);
+        assertEquals(expected, ssmService.getParameter("/tier/changed", region).getTier());
+    }
+
+    @Test
+    void overwriteWithoutTierKeepsAnAdvancedParameterWhenTheDefaultIsStandard() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/limit/adv-keep", "v", "String", null, false, null, null, null, "Advanced", null, region);
+        ssmService.putParameter("/limit/adv-keep", "a".repeat(5000), "String", null, true, region);
+        assertEquals("Advanced", ssmService.getParameter("/limit/adv-keep", region).getTier());
+    }
+
+    @Test
+    void putParameterOverwriteKeepsTheAdvancedLimit() {
+        String region = "eu-west-1";
+        ssmService.putParameter("/limit/adv", "v", "String", null, false, null, null, null, "Advanced", null, region);
+        ssmService.putParameter("/limit/adv", "a".repeat(8192), "String", null, true, region);
+        assertThrows(AwsException.class, () ->
+                ssmService.putParameter("/limit/adv", "a".repeat(8193), "String", null, true, region));
+        assertEquals(2, ssmService.getParameter("/limit/adv", region).getVersion());
     }
 
     @Test
@@ -302,6 +483,18 @@ class SsmServiceTest {
         assertEquals("v2", restored.getValue());
         assertEquals("restored", restored.getDescription());
         assertThrows(AwsException.class, () -> ssmService.getParameter("/legacy name", "us-east-1"));
+    }
+
+    @Test
+    void restoreParameter_reinstatesAValueOverTheTierLimitStoredBeforeItWasEnforced() {
+        String oversized = "a".repeat(4097);
+        ssmService.restoreParameter("/legacy/big", "short", "String", null, null, null, null, null,
+                "us-east-1");
+        long version = ssmService.restoreParameter("/legacy/big", oversized, "String", null, null, null, null, null,
+                "us-east-1");
+
+        assertEquals(2L, version);
+        assertEquals(oversized, ssmService.getParameter("/legacy/big", "us-east-1").getValue());
     }
 
     @Test
@@ -914,6 +1107,7 @@ class SsmServiceTest {
     // ── Service settings (LZA ssm-block-public-document-sharing) ──
 
     private static final String PUBLIC_SHARING = "/ssm/documents/console/public-sharing-permission";
+    private static final String HIGH_THROUGHPUT = "/ssm/parameter-store/high-throughput-enabled";
 
     @Test
     void getServiceSettingReturnsDefaultWhenNeverCustomized() {
@@ -922,8 +1116,11 @@ class SsmServiceTest {
         assertEquals(PUBLIC_SHARING, setting.getSettingId());
         assertEquals("Enable", setting.getSettingValue());
         assertEquals("Default", setting.getStatus());
-        assertEquals("arn:aws:ssm:us-east-1:000000000000:servicesetting" + PUBLIC_SHARING,
-                setting.getArn());
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(setting.getArn());
+        assertEquals("ssm", arn.service());
+        assertEquals("us-east-1", arn.region());
+        assertEquals("000000000000", arn.accountId());
+        assertEquals("servicesetting" + PUBLIC_SHARING, arn.resource());
         assertNotNull(setting.getLastModifiedDate());
         assertNotNull(setting.getLastModifiedUser());
     }
@@ -964,6 +1161,155 @@ class SsmServiceTest {
     }
 
     @Test
+    void serviceSettingAcceptsItsArnAsSettingId() {
+        String arn = ssmService.getServiceSetting(HIGH_THROUGHPUT, "eu-west-1").getArn();
+
+        ssmService.updateServiceSetting(arn, "true", "eu-west-1");
+
+        ServiceSetting byId = ssmService.getServiceSetting(HIGH_THROUGHPUT, "eu-west-1");
+        assertEquals("true", byId.getSettingValue());
+        assertEquals("Customized", byId.getStatus());
+        ServiceSetting byArn = ssmService.getServiceSetting(arn, "eu-west-1");
+        assertEquals(HIGH_THROUGHPUT, byArn.getSettingId());
+        assertEquals(arn, byArn.getArn());
+        assertEquals("false", ssmService.resetServiceSetting(arn, "eu-west-1").getSettingValue());
+    }
+
+    @Test
+    void theDefaultHostManagementRoleIsNoneUntilARoleIsNamedByIdOrArn() {
+        String setting = "/ssm/managed-instance/default-ec2-instance-management-role";
+        ServiceSetting unset = ssmService.getServiceSetting(setting, "us-east-1");
+        assertEquals("$None", unset.getSettingValue());
+        assertEquals("Default", unset.getStatus());
+
+        String role = "service-role/AWSSystemsManagerDefaultEC2InstanceManagementRole";
+        ssmService.updateServiceSetting(unset.getArn(), role, "us-east-1");
+        ServiceSetting named = ssmService.getServiceSetting(setting, "us-east-1");
+        assertEquals(role, named.getSettingValue());
+        assertEquals("Customized", named.getStatus());
+        assertEquals("$None", ssmService.resetServiceSetting(setting, "us-east-1").getSettingValue());
+    }
+
+    private AwsArnUtils.Arn highThroughputArn() {
+        return AwsArnUtils.parse(ssmService.getServiceSetting(HIGH_THROUGHPUT, "eu-west-1").getArn());
+    }
+
+    private static String arn(String partition, String service, String region, String account, String resource) {
+        return new AwsArnUtils.Arn(partition, service, region, account, resource).toString();
+    }
+
+    @Test
+    void serviceSettingArnOfAnotherRegionServiceOrAccountIsInvalid() {
+        AwsArnUtils.Arn own = highThroughputArn();
+        String p = own.partition();
+        for (String other : List.of(
+                arn(p, "ssm", "us-east-1", own.accountId(), own.resource()),
+                arn(p, "ssm", "", own.accountId(), own.resource()),
+                arn(p, "ec2", own.region(), own.accountId(), own.resource()),
+                arn(p, "ssm", own.region(), "111111111111", own.resource()),
+                arn(p, "ssm", own.region(), "", own.resource()),
+                arn(p, "ssm", own.region(), "111111111111", "servicesetting/ssm/bogus/does-not-exist"))) {
+            AwsException ex = assertThrows(AwsException.class, () ->
+                    ssmService.updateServiceSetting(other, "true", "eu-west-1"));
+            assertEquals("ValidationException", ex.getErrorCode(), other);
+            assertEquals("Invalid settingId : " + other + ".", ex.getMessage());
+        }
+    }
+
+    @Test
+    void serviceSettingArnInAnotherPartitionIsInvalid() {
+        AwsArnUtils.Arn own = highThroughputArn();
+        String otherPartition = "aws-cn".equals(own.partition()) ? "aws" : "aws-cn";
+        String other = arn(otherPartition, "ssm", own.region(), own.accountId(), own.resource());
+        AwsException ex = assertThrows(AwsException.class, () -> ssmService.getServiceSetting(other, "eu-west-1"));
+        assertEquals("Invalid settingId : " + other + ".", ex.getMessage());
+    }
+
+    @Test
+    void serviceSettingArnUsesTheDeploymentPartitionForACustomRegion() {
+        SsmService china = new SsmService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), 5,
+                new RegionResolver("cn-north-1", "000000000000", "aws-cn"));
+        String region = "polygondwanaland-west-1";
+
+        String settingArn = china.getServiceSetting(HIGH_THROUGHPUT, region).getArn();
+        assertEquals("aws-cn", AwsArnUtils.parse(settingArn).partition());
+
+        china.updateServiceSetting(settingArn, "true", region);
+        assertEquals("true", china.getServiceSetting(settingArn, region).getSettingValue());
+    }
+
+    @Test
+    void storedServiceSettingWithACommercialArnReportsTheDeploymentPartition() {
+        InMemoryStorage<String, ServiceSetting> settings = new InMemoryStorage<>();
+        String region = "polygondwanaland-west-1";
+        SsmService commercial = new SsmService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), settings, 5,
+                new RegionResolver("us-east-1", "000000000000"));
+        commercial.updateServiceSetting(HIGH_THROUGHPUT, "true", region);
+        Instant modified = commercial.getServiceSetting(HIGH_THROUGHPUT, region).getLastModifiedDate();
+        SsmService china = new SsmService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), settings, 5,
+                new RegionResolver("cn-north-1", "000000000000", "aws-cn"));
+
+        ServiceSetting byId = china.getServiceSetting(HIGH_THROUGHPUT, region);
+        assertEquals("aws-cn", AwsArnUtils.parse(byId.getArn()).partition());
+        assertEquals("true", byId.getSettingValue());
+        assertEquals("Customized", byId.getStatus());
+        assertEquals(modified, byId.getLastModifiedDate());
+
+        assertEquals("true", china.getServiceSetting(byId.getArn(), region).getSettingValue());
+        assertEquals("false", china.resetServiceSetting(byId.getArn(), region).getSettingValue());
+    }
+
+    @Test
+    void serviceSettingArnForAnotherResourceIsInvalid() {
+        AwsArnUtils.Arn own = highThroughputArn();
+        AwsException ex = assertThrows(AwsException.class, () -> ssmService.getServiceSetting(
+                arn(own.partition(), "ssm", own.region(), own.accountId(), "parameter" + HIGH_THROUGHPUT),
+                "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("Invalid settingId in ARN format. Relative Id must start with \" servicesetting\" . ",
+                ex.getMessage());
+    }
+
+    @Test
+    void serviceSettingResourceIsCheckedBeforeOwnership() {
+        AwsArnUtils.Arn own = highThroughputArn();
+        AwsException ex = assertThrows(AwsException.class, () -> ssmService.getServiceSetting(
+                arn(own.partition(), "ec2", "us-east-1", own.accountId(), "parameter" + HIGH_THROUGHPUT),
+                "eu-west-1"));
+        assertEquals("Invalid settingId in ARN format. Relative Id must start with \" servicesetting\" . ",
+                ex.getMessage());
+    }
+
+    @Test
+    void serviceSettingArnWithoutSettingPathIsInvalid() {
+        AwsArnUtils.Arn own = highThroughputArn();
+        AwsException ex = assertThrows(AwsException.class, () -> ssmService.getServiceSetting(
+                arn(own.partition(), "ssm", own.region(), own.accountId(), "servicesettingfoo"), "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("The setting id must have fully qualified setting path.", ex.getMessage());
+    }
+
+    @Test
+    void truncatedServiceSettingArnIsInvalid() {
+        String truncated = "arn:" + highThroughputArn().partition() + ":ssm";
+        AwsException ex = assertThrows(AwsException.class, () ->
+                ssmService.resetServiceSetting(truncated, "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("Invalid arn: " + truncated, ex.getMessage());
+    }
+
+    @Test
+    void unknownServiceSettingByArnIsNotFound() {
+        String arn = ssmService.getServiceSetting(HIGH_THROUGHPUT, "eu-west-1").getArn()
+                .replace(HIGH_THROUGHPUT, "/ssm/bogus/does-not-exist");
+        AwsException ex = assertThrows(AwsException.class, () -> ssmService.getServiceSetting(arn, "eu-west-1"));
+        assertEquals("ServiceSettingNotFound", ex.getErrorCode());
+    }
+
+    @Test
     void serviceSettingsAreRegionScoped() {
         ssmService.updateServiceSetting(PUBLIC_SHARING, "Disable", "us-east-1");
 
@@ -989,7 +1335,7 @@ class SsmServiceTest {
         assertEquals("Disable", accountA.getServiceSetting(PUBLIC_SHARING, "us-east-1").getSettingValue());
         ServiceSetting b = accountB.getServiceSetting(PUBLIC_SHARING, "us-east-1");
         assertEquals("Enable", b.getSettingValue());
-        assertEquals("arn:aws:ssm:us-east-1:222222222222:servicesetting" + PUBLIC_SHARING, b.getArn());
+        assertEquals("222222222222", AwsArnUtils.parse(b.getArn()).accountId());
     }
 
     /**
@@ -1166,18 +1512,18 @@ class SsmServiceTest {
         ssmService.createDocument("Doc3", "{}", "Command", "us-west-2");
 
         List<SsmDocument> eastDocs = ssmService.listDocuments("us-east-1", null);
-        assertEquals(5, eastDocs.size());
+        assertEquals(6, eastDocs.size());
         assertTrue(eastDocs.stream().anyMatch(d -> "Doc1".equals(d.getName())));
         assertTrue(eastDocs.stream().anyMatch(d -> "Doc2".equals(d.getName())));
 
         List<SsmDocument> westDocs = ssmService.listDocuments("us-west-2", Map.of());
-        assertEquals(4, westDocs.size());
+        assertEquals(5, westDocs.size());
         assertTrue(westDocs.stream().anyMatch(d -> "Doc3".equals(d.getName())));
         assertFalse(westDocs.stream().anyMatch(d -> "Doc1".equals(d.getName()) || "Doc2".equals(d.getName())));
 
-        // Filter by DocumentType
+        // Filter by DocumentType, which the AWS-managed agent document now also answers to.
         List<SsmDocument> commandDocs = ssmService.listDocuments("us-east-1", Map.of("DocumentType", List.of("Command")));
-        assertEquals(1, commandDocs.size());
+        assertEquals(2, commandDocs.size());
         assertEquals("Doc1", commandDocs.get(0).getName());
 
         // Filter by Name
@@ -1193,16 +1539,16 @@ class SsmServiceTest {
         List<SsmDocument> selfDocs = ssmService.listDocuments("us-east-1", Map.of("Owner", List.of("Self")));
         assertEquals(2, selfDocs.size());
         List<SsmDocument> allDocs = ssmService.listDocuments("us-east-1", Map.of("Owner", List.of("All")));
-        assertEquals(5, allDocs.size());
+        assertEquals(6, allDocs.size());
 
         // Amazon selects the built-in documents.
         List<SsmDocument> amazonDocs = ssmService.listDocuments("us-east-1", Map.of("Owner", List.of("Amazon")));
-        assertEquals(3, amazonDocs.size());
+        assertEquals(4, amazonDocs.size());
         assertTrue(amazonDocs.stream().allMatch(d -> "Amazon".equals(d.getOwner())));
 
         // Filter by PlatformTypes (all documents default to Windows/Linux/MacOS)
         List<SsmDocument> windowsDocs = ssmService.listDocuments("us-east-1", Map.of("PlatformTypes", List.of("Windows")));
-        assertEquals(5, windowsDocs.size());
+        assertEquals(6, windowsDocs.size());
         List<SsmDocument> aixDocs = ssmService.listDocuments("us-east-1", Map.of("PlatformTypes", List.of("AIX")));
         assertTrue(aixDocs.isEmpty());
     }
@@ -1215,7 +1561,7 @@ class SsmServiceTest {
         List<SsmDocument> documents = ssmService.listDocuments("us-west-2", null);
 
         assertEquals(List.of("AWS-StartPortForwardingSession", "AWS-StartPortForwardingSessionToRemoteHost",
-                        "AWS-StartSSHSession", "WestDoc"),
+                        "AWS-StartSSHSession", "AWS-UpdateSSMAgent", "WestDoc"),
                 documents.stream().map(SsmDocument::getName).sorted().toList());
     }
 
@@ -1239,7 +1585,7 @@ class SsmServiceTest {
         assertEquals("123456789012", accountDocs.get(0).getOwner());
 
         List<SsmDocument> unfilteredDocs = service.listDocuments("us-east-1", null);
-        assertEquals(4, unfilteredDocs.size());
+        assertEquals(5, unfilteredDocs.size());
         assertEquals("123456789012", unfilteredDocs.stream()
                 .filter(d -> "LegacyDoc".equals(d.getName())).findFirst().orElseThrow().getOwner());
 
@@ -1830,6 +2176,51 @@ class SsmServiceTest {
         assertEquals(List.of("/secret"),
                 describedNames(List.of(new ParameterStringFilter("tag:Env", null, List.of())), region));
         assertTrue(describedNames(List.of(filter("tag:Env", null, "dev")), region).isEmpty());
+    }
+
+    @Test
+    void putParameterStoresTheDataTypeItIsGiven() {
+        String region = "us-east-1";
+        ssmService.putParameter("/image", "ami-0123456789abcdef0", "String", null, false, null, null, null, null,
+                null, "aws:ec2:image", null, region);
+        ssmService.putParameter("/plain", "v", "String", null, false, region);
+
+        assertEquals("aws:ec2:image", ssmService.getParameter("/image", false, region).getDataType());
+        assertEquals("text", ssmService.getParameter("/plain", false, region).getDataType());
+        assertEquals(List.of("/image"), describedNames(List.of(filter("DataType", null, "aws:ec2:image")), region));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"text", "aws:ec2:image", "aws:ssm:integration", "aws:region", "aws:account:id",
+            "boolean", "integer", "float", "binary", "hostname", "email", "ipv4-address", "ipv6-address", "url",
+            "json", "jsonc"})
+    void putParameterAcceptsEveryDataTypeAWSOffers(String dataType) {
+        ssmService.putParameter("/typed", "v", "String", null, false, null, null, null, null, null, dataType, null,
+                "us-east-1");
+
+        assertEquals(dataType, ssmService.getParameter("/typed", false, "us-east-1").getDataType());
+    }
+
+    @Test
+    void putParameterKeepsTheStoredDataTypeWhenAnOverwriteNamesNone() {
+        String region = "us-east-1";
+        ssmService.putParameter("/image", "ami-0123456789abcdef0", "String", null, false, null, null, null, null,
+                null, "aws:ec2:image", null, region);
+        ssmService.putParameter("/image", "ami-0fedcba9876543210", "String", null, true, region);
+
+        assertEquals("aws:ec2:image", ssmService.getParameter("/image", false, region).getDataType());
+    }
+
+    @Test
+    void putParameterRefusesADataTypeAWSDoesNotOffer() {
+        AwsException e = assertThrows(AwsException.class, () -> ssmService.putParameter("/p", "v", "String", null,
+                false, null, null, null, null, null, "bogus", null, "us-east-1"));
+
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("The following data type is not supported: bogus (Data type names are all lowercase.)",
+                e.getMessage());
+        assertTrue(ssmService.getParameters(List.of("/p"), false, "us-east-1").isEmpty());
     }
 
     @Test

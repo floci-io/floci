@@ -4,7 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.SweepWorker;
+import io.floci.aws.core.common.XmlCharacters;
 import io.floci.aws.services.scheduler.SchedulerExpressionParser.Kind;
 import io.floci.aws.services.scheduler.model.DeadLetterConfig;
 import io.floci.aws.services.scheduler.model.RetryPolicy;
@@ -12,30 +13,32 @@ import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.core.lifecycle.Resettable;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Fires EventBridge Scheduler targets when schedules are due.
  *
- * A single background thread ticks on a fixed interval, scans all persisted
- * schedules, and invokes the target of any schedule whose next fire time has
+ * A single background thread scans all persisted
+ * schedules and invokes the target of any schedule whose next fire time has
  * passed. When a schedule last fired is stored with the schedule
  * ({@link Schedule#getLastFiredAt}), so with persistence on a restart neither fires a one-time
  * schedule again nor fires an immediate catch-up for a rate or cron schedule.
@@ -51,7 +54,8 @@ import java.util.concurrent.TimeUnit;
  *       SNS, EventBridge, ECS). Unsupported targets count as failed invocations.</li>
  *   <li>Failures: each occurrence (schedule ARN + scheduled time) is retried on
  *       later ticks until its {@code RetryPolicy} is exhausted, using the AWS
- *       defaults (86400 seconds, 185 retries) for missing fields. Exhausted
+ *       defaults (86400 seconds, 185 retries) for missing fields. A request the
+ *       target refuses with a permanent error is not retried. Exhausted
  *       occurrences are sent to the standard SQS queue named by
  *       {@code DeadLetterConfig} with the AWS dead-letter message attributes.
  *       Pending retries do not delay later occurrences and are dropped when the
@@ -65,7 +69,7 @@ public class ScheduleDispatcher implements Resettable {
 
     static final int DEFAULT_MAXIMUM_EVENT_AGE_SECONDS = 86400;
     static final int DEFAULT_MAXIMUM_RETRY_ATTEMPTS = 185;
-    private static final String DEFAULT_ERROR_CODE = "AWS.Scheduler.InternalServerError";
+    static final String DEFAULT_ERROR_CODE = "AWS.Scheduler.InternalServerError";
     private static final String EXHAUSTED_BY_ATTEMPTS = "MaximumRetryAttempts";
     private static final String EXHAUSTED_BY_AGE = "MaximumEventAgeInSeconds";
 
@@ -75,8 +79,7 @@ public class ScheduleDispatcher implements Resettable {
     private final String baseUrl;
     private final RegionResolver regionResolver;
     private final long tickIntervalSeconds;
-    private final boolean enabled;
-    private final ScheduledExecutorService executor;
+    private final SweepWorker worker;
     private final ConcurrentHashMap<Occurrence, Delivery> pendingRetries = new ConcurrentHashMap<>();
 
     @Inject
@@ -85,47 +88,65 @@ public class ScheduleDispatcher implements Resettable {
                               SqsService sqsService,
                               EmulatorConfig config,
                               RegionResolver regionResolver) {
+        this(schedulerService, invoker, sqsService, config, regionResolver, null, Clock.systemUTC());
+    }
+
+    ScheduleDispatcher(SchedulerService schedulerService,
+                       ScheduleInvoker invoker,
+                       SqsService sqsService,
+                       EmulatorConfig config,
+                       RegionResolver regionResolver,
+                       ScheduledExecutorService executor,
+                       Clock clock) {
         this.schedulerService = schedulerService;
         this.invoker = invoker;
         this.sqsService = sqsService;
         this.baseUrl = config.baseUrl();
         this.regionResolver = regionResolver;
-        this.tickIntervalSeconds = config.services().scheduler().tickIntervalSeconds();
-        this.enabled = config.services().scheduler().enabled()
-                && config.services().scheduler().invocationEnabled();
-        this.executor = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "scheduler-dispatcher");
-            t.setDaemon(true);
-            return t;
-        });
+        EmulatorConfig.SchedulerServiceConfig scheduler = config.services().scheduler();
+        boolean enabled = scheduler.enabled() && scheduler.invocationEnabled();
+        this.tickIntervalSeconds = scheduler.tickIntervalSeconds();
+        if (executor == null) {
+            this.worker = new SweepWorker("scheduler-dispatcher", enabled, tickIntervalSeconds, false, this::dispatchDueSchedules);
+        } else {
+            this.worker = new SweepWorker("scheduler-dispatcher", tickIntervalSeconds, false, this::dispatchDueSchedules,
+                    enabled ? executor : null, clock);
+        }
     }
 
     void onStart(@Observes StartupEvent ignored) {
-        if (!enabled) {
+        if (!worker.active()) {
             LOG.info("Scheduler dispatcher disabled by configuration");
             return;
         }
-        executor.scheduleAtFixedRate(this::tickSafely, tickIntervalSeconds, tickIntervalSeconds, TimeUnit.SECONDS);
-        LOG.infov("Scheduler dispatcher started (tick every {0}s)", tickIntervalSeconds);
+        worker.start();
+        LOG.infov("Scheduler dispatcher started (delay between scans {0}s)", tickIntervalSeconds);
     }
 
-    void onStop(@Observes ShutdownEvent ignored) {
-        executor.shutdownNow();
+    void onStop(@Observes @Priority(1000) ShutdownEvent ignored) {
+        worker.stop();
     }
 
+    @Override
+    public void beforeReset() {
+        worker.pause();
+    }
+
+    @Override
     public void clear() {
         pendingRetries.clear();
     }
 
-    void tickSafely() {
-        try {
-            tick(Instant.now());
-        } catch (Throwable t) {
-            LOG.warnv("Scheduler dispatcher tick failed: {0}", t.getMessage());
-        }
+    @Override
+    public void afterReset() {
+        worker.resume();
     }
 
     void tick(Instant now) {
+        worker.tick(now);
+    }
+
+    private void dispatchDueSchedules(Instant now) {
         List<Schedule> schedules = schedulerService.listAllSchedules();
         // Retry only occurrences that failed on earlier ticks, and retry them after evaluation so a
         // schedule deleted on completion is not evaluated again from this tick's stale listing.
@@ -248,6 +269,8 @@ public class ScheduleDispatcher implements Resettable {
             Delivery failed = delivery.failedWith(e, now);
             if (failed.retryAttempts() >= maximumRetryAttempts(schedule)) {
                 exhaust(schedule, occurrence, failed, EXHAUSTED_BY_ATTEMPTS);
+            } else if (isPermanent(e)) {
+                exhaust(schedule, occurrence, failed, null);
             } else if (hasExpired(schedule, occurrence, now)) {
                 exhaust(schedule, occurrence, failed, EXHAUSTED_BY_AGE);
             } else {
@@ -259,9 +282,18 @@ public class ScheduleDispatcher implements Resettable {
         resolve(schedule, occurrence, delivery);
     }
 
+    private static boolean isPermanent(Exception e) {
+        return e instanceof AwsException aws && aws.getHttpStatus() < 500 && !aws.isThrottling();
+    }
+
     private void exhaust(Schedule schedule, Occurrence occurrence, Delivery delivery, String condition) {
-        LOG.warnv("Schedule {0} occurrence {1} exhausted by {2} after {3} retries",
-                schedule.getArn(), occurrence.scheduledAt(), condition, delivery.retryAttempts());
+        if (condition == null) {
+            LOG.warnv("Schedule {0} occurrence {1} failed with permanent error {2} after {3} retries",
+                    schedule.getArn(), occurrence.scheduledAt(), delivery.errorCode(), delivery.retryAttempts());
+        } else {
+            LOG.warnv("Schedule {0} occurrence {1} exhausted by {2} after {3} retries",
+                    schedule.getArn(), occurrence.scheduledAt(), condition, delivery.retryAttempts());
+        }
         sendToDeadLetter(schedule, occurrence, delivery, condition);
         resolve(schedule, occurrence, delivery);
     }
@@ -293,22 +325,38 @@ public class ScheduleDispatcher implements Resettable {
             return;
         }
 
+        String requestBody = delivery.requestBody() != null ? delivery.requestBody() : "{}";
+        // AWS drops the payload once SQS refused the target's characters, even when the escaped body would pass.
+        boolean invalidPayload = "InvalidMessageContents".equals(delivery.errorCode())
+                || XmlCharacters.firstDisallowed(requestBody) >= 0;
         Map<String, MessageAttributeValue> attributes = new LinkedHashMap<>();
+        attributes.put("CONTAINS_INVALID_PAYLOAD", stringAttribute(String.valueOf(invalidPayload)));
         attributes.put("ERROR_CODE", stringAttribute(delivery.errorCode()));
         attributes.put("ERROR_MESSAGE", stringAttribute(delivery.errorMessage()));
         attributes.put("EXECUTION_ID", stringAttribute(delivery.executionId()));
-        attributes.put("EXHAUSTED_RETRY_CONDITION", stringAttribute(condition));
-        attributes.put("IS_PAYLOAD_TRUNCATED", stringAttribute("false"));
+        if (condition != null) {
+            attributes.put("EXHAUSTED_RETRY_CONDITION", stringAttribute(condition));
+        }
+        attributes.put("IS_PAYLOAD_TRUNCATED", stringAttribute(String.valueOf(invalidPayload)));
         attributes.put("RETRY_ATTEMPTS", stringAttribute(String.valueOf(delivery.retryAttempts())));
         attributes.put("SCHEDULED_TIME", stringAttribute(
                 ScheduleInvoker.formatScheduledTime(occurrence.scheduledAt())));
         attributes.put("SCHEDULE_ARN", stringAttribute(schedule.getArn()));
         attributes.put("TARGET_ARN", stringAttribute(target.getArn()));
 
-        String body = delivery.requestBody() != null ? delivery.requestBody() : "{}";
+        String body = invalidPayload ? "{}" : requestBody;
+        // A dead letter that cannot be sent is logged, never thrown: the occurrence is resolved all the same.
         try {
-            sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), body, 0, null, null,
-                    attributes, AwsArnUtils.regionOrDefault(queueArn, regionOf(schedule)));
+            String queueUrl = AwsArnUtils.arnToQueueUrl(queueArn, baseUrl);
+            String queueRegion = AwsArnUtils.regionOrDefault(queueArn, regionOf(schedule));
+            // Sent as the execution role, as AWS sends it: a role that may not send to the queue leaves nothing there.
+            Optional<String> refused = invoker.deadLetterRefusal(schedule, queueUrl, body, queueRegion);
+            if (refused.isPresent()) {
+                LOG.warnv("Schedule {0} sent nothing to its dead-letter queue {1}: {2}", schedule.getArn(), queueArn,
+                        refused.get());
+                return;
+            }
+            sqsService.sendMessage(queueUrl, body, null, null, null, attributes, queueRegion);
         } catch (Exception e) {
             LOG.warnv("Dead-letter delivery failed for schedule {0}: {1}", schedule.getArn(), e.getMessage());
         }
@@ -325,14 +373,14 @@ public class ScheduleDispatcher implements Resettable {
         return now.isAfter(occurrence.scheduledAt().plusSeconds(maximumEventAgeSeconds(schedule)));
     }
 
-    private static int maximumEventAgeSeconds(Schedule schedule) {
+    static int maximumEventAgeSeconds(Schedule schedule) {
         RetryPolicy retryPolicy = schedule.getTarget().getRetryPolicy();
         return retryPolicy != null && retryPolicy.getMaximumEventAgeInSeconds() != null
                 ? retryPolicy.getMaximumEventAgeInSeconds()
                 : DEFAULT_MAXIMUM_EVENT_AGE_SECONDS;
     }
 
-    private static int maximumRetryAttempts(Schedule schedule) {
+    static int maximumRetryAttempts(Schedule schedule) {
         RetryPolicy retryPolicy = schedule.getTarget().getRetryPolicy();
         return retryPolicy != null && retryPolicy.getMaximumRetryAttempts() != null
                 ? retryPolicy.getMaximumRetryAttempts()

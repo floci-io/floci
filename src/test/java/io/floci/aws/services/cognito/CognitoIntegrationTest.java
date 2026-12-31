@@ -48,6 +48,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -64,6 +65,8 @@ class CognitoIntegrationTest {
     private static String clientId;
     private static final String USERNAME = "alice+" + UUID.randomUUID() + "@example.com";
     private static final String PASSWORD = "Perm1234!";
+    private static final String INVALID_LIST_GROUPS_TOKEN =
+            "Provided pagination token is invalid. Check the token and try your request again.";
 
     @BeforeAll
     static void configureRestAssured() {
@@ -708,7 +711,7 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        String confirmationCode = fetchLatestSesVerificationCode(signUpUsername);
+        String confirmationCode = CognitoCodes.latestMailedCode(signUpUsername);
 
         cognitoAction("ConfirmSignUp", """
                 {
@@ -742,17 +745,10 @@ class CognitoIntegrationTest {
 
         // The sender name stays in Source, the From header, while the return path, which the SMTP
         // relay uses as the envelope sender, is the bare address.
-        given()
-                .when()
-                .get("/_aws/ses")
-                .then()
-                .statusCode(200)
-                .body("messages.findAll { it.Destination?.ToAddresses?.contains('" + fromUsername + "') }",
-                        hasSize(1))
-                .body("messages.find { it.Destination?.ToAddresses?.contains('" + fromUsername + "') }.Source",
-                        equalTo("Repro App <noreply@repro.example>"))
-                .body("messages.find { it.Destination?.ToAddresses?.contains('" + fromUsername + "') }.ReturnPath",
-                        equalTo("noreply@repro.example"));
+        assertEquals(1, SesMailbox.messagesTo(fromUsername).size());
+        JsonNode email = CognitoCodes.latestEmail(fromUsername);
+        assertEquals("Repro App <noreply@repro.example>", email.path("Source").asString());
+        assertEquals("noreply@repro.example", email.path("ReturnPath").asString());
     }
 
     @Test
@@ -766,15 +762,9 @@ class CognitoIntegrationTest {
                 }
                 """.formatted(unverified, unverified));
 
-        given()
-                .when()
-                .get("/_aws/ses")
-                .then()
-                .statusCode(200)
-                .body("messages.findAll { it.Destination?.ToAddresses?.contains('" + fromUsername + "') }",
-                        hasSize(1))
-                .body("messages.find { it.Destination?.ToAddresses?.contains('" + fromUsername + "') }.Source",
-                        equalTo("no-reply@verificationemail.com"));
+        assertEquals(1, SesMailbox.messagesTo(fromUsername).size());
+        JsonNode email = CognitoCodes.latestEmail(fromUsername);
+        assertEquals("no-reply@verificationemail.com", email.path("Source").asString());
     }
 
     @ParameterizedTest
@@ -806,16 +796,10 @@ class CognitoIntegrationTest {
                 .statusCode(200)
                 .body("User.UserStatus", equalTo("FORCE_CHANGE_PASSWORD"));
 
-        String toInvitee = "messages.findAll { it.Destination?.ToAddresses?.contains('" + invitee + "') }";
-        String body = given()
-                .when()
-                .get("/_aws/ses")
-                .then()
-                .statusCode(200)
-                .body(toInvitee, hasSize(1))
-                .body(toInvitee + "[0].Subject", equalTo("Your temporary password"))
-                .extract()
-                .path(toInvitee + "[0].Body.text_part");
+        assertEquals(1, SesMailbox.messagesTo(invitee).size());
+        JsonNode email = CognitoCodes.latestEmail(invitee);
+        assertEquals("Your temporary password", email.path("Subject").asString());
+        String body = email.path("Body").path("text_part").asString();
         Matcher invitation = Pattern.compile("^Your username is (\\S+) and temporary password is (\\S+)\\.$")
                 .matcher(body);
         assertTrue(invitation.find(), body);
@@ -854,12 +838,48 @@ class CognitoIntegrationTest {
                 .statusCode(200)
                 .body("User.UserStatus", equalTo("FORCE_CHANGE_PASSWORD"));
 
-        given()
-                .when()
-                .get("/_aws/ses")
+        assertEquals(0, SesMailbox.messagesTo(invitee).size());
+    }
+
+    @Test
+    void adminListDevicesListsNoDevicesAndRefusesWhatAwsRefuses() throws Exception {
+        String trackingPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "DeviceTrackingPool", "DeviceConfiguration": { "ChallengeRequiredOnNewDevice": false } }
+                """).path("UserPool").path("Id").asString();
+        String untrackedPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "UntrackedDevicesPool" }
+                """).path("UserPool").path("Id").asString();
+        for (String poolId : List.of(trackingPoolId, untrackedPoolId)) {
+            cognitoAction("AdminCreateUser", """
+                    { "UserPoolId": "%s", "Username": "alice", "MessageAction": "SUPPRESS" }
+                    """.formatted(poolId)).then().statusCode(200);
+        }
+        String listDevices = """
+                { "UserPoolId": "%s", "Username": "alice", "Limit": %d%s }
+                """;
+
+        cognitoAction("AdminListDevices", listDevices.formatted(trackingPoolId, 60, ""))
                 .then()
                 .statusCode(200)
-                .body("messages.findAll { it.Destination?.ToAddresses?.contains('" + invitee + "') }", hasSize(0));
+                .body("Devices", hasSize(0))
+                .body("PaginationToken", nullValue());
+        cognitoAction("AdminListDevices", listDevices.formatted(trackingPoolId, 61, ""))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("1 validation error detected: Value '61' at 'limit' failed to satisfy "
+                        + "constraint: Member must have value less than or equal to 60"));
+        cognitoAction("AdminListDevices", listDevices.formatted(trackingPoolId, 1, ", \"PaginationToken\": \"abc\""))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Pagination token exception in operation 'ListDevices': decoding error; "
+                        + "possible tampering detected"));
+        cognitoAction("AdminListDevices", listDevices.formatted(untrackedPoolId, 60, ""))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidUserPoolConfigurationException"))
+                .body("message", equalTo("Device tracking not currently enabled for this pool."));
     }
 
     @Test
@@ -963,7 +983,7 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        String originalCode = fetchLatestSesVerificationCode(resendUsername);
+        String originalCode = CognitoCodes.latestMailedCode(resendUsername);
         given().delete("/_aws/ses").then().statusCode(200);
 
         Response resendResponse = cognitoAction("ResendConfirmationCode", """
@@ -980,7 +1000,7 @@ class CognitoIntegrationTest {
         assertThat(resendResponse.jsonPath().getString("CodeDeliveryDetails.Destination"),
                 containsString("@"));
 
-        String replacementCode = fetchLatestSesVerificationCode(resendUsername);
+        String replacementCode = CognitoCodes.latestMailedCode(resendUsername);
         assertNotEquals(originalCode, replacementCode);
 
         cognitoAction("ConfirmSignUp", """
@@ -1054,7 +1074,7 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        JsonNode signupEmail = latestEmailTo(username);
+        JsonNode signupEmail = CognitoCodes.latestEmail(username);
         assertEquals("Confirm your account", signupEmail.path("Subject").asString());
         String signupText = signupEmail.path("Body").path("text_part").asString();
         assertThat(signupText, containsString("Welcome."));
@@ -1073,7 +1093,7 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        JsonNode resendEmail = latestEmailTo(username);
+        JsonNode resendEmail = CognitoCodes.latestEmail(username);
         assertEquals("Confirm your account", resendEmail.path("Subject").asString());
         String resendText = resendEmail.path("Body").path("text_part").asString();
         String resendHtml = resendEmail.path("Body").path("html_part").asString();
@@ -1120,7 +1140,7 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        JsonNode resetEmail = latestEmailTo(username);
+        JsonNode resetEmail = CognitoCodes.latestEmail(username);
         assertEquals("Code subject", resetEmail.path("Subject").asString());
         String resetText = resetEmail.path("Body").path("text_part").asString();
         assertThat(resetText, containsString("CODE "));
@@ -1167,13 +1187,13 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        JsonNode email = latestEmailTo(username);
+        JsonNode email = CognitoCodes.latestEmail(username);
         assertEquals("Code subject", email.path("Subject").asString());
         String text = email.path("Body").path("text_part").asString();
         assertThat(text, containsString("CODE "));
         assertFalse(text.contains("confirmUser"));
         assertTrue(email.path("Body").path("html_part").isNull());
-        String signupCode = fetchLatestSesVerificationCode(username);
+        String signupCode = CognitoCodes.latestMailedCode(username);
 
         given().delete("/_aws/ses").then().statusCode(200);
         cognitoAction("ResendConfirmationCode", """
@@ -1185,13 +1205,13 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        JsonNode resend = latestEmailTo(username);
+        JsonNode resend = CognitoCodes.latestEmail(username);
         assertEquals("Code subject", resend.path("Subject").asString());
         String resendText = resend.path("Body").path("text_part").asString();
         assertThat(resendText, containsString("CODE "));
         assertFalse(resendText.contains("confirmUser"));
         assertTrue(resend.path("Body").path("html_part").isNull());
-        String resendCode = fetchLatestSesVerificationCode(username);
+        String resendCode = CognitoCodes.latestMailedCode(username);
         assertNotEquals(signupCode, resendCode);
 
         cognitoAction("ConfirmSignUp", """
@@ -1245,7 +1265,7 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        JsonNode email = latestEmailTo(accountId, username);
+        JsonNode email = CognitoCodes.latestEmail(accountId, username);
         String link = confirmUserPath(email.path("Body").path("text_part").asString());
 
         given()
@@ -1500,6 +1520,87 @@ class CognitoIntegrationTest {
     }
 
     @Test
+    @Order(8)
+    void adminResetUserPasswordRefusesATemporaryPasswordAndAnUnverifiedEmail() throws Exception {
+        String pool = cognitoJson("CreateUserPool", """
+                {
+                  "PoolName": "ResetRefusalsPool",
+                  "UsernameAttributes": ["email"],
+                  "AccountRecoverySetting": {
+                    "RecoveryMechanisms": [ { "Priority": 1, "Name": "verified_email" } ]
+                  }
+                }
+                """).path("UserPool").path("Id").asString();
+        String temporary = "reset-temporary+" + UUID.randomUUID() + "@example.com";
+        String unverified = "reset-unverified+" + UUID.randomUUID() + "@example.com";
+        cognitoAction("AdminCreateUser", """
+                {"UserPoolId": "%s", "Username": "%s", "MessageAction": "SUPPRESS",
+                 "UserAttributes": [{"Name": "email", "Value": "%s"}, {"Name": "email_verified", "Value": "true"}]}
+                """.formatted(pool, temporary, temporary)).then().statusCode(200);
+        cognitoAction("AdminCreateUser", """
+                {"UserPoolId": "%s", "Username": "%s", "MessageAction": "SUPPRESS",
+                 "UserAttributes": [{"Name": "email", "Value": "%s"}, {"Name": "email_verified", "Value": "false"}]}
+                """.formatted(pool, unverified, unverified)).then().statusCode(200);
+        cognitoAction("AdminSetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s", "Password": "Example-Passw0rd-123!", "Permanent": true}
+                """.formatted(pool, unverified)).then().statusCode(200);
+
+        cognitoAction("AdminResetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s"}
+                """.formatted(pool, temporary))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("User password cannot be reset in the current state."));
+        cognitoAction("AdminResetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s"}
+                """.formatted(pool, unverified))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo(
+                        "Cannot reset password for the user as there is no registered/verified email or phone_number"));
+
+        assertEquals("FORCE_CHANGE_PASSWORD", cognitoJson("AdminGetUser", """
+                {"UserPoolId": "%s", "Username": "%s"}
+                """.formatted(pool, temporary)).path("UserStatus").asString());
+        assertEquals("CONFIRMED", cognitoJson("AdminGetUser", """
+                {"UserPoolId": "%s", "Username": "%s"}
+                """.formatted(pool, unverified)).path("UserStatus").asString());
+    }
+
+    @Test
+    void adminResetUserPasswordSendsAResetCodeThatConfirmForgotPasswordAccepts() throws Exception {
+        String pool = cognitoJson("CreateUserPool", """
+                {"PoolName": "AdminResetCodePool", "AutoVerifiedAttributes": ["email"]}
+                """).path("UserPool").path("Id").asString();
+        String client = cognitoJson("CreateUserPoolClient", """
+                {"UserPoolId": "%s", "ClientName": "admin-reset-code-client"}
+                """.formatted(pool)).path("UserPoolClient").path("ClientId").asString();
+        String email = "admin-reset+" + UUID.randomUUID() + "@example.com";
+        cognitoAction("AdminCreateUser", """
+                {"UserPoolId": "%s", "Username": "%s", "MessageAction": "SUPPRESS",
+                 "UserAttributes": [{"Name": "email", "Value": "%s"}, {"Name": "email_verified", "Value": "true"}]}
+                """.formatted(pool, email, email)).then().statusCode(200);
+        cognitoAction("AdminSetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s", "Password": "Example-Passw0rd-123!", "Permanent": true}
+                """.formatted(pool, email)).then().statusCode(200);
+        given().delete("/_aws/ses").then().statusCode(200);
+
+        cognitoAction("AdminResetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s"}
+                """.formatted(pool, email)).then().statusCode(200);
+
+        String code = CognitoCodes.latestMailedCode(email);
+        cognitoAction("ConfirmForgotPassword", """
+                {"ClientId": "%s", "Username": "%s", "ConfirmationCode": "%s", "Password": "Replaced-Passw0rd-456!"}
+                """.formatted(client, email, code)).then().statusCode(200);
+        assertEquals("CONFIRMED", cognitoJson("AdminGetUser", """
+                {"UserPoolId": "%s", "Username": "%s"}
+                """.formatted(pool, email)).path("UserStatus").asString());
+    }
+
+    @Test
     void createUserPoolRejectsAdminOnlyCombinedWithAnotherRecoveryMechanism() {
         cognitoAction("CreateUserPool", """
                 {
@@ -1568,6 +1669,7 @@ class CognitoIntegrationTest {
                   "UserPoolId": "%s",
                   "GroupName": "admin",
                   "Description": "Admin group",
+                  "RoleArn": "arn:aws:iam::000000000000:role/admin",
                   "Precedence": 1
                 }
                 """.formatted(poolId));
@@ -1666,6 +1768,11 @@ class CognitoIntegrationTest {
                 "JWT payload should contain cognito:groups claim");
         assertTrue(payload.path("cognito:groups").toString().contains("\"admin\""),
                 "JWT payload should contain admin group");
+
+        JsonNode idToken = decodeJwtPayload(authResponse.jsonPath().getString("AuthenticationResult.IdToken"));
+        assertEquals("[\"arn:aws:iam::000000000000:role/admin\"]", idToken.path("cognito:roles").toString());
+        assertEquals("arn:aws:iam::000000000000:role/admin", idToken.path("cognito:preferred_role").asString());
+        assertFalse(payload.has("cognito:roles"), "the role claims are the ID token's");
     }
 
     @Test
@@ -2183,6 +2290,487 @@ class CognitoIntegrationTest {
         assertTrue(resp.path("Users").size() >= 1);
     }
 
+    @Test
+    @Order(63)
+    void listUsersPagesByLimitAndPaginationToken() throws Exception {
+        String pagedPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "PagedUsersPool" }
+                """).path("UserPool").path("Id").asString();
+        for (String name : List.of("carol", "alice", "bob")) {
+            cognitoJson("AdminCreateUser", """
+                    { "UserPoolId": "%s", "Username": "%s" }
+                    """.formatted(pagedPoolId, name));
+        }
+
+        JsonNode first = cognitoJson("ListUsers", """
+                { "UserPoolId": "%s", "Limit": 2 }
+                """.formatted(pagedPoolId));
+        assertEquals(2, first.path("Users").size());
+        assertEquals("alice", first.path("Users").get(0).path("Username").asString());
+        assertEquals("bob", first.path("Users").get(1).path("Username").asString());
+
+        JsonNode second = cognitoJson("ListUsers", """
+                { "UserPoolId": "%s", "Limit": 2, "PaginationToken": "%s" }
+                """.formatted(pagedPoolId, first.path("PaginationToken").asString()));
+        assertEquals(1, second.path("Users").size());
+        assertEquals("carol", second.path("Users").get(0).path("Username").asString());
+        assertFalse(second.has("PaginationToken"));
+
+        cognitoAction("ListUsers", """
+                { "UserPoolId": "%s", "Limit": 61 }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("1 validation error detected: Value '61' at 'limit' failed to satisfy "
+                        + "constraint: Member must have value less than or equal to 60"));
+        cognitoAction("ListUsers", """
+                { "UserPoolId": "%s", "PaginationToken": "not-a-token" }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        cognitoAction("ListUsers", """
+                { "UserPoolId": "%s", "PaginationToken": "" }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        cognitoAction("ListUsers", """
+                { "UserPoolId": "%s", "PaginationToken": {} }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("SerializationException"));
+    }
+
+    @Test
+    @Order(65)
+    void listUsersReturnsOnlyAttributesToGet() throws Exception {
+        String attributesPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "AttributesToGetPool-%s" }
+                """.formatted(UUID.randomUUID())).path("UserPool").path("Id").asString();
+        try {
+            cognitoJson("AdminCreateUser", """
+                    { "UserPoolId": "%s", "Username": "dana",
+                      "UserAttributes": [ { "Name": "email", "Value": "dana@example.com" },
+                                          { "Name": "name", "Value": "Dana" } ] }
+                    """.formatted(attributesPoolId));
+            cognitoJson("AdminCreateUser", """
+                    { "UserPoolId": "%s", "Username": "eve",
+                      "UserAttributes": [ { "Name": "email", "Value": "eve@example.org" } ] }
+                    """.formatted(attributesPoolId));
+
+            JsonNode projected = cognitoJson("ListUsers", """
+                    { "UserPoolId": "%s", "AttributesToGet": ["email"] }
+                    """.formatted(attributesPoolId));
+            assertEquals(2, projected.path("Users").size());
+            assertEquals("[{\"Name\":\"email\",\"Value\":\"dana@example.com\"}]",
+                    projected.path("Users").get(0).path("Attributes").toString());
+            assertEquals("[{\"Name\":\"email\",\"Value\":\"eve@example.org\"}]",
+                    projected.path("Users").get(1).path("Attributes").toString());
+
+            JsonNode filtered = cognitoJson("ListUsers", """
+                    { "UserPoolId": "%s", "Filter": "email = \\"dana@example.com\\"", "AttributesToGet": ["name"] }
+                    """.formatted(attributesPoolId));
+            assertEquals(1, filtered.path("Users").size());
+            assertEquals("dana", filtered.path("Users").get(0).path("Username").asString());
+            assertEquals("[{\"Name\":\"name\",\"Value\":\"Dana\"}]",
+                    filtered.path("Users").get(0).path("Attributes").toString());
+
+            JsonNode all = cognitoJson("ListUsers", """
+                    { "UserPoolId": "%s" }
+                    """.formatted(attributesPoolId));
+            List<String> names = new ArrayList<>();
+            all.path("Users").get(0).path("Attributes").forEach(a -> names.add(a.path("Name").asString()));
+            assertEquals(List.of("email", "name", "sub"), names.stream().sorted().toList());
+
+            cognitoAction("ListUsers", """
+                    { "UserPoolId": "%s", "AttributesToGet": [1] }
+                    """.formatted(attributesPoolId))
+                    .then().statusCode(400).body("__type", equalTo("SerializationException"));
+            cognitoAction("ListUsers", """
+                    { "UserPoolId": "%s", "AttributesToGet": "email" }
+                    """.formatted(attributesPoolId))
+                    .then().statusCode(400).body("__type", equalTo("SerializationException"));
+            JsonNode nullElement = cognitoJson("ListUsers", """
+                    { "UserPoolId": "%s", "AttributesToGet": [null, "email"] }
+                    """.formatted(attributesPoolId));
+            assertEquals("[{\"Name\":\"email\",\"Value\":\"dana@example.com\"}]",
+                    nullElement.path("Users").get(0).path("Attributes").toString());
+        } finally {
+            cognitoJson("DeleteUserPool", """
+                    { "UserPoolId": "%s" }
+                    """.formatted(attributesPoolId));
+        }
+    }
+
+    @Test
+    @Order(63)
+    void listGroupsPagesByLimitAndNextToken() throws Exception {
+        String pagedPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "PagedGroupsPool" }
+                """).path("UserPool").path("Id").asString();
+        for (String name : List.of("gamma", "alpha", "beta")) {
+            cognitoJson("CreateGroup", """
+                    { "UserPoolId": "%s", "GroupName": "%s" }
+                    """.formatted(pagedPoolId, name));
+        }
+
+        JsonNode first = cognitoJson("ListGroups", """
+                { "UserPoolId": "%s", "Limit": 2 }
+                """.formatted(pagedPoolId));
+        assertEquals(2, first.path("Groups").size());
+        assertEquals("alpha", first.path("Groups").get(0).path("GroupName").asString());
+        assertEquals("beta", first.path("Groups").get(1).path("GroupName").asString());
+
+        JsonNode second = cognitoJson("ListGroups", """
+                { "UserPoolId": "%s", "Limit": 2, "NextToken": "%s" }
+                """.formatted(pagedPoolId, first.path("NextToken").asString()));
+        assertEquals(1, second.path("Groups").size());
+        assertEquals("gamma", second.path("Groups").get(0).path("GroupName").asString());
+        assertFalse(second.has("NextToken"));
+
+        assertEquals(3, cognitoJson("ListGroups", """
+                { "UserPoolId": "%s", "Limit": 0 }
+                """.formatted(pagedPoolId)).path("Groups").size());
+        cognitoAction("ListGroups", """
+                { "UserPoolId": "%s", "Limit": 61 }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("1 validation error detected: Value '61' at 'limit' failed to satisfy "
+                        + "constraint: Member must have value less than or equal to 60"));
+        cognitoAction("ListGroups", """
+                { "UserPoolId": "%s", "NextToken": "" }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        cognitoAction("ListGroups", """
+                { "UserPoolId": "%s", "NextToken": "%s" }
+                """.formatted(poolId, first.path("NextToken").asString()))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo(INVALID_LIST_GROUPS_TOKEN));
+        cognitoAction("ListGroups", """
+                { "UserPoolId": "%s", "NextToken": "not-a-token" }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo(INVALID_LIST_GROUPS_TOKEN));
+    }
+
+    @Test
+    @Order(63)
+    void listUsersInGroupPagesByLimitAndNextToken() throws Exception {
+        String pagedPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "PagedGroupMembersPool" }
+                """).path("UserPool").path("Id").asString();
+        cognitoJson("CreateGroup", """
+                { "UserPoolId": "%s", "GroupName": "members" }
+                """.formatted(pagedPoolId));
+        for (String name : List.of("carol", "alice", "bob")) {
+            cognitoJson("AdminCreateUser", """
+                    { "UserPoolId": "%s", "Username": "%s" }
+                    """.formatted(pagedPoolId, name));
+            cognitoJson("AdminAddUserToGroup", """
+                    { "UserPoolId": "%s", "GroupName": "members", "Username": "%s" }
+                    """.formatted(pagedPoolId, name));
+        }
+
+        JsonNode first = cognitoJson("ListUsersInGroup", """
+                { "UserPoolId": "%s", "GroupName": "members", "Limit": 2 }
+                """.formatted(pagedPoolId));
+        assertEquals(2, first.path("Users").size());
+        assertEquals("alice", first.path("Users").get(0).path("Username").asString());
+        assertEquals("bob", first.path("Users").get(1).path("Username").asString());
+
+        JsonNode second = cognitoJson("ListUsersInGroup", """
+                { "UserPoolId": "%s", "GroupName": "members", "Limit": 2, "NextToken": "%s" }
+                """.formatted(pagedPoolId, first.path("NextToken").asString()));
+        assertEquals(1, second.path("Users").size());
+        assertEquals("carol", second.path("Users").get(0).path("Username").asString());
+        assertFalse(second.has("NextToken"));
+
+        cognitoAction("ListUsersInGroup", """
+                { "UserPoolId": "%s", "GroupName": "members", "Limit": -1 }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        cognitoAction("ListUsersInGroup", """
+                { "UserPoolId": "%s", "GroupName": "members", "NextToken": "not-a-token" }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Invalid NextToken"));
+
+        cognitoJson("CreateGroup", """
+                { "UserPoolId": "%s", "GroupName": "members:extra" }
+                """.formatted(pagedPoolId));
+        for (String name : List.of("alice", "bob")) {
+            cognitoJson("AdminAddUserToGroup", """
+                    { "UserPoolId": "%s", "GroupName": "members:extra", "Username": "%s" }
+                    """.formatted(pagedPoolId, name));
+        }
+        JsonNode otherGroupPage = cognitoJson("ListUsersInGroup", """
+                { "UserPoolId": "%s", "GroupName": "members:extra", "Limit": 1 }
+                """.formatted(pagedPoolId));
+        cognitoAction("ListUsersInGroup", """
+                { "UserPoolId": "%s", "GroupName": "members", "NextToken": "%s" }
+                """.formatted(pagedPoolId, otherGroupPage.path("NextToken").asString()))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Invalid NextToken"));
+    }
+
+    @Test
+    @Order(63)
+    void listUserPoolsPagesByMaxResultsAndNextToken() throws Exception {
+        List<String> created = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            created.add(cognitoJson("CreateUserPool", """
+                    { "PoolName": "PagedPool%d" }
+                    """.formatted(i)).path("UserPool").path("Id").asString());
+        }
+
+        List<String> listed = new ArrayList<>();
+        String token = null;
+        do {
+            String tokenMember = token == null ? "" : ", \"NextToken\": \"" + token + "\"";
+            JsonNode page = cognitoJson("ListUserPools", "{ \"MaxResults\": 2" + tokenMember + " }");
+            assertTrue(page.path("UserPools").size() <= 2, "a page holds at most MaxResults pools");
+            page.path("UserPools").forEach(pool -> listed.add(pool.path("Id").asString()));
+            token = page.path("NextToken").isMissingNode() ? null : page.path("NextToken").asString();
+        } while (token != null);
+
+        assertEquals(new HashSet<>(listed).size(), listed.size(), "no pool is listed twice");
+        assertTrue(listed.containsAll(created), "every pool is reached by paging");
+
+        cognitoAction("ListUserPools", "{ \"MaxResults\": 0 }")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        cognitoAction("ListUserPools", "{ \"MaxResults\": 61 }")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("1 validation error detected: Value '61' at 'maxResults' failed to "
+                        + "satisfy constraint: Member must have value less than or equal to 60"));
+        cognitoAction("ListUserPools", "{ \"MaxResults\": 2, \"NextToken\": \"not-a-token\" }")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Invalid pagination token given."));
+        cognitoAction("ListUserPools", "{}")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("1 validation error detected: Value null at 'maxResults' failed to "
+                        + "satisfy constraint: Member must not be null"));
+    }
+
+    @Test
+    @Order(63)
+    void listUserPoolClientsPagesByMaxResultsAndNextToken() throws Exception {
+        String pagedPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "PagedClientsPool" }
+                """).path("UserPool").path("Id").asString();
+        Set<String> created = new HashSet<>();
+        for (String name : List.of("one", "two", "three")) {
+            created.add(cognitoJson("CreateUserPoolClient", """
+                    { "UserPoolId": "%s", "ClientName": "%s" }
+                    """.formatted(pagedPoolId, name)).path("UserPoolClient").path("ClientId").asString());
+        }
+
+        JsonNode first = cognitoJson("ListUserPoolClients", """
+                { "UserPoolId": "%s", "MaxResults": 2 }
+                """.formatted(pagedPoolId));
+        assertEquals(2, first.path("UserPoolClients").size());
+        JsonNode second = cognitoJson("ListUserPoolClients", """
+                { "UserPoolId": "%s", "MaxResults": 2, "NextToken": "%s" }
+                """.formatted(pagedPoolId, first.path("NextToken").asString()));
+        assertEquals(1, second.path("UserPoolClients").size());
+        assertFalse(second.has("NextToken"));
+        Set<String> listed = new HashSet<>();
+        first.path("UserPoolClients").forEach(c -> listed.add(c.path("ClientId").asString()));
+        second.path("UserPoolClients").forEach(c -> listed.add(c.path("ClientId").asString()));
+        assertEquals(created, listed);
+
+        cognitoAction("ListUserPoolClients", """
+                { "UserPoolId": "%s", "MaxResults": 0 }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        cognitoAction("ListUserPoolClients", """
+                { "UserPoolId": "%s", "NextToken": "" }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("2 validation errors detected: Value '' at 'nextToken' failed to "
+                        + "satisfy constraint: Member must satisfy regular expression pattern: [\\S]+; Value '' at "
+                        + "'nextToken' failed to satisfy constraint: Member must have length greater than or "
+                        + "equal to 1"));
+        cognitoAction("ListUserPoolClients", """
+                { "UserPoolId": "%s", "NextToken": "a b" }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("1 validation error detected: Value 'a b' at 'nextToken' failed to "
+                        + "satisfy constraint: Member must satisfy regular expression pattern: [\\S]+"));
+        String otherPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "OtherPagedClientsPool" }
+                """).path("UserPool").path("Id").asString();
+        cognitoAction("ListUserPoolClients", """
+                { "UserPoolId": "%s", "NextToken": "%s" }
+                """.formatted(otherPoolId, first.path("NextToken").asString()))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
+    @Order(63)
+    void listResourceServersPagesByMaxResultsAndNextToken() throws Exception {
+        String pagedPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "PagedResourceServersPool" }
+                """).path("UserPool").path("Id").asString();
+        for (String identifier : List.of("gamma", "alpha", "beta")) {
+            cognitoJson("CreateResourceServer", """
+                    { "UserPoolId": "%s", "Identifier": "%s", "Name": "%s" }
+                    """.formatted(pagedPoolId, identifier, identifier));
+        }
+
+        JsonNode first = cognitoJson("ListResourceServers", """
+                { "UserPoolId": "%s", "MaxResults": 2 }
+                """.formatted(pagedPoolId));
+        assertEquals(2, first.path("ResourceServers").size());
+        assertEquals("alpha", first.path("ResourceServers").get(0).path("Identifier").asString());
+        assertEquals("beta", first.path("ResourceServers").get(1).path("Identifier").asString());
+        JsonNode second = cognitoJson("ListResourceServers", """
+                { "UserPoolId": "%s", "MaxResults": 2, "NextToken": "%s" }
+                """.formatted(pagedPoolId, first.path("NextToken").asString()));
+        assertEquals(1, second.path("ResourceServers").size());
+        assertEquals("gamma", second.path("ResourceServers").get(0).path("Identifier").asString());
+        assertFalse(second.has("NextToken"));
+
+        cognitoAction("ListResourceServers", """
+                { "UserPoolId": "%s", "MaxResults": 51 }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("1 validation error detected: Value '51' at 'maxResults' failed to "
+                        + "satisfy constraint: Member must have value less than or equal to 50"));
+    }
+
+    @Test
+    @Order(63)
+    void listResourceServersKeepsPoolsWhoseIdsShareAPrefixApart() throws Exception {
+        String pinnedId = "us-east-1_pagedprefix";
+        String prefixedId = pinnedId + "::other";
+        for (String id : List.of(pinnedId, prefixedId)) {
+            cognitoJson("CreateUserPool", """
+                    { "PoolName": "PrefixPool", "UserPoolTags": {"floci:override-id": "%s"} }
+                    """.formatted(id));
+            for (String identifier : List.of("alpha", "beta")) {
+                cognitoJson("CreateResourceServer", """
+                        { "UserPoolId": "%s", "Identifier": "%s", "Name": "%s" }
+                        """.formatted(id, identifier, identifier));
+            }
+        }
+
+        JsonNode servers = cognitoJson("ListResourceServers", """
+                { "UserPoolId": "%s" }
+                """.formatted(pinnedId)).path("ResourceServers");
+        assertEquals(2, servers.size());
+        servers.forEach(server -> assertEquals(pinnedId, server.path("UserPoolId").asString()));
+
+        JsonNode prefixedPage = cognitoJson("ListResourceServers", """
+                { "UserPoolId": "%s", "MaxResults": 1 }
+                """.formatted(prefixedId));
+        cognitoAction("ListResourceServers", """
+                { "UserPoolId": "%s", "NextToken": "%s" }
+                """.formatted(pinnedId, prefixedPage.path("NextToken").asString()))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
+    @Order(63)
+    void listIdentityProvidersPagesByMaxResultsAndNextToken() throws Exception {
+        String pagedPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "PagedProvidersPool" }
+                """).path("UserPool").path("Id").asString();
+        for (String name : List.of("Gamma", "Alpha", "Beta")) {
+            cognitoJson("CreateIdentityProvider", """
+                    {
+                      "UserPoolId": "%s",
+                      "ProviderName": "%s",
+                      "ProviderType": "OIDC",
+                      "ProviderDetails": {
+                        "client_id": "paged-client",
+                        "attributes_request_method": "GET",
+                        "oidc_issuer": "https://issuer.example.com",
+                        "authorize_scopes": "openid"
+                      }
+                    }
+                    """.formatted(pagedPoolId, name));
+        }
+
+        JsonNode first = cognitoJson("ListIdentityProviders", """
+                { "UserPoolId": "%s", "MaxResults": 2 }
+                """.formatted(pagedPoolId));
+        assertEquals(2, first.path("Providers").size());
+        assertEquals("Alpha", first.path("Providers").get(0).path("ProviderName").asString());
+        assertEquals("Beta", first.path("Providers").get(1).path("ProviderName").asString());
+        JsonNode second = cognitoJson("ListIdentityProviders", """
+                { "UserPoolId": "%s", "MaxResults": 2, "NextToken": "%s" }
+                """.formatted(pagedPoolId, first.path("NextToken").asString()));
+        assertEquals(1, second.path("Providers").size());
+        assertEquals("Gamma", second.path("Providers").get(0).path("ProviderName").asString());
+        assertFalse(second.has("NextToken"));
+
+        assertEquals(3, cognitoJson("ListIdentityProviders", """
+                { "UserPoolId": "%s", "MaxResults": 0 }
+                """.formatted(pagedPoolId)).path("Providers").size());
+        cognitoAction("ListIdentityProviders", """
+                { "UserPoolId": "%s", "MaxResults": 61 }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
+    @Order(64)
+    void listUsersStatusFiltersFollowTheEnabledFlagAndTheUserStatus() throws Exception {
+        String statusPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "StatusFilterPool" }
+                """).path("UserPool").path("Id").asString();
+        for (String name : List.of("active", "pending", "blocked")) {
+            cognitoJson("AdminCreateUser", """
+                    { "UserPoolId": "%s", "Username": "%s", "MessageAction": "SUPPRESS" }
+                    """.formatted(statusPoolId, name));
+        }
+        for (String name : List.of("active", "blocked")) {
+            setPermanentPassword(statusPoolId, name);
+        }
+        cognitoJson("AdminDisableUser", """
+                { "UserPoolId": "%s", "Username": "blocked" }
+                """.formatted(statusPoolId));
+
+        // status is the enabled flag, Enabled or Disabled, matched case-sensitively.
+        assertEquals(Set.of("blocked"), listUserNames(statusPoolId, "status = \\\"Disabled\\\""));
+        assertEquals(Set.of("active", "pending"), listUserNames(statusPoolId, "status = \\\"Enabled\\\""));
+        assertEquals(Set.of(), listUserNames(statusPoolId, "status = \\\"disabled\\\""));
+        // cognito:user_status is the user's status, matched case-insensitively.
+        assertEquals(Set.of("pending"),
+                listUserNames(statusPoolId, "cognito:user_status = \\\"FORCE_CHANGE_PASSWORD\\\""));
+        assertEquals(Set.of("pending"),
+                listUserNames(statusPoolId, "cognito:user_status = \\\"force_change_password\\\""));
+        assertEquals(Set.of("active", "blocked"),
+                listUserNames(statusPoolId, "cognito:user_status = \\\"CONFIRMED\\\""));
+        // The same rules hold for a prefix match.
+        assertEquals(Set.of("blocked"), listUserNames(statusPoolId, "status ^= \\\"Dis\\\""));
+        assertEquals(Set.of(), listUserNames(statusPoolId, "status ^= \\\"dis\\\""));
+        assertEquals(Set.of("pending"), listUserNames(statusPoolId, "cognito:user_status ^= \\\"force_\\\""));
+
+        setPermanentPassword(statusPoolId, "pending");
+        cognitoJson("AdminEnableUser", """
+                { "UserPoolId": "%s", "Username": "blocked" }
+                """.formatted(statusPoolId));
+
+        assertEquals(Set.of(), listUserNames(statusPoolId, "status = \\\"Disabled\\\""));
+        assertEquals(Set.of("active", "pending", "blocked"),
+                listUserNames(statusPoolId, "status = \\\"Enabled\\\""));
+        assertEquals(Set.of("active", "pending", "blocked"),
+                listUserNames(statusPoolId, "cognito:user_status = \\\"CONFIRMED\\\""));
+    }
+
+    private static void setPermanentPassword(String poolId, String username) throws Exception {
+        cognitoJson("AdminSetUserPassword", """
+                { "UserPoolId": "%s", "Username": "%s", "Password": "Perm4nent!Pass", "Permanent": true }
+                """.formatted(poolId, username));
+    }
+
+    private static Set<String> listUserNames(String poolId, String filter) throws Exception {
+        JsonNode users = cognitoJson("ListUsers", """
+                { "UserPoolId": "%s", "Filter": "%s" }
+                """.formatted(poolId, filter)).path("Users");
+        Set<String> names = new HashSet<>();
+        for (JsonNode user : users) {
+            names.add(user.path("Username").asString());
+        }
+        return names;
+    }
+
     // ── Issue #234: GetTokensFromRefreshToken ────────────────────────────
 
     @Test
@@ -2237,18 +2825,23 @@ class CognitoIntegrationTest {
 
     // ── Client Secrets ────────────────────────────────────────────────
 
+    /** Not the client of the sign-ins above: a client that was given a secret has to prove it. */
+    private static String secretsClientId;
     private static String clientSecretId1;
     private static String clientSecretId2;
 
     @Test
     @Order(80)
     void listUserPoolClientSecretsInitiallyEmpty() throws Exception {
+        secretsClientId = cognitoJson("CreateUserPoolClient", """
+                { "UserPoolId": "%s", "ClientName": "client-secrets" }
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         JsonNode resp = cognitoJson("ListUserPoolClientSecrets", """
                 {
                   "ClientId": "%s",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, poolId));
+                """.formatted(secretsClientId, poolId));
         assertEquals(0, resp.path("ClientSecrets").size());
     }
 
@@ -2262,7 +2855,7 @@ class CognitoIntegrationTest {
                   "UserPoolId": "%s",
                   "ClientSecret": "%s"
                 }
-                """.formatted(clientId, poolId, clientSecret))
+                """.formatted(secretsClientId, poolId, clientSecret))
                 .then()
                 .statusCode(400);
     }
@@ -2283,11 +2876,11 @@ class CognitoIntegrationTest {
                   "ClientId": "%s",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, poolId));
+                """.formatted(secretsClientId, poolId));
         JsonNode clientSecretDescriptor = resp.path("ClientSecretDescriptor");
         clientSecretId1 = clientSecretDescriptor.path("ClientSecretId").asString();
         assertNotNull(clientSecretId1);
-        assertTrue(clientSecretId1.startsWith(clientId + "--"),
+        assertTrue(clientSecretId1.startsWith(secretsClientId + "--"),
                 "ClientSecretId should be prefixed with the ClientId");
         assertNotNull(clientSecretDescriptor.path("ClientSecretValue").asString(null),
                 "Auto-generated secret should include ClientSecretValue in response");
@@ -2304,7 +2897,7 @@ class CognitoIntegrationTest {
                   "UserPoolId": "%s",
                   "ClientSecret": "%s"
                 }
-                """.formatted(clientId, poolId, clientSecretValue));
+                """.formatted(secretsClientId, poolId, clientSecretValue));
         clientSecretId2 = resp.path("ClientSecretDescriptor").path("ClientSecretId").asString();
         assertNotNull(clientSecretId2);
         assertTrue(resp.path("ClientSecretDescriptor").path("ClientSecretValue").isMissingNode(),
@@ -2319,7 +2912,7 @@ class CognitoIntegrationTest {
                   "ClientId": "%s",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, poolId));
+                """.formatted(secretsClientId, poolId));
         assertEquals(2, resp.path("ClientSecrets").size());
     }
 
@@ -2331,7 +2924,7 @@ class CognitoIntegrationTest {
                   "ClientId": "%s",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, poolId))
+                """.formatted(secretsClientId, poolId))
                 .then()
                 .statusCode(400);
     }
@@ -2345,7 +2938,7 @@ class CognitoIntegrationTest {
                   "ClientSecretId": "nonexistent",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, poolId))
+                """.formatted(secretsClientId, poolId))
                 .then()
                 .statusCode(400);
     }
@@ -2359,7 +2952,7 @@ class CognitoIntegrationTest {
                   "ClientSecretId": "%s",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, clientSecretId1, poolId))
+                """.formatted(secretsClientId, clientSecretId1, poolId))
                 .then()
                 .statusCode(200);
 
@@ -2369,7 +2962,7 @@ class CognitoIntegrationTest {
                   "ClientSecretId": "%s",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, clientSecretId2, poolId))
+                """.formatted(secretsClientId, clientSecretId2, poolId))
                 .then()
                 .statusCode(400);
     }
@@ -2382,7 +2975,7 @@ class CognitoIntegrationTest {
                   "ClientId": "%s",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, poolId));
+                """.formatted(secretsClientId, poolId));
         assertEquals(1, resp.path("ClientSecrets").size());
         assertEquals(clientSecretId2, resp.path("ClientSecrets").get(0).path("ClientSecretId").asString());
     }
@@ -2515,6 +3108,49 @@ class CognitoIntegrationTest {
                 """.formatted(clientId, USERNAME, newPassword))
                 .then()
                 .statusCode(200);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ConfirmSignUp", "AdminConfirmSignUp"})
+    @Order(91)
+    void confirmSignUpRejectsAnAdminCreatedUserWithoutChangingStatus(String action) throws Exception {
+        String localPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "ConfirmSignUpInviteStatusPool" }
+                """).path("UserPool").path("Id").asString();
+        String localClientId = null;
+        if ("ConfirmSignUp".equals(action)) {
+            localClientId = cognitoJson("CreateUserPoolClient", """
+                    { "UserPoolId": "%s", "ClientName": "invite-status-client" }
+                    """.formatted(localPoolId)).path("UserPoolClient").path("ClientId").asString();
+        }
+        String testUser = "invitee+" + UUID.randomUUID() + "@example.com";
+        cognitoAction("AdminCreateUser", """
+                {
+                  "UserPoolId": "%s",
+                  "Username": "%s",
+                  "TemporaryPassword": "TempPass123!",
+                  "MessageAction": "SUPPRESS"
+                }
+                """.formatted(localPoolId, testUser))
+                .then()
+                .statusCode(200)
+                .body("User.UserStatus", equalTo("FORCE_CHANGE_PASSWORD"));
+
+        String userRequest = """
+                { "UserPoolId": "%s", "Username": "%s" }
+                """.formatted(localPoolId, testUser);
+        String confirmationRequest = "ConfirmSignUp".equals(action) ? """
+                { "ClientId": "%s", "Username": "%s", "ConfirmationCode": "123456" }
+                """.formatted(localClientId, testUser) : userRequest;
+        cognitoAction(action, confirmationRequest)
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo(
+                        "User cannot be confirmed. Current status is FORCE_CHANGE_PASSWORD"));
+
+        JsonNode user = cognitoJson("AdminGetUser", userRequest);
+        assertEquals("FORCE_CHANGE_PASSWORD", user.path("UserStatus").asString());
     }
 
     @Test
@@ -3310,6 +3946,20 @@ class CognitoIntegrationTest {
         assertEquals("Google", identity.path("providerType").asString());
         assertTrue(identity.path("issuer").isNull());
         assertFalse(identity.path("primary").asBoolean());
+
+        // The identity is this user's, so a new user of the pool cannot have it too.
+        cognitoAction("AdminCreateUser", """
+                {
+                  "UserPoolId": "%s",
+                  "Username": "another@example.com",
+                  "MessageAction": "SUPPRESS",
+                  "UserAttributes": [{ "Name": "identities", "Value": %s }]
+                }
+                """.formatted(linkPoolId, OBJECT_MAPPER.writeValueAsString(identities)))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Cannot modify the non-mutable attribute identities"));
     }
 
     // ── Issue #2113: InitiateAuth REFRESH_TOKEN_AUTH rejects garbage tokens ─
@@ -3916,21 +4566,6 @@ class CognitoIntegrationTest {
             Pattern.compile("https?://[^\\s\"<>]+(/cognito-idp/confirmUser\\?[^\\s\"<>]+)");
     private static final Pattern CONFIRMATION_CODE_PARAM = Pattern.compile("confirmation_code=(\\d+)");
 
-    private static JsonNode latestEmailTo(String recipient) {
-        return latestEmail(SesMailbox.messagesTo(recipient), "expected an email to " + recipient);
-    }
-
-    /** SES stores the message in the account that sent it, which a credential-free read cannot see. */
-    private static JsonNode latestEmailTo(String accountId, String recipient) {
-        return latestEmail(SesMailbox.messagesTo(accountId, recipient),
-                "expected an email to " + recipient + " in account " + accountId);
-    }
-
-    private static JsonNode latestEmail(JsonNode messages, String failure) {
-        assertTrue(messages.size() > 0, failure);
-        return messages.get(messages.size() - 1);
-    }
-
     private static void clearSes(String accountId) {
         given()
                 .header("Authorization", EnforcementFixtures.auth(accountId, "email"))
@@ -3959,11 +4594,6 @@ class CognitoIntegrationTest {
             }
         }
         return null;
-    }
-
-    private static String fetchLatestSesVerificationCode(String recipient) throws Exception {
-        return CognitoCodes.sixDigitCode(
-                SesMailbox.messagesTo(recipient).get(0).path("Body").path("text_part").asString());
     }
 
     private static String padBase64(String value) {

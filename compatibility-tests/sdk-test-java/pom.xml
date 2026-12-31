@@ -16,8 +16,8 @@
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <aws.sdk.version>2.59.7</aws.sdk.version>
-        <awsjavasdk.version>2.59.7</awsjavasdk.version>
+        <aws.sdk.version>2.61.6</aws.sdk.version>
+        <awsjavasdk.version>2.61.6</awsjavasdk.version>
         <jackson.version>2.18.8</jackson.version>
         <kafka.clients.version>3.9.2</kafka.clients.version>
         <netty.version>4.1.135.Final</netty.version>
@@ -261,11 +261,19 @@
         </dependency>
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
+            <artifactId>pi</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
             <artifactId>dsql</artifactId>
         </dependency>
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>neptune</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>docdb</artifactId>
         </dependency>
         <!-- DMS management client -->
         <dependency>
@@ -415,6 +423,11 @@
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>kinesisvideo</artifactId>
+        </dependency>
+        <!-- CloudWatch Observability Admin client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>observabilityadmin</artifactId>
         </dependency>
         <!-- Netty async HTTP client — required for KinesisAsyncClient (SubscribeToShard) -->
         <dependency>
@@ -677,6 +690,31 @@
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>signer</artifactId>
+        </dependency>
+        <!-- AWS Amplify client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>amplify</artifactId>
+        </dependency>
+        <!-- AWS Amplify Backend client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>amplifybackend</artifactId>
+        </dependency>
+        <!-- AWS Amplify Gen 3 client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>amplifygen3</artifactId>
+        </dependency>
+        <!-- AWS Amplify UI Builder client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>amplifyuibuilder</artifactId>
+        </dependency>
+        <!-- IAM Roles Anywhere client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>rolesanywhere</artifactId>
         </dependency>
         <!-- X-Ray client -->
         <dependency>

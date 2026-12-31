@@ -13,7 +13,6 @@ import io.floci.aws.services.transfer.model.User;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -32,7 +31,6 @@ import java.util.Set;
 @ApplicationScoped
 public class TransferCfnProvisioner implements CfnResourceProvisioner {
 
-    private static final Logger LOG = Logger.getLogger(TransferCfnProvisioner.class);
     private static final String TYPE = "AWS::Transfer::Server";
     private static final String USER_TYPE = "AWS::Transfer::User";
     private static final Set<String> USER_SUPPORTED_PROPERTIES = Set.of("ServerId", "UserName", "Role",
@@ -100,7 +98,7 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                     existing.getProtocols(), existing.getEndpointType(), existing.getEndpointDetails(),
                     existing.getIdentityProviderDetails(), existing.getLoggingRole(),
                     existing.getSecurityPolicyName(), previousTags, new ArrayList<>(tags.keySet()),
-                    previousTemplateTagKeys);
+                    previousTemplateTagKeys, transferService.vpcEndpointSecurityGroups(existing.getServerId()));
             resource.getAttributes().put(UPDATE_SNAPSHOT, MAPPER.valueToTree(previous).toString());
             try {
                 server = transferService.replaceServerConfiguration(existing.getServerId(), protocols, endpointType,
@@ -174,6 +172,9 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
         Server server = transferService.replaceServerConfiguration(previous.serverId(), previous.protocols(),
                 previous.endpointType(), previous.endpointDetails(), previous.identityProviderDetails(),
                 previous.loggingRole(), previous.securityPolicyName());
+        if (previous.endpointSecurityGroupIds() != null && !previous.endpointSecurityGroupIds().isEmpty()) {
+            transferService.restoreVpcEndpointSecurityGroups(previous.serverId(), previous.endpointSecurityGroupIds());
+        }
         reconcileTags(server.getArn(), previous.newTagKeys(), previous.tags());
         recordServer(resource, server);
         if (previous.previousTemplateTagKeys() == null) {
@@ -218,7 +219,8 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                                          Map<String, Object> endpointDetails,
                                          Map<String, String> identityProviderDetails, String loggingRole,
                                          String securityPolicyName, Map<String, String> tags,
-                                         List<String> newTagKeys, String previousTemplateTagKeys) {
+                                         List<String> newTagKeys, String previousTemplateTagKeys,
+                                         List<String> endpointSecurityGroupIds) {
     }
 
     private static List<String> managedTagKeys(String stored) {
@@ -280,25 +282,10 @@ public class TransferCfnProvisioner implements CfnResourceProvisioner {
                                     String homeDirectory, String homeDirectoryType,
                                     List<HomeDirectoryMapping> mappings, List<String> sshKeys,
                                     Map<String, String> tags) {
-        User user = transferService.createUser(serverId, region, userName, role,
+        return transferService.createUser(serverId, region, userName, role,
                 homeDirectory != null && !homeDirectory.isBlank() ? homeDirectory : null,
                 homeDirectoryType != null && !homeDirectoryType.isBlank() ? homeDirectoryType : null,
-                mappings, tags);
-        try {
-            for (String key : sshKeys) {
-                transferService.importSshPublicKey(serverId, userName, key);
-            }
-        } catch (RuntimeException failure) {
-            try {
-                transferService.deleteUser(serverId, userName);
-            } catch (RuntimeException cleanupFailure) {
-                LOG.warnv(cleanupFailure, "Could not remove Transfer user {0} on {1} after a failed key import",
-                        userName, serverId);
-                failure.addSuppressed(cleanupFailure);
-            }
-            throw failure;
-        }
-        return user;
+                mappings, tags, sshKeys);
     }
 
     private User updateUserInPlace(StackResource resource, String serverId, String userName, String role,

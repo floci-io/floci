@@ -10,9 +10,9 @@ import java.util.TreeSet;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Every IAM namespace Floci serves whose actions the Service Reference gives resource types is one the vendored
- * table of request resources reads, one whose resources {@code ResourceArnBuilder} builds by hand, or one the table
- * names as not read yet, so a service Floci adds is not left checking its resources on {@code *} unnoticed.
+ * Every IAM namespace Floci serves is one the vendored table of request resources reads, as it reads every one AWS has,
+ * or one the table names as not read yet, so a service Floci adds before AWS's index is refreshed is not left checking
+ * its resources on {@code *} unnoticed.
  */
 @QuarkusTest
 class RequestResourceNamespacesIntegrationTest {
@@ -21,7 +21,7 @@ class RequestResourceNamespacesIntegrationTest {
     ResolvedServiceCatalog catalog;
 
     @Test
-    void everyNamespaceFlociServesWithResourceTypesIsReadBuiltByHandOrNamedAsNotReadYet() {
+    void everyNamespaceFlociServesIsReadOrNamedAsNotReadYet() {
         Set<String> served = new TreeSet<>();
         for (ServiceDescriptor descriptor : catalog.all()) {
             for (String scope : descriptor.credentialScopes()) {
@@ -29,7 +29,9 @@ class RequestResourceNamespacesIntegrationTest {
             }
         }
         Set<String> unread = new TreeSet<>(served);
-        unread.retainAll(RequestResourceMembers.table().otherNamespaces());
-        assertEquals(Set.of(), unread, "add these to NAMESPACES or NOT_COVERED in tools/aws/regen_iam_request_resources.py");
+        unread.removeAll(RequestResourceMembers.table().namespaces());
+        unread.removeAll(RequestResourceMembers.table().notCovered());
+        assertEquals(Set.of(), unread, "run make iam-namespaces-sync and iam-request-resources-sync, which read "
+                + "every namespace AWS has, or add these to NOT_COVERED in tools/aws/regen_iam_request_resources.py");
     }
 }

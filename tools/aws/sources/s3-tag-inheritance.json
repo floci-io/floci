@@ -5,12 +5,11 @@
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/buckets-tagging.html"
     ],
     "fetcher": "tools/aws/fetch_s3_tag_inheritance.py",
-    "retrieved": "2026-12-01",
-    "note": "The User Guide's sentence naming the parent whose tags S3's resources are controlled by, its sentence on ABAC, and its example conditioning an object operation on aws:ResourceTag, copied as they stand."
+    "retrieved": "2026-12-22",
+    "note": "The User Guide's sentence saying S3's resources are controlled by a parent's tags, its sentence on ABAC, and its example conditioning an object operation on aws:ResourceTag, copied as they stand; the parent is the type the example's object lies in."
   },
   "parents": [
     {
-      "type": "bucket",
       "sentence": "In your IAM policies, you can control access to S3 resources based on the bucket's tags by using condition keys."
     }
   ],

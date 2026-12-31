@@ -69,9 +69,10 @@ final class DynamoDbNumberUtils {
     }
 
     // Members are equal by value here, so 1 and 1.0 are duplicates.
-    static void requirePartiQLParameterNumberSet(JsonNode members) {
+    static void requireNumberSetInReadOrder(JsonNode members) {
         Set<BigDecimal> seen = new TreeSet<>();
         for (JsonNode member : members) {
+            DynamoDbAttributeValueValidator.requireNotNullMember("NS", member);
             if (!seen.add(requirePartiQLParameterNumber(JsonNodes.asText(member)))) {
                 throw new AwsException("ValidationException", "Input collection contains duplicates", 400);
             }
@@ -120,6 +121,18 @@ final class DynamoDbNumberUtils {
         }
 
         return toNormalizedString(stripped);
+    }
+
+    /**
+     * The normalized number, or the text as it is when an item stored by an earlier version holds no valid number.
+     * BigDecimal answers an exponent at the limit of an int with an ArithmeticException.
+     */
+    static String normalizedOrRaw(String number) {
+        try {
+            return validateAndNormalize(number);
+        } catch (AwsException | ArithmeticException ignored) {
+            return number;
+        }
     }
 
     // An item call reads the exponent as a long and checks the range without wrapping around,
@@ -216,11 +229,7 @@ final class DynamoDbNumberUtils {
         if (attr.has("NS")) {
             // Normalize and validate each element
             ObjectNode result = JsonNodeFactory.instance.objectNode();
-            ArrayNode ns = JsonNodeFactory.instance.arrayNode();
-            for (JsonNode elem : attr.get("NS")) {
-                ns.add(validateAndNormalize(JsonNodes.asText(elem)));
-            }
-            result.set("NS", DynamoDbSetOrder.sorted("NS", ns));
+            result.set("NS", normalizedNumberSet(attr.get("NS")));
             return result;
         }
 
@@ -248,5 +257,13 @@ final class DynamoDbNumberUtils {
         }
 
         return attr;
+    }
+
+    static JsonNode normalizedNumberSet(JsonNode members) {
+        ArrayNode numbers = JsonNodeFactory.instance.arrayNode();
+        for (JsonNode member : members) {
+            numbers.add(validateAndNormalize(JsonNodes.asText(member)));
+        }
+        return DynamoDbSetOrder.sorted("NS", numbers);
     }
 }

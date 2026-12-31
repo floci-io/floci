@@ -62,6 +62,7 @@ class Ec2LaunchTemplateCfnProvisionerTest {
             return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolvePropertyShape(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
     }
@@ -98,6 +99,40 @@ class Ec2LaunchTemplateCfnProvisionerTest {
         assertEquals("open", data.getValue().getCapacityReservationSpecification().getCapacityReservationPreference());
         assertEquals("cr-0123456789abcdef0", data.getValue().getCapacityReservationSpecification()
                 .getCapacityReservationTarget().getCapacityReservationId());
+    }
+
+    @Test
+    void readsMetadataOptionsAndCapacityReservationOfSelectedLaunchTemplateData() {
+        when(ec2.createLaunchTemplate(eq("us-east-1"), eq("my-lt"), any(), any()))
+                .thenReturn(template("lt-selected"));
+        JsonNode props = ProvisionContexts.json("""
+                {"LaunchTemplateName":"my-lt","LaunchTemplateData":{"Fn::Select":[1,[
+                  {"MetadataOptions":{"HttpTokens":"optional"}},
+                  {"MetadataOptions":{"HttpTokens":"required","HttpPutResponseHopLimit":2},
+                   "CapacityReservationSpecification":{"CapacityReservationPreference":"none"}}]]}}
+                """);
+
+        provisioner.provision(resource("Template"), props, ProvisionContexts.standalone(null, null));
+
+        ArgumentCaptor<LaunchTemplateData> data = ArgumentCaptor.forClass(LaunchTemplateData.class);
+        verify(ec2).createLaunchTemplate(eq("us-east-1"), eq("my-lt"), data.capture(), any());
+        assertEquals("required", data.getValue().getMetadataOptions().getHttpTokens());
+        assertEquals(2, data.getValue().getMetadataOptions().getHttpPutResponseHopLimit());
+        assertEquals("none", data.getValue().getCapacityReservationSpecification().getCapacityReservationPreference());
+    }
+
+    @Test
+    void refusesMalformedInterfaceAddressBeforeCreatingTemplate() throws Exception {
+        JsonNode props = mapper.readTree("""
+                {"LaunchTemplateData":{"NetworkInterfaces":[{"DeviceIndex":0,"PrivateIpAddress":["10.0.1.50"]}]}}
+                """);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("Template"), props, ctx()));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("Property [PrivateIpAddress] expected type: String, found: JSONArray", error.getMessage());
+
+        verify(ec2, never()).createLaunchTemplate(any(), any(), any(), any());
     }
 
     @Test
@@ -278,6 +313,34 @@ class Ec2LaunchTemplateCfnProvisionerTest {
 
         // Second rollback without snapshot should return false
         assertFalse(provisioner.rollbackUpdate(r));
+    }
+
+    @Test
+    void aCommittedInPlaceUpdateLeavesNoSnapshotForALaterRollback() {
+        LaunchTemplate existing = template("lt-abc123");
+        existing.setLaunchTemplateName("my-lt");
+        existing.setLatestVersionNumber("1");
+        existing.setDefaultVersionNumber("1");
+        when(ec2.describeLaunchTemplates(eq("us-east-1"), eq(List.of("lt-abc123")), eq(List.of()), any()))
+                .thenReturn(List.of(existing));
+        LaunchTemplate updated = template("lt-abc123");
+        updated.setLaunchTemplateName("my-lt");
+        updated.setLatestVersionNumber("2");
+        updated.setDefaultVersionNumber("1");
+        when(ec2.createLaunchTemplateVersion(eq("us-east-1"), eq("lt-abc123"), isNull(), isNull(), any()))
+                .thenReturn(updated);
+        ObjectNode props = mapper.createObjectNode().put("LaunchTemplateName", "my-lt");
+        props.set("LaunchTemplateData", mapper.createObjectNode().put("ImageId", "ami-v2"));
+        StackResource r = resource("Lt");
+        r.setPhysicalId("lt-abc123");
+        provisioner.provision(r, props, ctx());
+
+        provisioner.completeUpdate(r);
+
+        assertFalse(provisioner.rollbackUpdate(r),
+                "the commit spent the snapshot, so a later rollback has nothing to undo");
+        verify(ec2, never()).deleteLaunchTemplateVersion("us-east-1", "lt-abc123", "2");
+        assertEquals("2", r.getAttributes().get("LatestVersionNumber"));
     }
 
     @ParameterizedTest

@@ -27,14 +27,12 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -182,10 +180,7 @@ class Ec2PrivateDnsGuestDockerNightlyIntegrationTest {
     }
 
     private void assertAnswer(Instance instance, String name, String address, int port) throws Exception {
-        byte[] response = query(instance, name, address, port);
-        assertEquals(0, ByteBuffer.wrap(response).getShort(2) & 15);
-        assertEquals(1, ByteBuffer.wrap(response).getShort(6));
-        assertArrayEquals(new byte[]{10, 75, 1, 7}, Arrays.copyOfRange(response, response.length - 4, response.length));
+        DnsTestQuery.assertAddress(query(instance, name, address, port), "10.75.1.7", name);
     }
 
     private byte[] query(Instance instance, String name, String address, int port) throws Exception {

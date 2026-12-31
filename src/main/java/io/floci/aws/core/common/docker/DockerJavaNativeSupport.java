@@ -8,6 +8,9 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
  * as responses, request bodies or config files. A new command may need its classes added here.
  * The core.command classes listed here are request bodies. Jackson reads their fields, so keep them.
  * Other commands and all executors are created with new and need no registration.
+ *
+ * <p>Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
  */
 @RegisterForReflection(classNames = {
     "com.github.dockerjava.api.command.CreateContainerResponse",

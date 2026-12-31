@@ -1,5 +1,6 @@
 package io.floci.aws.services.athena;
 
+import io.floci.aws.testing.GlueRequests;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -22,11 +23,6 @@ class AthenaIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
-
-    private static void deleteGlue(String action, String body) {
-        given().header("X-Amz-Target", "AWSGlue." + action).contentType(CONTENT_TYPE).body(body)
-                .when().post("/").then().statusCode(200);
-    }
 
     @BeforeAll
     static void configureRestAssured() {
@@ -155,7 +151,8 @@ class AthenaIntegrationTest {
         .then()
             .statusCode(200);
 
-        cleanup.register(() -> deleteGlue("DeleteDatabase", "{\"Name\":\"analytics_test\"}"));
+        cleanup.register(() -> GlueRequests.call("DeleteDatabase", "000000000000", "us-east-1",
+                "{\"Name\":\"analytics_test\"}").statusCode(200));
 
         given()
             .header("X-Amz-Target", "AWSGlue.CreateTable")
@@ -181,7 +178,8 @@ class AthenaIntegrationTest {
         .then()
             .statusCode(200);
 
-        cleanup.register(() -> deleteGlue("DeleteTable", "{\"DatabaseName\":\"analytics_test\",\"Name\":\"orders\"}"));
+        cleanup.register(() -> GlueRequests.call("DeleteTable", "000000000000", "us-east-1",
+                "{\"DatabaseName\":\"analytics_test\",\"Name\":\"orders\"}").statusCode(200));
 
         given()
             .header("X-Amz-Target", "AmazonAthena.ListDatabases")
@@ -220,7 +218,8 @@ class AthenaIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        cleanup.register(() -> deleteGlue("DeleteDatabase", "{\"Name\":\"analytics_test2\"}"));
+        cleanup.register(() -> GlueRequests.call("DeleteDatabase", "000000000000", "us-east-1",
+                "{\"Name\":\"analytics_test2\"}").statusCode(200));
 
         given()
                 .header("X-Amz-Target", "AWSGlue.CreateTable")
@@ -249,7 +248,8 @@ class AthenaIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        cleanup.register(() -> deleteGlue("DeleteTable", "{\"DatabaseName\":\"analytics_test2\",\"Name\":\"orders\"}"));
+        cleanup.register(() -> GlueRequests.call("DeleteTable", "000000000000", "us-east-1",
+                "{\"DatabaseName\":\"analytics_test2\",\"Name\":\"orders\"}").statusCode(200));
 
         given()
                 .header("X-Amz-Target", "AmazonAthena.ListDatabases")
@@ -303,7 +303,8 @@ class AthenaIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidRequestException"))
-            .body("message", containsString("WorkGroup"));
+            .body("message", equalTo("1 validation error detected: Value at 'workGroup' failed to satisfy constraint: Member must "
+                    + "not be null"));
 
         given()
             .header("X-Amz-Target", "AmazonAthena.DeleteWorkGroup")
@@ -314,7 +315,8 @@ class AthenaIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidRequestException"))
-            .body("message", containsString("WorkGroup"));
+            .body("message", equalTo("1 validation error detected: Value at 'workGroup' failed to satisfy constraint: Member must "
+                    + "satisfy regular expression pattern: [a-zA-Z0-9._-]{1,128}"));
 
         given()
             .header("X-Amz-Target", "AmazonAthena.DeleteWorkGroup")
@@ -325,7 +327,8 @@ class AthenaIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidRequestException"))
-            .body("message", containsString("WorkGroup"));
+            .body("message", equalTo("1 validation error detected: Value at 'workGroup' failed to satisfy constraint: Member must "
+                    + "satisfy regular expression pattern: [a-zA-Z0-9._-]{1,128}"));
 
         given()
             .header("X-Amz-Target", "AmazonAthena.DeleteWorkGroup")
@@ -336,7 +339,8 @@ class AthenaIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidRequestException"))
-            .body("message", containsString("WorkGroup"));
+            .body("message", equalTo("1 validation error detected: Value at 'workGroup' failed to satisfy constraint: Member must "
+                    + "satisfy regular expression pattern: [a-zA-Z0-9._-]{1,128}"));
     }
 
     @Test
@@ -366,7 +370,8 @@ class AthenaIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        cleanup.register(() -> deleteGlue("DeleteDatabase", "{\"Name\":\"ts-format-test\"}"));
+        cleanup.register(() -> GlueRequests.call("DeleteDatabase", "000000000000", "us-east-1",
+                "{\"Name\":\"ts-format-test\"}").statusCode(200));
 
         given()
                 .header("X-Amz-Target", "AWSGlue.CreateTable")
@@ -389,7 +394,8 @@ class AthenaIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        cleanup.register(() -> deleteGlue("DeleteTable", "{\"DatabaseName\":\"ts-format-test\",\"Name\":\"events\"}"));
+        cleanup.register(() -> GlueRequests.call("DeleteTable", "000000000000", "us-east-1",
+                "{\"DatabaseName\":\"ts-format-test\",\"Name\":\"events\"}").statusCode(200));
 
         given()
                 .header("X-Amz-Target", "AmazonAthena.GetTableMetadata")
@@ -437,7 +443,7 @@ class AthenaIntegrationTest {
 
     @Test
     @Order(14)
-    void createDatabaseDdlUpdatesGlueCatalogWithoutResultOutput() {
+    void createDatabaseDdlUpdatesGlueCatalogAndReportsATextResult() {
         String query = """
                 CREATE DATABASE IF NOT EXISTS workspace_dev_test
                 COMMENT 'Created through Athena'
@@ -464,9 +470,10 @@ class AthenaIntegrationTest {
             .statusCode(200)
             .body("QueryExecution.Status.State", equalTo("SUCCEEDED"))
             .body("QueryExecution.StatementType", equalTo("DDL"))
-            .body("QueryExecution.ResultConfiguration", nullValue());
+            .body("QueryExecution.ResultConfiguration.OutputLocation", endsWith("/" + id + ".txt"));
 
-        cleanup.register(() -> deleteGlue("DeleteDatabase", "{\"Name\":\"workspace_dev_test\"}"));
+        cleanup.register(() -> GlueRequests.call("DeleteDatabase", "000000000000", "us-east-1",
+                "{\"Name\":\"workspace_dev_test\"}").statusCode(200));
 
         given()
             .header("X-Amz-Target", "AWSGlue.GetDatabase")
@@ -540,7 +547,7 @@ class AthenaIntegrationTest {
             .body("QueryExecution.Status.State", equalTo("FAILED"))
             .body("QueryExecution.Status.StateChangeReason", equalTo("Invalid database properties"))
             .body("QueryExecution.StatementType", equalTo("DDL"))
-            .body("QueryExecution.ResultConfiguration", nullValue());
+            .body("QueryExecution.ResultConfiguration.OutputLocation", endsWith("/" + id + ".txt"));
 
         given()
             .header("X-Amz-Target", "AmazonAthena.GetQueryResults")

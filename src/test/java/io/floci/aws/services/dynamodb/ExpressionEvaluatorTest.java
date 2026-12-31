@@ -2,15 +2,22 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.LocaleTestSupport;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -218,54 +225,6 @@ class ExpressionEvaluatorTest {
             ExpressionEvaluator.AndExpr and = (ExpressionEvaluator.AndExpr) expr;
             assertInstanceOf(ExpressionEvaluator.CompareExpr.class, and.operands().get(0));
             assertInstanceOf(ExpressionEvaluator.BetweenExpr.class, and.operands().get(1));
-        }
-    }
-
-    // ── splitKeyCondition tests ──
-
-    @Nested
-    class SplitKeyConditionTests {
-
-        @Test
-        void pkAndSkEquals() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND sk = :sk");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("sk = :sk", result[1]);
-        }
-
-        @Test
-        void pkAndSkBetweenParenthesized() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND (sk BETWEEN :a AND :b)");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("(sk BETWEEN :a AND :b)", result[1]);
-        }
-
-        @Test
-        void compactFormat() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("(#f0 = :v0)AND(#f1 BETWEEN :v1 AND :v2)");
-            assertEquals("(#f0 = :v0)", result[0]);
-            assertEquals("(#f1 BETWEEN :v1 AND :v2)", result[1]);
-        }
-
-        @Test
-        void pkOnly() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk");
-            assertEquals("pk = :pk", result[0]);
-            assertNull(result[1]);
-        }
-
-        @Test
-        void pkAndSkBeginsWith() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND begins_with(sk, :prefix)");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("begins_with(sk, :prefix)", result[1]);
-        }
-
-        @Test
-        void pkAndSkBetweenNoParen() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND sk BETWEEN :a AND :b");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("sk BETWEEN :a AND :b", result[1]);
         }
     }
 
@@ -590,6 +549,33 @@ class ExpressionEvaluatorTest {
             assertFalse(ExpressionEvaluator.matches("begins_with(sk, :prefix)", i, null, v));
         }
 
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', textBlock = """
+                t <= u                | false
+                l >= k                | false
+                t BETWEEN u AND u     | false
+                s >= s.S              | false
+                begins_with(s, one)   | false
+                begins_with(:v, s)    | true
+                attribute_exists(s.S) | false
+                attribute_exists(l.L) | false
+                l.L[0] = k[0]         | false
+                m.S = k[0]            | true
+                m.S.S = k[0]          | false
+                literal = #x          | true
+                k[0] = #x             | false
+                """)
+        void matchesOnlyOrderedTypesAndPathsOfTheItem(String expression, boolean expected) throws Exception {
+            JsonNode i = item("""
+                    {"s": {"S": "12"}, "one": {"N": "1"}, "t": {"BOOL": true}, "u": {"BOOL": true},
+                     "l": {"L": [{"S": "1"}]}, "k": {"L": [{"S": "1"}]}, "m": {"M": {"S": {"S": "1"}}},
+                     "l[0]": {"S": "literal"}, "literal": {"S": "literal"}}
+                    """);
+            JsonNode n = mapper.readTree("{\"#x\": \"l[0]\"}");
+            JsonNode v = values("{\":v\": {\"S\": \"123\"}}");
+            assertEquals(expected, ExpressionEvaluator.matches(expression, i, n, v));
+        }
+
         // contains
 
         @Test
@@ -894,6 +880,75 @@ class ExpressionEvaluatorTest {
             assertEquals("Invalid FilterExpression: " + error, e.getMessage());
         }
 
+        private void assertInvalidFilter(String error, String expression, String names, String values)
+                throws Exception {
+            AwsException e = assertThrows(AwsException.class, () -> ExpressionEvaluator.validateSemantics(expression,
+                    "FilterExpression", mapper.readTree(names), mapper.readTree(values)), expression);
+            assertEquals("Invalid FilterExpression: " + error, e.getMessage(), expression);
+        }
+
+        private void assertValidFilter(String expression, String values) throws Exception {
+            JsonNode parsed = mapper.readTree(values);
+            assertDoesNotThrow(() -> ExpressionEvaluator.validateSemantics(expression, "FilterExpression", null,
+                    parsed), expression);
+        }
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', textBlock = """
+                a = a                      | =              | [a]
+                a <> a                     | <>             | [a]
+                a <= a                     | <=             | [a]
+                a IN (:s, a)               | IN             | [a]
+                a BETWEEN :s AND a         | BETWEEN        | [a]
+                a BETWEEN a AND :s         | BETWEEN        | [a]
+                begins_with(a, a)          | begins_with    | [a]
+                attribute_type(a, a)       | attribute_type | [a]
+                #x IN (:s, #y)             | IN             | [x]
+                a.b[1].c = a.b[1].c        | =              | [a, b, [1], c]
+                contains(a[0], a[0])       | contains       | [a, [0]]
+                a = a AND a < :b           | =              | [a]
+                a = a AND a = :missing     | =              | [a]
+                """)
+        void repeatedFirstOperand_isRefused(String expression, String operator, String operand) throws Exception {
+            assertInvalidFilter("The first operand must be distinct from the remaining operands for this operator or "
+                            + "function; operator: " + operator + ", first operand: " + operand, expression,
+                    "{\"#x\":\"x\",\"#y\":\"x\"}", "{\":s\":{\"S\":\"s\"},\":b\":{\"BOOL\":true}}");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {":s = :s", "contains(:s, :s)", "begins_with(:s, :s)", "size(a) = size(a)",
+                "a IN (b, b)", ":s IN (:s, a)", "a BETWEEN b AND b"})
+        void otherRepeatedOperands_areAccepted(String expression) throws Exception {
+            assertValidFilter(expression, "{\":s\":{\"S\":\"s\"}}");
+        }
+
+        @Test
+        void in_takesUpToOneHundredValues() throws Exception {
+            String values = "{\":s\":{\"S\":\"s\"}}";
+            assertValidFilter("a IN (:s" + ", :s".repeat(99) + ")", values);
+            assertInvalidFilter("The IN operator is provided with too many operands; number of operands: 101",
+                    "a IN (a" + ", :s".repeat(100) + ") AND a = :missing", "{}", values);
+        }
+
+        @Test
+        void expression_takesUpToThreeHundredOperators() throws Exception {
+            String values = "{\":s\":{\"S\":\"s\"}}";
+            assertValidFilter("a = :s" + " AND a = :s".repeat(149), values);
+            assertValidFilter("NOT ".repeat(298) + "size(a) = :s", values);
+            String[][] cases = {{"a = :s" + " AND a = :s".repeat(150), "301"},
+                    {"a = :s" + " OR a = :s".repeat(151), "303"},
+                    {"(a = :s AND a = :s)" + " OR (a = :s AND a = :s)".repeat(79), "319"},
+                    {"NOT ".repeat(299) + "size(a) = :s", "301"},
+                    {"NOT ".repeat(299) + "size(a) IN (size(b), :s)", "302"},
+                    {"NOT ".repeat(300) + "attribute_exists(a)", "301"}};
+            for (String[] refused : cases) {
+                assertInvalidFilter("The expression contains too many operators; operator count: " + refused[1],
+                        refused[0], "{}", values);
+            }
+            assertInvalidFilter("An expression attribute value used in expression is not defined; "
+                    + "attribute value: :missing", "NOT ".repeat(300) + "a = :missing", "{}", values);
+        }
+
         @Test
         void missingOperandThrowsSyntaxError() {
             AwsException e = assertThrows(AwsException.class, () ->
@@ -967,5 +1022,55 @@ class ExpressionEvaluatorTest {
                     () -> ExpressionEvaluator.validateSyntax("((a = :v)) $", "ConditionExpression"));
             assertEquals("Invalid ConditionExpression: The expression has redundant parentheses;", e.getMessage());
         }
+    }
+
+    @Test
+    void binaryContainsStaysFastWhenEveryOffsetNearlyMatches() {
+        JsonNode attribute = binary(new byte[2_000_000]);
+        byte[] search = new byte[1_000_000];
+        search[search.length - 1] = 1;
+        JsonNode missing = binary(search);
+
+        assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> assertFalse(ExpressionEvaluator.contains(attribute, missing)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"aaab, aab, true", "abababc, ababc, true", "aabaaabaaac, aabaaac, true",
+            "abcabd, abd, true", "ababab, abb, false", "aaaa, aaaaa, false", "abc, '', true", "'', a, false"})
+    void binaryContainsFindsAPartAfterAPartialMatch(String bytes, String part, boolean found) {
+        assertEquals(found, ExpressionEvaluator.contains(binary(bytes.getBytes(StandardCharsets.UTF_8)),
+                binary(part.getBytes(StandardCharsets.UTF_8))));
+    }
+
+    private static JsonNode binary(byte[] bytes) {
+        return JsonNodeFactory.instance.objectNode().put("B", Base64.getEncoder().encodeToString(bytes));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"contains(a)", "begins_with(a)", "attribute_type(a)", "size(a)"})
+    void searchConditionLeavesRefusedFunctionsToTheLaterPass(String expression) {
+        assertDoesNotThrow(() -> ExpressionEvaluator.validateSemantics(expression, "SearchConditionExpression",
+                null, null));
+    }
+
+    @Test
+    @ResourceLock(Resources.GLOBAL)
+    void rejectsReservedWordsAndEvaluatesFunctionsUnderTurkishLocale() {
+        LocaleTestSupport.withTurkishLocale(() -> {
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> DynamoDbReservedWords.check("index = :v", "FilterExpression"));
+            assertEquals("ValidationException", ex.getErrorCode());
+            assertTrue(ex.getMessage().contains("reserved keyword: index"));
+
+            ObjectNode item = mapper.createObjectNode();
+            item.set("pk", mapper.createObjectNode().put("S", "a"));
+            ObjectNode values = mapper.createObjectNode();
+            values.set(":v", mapper.createObjectNode().put("S", "a"));
+            assertTrue(ExpressionEvaluator.evaluate(
+                    ExpressionEvaluator.parse("attribute_exists(pk) AND pk IN (:v)"), item, null, values));
+            assertTrue(ExpressionEvaluator.evaluate(
+                    ExpressionEvaluator.parse("attribute_exists(pk) and pk in (:v)"), item, null, values));
+        });
     }
 }

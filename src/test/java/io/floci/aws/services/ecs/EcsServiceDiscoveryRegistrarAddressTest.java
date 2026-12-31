@@ -74,6 +74,20 @@ class EcsServiceDiscoveryRegistrarAddressTest {
     }
 
     @Test
+    void bridgeTaskReachedAtItsContainerAddressAdvertisesTheContainerPort() {
+        // Floci in Docker reaches a bridge-mode task on its network, where it answers on the containerPort.
+        EcsTask task = task(null);
+        task.getContainers().getFirst().setNetworkBindings(
+                List.of(new NetworkBinding("0.0.0.0", 8080, 49153, "tcp")));
+        when(containerManager.resolveContainerHost(any(Container.class))).thenReturn("172.17.0.5");
+
+        registrar.registerTask(task, serviceWithContainerPort(8080), REGION);
+
+        assertEquals("172.17.0.5", registeredAddress());
+        assertEquals("8080", registeredAttributes().get("AWS_INSTANCE_PORT"));
+    }
+
+    @Test
     void awsvpcTaskAdvertisesTheContainerPortItsAddressAnswersOn() {
         EcsTask task = task("10.70.1.10");
         task.getContainers().getFirst().setNetworkBindings(

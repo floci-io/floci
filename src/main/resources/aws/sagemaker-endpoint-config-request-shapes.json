@@ -1,0 +1,87 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_sagemaker_endpoint_config_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateEndpointConfig": "CreateEndpointConfigInput"
+  },
+  "shapes": {
+    "AsyncInferenceClientConfig": {
+      "type": "structure",
+      "members": {
+        "MaxConcurrentInvocationsPerInstance": "MaxConcurrentInvocationsPerInstance"
+      }
+    },
+    "AsyncInferenceConfig": {
+      "type": "structure",
+      "required": [
+        "OutputConfig"
+      ],
+      "members": {
+        "ClientConfig": "AsyncInferenceClientConfig",
+        "OutputConfig": "AsyncInferenceOutputConfig"
+      }
+    },
+    "AsyncInferenceNotificationConfig": {
+      "type": "structure",
+      "members": {
+        "SuccessTopic": "SnsTopicArn",
+        "ErrorTopic": "SnsTopicArn",
+        "IncludeInferenceResponseIn": "AsyncNotificationTopicTypeList"
+      }
+    },
+    "AsyncInferenceOutputConfig": {
+      "type": "structure",
+      "members": {
+        "KmsKeyId": "KmsKeyId",
+        "S3OutputPath": "DestinationS3Uri",
+        "NotificationConfig": "AsyncInferenceNotificationConfig",
+        "S3FailurePath": "DestinationS3Uri"
+      }
+    },
+    "AsyncNotificationTopicTypeList": {
+      "type": "list",
+      "min": 0,
+      "max": 2,
+      "member": "AsyncNotificationTopicTypes"
+    },
+    "AsyncNotificationTopicTypes": {
+      "type": "string",
+      "enum": [
+        "SUCCESS_NOTIFICATION_TOPIC",
+        "ERROR_NOTIFICATION_TOPIC"
+      ]
+    },
+    "CreateEndpointConfigInput": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "AsyncInferenceConfig": "AsyncInferenceConfig"
+      }
+    },
+    "DestinationS3Uri": {
+      "type": "string",
+      "min": 0,
+      "max": 512,
+      "pattern": "(https|s3)://([^/])/?(.*)"
+    },
+    "KmsKeyId": {
+      "type": "string",
+      "min": 0,
+      "max": 2048,
+      "pattern": "[a-zA-Z0-9:/_-]*"
+    },
+    "MaxConcurrentInvocationsPerInstance": {
+      "type": "integer",
+      "min": 1,
+      "max": 1000
+    },
+    "SnsTopicArn": {
+      "type": "string",
+      "min": 0,
+      "max": 2048,
+      "pattern": "arn:aws[a-z\\-]*:sns:[a-z0-9\\-]*:[0-9]{12}:[a-zA-Z0-9_.-]+"
+    }
+  }
+}

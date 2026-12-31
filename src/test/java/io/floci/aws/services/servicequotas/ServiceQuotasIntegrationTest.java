@@ -3,6 +3,7 @@ package io.floci.aws.services.servicequotas;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,6 +35,8 @@ class ServiceQuotasIntegrationTest {
     private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/servicequotas/aws4_request";
+    /** The management account of an organization of this class's own, which no other test uses. */
+    private static final String MANAGEMENT = "731000829001";
     private static final String CONCURRENT_BUILDS_QUOTA = "L-2DC20C30";
 
     @BeforeAll
@@ -723,5 +726,92 @@ class ServiceQuotasIntegrationTest {
         List<String> sortedCodes = new ArrayList<>(codes);
         sortedCodes.sort(String::compareToIgnoreCase);
         assertEquals(sortedCodes, codes, "Services must be sorted by ServiceCode (case-insensitive)");
+    }
+
+    private static ValidatableResponse call(String service, String target, String account, String body) {
+        return given()
+            .contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", target)
+            .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account + "/20260101/us-east-1/" + service
+                    + "/aws4_request")
+            .body(body)
+        .when()
+            .post("/")
+        .then();
+    }
+
+    private static ValidatableResponse quotas(String action, String account, String body) {
+        return call("servicequotas", "ServiceQuotasV20190624." + action, account, body);
+    }
+
+    private static ValidatableResponse organizations(String action, String body) {
+        return call("organizations", "AWSOrganizationsV20161128." + action, MANAGEMENT, body);
+    }
+
+    @Test
+    void anAssociatedTemplateRequestsItsQuotasForANewAccount() {
+        organizations("CreateOrganization", "{\"FeatureSet\":\"ALL\"}").statusCode(200);
+        quotas("GetAssociationForServiceQuotaTemplate", MANAGEMENT, "{}").statusCode(400)
+            .body("__type", equalTo("AWSServiceAccessNotEnabledException"));
+        organizations("EnableAWSServiceAccess", "{\"ServicePrincipal\":\"servicequotas.amazonaws.com\"}")
+            .statusCode(200);
+        quotas("PutServiceQuotaIncreaseRequestIntoTemplate", MANAGEMENT, "{\"AwsRegion\":\"us-east-1\","
+                + "\"ServiceCode\":\"codebuild\",\"QuotaCode\":\"" + CONCURRENT_BUILDS_QUOTA
+                + "\",\"DesiredValue\":6000}").statusCode(200)
+            .body("ServiceQuotaIncreaseRequestInTemplate.DesiredValue", equalTo(6000.0f));
+        quotas("AssociateServiceQuotaTemplate", MANAGEMENT, "{}").statusCode(200);
+        quotas("GetAssociationForServiceQuotaTemplate", MANAGEMENT, "{}").statusCode(200)
+            .body("ServiceQuotaTemplateAssociationStatus", equalTo("ASSOCIATED"));
+
+        String member = organizations("CreateAccount", "{\"Email\":\"member@example.com\",\"AccountName\":\"member\"}")
+            .statusCode(200).extract().path("CreateAccountStatus.AccountId");
+        quotas("ListRequestedServiceQuotaChangeHistory", member, "{}").statusCode(200)
+            .body("RequestedQuotas.size()", equalTo(1))
+            .body("RequestedQuotas[0].QuotaCode", equalTo(CONCURRENT_BUILDS_QUOTA))
+            .body("RequestedQuotas[0].Status", equalTo("PENDING"));
+        quotas("ListRequestedServiceQuotaChangeHistory", MANAGEMENT, "{}").statusCode(200)
+            .body("RequestedQuotas.size()", equalTo(0));
+    }
+
+    @Test
+    void automaticManagementAndReportsAnswerOverTheWire() {
+        quotas("StartAutoManagement", MANAGEMENT, "{\"OptInLevel\":\"ACCOUNT\",\"OptInType\":\"NotifyOnly\"}")
+            .statusCode(200);
+        quotas("GetAutoManagementConfiguration", MANAGEMENT, "{}").statusCode(200)
+            .body("OptInStatus", equalTo("ENABLED"));
+        quotas("StopAutoManagement", MANAGEMENT, "{}").statusCode(200);
+        String report = quotas("StartQuotaUtilizationReport", MANAGEMENT, "{}").statusCode(200)
+            .extract().path("ReportId");
+        quotas("GetQuotaUtilizationReport", MANAGEMENT, "{\"ReportId\":\"" + report + "\"}").statusCode(200)
+            .body("Status", equalTo("COMPLETED"));
+    }
+
+    @Test
+    void historySupportCasesAndTagsAnswerOverTheWire() {
+        String account = "555566667777";
+        String id = quotas("RequestServiceQuotaIncrease", account, "{\"ServiceCode\":\"codebuild\",\"QuotaCode\":\""
+                + CONCURRENT_BUILDS_QUOTA + "\",\"DesiredValue\":6000}").statusCode(200)
+            .extract().path("RequestedQuota.Id");
+        quotas("CreateSupportCase", account, "{\"RequestId\":\"" + id + "\"}").statusCode(200);
+        quotas("CreateSupportCase", account, "{\"RequestId\":\"" + id + "\"}").statusCode(400)
+            .body("__type", equalTo("ResourceAlreadyExistsException"));
+        quotas("CreateSupportCase", account, "{}").statusCode(400).body("__type", equalTo("IllegalArgumentException"));
+        quotas("ListRequestedServiceQuotaChangeHistory", account, "{\"Status\":\"CASE_OPENED\"}").statusCode(200)
+            .body("RequestedQuotas.size()", equalTo(1))
+            .body("RequestedQuotas[0].Id", equalTo(id));
+        quotas("ListRequestedServiceQuotaChangeHistory", account, "{\"Status\":\"OTHER\"}").statusCode(400)
+            .body("__type", equalTo("IllegalArgumentException"));
+
+        String arn = quotas("GetServiceQuota", account, "{\"ServiceCode\":\"codebuild\",\"QuotaCode\":\""
+                + CONCURRENT_BUILDS_QUOTA + "\"}").statusCode(200).extract().path("Quota.QuotaArn");
+        String resource = "{\"ResourceARN\":\"" + arn + "\"";
+        quotas("TagResource", account, resource + ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}").statusCode(200);
+        quotas("ListTagsForResource", account, resource + "}").statusCode(200)
+            .body("Tags[0].Key", equalTo("team"))
+            .body("Tags[0].Value", equalTo("data"));
+        quotas("UntagResource", account, resource + ",\"TagKeys\":[\"team\"]}").statusCode(200);
+        quotas("ListTagsForResource", account, resource + "}").statusCode(200).body("Tags.size()", equalTo(0));
+        quotas("ListTagsForResource", account, "{\"ResourceARN\":\"" + arn + "0\"}").statusCode(400)
+            .body("__type", equalTo("NoSuchResourceException"));
     }
 }

@@ -16,9 +16,11 @@ import java.util.regex.Pattern;
  * ASYNC}, {@code AWS IAM GRANT} and {@code REVOKE}) becomes the calls into the cluster's
  * {@code sys} schema that implement it, and a statement DSQL refuses becomes a call to
  * {@code sys._reject} with the SQLSTATE and message DSQL answers (measured on AWS, eu-west-1,
- * 2026-10-16), so the database raises the error and the transaction fails as DSQL's does. What
- * DSQL refuses that the catalog can tell (types, temporary and partitioned tables, PL/pgSQL
- * functions, triggers) is refused inside the database instead.
+ * 2026-10-16), so the database raises the error and the transaction fails as DSQL's does. The
+ * refusals of an {@code EXCEPTION} block and of an explicit cursor in PL/pgSQL are the exception:
+ * their SQLSTATE is from DSQL's user guide and their messages are Floci's own, not measured. What
+ * DSQL refuses that the catalog can tell (types, temporary and partitioned tables, {@code TRUNCATE}
+ * triggers) is refused inside the database instead.
  */
 public final class DsqlStatements {
 
@@ -288,8 +290,9 @@ public final class DsqlStatements {
         if ("VACUUM".equals(first)) {
             return rejected("0A000", "unsupported VACUUM statement");
         }
-        if ("DO".equals(first)) {
-            return rejected("0A000", "DO with language plpgsql not supported");
+        Statement plpgsql = plpgsqlBody(tokens, first);
+        if (plpgsql != null) {
+            return plpgsql;
         }
         if ("GRANT".equals(first) || "REVOKE".equals(first)) {
             int on = indexOfWord(tokens, "ON");
@@ -303,6 +306,10 @@ public final class DsqlStatements {
         }
         if ("ALTER".equals(first) && "TABLE".equals(second)) {
             Statement refused = alterTableAdd(tokens);
+            if (refused != null) {
+                return refused;
+            }
+            refused = alterTableValidate(tokens);
             if (refused != null) {
                 return refused;
             }
@@ -323,14 +330,175 @@ public final class DsqlStatements {
         if (locking != null) {
             return locking;
         }
+        Statement lock = advisoryLock(tokens);
+        return lock != null ? lock : new Statement(text, null);
+    }
+
+    /** A call of an advisory lock function, of which DSQL has none. */
+    private static Statement advisoryLock(List<Token> tokens) {
         for (int i = 0; i + 1 < tokens.size(); i++) {
-            Token token = tokens.get(i);
-            boolean name = token.type() == Type.WORD || token.type() == Type.QUOTED_IDENTIFIER;
-            if (name && ADVISORY_LOCKS.contains(identifier(token)) && "(".equals(tokens.get(i + 1).text())) {
-                return rejected("0A000", "function " + identifier(token) + " not supported");
+            String name = nameAt(tokens, i);
+            if (name != null && ADVISORY_LOCKS.contains(name) && "(".equals(tokens.get(i + 1).text())) {
+                return rejected("0A000", "function " + name + " not supported");
             }
         }
-        return new Statement(text, null);
+        return null;
+    }
+
+    /**
+     * {@code DO}, {@code CREATE FUNCTION} or {@code CREATE PROCEDURE} in PL/pgSQL that uses what DSQL's
+     * user guide says it refuses with {@code 0A000}: an {@code EXCEPTION} block or an explicit cursor.
+     * The guide gives no message and does not say when it refuses; the messages are Floci's own, and
+     * it refuses the statement that carries the body. An advisory lock the body calls is refused as
+     * one a client calls itself.
+     */
+    private static Statement plpgsqlBody(List<Token> tokens, String first) {
+        boolean block = "DO".equals(first);
+        int kind = "OR".equals(word(tokens, 1)) ? 3 : 1;
+        boolean routine = "CREATE".equals(first)
+                && ("FUNCTION".equals(word(tokens, kind)) || "PROCEDURE".equals(word(tokens, kind)));
+        if (!block && !routine) {
+            return null;
+        }
+        String language = block ? "plpgsql" : "";
+        Token body = null;
+        for (int i = 1; i < tokens.size(); i++) {
+            if ("LANGUAGE".equals(word(tokens, i - 1)) && isNameOrString(tokens, i)) {
+                language = settingValue(tokens.get(i));
+            } else if (tokens.get(i).type() == Type.STRING && (block || "AS".equals(word(tokens, i - 1)))) {
+                body = tokens.get(i);
+            }
+        }
+        if (body == null || !"plpgsql".equalsIgnoreCase(language)) {
+            return null;
+        }
+        List<Token> code = tokenize(body.value());
+        if (hasExceptionBlock(code)) {
+            return rejected("0A000", "EXCEPTION blocks not supported in PL/pgSQL");
+        }
+        if (declaresCursor(code) || routine && passesCursor(tokens, kind + 1)) {
+            return rejected("0A000", "explicit cursors not supported in PL/pgSQL");
+        }
+        return advisoryLock(code);
+    }
+
+    /** {@code EXCEPTION WHEN}, which {@code RAISE EXCEPTION} never reads as. */
+    private static boolean hasExceptionBlock(List<Token> code) {
+        for (int i = 1; i < code.size(); i++) {
+            if ("EXCEPTION".equals(word(code, i)) && "WHEN".equals(word(code, i + 1))
+                    && !"CASE".equals(word(code, i - 1)) && !".".equals(code.get(i - 1).text())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a {@code DECLARE} section holds a cursor. {@code OPEN}, {@code FETCH}, {@code MOVE},
+     * {@code CLOSE} and a loop over a cursor all need one declared there or passed in.
+     */
+    private static boolean declaresCursor(List<Token> code) {
+        boolean declaring = false;
+        for (int i = 0; i < code.size(); i++) {
+            if ("DECLARE".equals(word(code, i))) {
+                declaring = true;
+            } else if (declaring && "BEGIN".equals(word(code, i))
+                    && (";".equals(code.get(i - 1).text()) || "DECLARE".equals(word(code, i - 1)))) {
+                // The BEGIN that opens the block: a column in an initializer may be named so.
+                declaring = false;
+            } else if (declaring && isName(code, i)
+                    && ("DECLARE".equals(word(code, i - 1)) || ";".equals(code.get(i - 1).text()))) {
+                int type = i + 1;
+                while (Set.of("CONSTANT", "NO", "SCROLL").contains(word(code, type))) {
+                    type++;
+                }
+                String next = type + 1 < code.size() ? code.get(type + 1).upper() : "";
+                if ("CURSOR".equals(word(code, type)) && Set.of("FOR", "IS", "(").contains(next)) {
+                    return true;
+                }
+                if ("pg_catalog".equals(nameAt(code, type)) && ".".equals(next)) {
+                    type += 2;
+                    next = type + 1 < code.size() ? code.get(type + 1).upper() : "";
+                }
+                if ("refcursor".equals(nameAt(code, type)) && !".".equals(next)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a routine takes or returns a {@code refcursor}: in its parameters, which open at or
+     * after {@code from}, or in the {@code RETURNS} that follows them. A parameter only named so is
+     * none, and neither is a name after the signature, as in a {@code SET search_path}.
+     */
+    private static boolean passesCursor(List<Token> tokens, int from) {
+        int open = from;
+        while (open < tokens.size() && !symbol(tokens, open, "(")) {
+            open++;
+        }
+        int close = closing(tokens, open);
+        if (cursorTypeWithin(tokens, open, close)) {
+            return true;
+        }
+        if (!"RETURNS".equals(word(tokens, close + 1))) {
+            return false;
+        }
+        int type = close + 2;
+        if ("TABLE".equals(word(tokens, type)) && symbol(tokens, type + 1, "(")) {
+            return cursorTypeWithin(tokens, type + 1, closing(tokens, type + 1));
+        }
+        if ("SETOF".equals(word(tokens, type))) {
+            type++;
+        }
+        while (isName(tokens, type) && symbol(tokens, type + 1, ".")) {
+            type += 2;
+        }
+        return isCursorType(tokens, type);
+    }
+
+    /** Whether a parameter or column between the parentheses at {@code open} and {@code close} is a cursor. */
+    private static boolean cursorTypeWithin(List<Token> tokens, int open, int close) {
+        Set<String> ends = Set.of(",", ")", "=", ":", "[", "DEFAULT");
+        for (int i = open + 1; i < close && i + 1 < tokens.size(); i++) {
+            if (isCursorType(tokens, i) && ends.contains(tokens.get(i + 1).upper())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether the name at {@code index} is the type {@code refcursor}, by itself or as {@code pg_catalog}'s. */
+    private static boolean isCursorType(List<Token> tokens, int index) {
+        return "refcursor".equals(nameAt(tokens, index))
+                && (!symbol(tokens, index - 1, ".") || "pg_catalog".equals(nameAt(tokens, index - 2)));
+    }
+
+    /** The index of the parenthesis closing the one at {@code open}, or the end when none does. */
+    private static int closing(List<Token> tokens, int open) {
+        int depth = 0;
+        for (int i = open; i < tokens.size(); i++) {
+            if (symbol(tokens, i, "(")) {
+                depth++;
+            } else if (symbol(tokens, i, ")")) {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return tokens.size();
+    }
+
+    private static boolean symbol(List<Token> tokens, int index, String text) {
+        return index >= 0 && index < tokens.size() && tokens.get(index).type() == Type.SYMBOL
+                && text.equals(tokens.get(index).text());
+    }
+
+    /** The name at {@code index}, as PostgreSQL folds it, or null when the token there is none. */
+    private static String nameAt(List<Token> tokens, int index) {
+        return isName(tokens, index) ? identifier(tokens.get(index)) : null;
     }
 
     private static Statement iamGrant(List<Token> tokens, boolean grant) {
@@ -431,6 +599,9 @@ public final class DsqlStatements {
             }
             int at = i + 1;
             if (TABLE_CONSTRAINTS.contains(word(tokens, at))) {
+                if (isNotValidConstraint(tokens, at)) {
+                    continue;
+                }
                 return rejected("0A000", "unsupported ALTER TABLE ADD CONSTRAINT statement");
             }
             if ("COLUMN".equals(word(tokens, at))) {
@@ -455,6 +626,57 @@ public final class DsqlStatements {
             }
         }
         return null;
+    }
+
+    /**
+     * {@code ADD [CONSTRAINT name] FOREIGN KEY ... NOT VALID} or {@code CHECK (...) NOT VALID} within its
+     * own clause, which DSQL accepts (enforced for new writes, existing rows unchecked). Without
+     * {@code NOT VALID} it is refused.
+     */
+    private static boolean isNotValidConstraint(List<Token> tokens, int constraintAt) {
+        int at = constraintAt;
+        if ("CONSTRAINT".equals(word(tokens, at))) {
+            at += 2;
+        }
+        boolean foreignKey = "FOREIGN".equals(word(tokens, at)) && "KEY".equals(word(tokens, at + 1));
+        if (!foreignKey && !"CHECK".equals(word(tokens, at))) {
+            return false;
+        }
+        int depth = 0;
+        for (int j = at; j < tokens.size(); j++) {
+            String text = tokens.get(j).text();
+            if ("(".equals(text)) {
+                depth++;
+            } else if (")".equals(text)) {
+                depth--;
+            } else if (depth == 0 && ",".equals(text)) {
+                return false;
+            } else if (depth == 0 && "NOT".equals(word(tokens, j)) && "VALID".equals(word(tokens, j + 1))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * {@code ALTER TABLE ... VALIDATE CONSTRAINT}, which DSQL refuses. The {@code ALTER TABLE ASYNC name}
+     * form is not refused here and reaches the database unchanged.
+     */
+    private static Statement alterTableValidate(List<Token> tokens) {
+        if (isAsyncAlterTable(tokens)) {
+            return null;
+        }
+        for (int i = 1; i < tokens.size(); i++) {
+            if ("VALIDATE".equals(word(tokens, i)) && "CONSTRAINT".equals(word(tokens, i + 1))) {
+                return rejected("0A000", "unsupported ALTER TABLE VALIDATE CONSTRAINT statement");
+            }
+        }
+        return null;
+    }
+
+    /** The {@code ASYNC} keyword after {@code ALTER TABLE} and a table name, not a table named async. */
+    private static boolean isAsyncAlterTable(List<Token> tokens) {
+        return "ASYNC".equals(word(tokens, 2)) && !"VALIDATE".equals(word(tokens, 3));
     }
 
     /**

@@ -1,0 +1,393 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-api-reference.html",
+    "also": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonbedrock.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-security.html"
+    ],
+    "fetcher": "tools/aws/fetch_bedrock_managed_agents_routes.py",
+    "retrieved": "2026-12-18",
+    "note": "The endpoint prefix, path and signing name of the base URL the Claude Managed Agents REST API reference gives, the sentences naming its operations' actions and what they are authorized on, the header naming a request's project and the default project's ID, the description of each action the Service Authorization Reference names with the word, each route of the operations table with the action it is paired with and the step pairing it, each action no route is paired with by the sentence naming it, and the tag rows apart with the shared actions they use, each with the action of the request of the security page's table of the tag routes whose routes it gives."
+  },
+  "endpoint": {
+    "sentence": "The base URL is https://bedrock.region.amazonaws.com/anthropic/v1.",
+    "endpointPrefix": "bedrock",
+    "path": "/anthropic/v1",
+    "signing": "Sign every request with SigV4, with the signing service name bedrock and the endpoint's Region.",
+    "signingName": "bedrock"
+  },
+  "naming": {
+    "sentence": "Each operation is authorized as its own IAM action, named bedrock:VerbAnthropicNoun, such as bedrock:CreateAnthropicSession.",
+    "namespace": "bedrock",
+    "word": "Anthropic",
+    "on": {
+      "sentences": [
+        "An operation on a resource is authorized on that resource's ARN.",
+        "The list operations are authorized on the project ARN, and the creates on project-arn/anthropic-type/*."
+      ],
+      "lists": "project",
+      "creates": "*"
+    }
+  },
+  "project": {
+    "header": "anthropic-workspace-id",
+    "sentence": "The Amazon Bedrock project, as a project ID such as default or proj_..., or a project ARN. Without it, the request goes to the default project.",
+    "default": {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html",
+      "sentences": [
+        "Only the default project is supported.",
+        "The OpenAI-Project header is accepted only as default or as your own default project ARN; any other value is rejected."
+      ],
+      "id": "default"
+    }
+  },
+  "actions": {
+    "ArchiveAnthropicAgent": "Grants permission to archive an Anthropic managed agent",
+    "ArchiveAnthropicMemoryStore": "Grants permission to archive a memory store",
+    "ArchiveAnthropicSession": "Grants permission to archive an Anthropic managed agent session",
+    "ArchiveAnthropicSessionThread": "Grants permission to archive a thread of an Anthropic managed agent session",
+    "CreateAnthropicAgent": "Grants permission to create an Anthropic managed agent",
+    "CreateAnthropicMemory": "Grants permission to create a memory in a memory store",
+    "CreateAnthropicMemoryStore": "Grants permission to create a memory store in a project",
+    "CreateAnthropicSession": "Grants permission to create an Anthropic managed agent session from an agent, with its environment, memory stores and overrides",
+    "CreateAnthropicSessionAttachment": "Grants permission to attach a self-hosted tool runner to an Anthropic managed agent session and get the activation it starts with",
+    "CreateAnthropicSessionConnection": "Grants permission to connect a tool runner to an Anthropic managed agent session, to run the session's tool calls",
+    "DeleteAnthropicMemory": "Grants permission to delete a memory in a memory store",
+    "DeleteAnthropicMemoryStore": "Grants permission to delete a memory store",
+    "DeleteAnthropicSession": "Grants permission to delete an Anthropic managed agent session",
+    "GetAnthropicAgent": "Grants permission to get an Anthropic managed agent",
+    "GetAnthropicEncryptionConfiguration": "Grants permission to get the encryption configuration of a project for Anthropic managed agents: its customer managed KMS key and key role",
+    "GetAnthropicMemories": "Grants permission to read the memories in a memory store",
+    "GetAnthropicMemory": "Grants permission to get a memory in a memory store",
+    "GetAnthropicMemoryStore": "Grants permission to get a memory store",
+    "GetAnthropicMemoryVersion": "Grants permission to get a memory version in a memory store",
+    "GetAnthropicMemoryVersions": "Grants permission to read the memory versions in a memory store",
+    "GetAnthropicSession": "Grants permission to get an Anthropic managed agent session",
+    "GetAnthropicSessionEvents": "Grants permission to read the events of an Anthropic managed agent session",
+    "GetAnthropicSessionEventsWithResponseStream": "Grants permission to stream the events of an Anthropic managed agent session",
+    "GetAnthropicSessionThread": "Grants permission to get a thread of an Anthropic managed agent session",
+    "GetAnthropicSessionThreadEvents": "Grants permission to read the events of a thread of an Anthropic managed agent session",
+    "GetAnthropicSessionThreadEventsWithResponseStream": "Grants permission to stream the events of a thread of an Anthropic managed agent session",
+    "GetAnthropicSessionThreads": "Grants permission to read the threads of an Anthropic managed agent session",
+    "ListAnthropicAgentVersions": "Grants permission to list the versions of an Anthropic managed agent",
+    "ListAnthropicAgents": "Grants permission to list the Anthropic managed agents in a project",
+    "ListAnthropicMemoryStores": "Grants permission to list the memory stores in a project",
+    "ListAnthropicSessions": "Grants permission to list the Anthropic managed agent sessions in a project",
+    "PutAnthropicEncryptionConfiguration": "Grants permission to set or switch the customer managed KMS key and key role of a project for Anthropic managed agents",
+    "RedactAnthropicMemoryVersion": "Grants permission to redact a memory version in a memory store",
+    "SendAnthropicSessionEvents": "Grants permission to send events, such as a message or a tool result, to an Anthropic managed agent session",
+    "UpdateAnthropicAgent": "Grants permission to update an Anthropic managed agent",
+    "UpdateAnthropicMemory": "Grants permission to update or rename a memory in a memory store",
+    "UpdateAnthropicMemoryStore": "Grants permission to update a memory store",
+    "UpdateAnthropicSession": "Grants permission to update an Anthropic managed agent session"
+  },
+  "authorized": {
+    "routes": [
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/bedrock/encryption_configuration",
+        "action": "bedrock:GetAnthropicEncryptionConfiguration",
+        "by": "table"
+      },
+      {
+        "method": "PUT",
+        "path": "/anthropic/v1/bedrock/encryption_configuration",
+        "action": "bedrock:PutAnthropicEncryptionConfiguration",
+        "by": "table"
+      },
+      {
+        "method": "POST",
+        "path": "/anthropic/v1/agents",
+        "action": "bedrock:CreateAnthropicAgent",
+        "by": "step 1"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/agents",
+        "action": "bedrock:ListAnthropicAgents",
+        "by": "step 1"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/agents/{id}",
+        "action": "bedrock:GetAnthropicAgent",
+        "by": "step 1"
+      },
+      {
+        "method": "POST",
+        "path": "/anthropic/v1/agents/{id}",
+        "action": "bedrock:UpdateAnthropicAgent",
+        "by": "step 1"
+      },
+      {
+        "method": "POST",
+        "path": "/anthropic/v1/agents/{id}/archive",
+        "action": "bedrock:ArchiveAnthropicAgent",
+        "by": "step 1"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/agents/{id}/versions",
+        "action": "bedrock:ListAnthropicAgentVersions",
+        "by": "step 1"
+      },
+      {
+        "method": "POST",
+        "path": "/anthropic/v1/sessions",
+        "action": "bedrock:CreateAnthropicSession",
+        "by": "step 1"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/sessions",
+        "action": "bedrock:ListAnthropicSessions",
+        "by": "step 1"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/sessions/{id}",
+        "action": "bedrock:GetAnthropicSession",
+        "by": "step 1"
+      },
+      {
+        "method": "POST",
+        "path": "/anthropic/v1/sessions/{id}",
+        "action": "bedrock:UpdateAnthropicSession",
+        "by": "step 1"
+      },
+      {
+        "method": "POST",
+        "path": "/anthropic/v1/sessions/{id}/archive",
+        "action": "bedrock:ArchiveAnthropicSession",
+        "by": "step 1"
+      },
+      {
+        "method": "DELETE",
+        "path": "/anthropic/v1/sessions/{id}",
+        "action": "bedrock:DeleteAnthropicSession",
+        "by": "step 1"
+      },
+      {
+        "method": "POST",
+        "path": "/anthropic/v1/sessions/{id}/events",
+        "action": "bedrock:SendAnthropicSessionEvents",
+        "by": "step 1"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/sessions/{id}/events/stream",
+        "action": "bedrock:GetAnthropicSessionEventsWithResponseStream",
+        "by": "step 1"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/sessions/{id}/threads/{thread_id}",
+        "action": "bedrock:GetAnthropicSessionThread",
+        "by": "step 1"
+      },
+      {
+        "method": "POST",
+        "path": "/anthropic/v1/sessions/{id}/threads/{thread_id}/archive",
+        "action": "bedrock:ArchiveAnthropicSessionThread",
+        "by": "step 1"
+      },
+      {
+        "method": "POST",
+        "path": "/anthropic/v1/memory_stores",
+        "action": "bedrock:CreateAnthropicMemoryStore",
+        "by": "step 1"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/memory_stores",
+        "action": "bedrock:ListAnthropicMemoryStores",
+        "by": "step 1"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/memory_stores/{id}",
+        "action": "bedrock:GetAnthropicMemoryStore",
+        "by": "step 1"
+      },
+      {
+        "method": "POST",
+        "path": "/anthropic/v1/memory_stores/{id}",
+        "action": "bedrock:UpdateAnthropicMemoryStore",
+        "by": "step 1"
+      },
+      {
+        "method": "POST",
+        "path": "/anthropic/v1/memory_stores/{id}/archive",
+        "action": "bedrock:ArchiveAnthropicMemoryStore",
+        "by": "step 1"
+      },
+      {
+        "method": "DELETE",
+        "path": "/anthropic/v1/memory_stores/{id}",
+        "action": "bedrock:DeleteAnthropicMemoryStore",
+        "by": "step 1"
+      },
+      {
+        "method": "POST",
+        "path": "/anthropic/v1/memory_stores/{id}/memories",
+        "action": "bedrock:CreateAnthropicMemory",
+        "by": "step 1"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/memory_stores/{id}/memories/{memory_id}",
+        "action": "bedrock:GetAnthropicMemory",
+        "by": "step 1"
+      },
+      {
+        "method": "POST",
+        "path": "/anthropic/v1/memory_stores/{id}/memories/{memory_id}",
+        "action": "bedrock:UpdateAnthropicMemory",
+        "by": "step 1"
+      },
+      {
+        "method": "DELETE",
+        "path": "/anthropic/v1/memory_stores/{id}/memories/{memory_id}",
+        "action": "bedrock:DeleteAnthropicMemory",
+        "by": "step 1"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/memory_stores/{id}/memory_versions/{memory_version_id}",
+        "action": "bedrock:GetAnthropicMemoryVersion",
+        "by": "step 1"
+      },
+      {
+        "method": "POST",
+        "path": "/anthropic/v1/memory_stores/{id}/memory_versions/{memory_version_id}/redact",
+        "action": "bedrock:RedactAnthropicMemoryVersion",
+        "by": "step 1"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/sessions/{id}/threads/{thread_id}/stream",
+        "action": "bedrock:GetAnthropicSessionThreadEventsWithResponseStream",
+        "by": "step 2"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/sessions/{id}/events",
+        "action": "bedrock:GetAnthropicSessionEvents",
+        "by": "step 3"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/sessions/{id}/threads",
+        "action": "bedrock:GetAnthropicSessionThreads",
+        "by": "step 3"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/sessions/{id}/threads/{thread_id}/events",
+        "action": "bedrock:GetAnthropicSessionThreadEvents",
+        "by": "step 3"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/memory_stores/{id}/memories",
+        "action": "bedrock:GetAnthropicMemories",
+        "by": "step 3"
+      },
+      {
+        "method": "GET",
+        "path": "/anthropic/v1/memory_stores/{id}/memory_versions",
+        "action": "bedrock:GetAnthropicMemoryVersions",
+        "by": "step 3"
+      },
+      {
+        "method": "POST",
+        "path": "/anthropic/v1/sessions/{id}/bedrock/attachment",
+        "action": "bedrock:CreateAnthropicSessionAttachment",
+        "by": "step 3"
+      }
+    ]
+  },
+  "unrouted": [
+    {
+      "action": "bedrock:CreateAnthropicSessionConnection",
+      "sentence": "The tool runner signs its connection with a role that needs only bedrock:CreateAnthropicSessionConnection on the session."
+    }
+  ],
+  "tags": {
+    "sentence": "The tag operations use the shared actions bedrock:TagResource, bedrock:UntagResource, and bedrock:ListTagsForResource, which bedrock:*Anthropic* does not grant.",
+    "actions": [
+      "bedrock:TagResource",
+      "bedrock:UntagResource",
+      "bedrock:ListTagsForResource"
+    ],
+    "types": {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/claude-managed-agents-bedrock-security.html",
+      "sentence": "Or set them later with its tag routes, where <type> is agents, memory_stores, or sessions:",
+      "types": [
+        "agents",
+        "memory_stores",
+        "sessions"
+      ]
+    },
+    "rows": [
+      {
+        "name": "Tag an agent, memory store, or session",
+        "action": "bedrock:TagResource",
+        "request": "POST /<type>/{id}/tags with {\"tags\": {\"team\": \"blue\"}}",
+        "routes": [
+          {
+            "method": "POST",
+            "path": "/anthropic/v1/agents/{id}/tags"
+          },
+          {
+            "method": "POST",
+            "path": "/anthropic/v1/memory_stores/{id}/tags"
+          },
+          {
+            "method": "POST",
+            "path": "/anthropic/v1/sessions/{id}/tags"
+          }
+        ]
+      },
+      {
+        "name": "Untag an agent, memory store, or session",
+        "action": "bedrock:UntagResource",
+        "request": "POST /<type>/{id}/untag with {\"tag_keys\": [\"team\"]}",
+        "routes": [
+          {
+            "method": "POST",
+            "path": "/anthropic/v1/agents/{id}/untag"
+          },
+          {
+            "method": "POST",
+            "path": "/anthropic/v1/memory_stores/{id}/untag"
+          },
+          {
+            "method": "POST",
+            "path": "/anthropic/v1/sessions/{id}/untag"
+          }
+        ]
+      },
+      {
+        "name": "List an agent's, memory store's, or session's tags",
+        "action": "bedrock:ListTagsForResource",
+        "request": "GET /<type>/{id}/tags",
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/anthropic/v1/agents/{id}/tags"
+          },
+          {
+            "method": "GET",
+            "path": "/anthropic/v1/memory_stores/{id}/tags"
+          },
+          {
+            "method": "GET",
+            "path": "/anthropic/v1/sessions/{id}/tags"
+          }
+        ]
+      }
+    ]
+  }
+}

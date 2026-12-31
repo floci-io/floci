@@ -36,7 +36,7 @@ class TlsProxyServerReservedPortTest {
     private static TlsProxyServer proxyWith(int flociPort, boolean tlsEnabled, int awsHttpsPort) {
         EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
         when(tls.enabled()).thenReturn(tlsEnabled);
-        when(tls.awsHttpsPort()).thenReturn(awsHttpsPort);
+        when(tls.httpsPort()).thenReturn(awsHttpsPort);
 
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.port()).thenReturn(flociPort);
@@ -54,7 +54,7 @@ class TlsProxyServerReservedPortTest {
         when(vertx.createNetClient()).thenReturn(mock(NetClient.class));
         when(vertx.createNetServer(any(NetServerOptions.class))).thenReturn(server);
 
-        return new TlsProxyServer(vertx, config, "127.0.0.1", 4510, 4511);
+        return new TlsProxyServer(vertx, config, "127.0.0.1", 4510, 4511, new ProxyPeerAddresses());
     }
 
     /**
@@ -74,7 +74,7 @@ class TlsProxyServerReservedPortTest {
                                             Consumer<TlsProxyServer> beforeStart) {
         EmulatorConfig.TlsConfig tls = mock(EmulatorConfig.TlsConfig.class);
         when(tls.enabled()).thenReturn(tlsEnabled);
-        when(tls.awsHttpsPort()).thenReturn(awsHttpsPort);
+        when(tls.httpsPort()).thenReturn(awsHttpsPort);
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.port()).thenReturn(flociPort);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
@@ -88,7 +88,7 @@ class TlsProxyServerReservedPortTest {
         when(vertx.createNetClient()).thenReturn(mock(NetClient.class));
         when(vertx.createNetServer(any(NetServerOptions.class))).thenReturn(server);
 
-        TlsProxyServer proxy = new TlsProxyServer(vertx, config, "127.0.0.1", 4510, 4511);
+        TlsProxyServer proxy = new TlsProxyServer(vertx, config, "127.0.0.1", 4510, 4511, new ProxyPeerAddresses());
         beforeStart.accept(proxy);
         return proxy;
     }

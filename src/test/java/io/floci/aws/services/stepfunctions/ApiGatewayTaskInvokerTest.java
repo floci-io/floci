@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.auth.CredentialScope;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
@@ -13,6 +14,7 @@ import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ScpProvider;
@@ -91,7 +93,8 @@ class ApiGatewayTaskInvokerTest {
         AssumeRolePolicyEvaluator trust = new AssumeRolePolicyEvaluator(mapper, policies);
         Instance<ResourcePolicyProvider> resourcePolicies = mock(Instance.class);
         when(resourcePolicies.isUnsatisfied()).thenReturn(true);
-        RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, policies, resourcePolicies, scps);
+        RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, policies, resourcePolicies, scps,
+                new ResourceArnBuilder(), mock(IamConditionContextResolver.class));
         LambdaTaskAuthorizer authorizer = new LambdaTaskAuthorizer(iam, policies, trust, resourcePolicies, access);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         invoker = new ApiGatewayTaskInvoker(api, iam, trust, authorizer, config, mapper, listener);
@@ -215,12 +218,19 @@ class ApiGatewayTaskInvokerTest {
         verify(iam).unregisterSession(ACCOUNT, credentials.get()[0]);
     }
 
+    /**
+     * Whether the role may invoke the API is the API's to decide: Step Functions "assumes the role of the state
+     * machine, signs the request with Signature Version 4 (SigV4), then calls the API", so a role no policy allows
+     * still sends its signed request, and the API's refusal is the task's error.
+     */
     @Test
-    void deniedRoleCannotSendRequestOrMintCredential() {
+    void theApiDecidesWhetherTheRoleMayInvokeIt() {
         when(iam.resolvePrincipalContext(ROLE)).thenReturn(CallerContext.of(List.of()));
+        status.set(403);
         denied("ApiGateway.403");
-        assertEquals(0, calls.get());
-        assertEquals(null, credentials.get());
+        assertEquals(1, calls.get());
+        assertEquals(null, serverFailure.get());
+        verify(iam).unregisterSession(ACCOUNT, credentials.get()[0]);
     }
 
     @Test
@@ -329,23 +339,7 @@ class ApiGatewayTaskInvokerTest {
         assertEquals(200, invoker.invoke(request, machine, selected).path("StatusCode").asInt());
         assertEquals(null, serverFailure.get());
         verify(iam).unregisterSession(ACCOUNT, credentials.get()[0]);
-        when(iam.resolvePrincipalContext(selected)).thenReturn(CallerContext.of(List.of()));
-        AslExecutor.FailStateException error = assertThrows(AslExecutor.FailStateException.class,
-                () -> invoker.invoke(request, machine, selected));
-        assertEquals("ApiGateway.403", error.error);
         assertEquals(1, calls.get());
-    }
-
-    @Test
-    void scpDenialPreventsIssuingCredentials() {
-        ScpProvider provider = mock(ScpProvider.class);
-        when(scps.isResolvable()).thenReturn(true);
-        when(scps.get()).thenReturn(provider);
-        when(provider.effectiveScpLevels(ACCOUNT)).thenReturn(List.of(List.of(
-                "{\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"execute-api:Invoke\",\"Resource\":\"*\"}]}")));
-        denied("ApiGateway.403");
-        assertEquals(0, calls.get());
-        assertEquals(null, credentials.get());
     }
 
     @Test

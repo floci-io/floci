@@ -10,8 +10,12 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import software.amazon.awssdk.services.sesv2.SesV2Client;
 import software.amazon.awssdk.services.sesv2.model.BadRequestException;
+import software.amazon.awssdk.services.sesv2.model.ContactAttributeType;
+import software.amazon.awssdk.services.sesv2.model.ContactAttributesSchemaStatus;
+import software.amazon.awssdk.services.sesv2.model.ContactListOptions;
 import software.amazon.awssdk.services.sesv2.model.CreateContactListRequest;
 import software.amazon.awssdk.services.sesv2.model.DeleteContactListRequest;
+import software.amazon.awssdk.services.sesv2.model.FeatureStatus;
 import software.amazon.awssdk.services.sesv2.model.GetContactListRequest;
 import software.amazon.awssdk.services.sesv2.model.GetContactListResponse;
 import software.amazon.awssdk.services.sesv2.model.NotFoundException;
@@ -21,6 +25,7 @@ import software.amazon.awssdk.services.sesv2.model.UpdateContactListRequest;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -220,5 +225,99 @@ class SesContactListTest {
                 GetContactListRequest.builder().contactListName("a".repeat(65)).build()))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("ContactListName can contain up to 64 characters");
+    }
+
+    @Test
+    @Order(14)
+    void updateContactList_removesWhatTheRequestLeavesOut() {
+        Topic weekly = Topic.builder().topicName("weekly").displayName("Weekly")
+                .defaultSubscriptionStatus(SubscriptionStatus.OPT_IN).build();
+        sesV2.createContactList(CreateContactListRequest.builder()
+                .contactListName(LIST).description("newsletter").topics(weekly).build());
+
+        sesV2.updateContactList(UpdateContactListRequest.builder()
+                .contactListName(LIST).description("updated").build());
+        GetContactListResponse withoutTopics = sesV2.getContactList(
+                GetContactListRequest.builder().contactListName(LIST).build());
+        assertThat(withoutTopics.description()).isEqualTo("updated");
+        assertThat(withoutTopics.hasTopics()).isFalse();
+
+        sesV2.updateContactList(UpdateContactListRequest.builder()
+                .contactListName(LIST).topics(weekly).build());
+        GetContactListResponse withoutDescription = sesV2.getContactList(
+                GetContactListRequest.builder().contactListName(LIST).build());
+        assertThat(withoutDescription.description()).isNull();
+        assertThat(withoutDescription.topics()).extracting(Topic::topicName).containsExactly("weekly");
+    }
+
+    @Test
+    @Order(15)
+    void attributesSchema_roundTripsAndGuardsContactAttributes() {
+        deleteAllContactLists();
+        sesV2.createContactList(r -> r.contactListName(LIST)
+                .attributesSchema(Map.of("plan", ContactAttributeType.STRING, "address.zip", ContactAttributeType.NUMBER)));
+        assertThat(sesV2.getContactList(r -> r.contactListName(LIST)).attributesSchemaDetails())
+                .containsOnlyKeys("plan", "address.zip")
+                .hasEntrySatisfying("address.zip", detail -> {
+                    assertThat(detail.type()).isEqualTo(ContactAttributeType.NUMBER);
+                    assertThat(detail.status()).isEqualTo(ContactAttributesSchemaStatus.ACTIVE);
+                });
+
+        assertThatThrownBy(() -> sesV2.createContact(r -> r.contactListName(LIST).emailAddress("alice@example.com")
+                .attributesData("{\"plan\":1}")))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("not of the declared type [plan]");
+        sesV2.createContact(r -> r.contactListName(LIST).emailAddress("alice@example.com")
+                .attributesData("{\"plan\":\"pro\"}"));
+
+        sesV2.updateContactList(r -> r.contactListName(LIST).description("schema kept"));
+        assertThat(sesV2.getContactList(r -> r.contactListName(LIST)).attributesSchemaDetails()).hasSize(2);
+        sesV2.updateContactList(r -> r.contactListName(LIST).attributesSchema(Map.of()));
+        assertThat(sesV2.getContactList(r -> r.contactListName(LIST)).attributesSchemaDetails()).isEmpty();
+    }
+
+    @Test
+    @Order(20)
+    void contactListOptions_roundTripAndGuardTheListAndTopic() {
+        deleteAllContactLists();
+        String configSet = TestFixtures.uniqueName("compat-list-options");
+        sesV2.createContactList(CreateContactListRequest.builder().contactListName(LIST)
+                .topics(Topic.builder().topicName("receipts").displayName("Receipts")
+                        .defaultSubscriptionStatus(SubscriptionStatus.OPT_IN)
+                        .subscriptionManagement(FeatureStatus.DISABLED).build())
+                .build());
+        GetContactListResponse list = sesV2.getContactList(r -> r.contactListName(LIST));
+        assertThat(list.topics().get(0).subscriptionManagement()).isEqualTo(FeatureStatus.DISABLED);
+        assertThat(list.attributesSchemaDetails()).isEmpty();
+
+        sesV2.createConfigurationSet(r -> r.configurationSetName(configSet)
+                .contactListOptions(o -> o.listManagementOptions(l -> l.contactListName(LIST).topicName("receipts"))));
+        try {
+            ContactListOptions stored = sesV2.getConfigurationSet(r -> r.configurationSetName(configSet))
+                    .contactListOptions();
+            assertThat(stored.type()).isEqualTo(ContactListOptions.Type.LIST_MANAGEMENT_OPTIONS);
+            assertThat(stored.listManagementOptions().topicName()).isEqualTo("receipts");
+            assertThatThrownBy(() -> sesV2.updateContactList(r -> r.contactListName(LIST)))
+                    .isInstanceOfSatisfying(BadRequestException.class,
+                            e -> assertThat(e.awsErrorDetails().errorMessage()).isEqualTo("Topic <receipts> of "
+                                    + "ContactList <" + LIST + "> is used by ConfigurationSet <" + configSet
+                                    + ">. Keep the topic in Topics, or set NoContactListOptions on each "
+                                    + "configuration set that uses it or point it at another topic, then try again."));
+            assertThatThrownBy(() -> sesV2.deleteContactList(r -> r.contactListName(LIST)))
+                    .isInstanceOfSatisfying(BadRequestException.class,
+                            e -> assertThat(e.awsErrorDetails().errorMessage()).isEqualTo("ContactList <" + LIST
+                                    + "> is used by ConfigurationSet <" + configSet + ">. Set NoContactListOptions "
+                                    + "on each configuration set that uses this list, point it at another list, or "
+                                    + "delete those configuration sets, then try again."));
+
+            sesV2.updateConfigurationSet(r -> r.configurationSetName(configSet)
+                    .contactListOptions(o -> o.noContactListOptions(n -> { })));
+            assertThat(sesV2.getConfigurationSet(r -> r.configurationSetName(configSet)).contactListOptions().type())
+                    .isEqualTo(ContactListOptions.Type.NO_CONTACT_LIST_OPTIONS);
+            sesV2.deleteContactList(r -> r.contactListName(LIST));
+        } finally {
+            sesV2.deleteConfigurationSet(r -> r.configurationSetName(configSet));
+            deleteAllContactLists();
+        }
     }
 }

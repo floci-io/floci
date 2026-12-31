@@ -1,0 +1,77 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/toc-contents.json",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/tagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/buckets-tagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-buckets-tagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-tagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-db-tagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/table-bucket-tagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/table-tagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-tags.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/vector-index-tagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-tagging.html"
+    ],
+    "fetcher": "tools/aws/fetch_s3_typed_tag_keys.py",
+    "retrieved": "2026-12-23",
+    "note": "Each condition key a page of the S3 user guide on tagging a kind of resource says grants permissions to specific data in, or via, such a resource using tags, with the start of its name before its placeholder, the sentence saying so and the whole paragraph it opens as they stand, and the pages giving it."
+  },
+  "keys": [
+    {
+      "prefix": "s3:AccessPointTag/",
+      "key": "s3:AccessPointTag/tag-key",
+      "sentence": "Use this condition key to grant permissions to specific data via access points using tags.",
+      "paragraph": "Use this condition key to grant permissions to specific data via access points using tags. When using aws:ResourceTag/tag-key in an IAM policy, both the access point as well as the bucket to which the access point points to are required to have the same tag as they are both considered during authorization. If you want to control access to your data specifically via the access-point tag only, you can use s3:AccessPointTag/tag-key condition key.",
+      "pages": [
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-tagging.html"
+      ]
+    },
+    {
+      "prefix": "s3:BucketTag/",
+      "key": "s3:BucketTag/tag-key",
+      "sentence": "Use this condition key to grant permissions to specific data in buckets using tags.",
+      "paragraph": "Use this condition key to grant permissions to specific data in buckets using tags. This condition key is applicable only after ABAC is enabled on your bucket. When accessing a bucket by using an access point, the aws:ResourceTag/tag-key condition key references the tags on the bucket both when authorizing against the access point and the bucket. The s3:BucketTag/tag-key will reference the tags only of the bucket it is being authorized against.",
+      "pages": [
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/buckets-tagging.html"
+      ]
+    },
+    {
+      "prefix": "s3express:AccessPointTag/",
+      "key": "s3express:AccessPointTag/tag-key",
+      "sentence": "Use this condition key to grant permissions to specific data via access points using tags.",
+      "paragraph": "Use this condition key to grant permissions to specific data via access points using tags. When using aws:ResourceTag/tag-key in an IAM policy, both the access point as well as the bucket to which the access point points to are required to have the same tag as they are both considered during authorization. If you want to control access to your data specifically via the access-point tag only, you can use s3express:AccessPointTag/tag-key condition key.",
+      "pages": [
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-db-tagging.html"
+      ]
+    },
+    {
+      "prefix": "s3express:BucketTag/",
+      "key": "s3express:BucketTag/tag-key",
+      "sentence": "Use this condition key to grant permissions to specific data in directory buckets using tags.",
+      "paragraph": "Use this condition key to grant permissions to specific data in directory buckets using tags. When accessing a directory bucket by using an access point, this condition key references the tags on the directory bucket both when authorizing against the access point and the directory bucket, while the aws:ResourceTag/tag-key will reference the tags only of the resource it is being authorized against.",
+      "pages": [
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/directory-buckets-tagging.html"
+      ]
+    },
+    {
+      "prefix": "s3tables:TableBucketTag/",
+      "key": "s3tables:TableBucketTag/tag-key",
+      "sentence": "Use this condition key to grant permissions to specific data in table buckets using tags.",
+      "paragraph": "Use this condition key to grant permissions to specific data in table buckets using tags. This condition key acts, on the most part, on the tags assigned to the table bucket for all S3 tables actions. Even when you create a table with tags, this condition key acts on the tags applied to the table bucket that contains that table. The exceptions are:",
+      "pages": [
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/table-bucket-tagging.html",
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/table-tagging.html"
+      ]
+    },
+    {
+      "prefix": "s3vectors:VectorBucketTag/",
+      "key": "s3vectors:VectorBucketTag/tag-key",
+      "sentence": "Use this condition key to grant permissions to specific data in vector buckets using tags.",
+      "paragraph": "Use this condition key to grant permissions to specific data in vector buckets using tags. This condition key acts on the tags assigned to the vector bucket for all S3 Vectors actions. Even when you create a index with tags, this condition key acts on the tags applied to the vector bucket that contains that index. For example, you could require that access to a bucket is allowed only if the bucket has the attached tag key Dept with the value Marketing . When accessing indexes, this condition references tags associated with the vector bucket containing that index, while the aws:ResourceTag/tag-key will reference the tags of the index itself.",
+      "pages": [
+        "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-tags.html"
+      ]
+    }
+  ]
+}

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.Ec2Requests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
@@ -82,18 +83,34 @@ class CloudFormationEfsIntegrationTest {
                 """.formatted(fileSystemProperties, mountTargetSecurityGroup);
     }
 
+    /** The subnet the templates name; a mount target takes its placement from a subnet EC2 holds, so this one is made. */
+    private static final String TEMPLATE_SUBNET = "subnet-0123456789abcdef0";
+    private static String subnetId;
+
+    private static synchronized String subnet() {
+        if (subnetId == null) {
+            String vpcId = Ec2Requests.createVpc("000000000000", "10.50.0.0/24");
+            subnetId = Ec2Requests.createSubnet("000000000000", vpcId, "10.50.0.0/25");
+        }
+        return subnetId;
+    }
+
+    private static String withRealSubnet(String template) {
+        return template.replace(TEMPLATE_SUBNET, subnet());
+    }
+
     private static void createStack(String stackName, String template) {
-        CfnRequests.deploy("CreateStack", stackName, template, CFN_AUTH, "CREATE_COMPLETE");
+        CfnRequests.deploy("CreateStack", stackName, withRealSubnet(template), CFN_AUTH, "CREATE_COMPLETE");
     }
 
     private static void updateStack(String stackName, String template) {
-        CfnRequests.deploy("UpdateStack", stackName, template, CFN_AUTH, "UPDATE_COMPLETE");
+        CfnRequests.deploy("UpdateStack", stackName, withRealSubnet(template), CFN_AUTH, "UPDATE_COMPLETE");
     }
 
     private static void submitUpdate(String stackName, String template) {
         CfnRequests.cfn("UpdateStack", stackName)
             .header("Authorization", CFN_AUTH)
-            .formParam("TemplateBody", template)
+            .formParam("TemplateBody", withRealSubnet(template))
         .when()
             .post("/")
         .then()
@@ -498,7 +515,7 @@ class CloudFormationEfsIntegrationTest {
         String fileSystemId = output(describe(stackName, CFN_AUTH), "FsId");
         given()
             .contentType("application/json")
-            .body("{\"FileSystemId\": \"" + fileSystemId + "\", \"SubnetId\": \"subnet-0123456789abcdef0\"}")
+            .body("{\"FileSystemId\": \"" + fileSystemId + "\", \"SubnetId\": \"" + subnet() + "\"}")
         .when()
             .post("/2015-02-01/mount-targets")
         .then()

@@ -91,7 +91,8 @@ class EventBridgeV2TaggingTest {
                 "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class), kms);
         buses = spy(AccountAwareStorageBackend.<EventBusV2>inMemory(ACCOUNT));
         subscribers = spy(AccountAwareStorageBackend.<SubscriberV2>inMemory(ACCOUNT));
-        service = new EventBridgeV2Service(buses, subscribers, regionResolver, mock(EventBridgeV2Delivery.class),
+        service = new EventBridgeV2Service(buses, subscribers,
+                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, mock(EventBridgeV2Delivery.class),
                 eventSources, clock, true);
         busArn = service.createEventBus(json("{\"Name\":\"orders\",\"Tags\":{\"b\":\"2\",\"a\":\"1\"}}"), REGION)
                 .getArn();

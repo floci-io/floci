@@ -230,4 +230,12 @@ class ServiceCatalogProvisionedProductPlanConsumerTest {
             .body("ProvisionedProductPlans[0].ProvisionProductName", equalTo("ab-list-plan-a-pp"))
             .body("ProvisionedProductPlans.size()", equalTo(1));
     }
+
+    @Test
+    void listProvisionedProductPlans_negativePageToken_returnsInvalidParameters() {
+        call("ListProvisionedProductPlans", "{\"PageToken\":\"-1\"}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParametersException"));
+    }
 }

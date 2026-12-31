@@ -35,13 +35,29 @@ background dispatcher fires schedule targets on time. Supported expressions:
   honors `ScheduleExpressionTimezone`. Day-of-week is `1-7` or `SUN-SAT`, so
   `2` is Monday and `cron(30 2 ? * 2#1 *)` is the first Monday of the month.
 
-`CreateSchedule` and `UpdateSchedule` validate expression syntax and require
-`Target.RoleArn` to be an IAM role ARN. Invalid values return HTTP 400 with
-`ValidationException`, including when a Step Functions task calls Scheduler.
+`CreateSchedule` and `UpdateSchedule` check the whole request against the API model, including when a Step
+Functions task calls Scheduler. A value of the wrong JSON type returns a `SerializationException`. A missing member
+or a value outside the model's limits returns a `ValidationException` that names up to ten of them. An expression
+that Scheduler cannot read returns a `ValidationException` too.
+A `Target.RoleArn` of another account returns HTTP 403 with `AccessDeniedException`.
+A `Target.RoleArn` of another partition than the schedule's Region returns a `ValidationException`. With IAM
+enforcement on, so does a role that does not exist or that does not trust `scheduler.amazonaws.com`. An
+`UpdateSchedule` that keeps the schedule's role does not check it again.
+
+An error names its type in the `x-amzn-ErrorType` header, such as
+`ValidationException:http://internal.amazon.com/coral/com.amazonaws.chronos/`, and gives its text in the
+`Message` member of the body.
+The body of an `AccessDeniedException` also holds a null `Context`.
+An authentication error is not written this way. Its text is in `message`, and its type carries no namespace.
+Signature validation (`floci.auth.validate-signatures`) names the type, such as `InvalidSignatureException`, in
+the header and in `__type`. IAM enforcement names `MissingAuthenticationTokenException`, for an unsigned
+request, in the header alone. It names `UnrecognizedClientException` and `ExpiredTokenException` in `__type`
+alone.
 
 `State=DISABLED` schedules and schedules outside their `StartDate`/`EndDate`
-window are skipped. The dispatcher ticks every
-`floci.services.scheduler.tick-interval-seconds` (default `10`).
+window are skipped. The dispatcher waits `floci.services.scheduler.tick-interval-seconds`
+(default `10`) before its first scan and after each completed scan. Reset pauses scans
+and clears pending retries before dispatch resumes.
 
 Rate schedules use the same dispatcher whether created or updated directly or
 through Step Functions. A changed future `StartDate` takes effect before the
@@ -52,52 +68,117 @@ fires again at that time. Past dates, post-dispatch updates and re-enable timing
 have not been verified against live AWS. Fixed-anchor recurrence is not implemented.
 
 Supported target types: SQS, Lambda, SNS, ECS `RunTask`, EventBridge
-`PutEvents`, and unqualified Step Functions state machine ARNs. Templated
+`PutEvents`, EventBridge V2 custom event buses, Kinesis streams, Firehose streams, and unqualified Step Functions
+state machine ARNs. Templated
 targets receive the schedule target's `Input`. When `Input` is absent, Floci
 delivers the default notification AWS sends: an EventBridge-style event with
 `detail-type` `Scheduled Event`, `source` `aws.scheduler`, the schedule's
 account, region, and ARN (in `resources`), the occurrence time, and `detail`
-set to the string `"{}"`. The event `id` is stable per occurrence, so retries
-and the dead-letter body carry the same event. A Step Functions target starts
+set to the string `"{}"`. The event `id` is the execution id.
+An EventBridge target without
+`Input` gets the detail `{}` instead, and an ECS target runs its task without
+overrides. An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
+camelCase form. Its tasks are started by `chronos-schedule/<schedule name>`, cut
+to its first 36 characters, in the configured `Group`. A Kinesis target puts `Input` as one record under
+`KinesisParameters.PartitionKey`, or under the execution id when the target has no `KinesisParameters`. A Firehose
+target puts `Input` as one record without a newline. An EventBridge V2 bus (`event-busv2/<name>/<id>`) gets `Input` as
+the `Detail` of a `PutEvents` entry with `EventBridgePutEventsV2Parameters`, or as the JSON `Data` of a `PutRawEvents`
+entry with `EventBridgePutRawEventsParameters`. The entry's `DeduplicationId` is the execution id, and its
+`EventGroupId` stays the same for one schedule. With IAM enforcement on, every templated target is called
+as the schedule's `RoleArn`, which must be allowed the operation the
+[Scheduler guide](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html) says the
+target calls, as the same request made directly would be: `sqs:SendMessage`, `lambda:InvokeFunction` (on the
+function its ARN names, qualified by the version or alias it names), `sns:Publish`,
+`states:StartExecution`, `kinesis:PutRecord`, `firehose:PutRecord`, `events:PutEvents` (each entry with its own
+`events:source` and `events:detail-type`) or `events:PutRawEvents` on the target. A `kinesis:PutRecord` to a stream
+encrypted under a customer managed key also needs the role's `kms:GenerateDataKey` on that key, as the direct request
+does. `tools/aws/fetch_scheduler_templated_targets.py` vendors
+those operations from the guide, with the `Target` parameters member the guide lists under each, which picks an EventBridge bus's `PutEvents` (`EventBridgeParameters`)
+and a V2 bus's `PutEvents` or `PutRawEvents` among the templated targets of the `events` namespace. An ECS target
+needs `ecs:RunTask`, `iam:PassRole` on the roles the task runs with, and `ecs:TagResource` when it has `Tags`. A refusal carries the target service's access
+denied code, as a universal target's does, and is not retried. A role that does not trust
+`scheduler.amazonaws.com`, with the schedule group's ARN as `aws:SourceArn`,
+delivers nothing and leaves nothing in the dead-letter queue. A Step Functions target starts
 an asynchronous execution with that payload as its input. Scheduler delivery
 succeeds when `StartExecution` is accepted; a later workflow failure does not
 trigger Scheduler retries.
 
-When `Input` is present, Floci replaces the Scheduler context attributes in it
-on every invocation, for templated and universal (`aws-sdk`) targets alike:
+An ECS target with both `LaunchType` and `CapacityProviderStrategy` is stored, but `RunTask` refuses the pair, so the
+schedule launches no task: leave the launch type out. Write each tag as `{"key": "...", "value": "..."}`, in a
+CloudFormation template too: Scheduler stores `Key` and `Value` as given, and `RunTask` then refuses the tag.
+
+Floci replaces the Scheduler context attributes in the target's `Input` and in its parameters, such as
+`SqsParameters.MessageGroupId`, on every invocation, for templated and universal (`aws-sdk`) targets alike:
 `<aws.scheduler.schedule-arn>` with the schedule ARN,
 `<aws.scheduler.scheduled-time>` with the occurrence's scheduled time in UTC
 to the second (for example `2026-04-21T09:17:54Z`), `<aws.scheduler.execution-id>`
-with a 16-character hex id, and `<aws.scheduler.attempt-number>` with the
+with a UUID, and `<aws.scheduler.attempt-number>` with the
 1-based attempt number. Each attempted invocation, retries included, gets its
 own execution id and increments the attempt number; a dead-letter message
 reports the last attempt's id as `EXECUTION_ID`. The dead-letter body carries
-the last attempt's request, with matching context attributes.
+the last attempt's request, with matching context attributes. A Step Functions
+execution is named with the execution id.
 
 `CreateSchedule` and `UpdateSchedule` reject a non-JSON `Input` for Lambda,
-Step Functions, and EventBridge targets with a `ValidationException`, as AWS
-does. A blank `Input`, or one with text after the JSON value such as
-`{} garbage`, is rejected the same way. SQS and SNS targets accept any text,
-and the `Input` of a universal (`aws-sdk`) target is only checked when the
-schedule is invoked.
+Step Functions, EventBridge and ECS targets with a `ValidationException` that names
+the line and column, as AWS does. The whole text is read, so `{} garbage` is rejected,
+while a blank `Input` or several values such as `{} {}` are accepted. SQS, SNS, Kinesis and
+Firehose targets accept any text. The first value of an ECS target's `Input` must also convert to
+the RunTask `overrides`, so an unknown member, a value of the wrong type or a blank
+`Input` is rejected.
+
+Parameters that the target does not take, such as `SqsParameters` on a Lambda function or on a universal target,
+are refused. So are an ECS target without `EcsParameters`, a SageMaker pipeline without `SageMakerPipelineParameters`
+and a FIFO queue without a `MessageGroupId`. A task definition must be in the Region and account of its cluster.
+Floci stores a schedule for a SageMaker pipeline but does not start the pipeline.
+
+A universal (`aws-sdk`) target is checked as on AWS. It needs an `Input` that is JSON
+and holds every member the action requires. Unknown services and actions, actions that
+only read (such as `sqs:receiveMessage`), every action of `scheduler` itself,
+`sfn:startSyncExecution`, and a `lambda:invoke` whose `InvocationType` is not `Event`
+are refused with a `ValidationException`. Unknown members and members of the wrong
+type are not refused.
 
 Universal targets (`arn:aws:scheduler:::aws-sdk:<service>:<action>`) deliver `sns:publish`,
-`sqs:sendMessage`, `redshiftdata:executeStatement` and `redshiftdata:batchExecuteStatement`; any
-other action fails when the schedule fires. The Redshift Data targets take the Data API request
+`sqs:sendMessage`, `lambda:invoke`, `sfn:startExecution`, `cloudwatch:putMetricData`,
+`sns:tagResource`, `batch:tagResource`, `fis:tagResource`, `fis:startExperiment`,
+`cloudfront:createInvalidation`, `redshiftdata:executeStatement` and `redshiftdata:batchExecuteStatement` with
+code of their own. Any other action of a service Floci serves, such as `dynamodb:putItem`, `s3:deleteObject` or
+`ec2:startInstances`, is sent to Floci's own endpoint as that service's request, signed by a session of the
+schedule's `RoleArn`. `Input` names the members as the AWS SDK for Java does, so
+`SseSpecification` for DynamoDB's `SSESpecification`, and writes a timestamp as ISO-8601 text. An action of a
+service Floci does not serve fails when the schedule fires. `lambda:invoke` invokes the function asynchronously with
+`Payload` as the event. A `Payload` that is not JSON fails with the same `InvalidRequestContentException` as a
+direct `Invoke`, before the function is looked up. `sfn:startExecution` starts the execution named `Name`,
+or a UUID when `Name` is absent.
+`cloudwatch:putMetricData` puts the metric data as a `PutMetricData` request. A failure carries the
+target service's error code and message. With IAM enforcement on, each call must be allowed to the
+schedule's `RoleArn` as the same request made directly would be. A refusal carries the target service's
+access denied code (`AuthorizationError` for SNS, `AccessDenied` for SQS, CloudWatch and CloudFront,
+`AccessDeniedException` for the others) and is not retried. A role that does not trust
+`scheduler.amazonaws.com` makes no call and leaves nothing in the dead-letter queue.
+`sns:tagResource`, `batch:tagResource` and `fis:tagResource` tag the resource named by `ResourceArn` with `Tags`. `fis:startExperiment` starts an experiment from
+`ExperimentTemplateId`. `cloudfront:createInvalidation` creates the `InvalidationBatch` on `DistributionId`.
+`sqs:sendMessage` sends `Input` to SQS as a `SendMessage`
+request, so SQS checks it as it checks any `SendMessage` request. A refused request is a failed delivery that
+carries the SQS error code and message. The Redshift Data targets take the Data API request
 as `Input` (PascalCase) and run the SQL against a provisioned cluster (`ClusterIdentifier`) or a
-Serverless workgroup (`WorkgroupName`). The SQL runs on the shared bounded Data API worker pool, so a slow statement does not
+Serverless workgroup (`WorkgroupName`), as the target's role: without `SecretArn`, on a workgroup or on a
+cluster without `DbUser`, the database user is `IAMR:<role name>`. The SQL runs on the shared bounded Data API worker pool, so a slow statement does not
 delay other schedules. Pool saturation rejects admission and follows Scheduler retries.
 `WithEvent=true` emits a terminal EventBridge event in the schedule account and region,
 with the target role ARN as `principal`. Delivery succeeds once the Data API accepts the request;
-a SQL error is recorded on the statement and does not trigger Scheduler retries, while a request
-the Data API rejects (an unknown cluster, a malformed request) is retried like any failed
-delivery. When `redshift` or `redshift-data` is disabled the target fails with
+a SQL error is recorded on the statement and does not trigger Scheduler retries, and a request
+the Data API rejects (an unknown cluster, a malformed request) is not retried. When `redshift` or `redshift-data` is disabled the target fails with
 `ServiceNotAvailableException`.
 
 ### Retries and dead-letter queues
 
 A failed invocation is retried after a deterministic capped exponential delay
-until the target's `RetryPolicy` is exhausted. The delay starts at 60 seconds
+until the target's `RetryPolicy` is exhausted. A request the target refuses is
+not retried: an error with a 4xx status, other than throttling, goes to the
+dead-letter queue at once. Throttling, 5xx errors and failures inside Floci are
+retried. The delay starts at 60 seconds
 and is capped at 86400 seconds. Missing fields use the AWS defaults:
 `MaximumEventAgeInSeconds=86400` and `MaximumRetryAttempts=185`. Retries run
 when due, without undocumented AWS jitter. Each occurrence retries
@@ -110,17 +191,30 @@ asynchronously, so function errors are not retried by the scheduler.
 When an occurrence is exhausted and `DeadLetterConfig.Arn` names a standard SQS
 queue, Floci sends the fully materialized target request as a JSON body to that
 queue with the message attributes
-`ERROR_CODE`, `ERROR_MESSAGE`, `EXECUTION_ID`, `EXHAUSTED_RETRY_CONDITION`,
-`IS_PAYLOAD_TRUNCATED`, `RETRY_ATTEMPTS`, `SCHEDULED_TIME`, `SCHEDULE_ARN`, and
-`TARGET_ARN`. FIFO queues and non-SQS ARNs are logged and skipped. An `at`
+`CONTAINS_INVALID_PAYLOAD`, `ERROR_CODE`, `ERROR_MESSAGE`,
+`EXECUTION_ID`, `EXHAUSTED_RETRY_CONDITION`, `IS_PAYLOAD_TRUNCATED`,
+`RETRY_ATTEMPTS`, `SCHEDULED_TIME`, `SCHEDULE_ARN`, and `TARGET_ARN`. When SQS refused the
+target's message with `InvalidMessageContents`, or would refuse the request as a message body, the
+body is `{}` and `CONTAINS_INVALID_PAYLOAD` and `IS_PAYLOAD_TRUNCATED` are `true`. They are `false`
+otherwise. `EXHAUSTED_RETRY_CONDITION` is left out for a refused request unless
+`MaximumRetryAttempts` is 0, as
+[AWS documents](https://docs.aws.amazon.com/scheduler/latest/UserGuide/configuring-schedule-dlq.html#configuring-schedule-dlq-dead-letter-event)
+for permanent errors. FIFO queues and non-SQS ARNs are logged and skipped. With IAM enforcement on, the message
+is sent as the schedule's `RoleArn`, which must be allowed the action the guide's dead-letter queue page gives the
+role, `sqs:SendMessage`, on the queue, by the queue's policy when the queue is another account's; the same fetcher
+vendors that page's policy. Otherwise nothing is sent and the refusal is logged. An `at`
 schedule with `ActionAfterCompletion=DELETE` is deleted once its occurrence is
-delivered or exhausted. The body uses the request fields of the target
-service's API: SQS `MessageBody` and `QueueUrl` (plus `MessageGroupId` for FIFO
-queues), Lambda `FunctionName`, `InvocationType`, and `Payload`, SNS `TopicArn`
-and `Message`, Step Functions `stateMachineArn` and `input`, EventBridge
-`Entries`, and ECS `cluster`, `taskDefinition`, and `count` with the configured
-launch type, group, and network configuration. Non-JSON input of a universal
-target is encoded as a JSON string field.
+delivered or exhausted. The body holds the members of the target service's SDK
+request in alphabetical order, as AWS writes it: SQS `MessageBody`,
+`MessageGroupId` for FIFO queues and `QueueUrl`, Lambda `FunctionName`,
+`InvocationType` and `Payload`, SNS `Message` and `TopicArn`, Step Functions
+`Input`, `Name` and `StateMachineArn`, EventBridge `Entries` with the event bus
+ARN as `EventBusName`, and ECS `Cluster`, `Count`, `StartedBy` and
+`TaskDefinition` with the other `EcsParameters` the target configures, except
+`PlacementConstraints` and `PlacementStrategy`, which are stored only. An ECS
+`Input` is written as `Overrides`, its members
+capitalized and in alphabetical order. Non-JSON input of
+a universal target is encoded as a JSON string field.
 
 ## CloudFormation
 
@@ -150,8 +244,8 @@ Floci recovery limitation; AWS requires `ContinueUpdateRollback` to complete a f
 rollback before accepting another stack update.
 
 Target parameters are limited to those the Scheduler API currently models:
-retry/dead-letter configuration, SQS, ECS and EventBridge parameters. Kinesis and
-SageMaker pipeline parameters are rejected instead of silently discarded.
+retry/dead-letter configuration, SQS, ECS, EventBridge (classic and V2), Kinesis and SageMaker pipeline parameters.
+Others are rejected instead of silently discarded.
 Invocation support and time-window limitations are the same as the Scheduler API.
 
 ## Configuration

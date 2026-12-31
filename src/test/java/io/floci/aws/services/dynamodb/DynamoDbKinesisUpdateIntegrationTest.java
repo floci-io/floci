@@ -104,17 +104,26 @@ class DynamoDbKinesisUpdateIntegrationTest {
     }
 
     @Test
-    void omittedAndEmptyConfigurationRetainTheCurrentPrecision() {
+    void omittedAndEmptyConfigurationAreRefused() {
         update(table, "MICROSECOND");
-        UpdateKinesisStreamingDestinationResponse omitted = dynamoDb.updateKinesisStreamingDestination(
-                b -> b.tableName(table).streamArn(streamArn));
-        assertEquals("MICROSECOND",
-                omitted.updateKinesisStreamingConfiguration().approximateCreationDateTimePrecisionAsString());
-        UpdateKinesisStreamingDestinationResponse empty = dynamoDb.updateKinesisStreamingDestination(
-                b -> b.tableName(table).streamArn(streamArn).updateKinesisStreamingConfiguration(c -> { }));
-        assertEquals("MICROSECOND",
-                empty.updateKinesisStreamingConfiguration().approximateCreationDateTimePrecisionAsString());
+        String message = "Streaming destination cannot be updated with given parameters: "
+                + "UpdateKinesisStreamingConfiguration cannot be null or contain only null values";
+        DynamoDbException omitted = assertError("ValidationException", () -> dynamoDb.updateKinesisStreamingDestination(
+                b -> b.tableName(table).streamArn(streamArn)));
+        assertEquals(message, omitted.awsErrorDetails().errorMessage());
+        DynamoDbException empty = assertError("ValidationException", () -> dynamoDb.updateKinesisStreamingDestination(
+                b -> b.tableName(table).streamArn(streamArn).updateKinesisStreamingConfiguration(c -> { })));
+        assertEquals(message, empty.awsErrorDetails().errorMessage());
         assertPrecision("MICROSECOND");
+    }
+
+    @Test
+    void updateToTheCurrentPrecisionIsRefused() {
+        String tableId = dynamoDb.describeTable(b -> b.tableName(table)).table().tableId();
+        DynamoDbException same = assertError("ValidationException", () -> update(table, "MILLISECOND"));
+        assertEquals("Invalid Request: Precision is already set to the desired value of MILLISECOND for tableId: "
+                + tableId + ", kdsArn: " + streamArn, same.awsErrorDetails().errorMessage());
+        assertPrecision("MILLISECOND");
     }
 
     @Test
@@ -131,12 +140,20 @@ class DynamoDbKinesisUpdateIntegrationTest {
                 enumConstraint.formatted("enableKinesisStreamingConfiguration")));
         assertPrecision("MILLISECOND");
         assertError("ResourceNotFoundException", () -> update(table + "-missing", "MICROSECOND"));
-        assertError("ResourceNotFoundException", () -> dynamoDb.updateKinesisStreamingDestination(
-                b -> b.tableName(table).streamArn(streamArn + "-missing")
-                        .updateKinesisStreamingConfiguration(c -> c.approximateCreationDateTimePrecision("MICROSECOND"))));
+        DynamoDbException missingStream = assertError("ValidationException",
+                () -> dynamoDb.updateKinesisStreamingDestination(
+                        b -> b.tableName(table).streamArn(streamArn + "-missing")
+                                .updateKinesisStreamingConfiguration(
+                                        c -> c.approximateCreationDateTimePrecision("MICROSECOND"))));
+        assertEquals("Table is not in a valid state to enable Kinesis Streaming Destination: "
+                + "No streaming destination with streamArn: " + streamArn + "-missing"
+                + " found for table with tableName: " + table, missingStream.awsErrorDetails().errorMessage());
         assertPrecision("MILLISECOND");
         dynamoDb.disableKinesisStreamingDestination(b -> b.tableName(table).streamArn(streamArn));
-        assertError("ValidationException", () -> update(table, "MICROSECOND"));
+        DynamoDbException disabledUpdate = assertError("ValidationException", () -> update(table, "MICROSECOND"));
+        assertEquals("Table is not in a valid state to enable Kinesis Streaming Destination: "
+                + "Kinesis streaming is not in ACTIVE state. Updates are only allowed in ACTIVE state. TableName: "
+                + table + ", kdsArn: " + streamArn, disabledUpdate.awsErrorDetails().errorMessage());
         assertEquals("DISABLED", dynamoDb.describeKinesisStreamingDestination(b -> b.tableName(table))
                 .kinesisDataStreamDestinations().getFirst().destinationStatusAsString());
         assertPrecision("MILLISECOND");
@@ -152,15 +169,14 @@ class DynamoDbKinesisUpdateIntegrationTest {
                     b -> b.tableName(table).streamArn(streamArn)));
             assertError("ResourceNotFoundException", () -> foreignRegion.updateKinesisStreamingDestination(
                     b -> b.tableName(table).streamArn(streamArn)));
-            DynamoDbException wrongAccount = assertError("ResourceNotFoundException", () -> update(
+            DynamoDbException wrongAccount = assertError("AccessDeniedException", () -> update(
                     tableArn.replace(ACCOUNT, "222222222222"), "MICROSECOND"));
-            assertEquals("Requested resource not found: Table: " + table + " not found",
-                    wrongAccount.awsErrorDetails().errorMessage());
+            assertEquals("Access is denied", wrongAccount.awsErrorDetails().errorMessage());
             assertError("ValidationException", () -> update(
                     tableArn.replace("us-east-1", "us-west-2"), "MICROSECOND"));
-            DynamoDbException wrongPartition = assertError("ResourceNotFoundException", () -> update(
-                    tableArn.replace("arn:aws:", "arn:aws-us-gov:"), "MICROSECOND"));
-            assertEquals("Requested resource not found: Table: " + table + " not found",
+            String govArn = tableArn.replace("arn:aws:", "arn:aws-us-gov:");
+            DynamoDbException wrongPartition = assertError("ValidationException", () -> update(govArn, "MICROSECOND"));
+            assertEquals("1 validation error detected: Invalid AWS partition in '" + govArn + "'",
                     wrongPartition.awsErrorDetails().errorMessage());
         }
         assertPrecision("MILLISECOND");
@@ -168,13 +184,16 @@ class DynamoDbKinesisUpdateIntegrationTest {
 
     @Test
     void jsonAndCborExposeOnlyTheUpdateConfigurationMember() throws Exception {
-        Map<String, Object> request = Map.of("TableName", table, "StreamArn", streamArn,
-                "UpdateKinesisStreamingConfiguration", Map.of("ApproximateCreationDateTimePrecision", "MICROSECOND"));
+        // An update to the precision the destination already has is refused, so each call flips it.
+        Map<String, String> precisions = Map.of("json", "MICROSECOND", "cbor", "MILLISECOND", "rpc-v2-cbor", "MICROSECOND");
         for (String protocol : List.of("json", "cbor", "rpc-v2-cbor")) {
+            Map<String, Object> request = Map.of("TableName", table, "StreamArn", streamArn,
+                    "UpdateKinesisStreamingConfiguration",
+                    Map.of("ApproximateCreationDateTimePrecision", precisions.get(protocol)));
             JsonNode response = invokeUpdate(request, protocol, 200);
             assertEquals(table, response.path("TableName").asString());
             assertEquals(streamArn, response.path("StreamArn").asString());
-            assertEquals("MICROSECOND", response.path("UpdateKinesisStreamingConfiguration")
+            assertEquals(precisions.get(protocol), response.path("UpdateKinesisStreamingConfiguration")
                     .path("ApproximateCreationDateTimePrecision").asString());
             assertFalse(response.has("EnableKinesisStreamingConfiguration"), response.toString());
             assertFalse(response.has("DestinationStatusDescription"), response.toString());

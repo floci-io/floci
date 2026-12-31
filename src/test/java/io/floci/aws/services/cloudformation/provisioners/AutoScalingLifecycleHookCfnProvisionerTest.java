@@ -74,6 +74,22 @@ class AutoScalingLifecycleHookCfnProvisionerTest {
     }
 
     @Test
+    void aHeartbeatTimeoutGivenAsAParameterReachesTheHook() {
+        ObjectNode props = mapper.createObjectNode()
+                .put("AutoScalingGroupName", "the-asg")
+                .put("LifecycleHookName", "the-hook");
+        ObjectNode heartbeatRef = props.putObject("HeartbeatTimeout").put("Ref", "Heartbeat");
+        CloudFormationTemplateEngine engine = ProvisionContexts.passthroughEngine();
+        when(engine.resolve(heartbeatRef)).thenReturn("120");
+
+        provisioner.provision(resource(), props,
+                new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack"));
+
+        verify(autoScaling).putLifecycleHook("us-east-1", "the-asg", "the-hook",
+                null, null, null, null, 120, null);
+    }
+
+    @Test
     void hookWithoutNameGetsAGeneratedName() {
         StackResource r = resource();
         ObjectNode props = mapper.createObjectNode().put("AutoScalingGroupName", "the-asg");

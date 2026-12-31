@@ -1,0 +1,54 @@
+{
+  "_source": {
+    "namespace": "quicksight",
+    "pages": [
+      "https://docs.aws.amazon.com/quicksight/latest/APIReference/API_SnowflakeParameters.html",
+      "https://docs.aws.amazon.com/quick/latest/userguide/connecting-to-snowflake.html",
+      "https://docs.aws.amazon.com/quicksight/latest/APIReference/API_StarburstParameters.html",
+      "https://docs.aws.amazon.com/quick/latest/userguide/connecting-to-starburst.html",
+      "https://docs.aws.amazon.com/quicksight/latest/APIReference/API_AthenaParameters.html",
+      "https://docs.aws.amazon.com/quicksight/latest/APIReference/API_CredentialPair.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-09",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "type": "SnowflakeParameters",
+      "member": "DatabaseAccessControlRole",
+      "page": "https://docs.aws.amazon.com/quicksight/latest/APIReference/API_SnowflakeParameters.html",
+      "description": "The database access control role.",
+      "sentence": "The database access control role.",
+      "guidePage": "https://docs.aws.amazon.com/quick/latest/userguide/connecting-to-snowflake.html",
+      "guideSentence": "Tables are displayed based on the role used in the DatabaseAccessControlRole parameter that is passed in a CreateDataSource API call. If this parameter is not defined when the data source connection is created, the default Snowflake role is used.",
+      "passesNone": true
+    },
+    {
+      "type": "StarburstParameters",
+      "member": "DatabaseAccessControlRole",
+      "page": "https://docs.aws.amazon.com/quicksight/latest/APIReference/API_StarburstParameters.html",
+      "description": "The database access control role.",
+      "sentence": "The database access control role.",
+      "guidePage": "https://docs.aws.amazon.com/quick/latest/userguide/connecting-to-starburst.html",
+      "guideSentence": "Tables are displayed based on the role used in the DatabaseAccessControlRole parameter that is passed in a CreateDataSource API call. If this parameter is not defined when the data source connection is created, the default Starburst role is used.",
+      "passesNone": true
+    },
+    {
+      "type": "AthenaParameters",
+      "member": "ConsumerAccountRoleArn",
+      "page": "https://docs.aws.amazon.com/quicksight/latest/APIReference/API_AthenaParameters.html",
+      "description": "Use ConsumerAccountRoleArn to perform cross-account Athena access. This is an IAM role ARN in the same AWS account as the Athena resources you want to access. Provide this along with RoleArn to enable role-chaining, where Amazon Quick Sight first assumes the RoleArn and then assumes the ConsumerAccountRoleArn to access Athena resources.",
+      "sentence": "Provide this along with RoleArn to enable role-chaining, where Amazon Quick Sight first assumes the RoleArn and then assumes the ConsumerAccountRoleArn to access Athena resources.",
+      "passesNone": true
+    },
+    {
+      "type": "CredentialPair",
+      "member": "AlternateDataSourceParameters",
+      "page": "https://docs.aws.amazon.com/quicksight/latest/APIReference/API_CredentialPair.html",
+      "description": "A set of alternate data source parameters that you want to share for these credentials. The credentials are applied in tandem with the data source parameters when you copy a data source by using a create or update request. The API operation compares the DataSourceParameters structure that's in the request with the structures in the AlternateDataSourceParameters allow list. If the structures are an exact match, the request is allowed to use the new data source with the existing credentials. If the AlternateDataSourceParameters list is null, the DataSourceParameters originally used with these Credentials is automatically allowed.",
+      "sentence": "The API operation compares the DataSourceParameters structure that's in the request with the structures in the AlternateDataSourceParameters allow list.",
+      "passesNone": true
+    }
+  ]
+}

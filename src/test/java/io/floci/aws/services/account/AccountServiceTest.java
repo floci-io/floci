@@ -2,15 +2,27 @@ package io.floci.aws.services.account;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.model.AccountInformation;
 import io.floci.aws.services.account.model.AlternateContact;
 import io.floci.aws.services.account.model.ContactInformation;
+import io.floci.aws.services.account.model.MpaConfiguration;
+import io.floci.aws.services.account.model.PhoneVerification;
+import io.floci.aws.services.account.model.PrimaryEmailUpdate;
+import io.floci.aws.services.account.model.RegionStatus;
+import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
+import io.floci.aws.services.ses.SesService;
+import io.floci.aws.services.ses.model.EmailContent;
+import io.floci.aws.services.ses.model.SendEmailRequest;
+import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -18,11 +30,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,16 +53,28 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class AccountServiceTest {
     private static final String ACCOUNT_ID = "123456789012";
     private static final String MANAGEMENT_ACCOUNT_ID = "444455556666";
+    private static final String MEMBER = "111122223333";
+    private static final String NEW_EMAIL = "new@example.com";
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AccountService service;
     private OrganizationsService organizations;
+    private SnsService sns;
+    private SesService ses;
+    private EventBridgeService eventBridge;
+    private AccountRegions regions;
+    private ManualClock clock;
 
     @BeforeEach
     @SuppressWarnings({"unchecked", "rawtypes"})
@@ -61,8 +89,142 @@ class AccountServiceTest {
         AccountAwareStorageBackend<String> nameStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
         when(storageFactory.create(eq("account"), eq("account-names.json"), any(TypeReference.class)))
                 .thenReturn((AccountAwareStorageBackend) nameStore);
+        AccountAwareStorageBackend<PhoneVerification> verificationStore =
+                AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
+        when(storageFactory.create(eq("account"), eq("account-phone-verifications.json"), any(TypeReference.class)))
+                .thenReturn((AccountAwareStorageBackend) verificationStore);
+        AccountAwareStorageBackend<PrimaryEmailUpdate> emailStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
+        when(storageFactory.create(eq("account"), eq("account-primary-email-updates.json"), any(TypeReference.class)))
+                .thenReturn((AccountAwareStorageBackend) emailStore);
+        AccountAwareStorageBackend<Boolean> regionStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
+        when(storageFactory.create(eq("account"), eq("account-regions.json"), any(TypeReference.class)))
+                .thenReturn((AccountAwareStorageBackend) regionStore);
+        AccountAwareStorageBackend<MpaConfiguration> mpaStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
+        when(storageFactory.create(eq("account"), eq("account-mpa-configurations.json"), any(TypeReference.class)))
+                .thenReturn((AccountAwareStorageBackend) mpaStore);
         organizations = mock(OrganizationsService.class);
-        service = new AccountService(storageFactory, organizations);
+        sns = mock(SnsService.class);
+        clock = new ManualClock(Instant.parse("2026-12-01T12:00:00Z"));
+        ses = mock(SesService.class);
+        eventBridge = mock(EventBridgeService.class);
+        regions = new AccountRegions(storageFactory);
+        service = new AccountService(storageFactory, organizations, sns, ses, regions,
+                new MpaConfigurationService(storageFactory, organizations, clock),
+                new AccountEventPublisher(eventBridge, mapper), new RegionResolver("us-east-1", ACCOUNT_ID), clock);
+    }
+
+    @Test
+    void anOptInRegionIsEnabledAndDisabled() {
+        ObjectNode request = mapper.createObjectNode().put("RegionName", "ap-east-1");
+        assertEquals("DISABLED", service.getRegionOptStatus(ACCOUNT_ID, request, "us-east-1").regionOptStatus());
+
+        service.enableRegion(ACCOUNT_ID, request, "us-east-1");
+        service.enableRegion(ACCOUNT_ID, request, "us-east-1");
+        assertEquals("ENABLED", service.getRegionOptStatus(ACCOUNT_ID, request, "us-east-1").regionOptStatus());
+        assertEquals("DISABLED", service.getRegionOptStatus("210987654321", request, "us-east-1").regionOptStatus());
+
+        service.disableRegion(ACCOUNT_ID, request, "us-east-1");
+        assertEquals("DISABLED", service.getRegionOptStatus(ACCOUNT_ID, request, "us-east-1").regionOptStatus());
+
+        InOrder inOrder = inOrder(eventBridge);
+        for (String status : List.of("ENABLING", "ENABLED", "DISABLING", "DISABLED")) {
+            inOrder.verify(eventBridge).publishServiceEvent("aws.account", "Region Opt-In Status Change",
+                    "{\"accountId\":\"" + ACCOUNT_ID + "\",\"regionName\":\"ap-east-1\",\"status\":\"" + status + "\"}",
+                    "arn:aws:account::" + ACCOUNT_ID + ":account", "us-east-1");
+        }
+        verifyNoMoreInteractions(eventBridge);
+    }
+
+    @Test
+    void aDefaultOrUnknownRegionIsNotChanged() {
+        for (String region : List.of("us-west-2", "xx-nowhere-1", "cn-north-1")) {
+            ObjectNode request = mapper.createObjectNode().put("RegionName", region);
+            for (Executable change : List.<Executable>of(
+                    () -> service.enableRegion(ACCOUNT_ID, request, "us-east-1"),
+                    () -> service.disableRegion(ACCOUNT_ID, request, "us-east-1"))) {
+                assertEquals("ValidationException", assertThrows(AwsException.class, change).getErrorCode());
+            }
+        }
+        assertEquals("ENABLED_BY_DEFAULT", service.getRegionOptStatus(ACCOUNT_ID,
+                mapper.createObjectNode().put("RegionName", "us-west-2"), "us-east-1").regionOptStatus());
+    }
+
+    @Test
+    void regionsAreListedByStatusAndPage() {
+        service.enableRegion(ACCOUNT_ID, mapper.createObjectNode().put("RegionName", "ap-east-1"), "us-east-1");
+        ObjectNode enabled = mapper.createObjectNode();
+        enabled.putArray("RegionOptStatusContains").add("ENABLED");
+        assertEquals(List.of(new RegionStatus("ap-east-1", "ENABLED")),
+                service.listRegions(ACCOUNT_ID, enabled, "us-east-1").items());
+
+        ObjectNode page = mapper.createObjectNode().put("MaxResults", 50);
+        List<RegionStatus> all = service.listRegions(ACCOUNT_ID, page, "us-east-1").items();
+        List<RegionStatus> paged = new ArrayList<>();
+        page.put("MaxResults", 10);
+        String token;
+        do {
+            PaginatedResult<RegionStatus> result = service.listRegions(ACCOUNT_ID, page, "us-east-1");
+            paged.addAll(result.items());
+            token = result.nextToken();
+            page.put("NextToken", token);
+        } while (token != null);
+        assertEquals(all, paged);
+        page.put("MaxResults", 1);
+        page.remove("NextToken");
+        String unfiltered = service.listRegions(ACCOUNT_ID, page, "us-east-1").nextToken();
+        ObjectNode filtered = mapper.createObjectNode().put("NextToken", unfiltered);
+        filtered.putArray("RegionOptStatusContains").add("DISABLED");
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> service.listRegions(ACCOUNT_ID, filtered, "us-east-1")).getErrorCode());
+        page.put("NextToken", "not-a-token");
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> service.listRegions(ACCOUNT_ID, page, "us-east-1")).getErrorCode());
+    }
+
+    @Test
+    void aPrimaryEmailPasscodeIsAcceptedForADay() {
+        when(organizations.changeAccountEmail(MEMBER, NEW_EMAIL)).thenReturn(true);
+        String passcode = startPrimaryEmailUpdate();
+        clock.advance(Duration.ofHours(24).minusSeconds(1));
+
+        assertEquals("ACCEPTED", service.acceptPrimaryEmailUpdate(ACCOUNT_ID, primaryEmail().put("Otp", passcode))
+                .status());
+    }
+
+    @Test
+    void aPrimaryEmailPasscodeIsRefusedAfterADay() {
+        String passcode = startPrimaryEmailUpdate();
+        clock.advance(Duration.ofHours(24));
+
+        assertEquals("ValidationException", assertThrows(AwsException.class, () -> service.acceptPrimaryEmailUpdate(
+                ACCOUNT_ID, primaryEmail().put("Otp", passcode))).getErrorCode());
+        verify(organizations, never()).changeAccountEmail(any(), any());
+    }
+
+    @Test
+    void aPrimaryEmailUpdateIsNotCompletedForAnAccountThatLeftItsOrganization() {
+        String passcode = startPrimaryEmailUpdate();
+        when(organizations.changeAccountEmail(MEMBER, NEW_EMAIL)).thenReturn(false);
+
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> service.acceptPrimaryEmailUpdate(ACCOUNT_ID, primaryEmail().put("Otp", passcode))).getErrorCode());
+        assertEquals("PENDING", service.getPrimaryEmailUpdateStatus(ACCOUNT_ID,
+                mapper.createObjectNode().put("AccountId", MEMBER)).status());
+    }
+
+    private String startPrimaryEmailUpdate() {
+        callerIsInAnOrganizationManagedBy(ACCOUNT_ID, new OrganizationAccount());
+        OrganizationAccount member = new OrganizationAccount();
+        member.setId(MEMBER);
+        when(organizations.findAccount(MEMBER)).thenReturn(Optional.of(member));
+        service.startPrimaryEmailUpdate(ACCOUNT_ID, primaryEmail(), "us-east-1");
+        ArgumentCaptor<SendEmailRequest> mail = ArgumentCaptor.forClass(SendEmailRequest.class);
+        verify(ses).sendServiceEmail(mail.capture());
+        return passcodeOf(((EmailContent.Simple) mail.getValue().content()).bodyText());
+    }
+
+    private ObjectNode primaryEmail() {
+        return mapper.createObjectNode().put("AccountId", MEMBER).put("PrimaryEmail", NEW_EMAIL);
     }
 
     @Test
@@ -239,7 +401,8 @@ class AccountServiceTest {
         contact.put("WebsiteUrl", "https://example.com");
 
         service.putContactInformation(ACCOUNT_ID, request);
-        ContactInformation stored = service.getContactInformation(ACCOUNT_ID, mapper.createObjectNode());
+        ContactInformation stored =
+                service.getContactInformation(ACCOUNT_ID, mapper.createObjectNode()).contactInformation();
 
         assertEquals("Jane Doe", stored.getFullName());
         assertEquals("1 Main St", stored.getAddressLine1());
@@ -265,7 +428,8 @@ class AccountServiceTest {
         contactOf(second).put("FullName", "John Roe");
         service.putContactInformation(ACCOUNT_ID, second);
 
-        ContactInformation stored = service.getContactInformation(ACCOUNT_ID, mapper.createObjectNode());
+        ContactInformation stored =
+                service.getContactInformation(ACCOUNT_ID, mapper.createObjectNode()).contactInformation();
         assertEquals("John Roe", stored.getFullName());
         assertNull(stored.getCompanyName());
     }
@@ -344,7 +508,7 @@ class AccountServiceTest {
         service.putContactInformation(ACCOUNT_ID, request);
 
         assertEquals("+1 (206) 555-0100",
-                service.getContactInformation(ACCOUNT_ID, mapper.createObjectNode()).getPhoneNumber());
+                service.getContactInformation(ACCOUNT_ID, mapper.createObjectNode()).contactInformation().getPhoneNumber());
     }
 
     @ParameterizedTest
@@ -395,7 +559,8 @@ class AccountServiceTest {
 
         service.putContactInformation(ACCOUNT_ID, request);
 
-        assertNull(service.getContactInformation(ACCOUNT_ID, mapper.createObjectNode()).getStateOrRegion());
+        assertNull(service.getContactInformation(ACCOUNT_ID, mapper.createObjectNode()).contactInformation()
+                .getStateOrRegion());
     }
 
     @Test
@@ -437,8 +602,10 @@ class AccountServiceTest {
 
         ObjectNode memberRequest = mapper.createObjectNode();
         memberRequest.put("AccountId", member);
-        assertEquals("Jane Doe", service.getContactInformation(ACCOUNT_ID, memberRequest).getFullName());
-        assertEquals("Jane Doe", service.getContactInformation(member, mapper.createObjectNode()).getFullName());
+        assertEquals("Jane Doe",
+                service.getContactInformation(ACCOUNT_ID, memberRequest).contactInformation().getFullName());
+        assertEquals("Jane Doe",
+                service.getContactInformation(member, mapper.createObjectNode()).contactInformation().getFullName());
         AwsException error = assertThrows(AwsException.class,
                 () -> service.getContactInformation(ACCOUNT_ID, mapper.createObjectNode()));
         assertEquals("ResourceNotFoundException", error.getErrorCode());
@@ -650,6 +817,318 @@ class AccountServiceTest {
 
         assertEquals("Own Name",
                 service.getAccountInformation(ACCOUNT_ID, mapper.createObjectNode()).accountName());
+    }
+
+    @Test
+    void newContactInformationIsUnverified() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+
+        assertEquals("UNVERIFIED", verificationStatus());
+    }
+
+    @Test
+    void sendPhoneNumberVerificationTextsAPasscodeThatVerifyPhoneNumberAccepts() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+
+        assertEquals("PENDING",
+                service.sendPhoneNumberVerification(ACCOUNT_ID, mapper.createObjectNode(), "eu-west-1"));
+        String message = lastSms("+12065550100", "eu-west-1");
+        assertTrue(message.matches("Your verification code is [0-9]{6}"), message);
+        assertEquals("UNVERIFIED", verificationStatus());
+
+        assertEquals("VERIFIED", service.verifyPhoneNumber(ACCOUNT_ID, otp(passcodeOf(message))));
+        assertEquals("VERIFIED", verificationStatus());
+    }
+
+    @Test
+    void verifyPhoneNumberAcceptsThePasscodeUntilItExpires() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        String passcode = sendPasscode();
+
+        clock.advance(Duration.ofMinutes(5).minusSeconds(1));
+
+        assertEquals("VERIFIED", service.verifyPhoneNumber(ACCOUNT_ID, otp(passcode)));
+    }
+
+    @Test
+    void verifyPhoneNumberRejectsAnExpiredPasscode() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        String passcode = sendPasscode();
+
+        clock.advance(Duration.ofMinutes(5));
+
+        assertPasscodeRejected(passcode);
+        assertEquals("UNVERIFIED", verificationStatus());
+    }
+
+    @Test
+    void aWrongPasscodeUsesUpThePendingOne() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        String passcode = sendPasscode();
+
+        assertPasscodeRejected(otherPasscodeThan(passcode));
+        assertPasscodeRejected(passcode);
+        assertEquals("UNVERIFIED", verificationStatus());
+    }
+
+    @Test
+    void aNewPasscodeReplacesTheEarlierOne() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        String first = sendPasscode();
+        String second = sendPasscode();
+        while (second.equals(first)) {
+            second = sendPasscode();
+        }
+
+        assertPasscodeRejected(first);
+    }
+
+    @Test
+    void theLatestPasscodeVerifies() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        sendPasscode();
+        String latest = sendPasscode();
+
+        assertEquals("VERIFIED", service.verifyPhoneNumber(ACCOUNT_ID, otp(latest)));
+    }
+
+    @Test
+    void verifyPhoneNumberWithoutAPasscodeSentIsRejected() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+
+        assertPasscodeRejected("123456");
+    }
+
+    @Test
+    void changingThePhoneNumberResetsTheVerification() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        service.verifyPhoneNumber(ACCOUNT_ID, otp(sendPasscode()));
+
+        putPhoneNumber("+12065550199");
+        assertEquals("UNVERIFIED", verificationStatus());
+
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        assertEquals("UNVERIFIED", verificationStatus());
+    }
+
+    @Test
+    void verifyPhoneNumberConflictsOnceThePhoneNumberChanged() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        String passcode = sendPasscode();
+
+        putPhoneNumber("+12065550199");
+
+        assertPasscodeConflicts(passcode);
+        assertPasscodeConflicts(otherPasscodeThan(passcode));
+        assertEquals("UNVERIFIED", verificationStatus());
+    }
+
+    @Test
+    void aPasscodeSentToTheNewPhoneNumberVerifiesIt() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        sendPasscode();
+        putPhoneNumber("+12065550199");
+
+        service.sendPhoneNumberVerification(ACCOUNT_ID, mapper.createObjectNode(), "us-east-1");
+        String passcode = passcodeOf(lastSms("+12065550199", "us-east-1"));
+
+        assertEquals("VERIFIED", service.verifyPhoneNumber(ACCOUNT_ID, otp(passcode)));
+        assertEquals("VERIFIED", verificationStatus());
+    }
+
+    @Test
+    void changingThePhoneNumberBackKeepsThePendingPasscodeUnusable() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        String passcode = sendPasscode();
+        putPhoneNumber("+12065550199");
+
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+
+        assertPasscodeConflicts(passcode);
+        assertEquals("VERIFIED", service.verifyPhoneNumber(ACCOUNT_ID, otp(sendPasscode())));
+    }
+
+    @Test
+    void anExpiredPasscodeIsRejectedAlsoAfterThePhoneNumberChanged() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        String passcode = sendPasscode();
+        putPhoneNumber("+12065550199");
+
+        clock.advance(Duration.ofMinutes(5));
+
+        assertPasscodeRejected(passcode);
+    }
+
+    @Test
+    void changingTheContactButNotItsPhoneNumberKeepsTheVerification() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        service.verifyPhoneNumber(ACCOUNT_ID, otp(sendPasscode()));
+
+        ObjectNode changed = contactInformationRequest();
+        contactOf(changed).put("FullName", "John Roe");
+        service.putContactInformation(ACCOUNT_ID, changed);
+
+        assertEquals("VERIFIED", verificationStatus());
+    }
+
+    @Test
+    void rewritingThePhoneNumberWithOtherSpacingKeepsTheVerification() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        service.verifyPhoneNumber(ACCOUNT_ID, otp(sendPasscode()));
+
+        putPhoneNumber("+1 (206) 555-0100");
+
+        assertEquals("VERIFIED", verificationStatus());
+    }
+
+    @Test
+    void rewritingThePhoneNumberWithOtherSpacingKeepsThePendingPasscode() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        String passcode = sendPasscode();
+
+        putPhoneNumber("+1 206-555-0100");
+
+        assertEquals("VERIFIED", service.verifyPhoneNumber(ACCOUNT_ID, otp(passcode)));
+        assertEquals("VERIFIED", verificationStatus());
+    }
+
+    @Test
+    void sendingAPasscodeToAVerifiedNumberKeepsItVerified() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        service.verifyPhoneNumber(ACCOUNT_ID, otp(sendPasscode()));
+
+        assertEquals("PENDING",
+                service.sendPhoneNumberVerification(ACCOUNT_ID, mapper.createObjectNode(), "us-east-1"));
+        assertEquals("VERIFIED", verificationStatus());
+    }
+
+    @Test
+    void sendPhoneNumberVerificationTextsTheNumberWithoutItsSpacing() {
+        putPhoneNumber("+1 (206) 555-0100");
+
+        service.sendPhoneNumberVerification(ACCOUNT_ID, mapper.createObjectNode(), "us-east-1");
+
+        lastSms("+12065550100", "us-east-1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"+0 206 555 0100", "+1206555010012345", "+()"})
+    void sendPhoneNumberVerificationRefusesANumberThatCannotReceiveSms(String phoneNumber) {
+        putPhoneNumber(phoneNumber);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.sendPhoneNumberVerification(ACCOUNT_ID, mapper.createObjectNode(), "us-east-1"));
+
+        assertEquals("ValidationException", error.getErrorCode());
+        verify(sns, never()).publish(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void phoneVerificationNeedsContactInformation() {
+        AwsException sendError = assertThrows(AwsException.class,
+                () -> service.sendPhoneNumberVerification(ACCOUNT_ID, mapper.createObjectNode(), "us-east-1"));
+        assertEquals("ResourceNotFoundException", sendError.getErrorCode());
+        AwsException verifyError = assertThrows(AwsException.class,
+                () -> service.verifyPhoneNumber(ACCOUNT_ID, otp("123456")));
+        assertEquals("ResourceNotFoundException", verifyError.getErrorCode());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"12345", "1234567", "12345!"})
+    void verifyPhoneNumberRejectsAnOtpOutsideTheModel(String passcode) {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+
+        assertInvalidParameter(() -> service.verifyPhoneNumber(ACCOUNT_ID, otp(passcode)), "Otp");
+    }
+
+    @Test
+    void verifyPhoneNumberRequiresAnOtp() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.verifyPhoneNumber(ACCOUNT_ID, mapper.createObjectNode()));
+        assertEquals("ValidationException", error.getErrorCode());
+    }
+
+    @Test
+    void managementAccountVerifiesAMemberAccountsPhoneNumber() {
+        String member = "111122223333";
+        callerIsInAnOrganizationManagedBy(ACCOUNT_ID, new OrganizationAccount());
+        ObjectNode contact = contactInformationRequest();
+        contact.put("AccountId", member);
+        service.putContactInformation(ACCOUNT_ID, contact);
+        ObjectNode sendRequest = mapper.createObjectNode();
+        sendRequest.put("AccountId", member);
+
+        service.sendPhoneNumberVerification(ACCOUNT_ID, sendRequest, "us-east-1");
+        ObjectNode verifyRequest = otp(passcodeOf(lastSms("+12065550100", "us-east-1")));
+        verifyRequest.put("AccountId", member);
+
+        assertEquals("VERIFIED", service.verifyPhoneNumber(ACCOUNT_ID, verifyRequest));
+        assertEquals("VERIFIED",
+                service.getContactInformation(member, mapper.createObjectNode()).verificationStatus());
+    }
+
+    @Test
+    void clearRemovesPhoneVerifications() {
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+        service.verifyPhoneNumber(ACCOUNT_ID, otp(sendPasscode()));
+
+        service.clear();
+        service.putContactInformation(ACCOUNT_ID, contactInformationRequest());
+
+        assertEquals("UNVERIFIED", verificationStatus());
+    }
+
+    private String verificationStatus() {
+        return service.getContactInformation(ACCOUNT_ID, mapper.createObjectNode()).verificationStatus();
+    }
+
+    /** Puts the contact information of the tests with the given phone number. */
+    private void putPhoneNumber(String phoneNumber) {
+        ObjectNode request = contactInformationRequest();
+        contactOf(request).put("PhoneNumber", phoneNumber);
+        service.putContactInformation(ACCOUNT_ID, request);
+    }
+
+    private String sendPasscode() {
+        service.sendPhoneNumberVerification(ACCOUNT_ID, mapper.createObjectNode(), "us-east-1");
+        return passcodeOf(lastSms("+12065550100", "us-east-1"));
+    }
+
+    private String lastSms(String phoneNumber, String region) {
+        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
+        verify(sns, atLeastOnce()).publish(isNull(), isNull(), eq(phoneNumber), message.capture(),
+                isNull(), isNull(), eq(region));
+        return message.getValue();
+    }
+
+    private static String passcodeOf(String message) {
+        return message.substring(message.length() - 6);
+    }
+
+    private static String otherPasscodeThan(String passcode) {
+        return "000000".equals(passcode) ? "111111" : "000000";
+    }
+
+    private ObjectNode otp(String passcode) {
+        ObjectNode request = mapper.createObjectNode();
+        request.put("Otp", passcode);
+        return request;
+    }
+
+    private void assertPasscodeRejected(String passcode) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.verifyPhoneNumber(ACCOUNT_ID, otp(passcode)));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertTrue(error.getMessage().contains("passcode"), error.getMessage());
+    }
+
+    private void assertPasscodeConflicts(String passcode) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.verifyPhoneNumber(ACCOUNT_ID, otp(passcode)));
+        assertEquals("ConflictException", error.getErrorCode());
+        assertEquals(409, error.getHttpStatus());
     }
 
     private static OrganizationAccount organizationAccount(String joinedMethod, String status, Instant joined) {

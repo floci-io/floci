@@ -21,6 +21,7 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -205,6 +206,34 @@ class S3DeleteObjectsIamEnforcementIntegrationTest {
         assertEquals(List.of(), result.getList("DeleteResult.Deleted.Key"));
         assertEquals(List.of("a.txt"), result.getList("DeleteResult.Error.Key"));
         assertEquals(List.of("InvalidAccessKeyId"), result.getList("DeleteResult.Error.Code"));
+        assertPresent(bucket, "a.txt");
+    }
+
+    @Test
+    void aBedrockApiKeysCredentialIdIsRefusedAsAKeyIamDoesNotHold() {
+        String bucket = bucket("delobj-apikey");
+        put(bucket, "a.txt");
+        String user = uniqueName("delobj-apikey");
+        createUser(user);
+        userPolicy(user, allow("s3:DeleteObject", "arn:aws:s3:::" + bucket + "/*"));
+        String credentialId = given().formParam("Action", "CreateServiceSpecificCredential")
+                .formParam("UserName", user).formParam("ServiceName", "bedrock.amazonaws.com")
+                .header("Authorization", auth(ADMIN, "iam")).when().post("/").then().statusCode(200)
+                .extract().xmlPath().getString("CreateServiceSpecificCredentialResponse"
+                        + ".CreateServiceSpecificCredentialResult.ServiceSpecificCredential"
+                        + ".ServiceSpecificCredentialId");
+        cleanup.register(() -> given().formParam("Action", "DeleteServiceSpecificCredential")
+                .formParam("UserName", user).formParam("ServiceSpecificCredentialId", credentialId)
+                .header("Authorization", auth(ADMIN, "iam")).when().post("/"));
+
+        // The key is refused before any entry is read, as S3 refuses a request whose key it does not hold.
+        given().header("Authorization", auth(credentialId, "s3")).contentType("application/xml")
+                .body(deleteBody(false, entry("a.txt")))
+        .when()
+                .post("/" + bucket + "?delete")
+        .then()
+                .statusCode(403)
+                .body("Error.Code", equalTo("InvalidAccessKeyId"));
         assertPresent(bucket, "a.txt");
     }
 

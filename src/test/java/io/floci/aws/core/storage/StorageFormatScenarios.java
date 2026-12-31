@@ -10,6 +10,10 @@ import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.testing.StorageFactories;
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -77,7 +81,7 @@ final class StorageFormatScenarios {
     static void writeSecretsWal(Path work, Path out) {
         Path snapshot = work.resolve("secrets-snapshot.json");
         Path log = work.resolve("secrets.wal");
-        WalStorage<String, Secret> store = new WalStorage<>(snapshot, log, SECRETS, INTERVAL_MS);
+        WalStorage<String, Secret> store = new WalStorage<>(snapshot, log, SECRETS, INTERVAL_MS, WalDialect.AWS_CBOR);
         store.load();
         try {
             store.put(ACCOUNT + "/alpha", secret("alpha"));
@@ -116,7 +120,7 @@ final class StorageFormatScenarios {
     static void writeMessagesWal(Path work, Path out) {
         Path log = work.resolve("sqs-messages.wal");
         WalStorage<String, List<Message>> store =
-                new WalStorage<>(work.resolve("sqs-messages-snapshot.json"), log, MESSAGES, INTERVAL_MS);
+                new WalStorage<>(work.resolve("sqs-messages-snapshot.json"), log, MESSAGES, INTERVAL_MS, WalDialect.AWS_CBOR);
         store.load();
         try {
             messagesContents().forEach(store::put);
@@ -130,7 +134,7 @@ final class StorageFormatScenarios {
     static void writeExportsWal(Path work, Path out) {
         Path log = work.resolve("dynamodb-exports.wal");
         WalStorage<String, ExportDescription> store =
-                new WalStorage<>(work.resolve("dynamodb-exports-snapshot.json"), log, EXPORTS, INTERVAL_MS);
+                new WalStorage<>(work.resolve("dynamodb-exports-snapshot.json"), log, EXPORTS, INTERVAL_MS, WalDialect.AWS_CBOR);
         store.load();
         try {
             Map<String, ExportDescription> contents = exportsContents();
@@ -190,8 +194,8 @@ final class StorageFormatScenarios {
      * {@code persistent/scoped-records.json}: the keys a service's account store keeps, written through
      * the storage factory: unprefixed keys left by a release before multi-account support (written to
      * the file directly, as that release did), account-prefixed keys in two accounts, and Region-scoped
-     * keys ({@code <account>/<region>/<key>}) written through a {@link RegionScopedStorage} view in two
-     * Regions. Nothing reads the unprefixed keys here, so they are not migrated.
+     * keys ({@code <account>/<region>/<key>}) from the legacy regional format. These inputs remain
+     * frozen for upgrade compatibility; new regional writes use the separately versioned dataset. Nothing reads the unprefixed keys here, so they are not migrated.
      */
     static void writeScopedRecordsPersistent(Path work, Path out) {
         Path file = work.resolve(SCOPED_RECORDS);
@@ -205,8 +209,8 @@ final class StorageFormatScenarios {
             AccountAwareStorageBackend<String> store = factory.create("appconfig", SCOPED_RECORDS, STRINGS);
             store.put("account-record", "default account");
             store.putForAccount(OTHER_ACCOUNT, "account-record", "other account");
-            regionView(factory, "us-east-1").put("regional", "default Region");
-            regionView(factory, "eu-west-1").put("regional", "other Region");
+            store.put("us-east-1/regional", "default Region");
+            store.put("eu-west-1/regional", "other Region");
             factory.flushAll();
             copy(file, out.resolve("persistent/" + SCOPED_RECORDS));
         } finally {

@@ -1,6 +1,8 @@
 package io.floci.aws.core.common.dns;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.core.dns.DnsPackets;
+import io.floci.core.dns.DnsRecord;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Vertx;
 import io.vertx.core.datagram.DatagramSocket;
@@ -149,9 +151,9 @@ class ElbV2AliasDnsIntegrationTest {
             return;
         }
         packet.position(12);
-        EmbeddedDnsServer.readName(packet, answer);
+        DnsPackets.readName(packet, answer);
         packet.getInt();
-        EmbeddedDnsServer.readName(packet, answer);
+        DnsPackets.readName(packet, answer);
         assertEquals(1, packet.getShort());
         assertEquals(1, packet.getShort());
         assertEquals(60, packet.getInt());

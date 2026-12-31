@@ -1,0 +1,57 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/reference_policies_actions-resources-contextkeys.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_servicediscovery.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-exec.html",
+      "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-create-storage-key.html"
+    ],
+    "fetcher": "tools/aws/fetch_ecs_conditions.py",
+    "retrieved": "2026-12-28",
+    "note": "Each ECS key whose row of the Service Authorization Reference's table of condition keys names its member as botocore spells it; the key of the developer guide's example policies on Fargate ephemeral storage's keys, with the member the page names as the condition key; the key spelled as the AWS CLI flag the ECS Exec page turns ECS Exec on with, with the commands taking it and the actions of its policy; and each ECS key whose row gives it as the ARN of a resource of another service the reference lists: that service's name and prefix as the list gives them, and the resource type its page's table of resource types names with its ARN, each copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "ecs:enable-ecs-managed-tags",
+      "member": "enableECSManagedTags",
+      "row": "Filters access by the enableECSManagedTags configuration of your Amazon ECS task or Amazon ECS service"
+    },
+    {
+      "key": "ecs:enable-execute-command",
+      "flag": "enable-execute-command",
+      "operations": [
+        "CreateService",
+        "RunTask",
+        "StartTask",
+        "UpdateService"
+      ],
+      "commands": [
+        "create-service",
+        "run-task",
+        "start-task",
+        "update-service"
+      ],
+      "sentence": "You can turn on the ECS Exec feature for your services and standalone tasks by specifying the --enable-execute-command flag when using one of the following AWS CLI commands: create-service, update-service, start-task, or run-task.",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-exec.html"
+    },
+    {
+      "key": "ecs:fargate-ephemeral-storage-kms-key",
+      "member": "fargateEphemeralStorageKmsKeyId",
+      "operations": [
+        "CreateCluster",
+        "UpdateCluster"
+      ],
+      "sentence": "When creating or updating a cluster, you have the option to use the condition key fargateEphemeralStorageKmsKeyId.",
+      "page": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-create-storage-key.html"
+    },
+    {
+      "key": "ecs:namespace",
+      "service": "AWS Cloud Map",
+      "namespace": "servicediscovery",
+      "type": "namespace",
+      "arn": "arn:${Partition}:servicediscovery:${Region}:${Account}:namespace/${NamespaceId}",
+      "row": "Filters access by the ARN of AWS Cloud Map namespace which is defined in the Service Connect Configuration"
+    }
+  ]
+}

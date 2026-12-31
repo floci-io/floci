@@ -11,8 +11,6 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ecr.EcrService;
-import io.floci.aws.services.ecr.model.ImageDetail;
-import io.floci.aws.services.ecr.model.ImageIdentifier;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.emrserverless.model.Application;
 import io.floci.aws.services.emrserverless.model.ApplicationSummary;
@@ -22,6 +20,7 @@ import io.floci.aws.services.emrserverless.model.ListApplicationsRequest;
 import io.floci.aws.services.emrserverless.model.SchedulerConfiguration;
 import io.floci.aws.services.emrserverless.model.UpdateApplicationRequest;
 import io.floci.aws.services.emrserverless.model.WorkerTypeSpecification;
+import io.floci.aws.services.iam.CallerIdentityArn;
 import io.floci.aws.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -36,7 +35,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -78,10 +76,6 @@ public class EmrServerlessService {
     private static final Pattern TAG_TEXT = Pattern.compile("[A-Za-z0-9 /_.:=+@-]*");
     // ResourceArn's resource: an application, or one of its job runs or sessions.
     private static final Logger LOG = Logger.getLogger(EmrServerlessService.class);
-    // Floci's ECR's answers for an image it does not hold, and, as ServerException, for image queries with no Docker
-    // daemon to serve its registry.
-    private static final Set<String> UNREADABLE_IMAGE_CODES =
-            Set.of("RepositoryNotFoundException", "ImageNotFoundException", "ServerException");
     // A release label's major and minor versions.
     private static final Pattern RELEASE_VERSION = Pattern.compile("emr-(\\d{1,6})\\.(\\d{1,6})(?:\\..*)?");
     /** A tagging ARN's resource: an application's id, then {@code jobruns} or {@code sessions} and its id. */
@@ -439,36 +433,16 @@ public class EmrServerlessService {
         return AwsArnUtils.parse(app.getArn()).accountId();
     }
 
-    /**
-     * The manifest digest of an image in one of the application's account's ECR repositories, the one its URI names
-     * where it names one; null for an image outside ECR, one in another account's repository, which Floci does not
-     * check the application may pull, or one Floci's ECR does not hold or cannot read without Docker. Each run then
-     * resolves the image itself. Any other answer from ECR fails the start.
-     */
+    /** The digest of the application's account's own ECR image the URI names, or null; see {@link EcrService#ownImageDigest}. */
     private String ecrDigest(String imageUri, String accountId) {
-        Optional<EcrRegistryManager.EcrImage> image = EcrRegistryManager.ecrImage(imageUri);
-        if (image.isEmpty() || !accountId.equals(image.get().registryId())) {
-            return null;
-        }
-        if (image.get().digest() != null) {
-            return image.get().digest();
-        }
         if (ecrService == null) {
             return null;
         }
         try {
-            List<ImageDetail> details = ecrService.describeImages(image.get().repository(),
-                    List.of(new ImageIdentifier(image.get().tag(), null)), image.get().registryId(),
-                    image.get().region()).imageDetails();
-            return details.isEmpty() ? null : details.getFirst().getImageDigest();
+            return ecrService.ownImageDigest(imageUri, accountId).orElse(null);
         } catch (AwsException e) {
-            if (!UNREADABLE_IMAGE_CODES.contains(e.getErrorCode())) {
-                throw new AwsException("InternalServerException", "The custom image " + imageUri
-                        + " could not be resolved: " + e.getMessage(), 500);
-            }
-            LOG.infov("The custom image {0} has no digest in Floci''s ECR ({1}), so each run resolves it: {2}",
-                    imageUri, e.getErrorCode(), e.getMessage());
-            return null;
+            throw new AwsException("InternalServerException", "The custom image " + imageUri
+                    + " could not be resolved: " + e.getMessage(), 500);
         }
     }
 
@@ -813,8 +787,7 @@ public class EmrServerlessService {
     static String createdBy(IamService iamService, RequestContext requestContext, RegionResolver regionResolver,
                             String accountId) {
         String accessKeyId = requestContext != null ? requestContext.getAccessKeyId() : null;
-        return iamService.resolveCallerArn(accessKeyId)
-                .orElseGet(() -> regionResolver.buildGlobalArn("iam", accountId, "root"));
+        return CallerIdentityArn.of(iamService, regionResolver, accessKeyId, accountId);
     }
 
     /**

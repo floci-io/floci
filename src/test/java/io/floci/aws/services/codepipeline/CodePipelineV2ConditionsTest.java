@@ -55,6 +55,8 @@ class CodePipelineV2ConditionsTest {
     private static final String REGION = "us-east-1";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final PipelineExecutionWaits executions = new PipelineExecutionWaits(mapper, REGION, ACCOUNT,
+            Duration.ofSeconds(10));
     private LambdaService lambdaService;
     private S3Service s3Service;
     private CodePipelineService service;
@@ -151,21 +153,7 @@ class CodePipelineV2ConditionsTest {
     }
 
     private JsonNode awaitStatus(String pipelineName, String executionId, String expected) {
-        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(10);
-        while (System.currentTimeMillis() < deadline) {
-            JsonNode execution = service.handle("GetPipelineExecution", mapper.createObjectNode()
-                            .put("pipelineName", pipelineName).put("pipelineExecutionId", executionId),
-                    REGION, ACCOUNT).path("pipelineExecution");
-            if (expected.equals(execution.path("status").asString())) {
-                return execution;
-            }
-            try {
-                TimeUnit.MILLISECONDS.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
-        return fail("Execution " + executionId + " did not reach " + expected + " in time");
+        return executions.awaitStatus(service, pipelineName, executionId, expected);
     }
 
     private JsonNode ruleExecutions(String pipelineName) {

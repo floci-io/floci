@@ -1,0 +1,518 @@
+{
+  "_source": {
+    "pages": [
+      "https://servicereference.us-east-1.amazonaws.com/v1/bedrock/bedrock.json",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ApplyGuardrail.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_CountTokens.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_GetAsyncInvoke.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeGuardrailChecks.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModel.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModelWithBidirectionalStream.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModelWithResponseStream.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ListAsyncInvokes.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_StartAsyncInvoke.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/inference.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-api.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-view.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/toc-contents.json",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-terra.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-sol.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-luna.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-daybreak-blue-6-luna.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-daybreak-blue-6-sol.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-cyber.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-sol.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-terra.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-luna.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-daybreak-blue-56-sol.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-55.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-54.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-7.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html"
+    ],
+    "fetcher": "tools/aws/fetch_bedrock_runtime_required_actions.py",
+    "retrieved": "2026-12-22",
+    "note": "The sentence of each Bedrock Runtime operation's API reference page saying the action it requires permission for, for the operations the Service Reference lists as authorized by several actions, none of their own name, copied as it stands with the action it names, and, for every Bedrock Runtime operation, the sentence saying what a request leaving a member out acts on, with the member, the value it stands for and the type it names, and the note saying which member names the resources inference actions deny, with the member and the actions; and, for each operation of an API the user guide's page on inference says needs no resource of a type, that sentence, with the API, the APIs it names and the type; and the user guide's sentence on the member a control plane request names the inference profile it reads in, with the operation and the member; and the guide's sentences on inference profiles saying what a request using one is checked on, by kind, each with its page and the parts it gives; and the note of each model page the guide's table of contents lists saying what a request naming the model's profiles also needs, with its page and the parts it gives."
+  },
+  "required": [
+    {
+      "operation": "Converse",
+      "sentence": "This operation requires permission for the bedrock:InvokeModel action on both the inference target and the project.",
+      "action": "bedrock:InvokeModel"
+    },
+    {
+      "operation": "ConverseStream",
+      "sentence": "This operation requires permission for the bedrock:InvokeModelWithResponseStream action on both the inference target and the project.",
+      "action": "bedrock:InvokeModelWithResponseStream"
+    },
+    {
+      "operation": "StartAsyncInvoke",
+      "sentence": "This operation requires permission for the bedrock:InvokeModel action.",
+      "action": "bedrock:InvokeModel"
+    }
+  ],
+  "omitted": [
+    {
+      "operation": "Converse",
+      "sentence": "If you omit projectIdentifier or specify default, this includes permission on the default project for your account.",
+      "member": "projectIdentifier",
+      "value": "default",
+      "type": "project"
+    },
+    {
+      "operation": "ConverseStream",
+      "sentence": "If you omit projectIdentifier or specify default, this includes permission on the default project for your account.",
+      "member": "projectIdentifier",
+      "value": "default",
+      "type": "project"
+    },
+    {
+      "operation": "InvokeModel",
+      "sentence": "If you omit projectIdentifier or specify default, this includes permission on the default project for your account.",
+      "member": "projectIdentifier",
+      "value": "default",
+      "type": "project"
+    },
+    {
+      "operation": "InvokeModelWithResponseStream",
+      "sentence": "If you omit projectIdentifier or specify default, this includes permission on the default project for your account.",
+      "member": "projectIdentifier",
+      "value": "default",
+      "type": "project"
+    }
+  ],
+  "specified": [
+    {
+      "operation": "Converse",
+      "sentence": "To deny all inference access to resources that you specify in the modelId field, you need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.",
+      "member": "modelId",
+      "actions": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ]
+    },
+    {
+      "operation": "ConverseStream",
+      "sentence": "To deny all inference access to resources that you specify in the modelId field, you need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.",
+      "member": "modelId",
+      "actions": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ]
+    },
+    {
+      "operation": "InvokeModel",
+      "sentence": "To deny all inference access to resources that you specify in the modelId field, you need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.",
+      "member": "modelId",
+      "actions": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ]
+    },
+    {
+      "operation": "InvokeModelWithBidirectionalStream",
+      "sentence": "To deny all inference access to resources that you specify in the modelId field, you need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.",
+      "member": "modelId",
+      "actions": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ]
+    },
+    {
+      "operation": "InvokeModelWithResponseStream",
+      "sentence": "To deny all inference access to resources that you specify in the modelId field, you need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.",
+      "member": "modelId",
+      "actions": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ]
+    },
+    {
+      "operation": "StartAsyncInvoke",
+      "sentence": "To deny all inference access to resources that you specify in the modelId field, you need to deny access to the bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.",
+      "member": "modelId",
+      "actions": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ]
+    }
+  ],
+  "unrequired": [
+    {
+      "operation": "Converse",
+      "sentence": "The Converse, Invoke, and Chat Completions APIs don't require a project resource.",
+      "api": "Converse",
+      "apis": [
+        "Converse",
+        "Invoke",
+        "Chat Completions"
+      ],
+      "type": "project"
+    },
+    {
+      "operation": "ConverseStream",
+      "sentence": "The Converse, Invoke, and Chat Completions APIs don't require a project resource.",
+      "api": "Converse",
+      "apis": [
+        "Converse",
+        "Invoke",
+        "Chat Completions"
+      ],
+      "type": "project"
+    },
+    {
+      "operation": "InvokeModel",
+      "sentence": "The Converse, Invoke, and Chat Completions APIs don't require a project resource.",
+      "api": "Invoke",
+      "apis": [
+        "Converse",
+        "Invoke",
+        "Chat Completions"
+      ],
+      "type": "project"
+    },
+    {
+      "operation": "InvokeModelWithResponseStream",
+      "sentence": "The Converse, Invoke, and Chat Completions APIs don't require a project resource.",
+      "api": "Invoke",
+      "apis": [
+        "Converse",
+        "Invoke",
+        "Chat Completions"
+      ],
+      "type": "project"
+    },
+    {
+      "operation": "StartAsyncInvoke",
+      "sentence": "The Converse, Invoke, and Chat Completions APIs don't require a project resource.",
+      "api": "Invoke",
+      "apis": [
+        "Converse",
+        "Invoke",
+        "Chat Completions"
+      ],
+      "type": "project"
+    },
+    {
+      "operation": "InvokeModelWithBidirectionalStream",
+      "sentence": "The Converse, Invoke, and Chat Completions APIs don't require a project resource.",
+      "api": "Invoke",
+      "apis": [
+        "Converse",
+        "Invoke",
+        "Chat Completions"
+      ],
+      "type": "project"
+    }
+  ],
+  "identified": [
+    {
+      "operation": "GetInferenceProfile",
+      "sentence": "To get information about an inference profile, send a GetInferenceProfile request with an Amazon Bedrock control plane endpoint and specify the Amazon Resource Name (ARN) or ID of the inference profile in the inferenceProfileIdentifier field.",
+      "member": "inferenceProfileIdentifier"
+    }
+  ],
+  "kinds": [
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles.html",
+      "sentence": "Cross Region (system-defined) inference profiles \u2013 Inference profiles that are predefined in Amazon Bedrock and include multiple Regions to which requests for a model can be routed.",
+      "kind": "system-defined"
+    }
+  ],
+  "prefixes": [
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html",
+      "sentence": "System-defined inference profiles begin with inference-profile and application inference profiles begin with application-inference-profile.",
+      "first": "System-defined",
+      "firstType": "inference-profile",
+      "second": "application",
+      "secondType": "application-inference-profile"
+    }
+  ],
+  "associated": [
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html",
+      "sentence": "When you specify an inference profile in the Resource field in the first statement, you must also specify the foundation model in each Region associated with it.",
+      "reached": "foundation model"
+    }
+  ],
+  "restricted": [
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html",
+      "sentence": "To restrict user access such that they can invoke a foundation model only through an inference profile, add a Condition field and use the bedrock:InferenceProfileArn condition key.",
+      "reached": "foundation model",
+      "key": "bedrock:InferenceProfileArn"
+    }
+  ],
+  "evaluated": [
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html",
+      "sentence": "When a request uses a Geographic cross-Region inference profile, Amazon Bedrock evaluates authorization for the inference profile resource, the foundation model in the source Region, and the foundation model in each candidate destination Region.",
+      "profile": "Geographic",
+      "source": "foundation model",
+      "destination": "foundation model"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html",
+      "sentence": "When a request uses a Global cross-Region inference profile, Amazon Bedrock evaluates authorization for the inference profile resource, the foundation model in the source Region, and the Region-agnostic global foundation model ARN arn:aws:bedrock:::foundation-model/..., for which aws:RequestedRegion is unspecified.",
+      "profile": "Global",
+      "source": "foundation model",
+      "agnostic": "foundation model",
+      "arn": "arn:aws:bedrock:::foundation-model/...",
+      "key": "aws:RequestedRegion",
+      "value": "unspecified"
+    }
+  ],
+  "keyed": [
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html",
+      "sentence": "The bedrock:InferenceProfileArn condition key is populated for the foundation model resource evaluations, but not for the inference profile resource evaluation.",
+      "key": "bedrock:InferenceProfileArn",
+      "reached": "foundation model",
+      "named": "inference profile"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html",
+      "sentence": "The bedrock:InferenceProfileArn condition key is populated for the foundation model resource evaluations, but not for the inference profile resource evaluation.",
+      "key": "bedrock:InferenceProfileArn",
+      "reached": "foundation model",
+      "named": "inference profile"
+    }
+  ],
+  "carried": [
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html",
+      "sentence": "Because the foundation model resource evaluations carry the destination Regions, you can use bedrock:InferenceProfileArn in a Region-deny SCP to exempt cross-Region routing without adding those destination Regions to the Region allowlist for other services and actions.",
+      "reached": "foundation model",
+      "regions": "destination",
+      "key": "bedrock:InferenceProfileArn"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html",
+      "sentence": "Because the global foundation model resource evaluation carries unspecified, you can use bedrock:InferenceProfileArn in a Region-deny SCP to exempt cross-Region routing without adding unspecified to the Region allowlist for other services and actions.",
+      "reached": "global foundation model",
+      "value": "unspecified",
+      "key": "bedrock:InferenceProfileArn"
+    }
+  ],
+  "sourced": [
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html",
+      "sentence": "The inference profile resource evaluation carries the source Region and doesn't include bedrock:InferenceProfileArn.",
+      "named": "inference profile",
+      "region": "source",
+      "key": "bedrock:InferenceProfileArn"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html",
+      "sentence": "The inference profile resource evaluation carries the source Region and doesn't include bedrock:InferenceProfileArn.",
+      "named": "inference profile",
+      "region": "source",
+      "key": "bedrock:InferenceProfileArn"
+    }
+  ],
+  "set": [
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html",
+      "sentence": "For this evaluation, the service sets aws:RequestedRegion to unspecified rather than the actual destination AWS Region.",
+      "key": "aws:RequestedRegion",
+      "value": "unspecified",
+      "region": "destination"
+    }
+  ],
+  "listed": [
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/geographic-cross-region-inference.html",
+      "sentence": "The foundation model in all destination Regions listed in the geographic profile",
+      "reached": "foundation model",
+      "profile": "geographic"
+    }
+  ],
+  "patterns": [
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html",
+      "sentence": "The Regional inference profile ARN follows the pattern arn:aws:bedrock:REGION:ACCOUNT:inference-profile/global.MODEL-NAME. Use this ARN to grant access to the global inference profile in the source AWS Region.",
+      "arn": "arn:aws:bedrock:REGION:ACCOUNT:inference-profile/global.MODEL-NAME",
+      "granted": "global inference profile",
+      "where": "the source AWS Region"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html",
+      "sentence": "The Regional FM uses arn:aws:bedrock:REGION::foundation-model/MODEL-NAME. Use this ARN to grant access to the FM in the source AWS Region.",
+      "arn": "arn:aws:bedrock:REGION::foundation-model/MODEL-NAME",
+      "granted": "FM",
+      "where": "the source AWS Region"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html",
+      "sentence": "The global FM requires arn:aws:bedrock:::foundation-model/MODEL-NAME. Use this ARN to grant access to the FM in different global AWS Regions.",
+      "arn": "arn:aws:bedrock:::foundation-model/MODEL-NAME",
+      "granted": "FM",
+      "where": "different global AWS Regions"
+    }
+  ],
+  "needed": [
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-1-terra.html",
+      "sentence": "On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.openai.gpt-6.1-terra or global.openai.gpt-6.1-terra. This model is not available for in-Region inference on that endpoint. Your IAM identity also needs bedrock:InvokeModel on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default) in addition to the inference profile.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.openai.gpt-6.1-terra",
+      "other": "global.openai.gpt-6.1-terra",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-sol.html",
+      "sentence": "On bedrock-runtime, use a cross-Region inference profile as the model: us.openai.gpt-6-sol or global.openai.gpt-6-sol. This model does not support in-Region calls on this endpoint. Your IAM identity needs bedrock:InvokeModel permission for both resources: The inference profile. Your AWS account's default project: arn:aws:bedrock:{region}:{account-id}:project/default.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.openai.gpt-6-sol",
+      "other": "global.openai.gpt-6-sol",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-luna.html",
+      "sentence": "On bedrock-runtime, use a cross-Region inference profile as the model: us.openai.gpt-6-luna or global.openai.gpt-6-luna. This model does not support in-Region calls on this endpoint. Your IAM identity needs bedrock:InvokeModel permission for both resources: The inference profile. Your AWS account's default project: arn:aws:bedrock:{region}:{account-id}:project/default.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.openai.gpt-6-luna",
+      "other": "global.openai.gpt-6-luna",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-daybreak-blue-6-luna.html",
+      "sentence": "On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.openai.gpt-daybreak-blue-6-luna or global.openai.gpt-daybreak-blue-6-luna. This model is not available for in-Region inference on that endpoint. Your IAM identity also needs bedrock:InvokeModel on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default) in addition to the inference profile.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.openai.gpt-daybreak-blue-6-luna",
+      "other": "global.openai.gpt-daybreak-blue-6-luna",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-daybreak-blue-6-sol.html",
+      "sentence": "On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.openai.gpt-daybreak-blue-6-sol or global.openai.gpt-daybreak-blue-6-sol. This model is not available for in-Region inference on that endpoint. Your IAM identity also needs bedrock:InvokeModel on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default) in addition to the inference profile.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.openai.gpt-daybreak-blue-6-sol",
+      "other": "global.openai.gpt-daybreak-blue-6-sol",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-2-cyber.html",
+      "sentence": "On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.openai.gpt-6.2-cyber or global.openai.gpt-6.2-cyber. This model is not available for in-Region inference on that endpoint. Your IAM identity also needs bedrock:InvokeModel on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default) in addition to the inference profile.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.openai.gpt-6.2-cyber",
+      "other": "global.openai.gpt-6.2-cyber",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-cyber.html",
+      "sentence": "On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.openai.gpt-6-cyber or global.openai.gpt-6-cyber. This model is not available for in-Region inference on that endpoint. Your IAM identity also needs bedrock:InvokeModel on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default) in addition to the inference profile.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.openai.gpt-6-cyber",
+      "other": "global.openai.gpt-6-cyber",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-sol.html",
+      "sentence": "On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.openai.gpt-5.6-sol or global.openai.gpt-5.6-sol. This model is not available for in-Region inference on that endpoint. Your IAM identity also needs bedrock:InvokeModel on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default) in addition to the inference profile.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.openai.gpt-5.6-sol",
+      "other": "global.openai.gpt-5.6-sol",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-terra.html",
+      "sentence": "On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.openai.gpt-5.6-terra or global.openai.gpt-5.6-terra (in the AWS GovCloud (US) Regions, us-gov.openai.gpt-5.6-terra). This model is not available for in-Region inference on that endpoint. Your IAM identity also needs bedrock:InvokeModel on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default, or arn:aws-us-gov:bedrock:{region}:{account-id}:project/default in the AWS GovCloud (US) Regions) in addition to the inference profile.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.openai.gpt-5.6-terra",
+      "other": "global.openai.gpt-5.6-terra",
+      "govProfile": "us-gov.openai.gpt-5.6-terra",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default",
+      "govProject": "arn:aws-us-gov:bedrock:{region}:{account-id}:project/default"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-luna.html",
+      "sentence": "On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.openai.gpt-5.6-luna or global.openai.gpt-5.6-luna (in the AWS GovCloud (US) Regions, us-gov.openai.gpt-5.6-luna). This model is not available for in-Region inference on that endpoint. Your IAM identity also needs bedrock:InvokeModel on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default, or arn:aws-us-gov:bedrock:{region}:{account-id}:project/default in the AWS GovCloud (US) Regions) in addition to the inference profile.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.openai.gpt-5.6-luna",
+      "other": "global.openai.gpt-5.6-luna",
+      "govProfile": "us-gov.openai.gpt-5.6-luna",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default",
+      "govProject": "arn:aws-us-gov:bedrock:{region}:{account-id}:project/default"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-56-cyber.html",
+      "sentence": "On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.openai.gpt-5.6-cyber or global.openai.gpt-5.6-cyber (in the AWS GovCloud (US) Regions, us-gov.openai.gpt-5.6-cyber). This model is not available for in-Region inference on that endpoint. Your IAM identity also needs bedrock:InvokeModel on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default, or arn:aws-us-gov:bedrock:{region}:{account-id}:project/default in the AWS GovCloud (US) Regions) in addition to the inference profile.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.openai.gpt-5.6-cyber",
+      "other": "global.openai.gpt-5.6-cyber",
+      "govProfile": "us-gov.openai.gpt-5.6-cyber",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default",
+      "govProject": "arn:aws-us-gov:bedrock:{region}:{account-id}:project/default"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-daybreak-blue-56-sol.html",
+      "sentence": "On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.openai.gpt-daybreak-blue-5.6-sol or global.openai.gpt-daybreak-blue-5.6-sol. This model is not available for in-Region inference on that endpoint. Your IAM identity also needs bedrock:InvokeModel on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default) in addition to the inference profile.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.openai.gpt-daybreak-blue-5.6-sol",
+      "other": "global.openai.gpt-daybreak-blue-5.6-sol",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-55.html",
+      "sentence": "On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.openai.gpt-5.5 or global.openai.gpt-5.5. This model is not available for in-Region inference on that endpoint. Your IAM identity also needs bedrock:InvokeModel on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default) in addition to the inference profile.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.openai.gpt-5.5",
+      "other": "global.openai.gpt-5.5",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-54.html",
+      "sentence": "On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.openai.gpt-5.4 or global.openai.gpt-5.4 (in the AWS GovCloud (US) Regions, us-gov.openai.gpt-5.4). This model is not available for in-Region inference on that endpoint. Your IAM identity also needs bedrock:InvokeModel on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default, or arn:aws-us-gov:bedrock:{region}:{account-id}:project/default in the AWS GovCloud (US) Regions) in addition to the inference profile.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.openai.gpt-5.4",
+      "other": "global.openai.gpt-5.4",
+      "govProfile": "us-gov.openai.gpt-5.4",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default",
+      "govProject": "arn:aws-us-gov:bedrock:{region}:{account-id}:project/default"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-7.html",
+      "sentence": "On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.xai.grok-4.7 or global.xai.grok-4.7. This model is not available for in-Region inference on that endpoint. Your IAM identity also needs bedrock:InvokeModel on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default) in addition to the inference profile.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.xai.grok-4.7",
+      "other": "global.xai.grok-4.7",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-xai-grok-4-6.html",
+      "sentence": "On bedrock-runtime, name a cross-Region inference profile as the model \u2014 us.xai.grok-4.6 or global.xai.grok-4.6. This model is not available for in-Region inference on that endpoint. Your IAM identity also needs bedrock:InvokeModel on your account's default project (arn:aws:bedrock:{region}:{account-id}:project/default) in addition to the inference profile.",
+      "endpoint": "bedrock-runtime",
+      "profile": "us.xai.grok-4.6",
+      "other": "global.xai.grok-4.6",
+      "action": "bedrock:InvokeModel",
+      "project": "arn:aws:bedrock:{region}:{account-id}:project/default"
+    }
+  ]
+}

@@ -4,10 +4,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3tables.model.TableBucket;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,7 +42,7 @@ class S3TablesLegacyBucketLookupTest {
                 .thenReturn(new AccountAwareStorageBackend<>(raw, contexts, OWNER));
         RegionResolver resolver = mock(RegionResolver.class);
         when(resolver.getAccountId()).thenAnswer(invocation -> context.getAccountId());
-        service = new S3TablesService(factory, resolver, mock(S3Service.class));
+        service = new S3TablesService(factory, resolver, mock(S3Service.class), mock(IcebergTableMetadataWriter.class));
         bucket = new TableBucket("legacy-bucket", ARN, "2026-01-01T00:00:00Z", OWNER,
                 CONFIGURATION, null, Map.of());
         raw.put(KEY, bucket);

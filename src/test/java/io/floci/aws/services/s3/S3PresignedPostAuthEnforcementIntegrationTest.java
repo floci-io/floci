@@ -30,6 +30,7 @@ import java.util.Base64;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_KEY;
+import static io.floci.aws.testing.EnforcementFixtures.createKmsKeyNamed;
 import static io.floci.aws.testing.EnforcementFixtures.createUser;
 import static io.floci.aws.testing.EnforcementFixtures.removeBucket;
 import static io.restassured.RestAssured.given;
@@ -544,6 +545,10 @@ class S3PresignedPostAuthEnforcementIntegrationTest {
             .body("Error.Code", equalTo("AccessDenied"));
     }
 
+    /**
+     * The bucket policy reads the encryption keys from the form's fields, not the request's headers: the KMS key field
+     * names the key by an alias, which the key holds as the ARN of the key it names.
+     */
     @ParameterizedTest
     @CsvSource({
             "x-amz-server-side-encryption,StringNotEquals,204",
@@ -556,7 +561,10 @@ class S3PresignedPostAuthEnforcementIntegrationTest {
         String bucket = "presigned-post-encryption-" + expectedStatus + "-"
                 + (field.endsWith("key-id") ? "key" : "method");
         String key = "uploads/encrypted.txt";
-        String value = field.endsWith("key-id") ? "approved-key" : "aws:kms";
+        String alias = "alias/" + bucket;
+        String keyArn = createKmsKeyNamed(endpoint.getPort(),
+                authorizationHeader(LEGACY_ACCESS_KEY_ID).replace("/s3/", "/kms/"), alias);
+        String value = field.endsWith("key-id") ? keyArn : "aws:kms";
         createBucket(bucket);
         putBucketPolicy(bucket, """
                 {"Version":"2012-10-17","Statement":[
@@ -567,8 +575,8 @@ class S3PresignedPostAuthEnforcementIntegrationTest {
                 {"expiration":"%s","conditions":[
                   {"bucket":"%s"},{"key":"%s"},
                   {"x-amz-server-side-encryption":"aws:kms"},
-                  {"x-amz-server-side-encryption-aws-kms-key-id":"approved-key"}
-                ]}""".formatted(Instant.now().plusSeconds(3600), bucket, key);
+                  {"x-amz-server-side-encryption-aws-kms-key-id":"%s"}
+                ]}""".formatted(Instant.now().plusSeconds(3600), bucket, key, alias);
         String policyBase64 = Base64.getEncoder().encodeToString(policy.getBytes(StandardCharsets.UTF_8));
         String credential = LEGACY_ACCESS_KEY_ID + "/20260101/us-east-1/s3/aws4_request";
 
@@ -581,7 +589,7 @@ class S3PresignedPostAuthEnforcementIntegrationTest {
             .multiPart("x-amz-date", AMZ_DATE)
             .multiPart("x-amz-signature", signPolicy(policyBase64, credential, LEGACY_SECRET_KEY))
             .multiPart("X-Amz-Server-Side-Encryption", "aws:kms")
-            .multiPart("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", "approved-key")
+            .multiPart("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", alias)
             .multiPart("file", "encrypted.txt", "encrypted".getBytes(StandardCharsets.UTF_8), "text/plain")
         .when()
             .post("/" + bucket)

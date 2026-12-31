@@ -1,0 +1,29 @@
+flush chain inet floci_sg ingress
+flush chain inet floci_sg egress
+add chain inet floci_sg forward { type filter hook forward priority -10; policy accept; }
+flush chain inet floci_sg forward
+add rule inet floci_sg forward ct status dnat ct original ip daddr 169.254.170.23 ct original proto-dst 80 meta l4proto tcp accept
+add rule inet floci_sg forward ip saddr 169.254.0.0/16 drop
+add rule inet floci_sg forward ip daddr 169.254.0.0/16 drop
+add rule inet floci_sg forward ct original ip daddr 169.254.0.0/16 drop
+add rule inet floci_sg forward ip6 saddr fe80::/10 drop
+add rule inet floci_sg forward ip6 daddr fe80::/10 drop
+add rule inet floci_sg forward ct original ip6 daddr fe80::/10 drop
+add rule inet floci_sg forward ip6 saddr fd00:ec2::/32 drop
+add rule inet floci_sg forward ip6 daddr fd00:ec2::/32 drop
+add rule inet floci_sg forward ct original ip6 daddr fd00:ec2::/32 drop
+add rule inet floci_sg ingress iifname lo accept
+add rule inet floci_sg egress oifname lo accept
+add rule inet floci_sg ingress ct state established,related accept
+add rule inet floci_sg egress ct state established,related accept
+add rule inet floci_sg egress ip6 daddr fd00:d0c::1 udp dport 53 accept
+add rule inet floci_sg egress ip6 daddr fd00:d0c::1 tcp dport 53 accept
+add rule inet floci_sg egress udp sport 68 udp dport 67 accept
+add rule inet floci_sg ingress udp sport 67 udp dport 68 accept
+add rule inet floci_sg egress ip daddr 169.254.169.254 accept
+add rule inet floci_sg ingress ip saddr 169.254.169.254 accept
+add rule inet floci_sg egress ip daddr 169.254.170.2 tcp dport 80 accept
+add rule inet floci_sg egress ct status dnat ct original ip daddr 169.254.170.23 ct original proto-dst 80 meta l4proto tcp accept
+add rule inet floci_sg ingress ip6 saddr ::/0 tcp dport 443 accept
+add rule inet floci_sg ingress ip6 saddr 2600:1f18::/56 meta l4proto icmpv6 accept
+add rule inet floci_sg egress ip6 daddr ::/0 accept

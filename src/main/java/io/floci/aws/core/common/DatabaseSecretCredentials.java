@@ -39,7 +39,9 @@ public record DatabaseSecretCredentials(String username, String password) {
             return parse(mapper.readTree(secretString));
         } catch (Exception ignored) {
             // An unparseable secret string is treated as missing credentials; callers handle Optional.empty()
-            LOG.debugv("Failed to parse database credentials from secret string: {0}", ignored.getMessage());
+            // Only the class: the parser's message quotes the text it could not read, which is the secret.
+            LOG.debugv("Failed to parse database credentials from secret string: {0}",
+                    ignored.getClass().getSimpleName());
             return Optional.empty();
         }
     }

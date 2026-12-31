@@ -37,6 +37,21 @@ class LambdaDockerFlagsTest {
     }
 
     @Test
+    void parsesRepeatedTmpfsMountsAndStorageOptions() {
+        LambdaDockerFlags flags = LambdaDockerFlags.parse(
+                "--tmpfs /tmp:rw,exec,size=512m --tmpfs /scratch --storage-opt size=1g --storage-opt key=value");
+
+        assertEquals(List.of("/tmp:rw,exec,size=512m", "/scratch"), flags.tmpfs());
+        assertEquals(Map.of("size", "1g", "key", "value"), flags.storageOpts());
+    }
+
+    @Test
+    void rejectsStorageOptionWithoutKeyValuePair() {
+        assertThrows(IllegalArgumentException.class, () -> LambdaDockerFlags.parse("--storage-opt size"));
+        assertThrows(IllegalArgumentException.class, () -> LambdaDockerFlags.parse("--storage-opt =1g"));
+    }
+
+    @Test
     void supportsShortAliases() {
         LambdaDockerFlags flags = LambdaDockerFlags.parse(
                 "-e KEY=value -v host:/container -p 8080:80 -u 1000");

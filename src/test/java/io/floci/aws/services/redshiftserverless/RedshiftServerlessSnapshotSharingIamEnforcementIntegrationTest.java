@@ -1,10 +1,10 @@
 package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.services.redshift.TempCredential;
-import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -29,7 +29,6 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.when;
 
@@ -69,10 +68,7 @@ class RedshiftServerlessSnapshotSharingIamEnforcementIntegrationTest {
 
     @BeforeEach
     void stubRuntime() {
-        when(runtime.generatePassword()).thenReturn("Generated123");
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         when(runtime.issueCredential(any(), any(), any(), any(), anyInt()))
                 .thenAnswer(invocation -> new TempCredential(invocation.getArgument(3), "temporary-password",
                         Instant.now().plusSeconds(900), List.of()));
@@ -243,7 +239,7 @@ class RedshiftServerlessSnapshotSharingIamEnforcementIntegrationTest {
         keyDenied(call(decrypting, "RestoreFromSnapshot", restore));
         kms(OWNER, "EnableKey", Map.of("KeyId", encrypted.key())).statusCode(200);
         call(decrypting, "RestoreFromSnapshot", restore).statusCode(200);
-        kms(OWNER, "ScheduleKeyDeletion", Map.of("KeyId", encrypted.key(), "PendingWindowInDays", "7"))
+        kms(OWNER, "ScheduleKeyDeletion", Map.of("KeyId", encrypted.key(), "PendingWindowInDays", 7))
                 .statusCode(200);
         keyDenied(call(decrypting, "RestoreFromSnapshot", restore));
     }
@@ -330,7 +326,7 @@ class RedshiftServerlessSnapshotSharingIamEnforcementIntegrationTest {
         String state = kms(OWNER, "DescribeKey", Map.of("KeyId", keyId)).statusCode(200)
                 .extract().path("KeyMetadata.KeyState");
         if (!"PendingDeletion".equals(state)) {
-            kms(OWNER, "ScheduleKeyDeletion", Map.of("KeyId", keyId, "PendingWindowInDays", "7")).statusCode(200);
+            kms(OWNER, "ScheduleKeyDeletion", Map.of("KeyId", keyId, "PendingWindowInDays", 7)).statusCode(200);
         }
     }
 
@@ -358,7 +354,7 @@ class RedshiftServerlessSnapshotSharingIamEnforcementIntegrationTest {
         return accessKeyId;
     }
 
-    private ValidatableResponse kms(String accessKeyId, String action, Map<String, String> body) {
+    private ValidatableResponse kms(String accessKeyId, String action, Map<String, ?> body) {
         return send("TrentService." + action, "kms", accessKeyId, body);
     }
 
@@ -367,7 +363,7 @@ class RedshiftServerlessSnapshotSharingIamEnforcementIntegrationTest {
     }
 
     /** A JSON request to {@code target}, signed for {@code service} by {@code accessKeyId}. */
-    private ValidatableResponse send(String target, String service, String accessKeyId, Map<String, String> body) {
+    private ValidatableResponse send(String target, String service, String accessKeyId, Map<String, ?> body) {
         return given().port(endpoint.getPort())
                 .header("X-Amz-Target", target)
                 .header("Authorization", auth(accessKeyId, service))

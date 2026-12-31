@@ -139,7 +139,7 @@ class SpectrumS3ReaderTest {
     @Test
     void deniesRoleGetObjectBeforeFetchingTheObject() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         S3Object data = object("events/data.csv", "value\n");
         when(s3.listObjectsWithPrefixes("warehouse", "events/", "", 1000, null, null))
                 .thenReturn(new S3Service.ListObjectsResult(List.of(data), List.of(), false, null));
@@ -160,7 +160,7 @@ class SpectrumS3ReaderTest {
     @Test
     void readsRowsWhenTheBoundRoleAllowsListingAndObjectReads() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         S3Object data = object("events/data.csv", "hello\n");
         when(s3.listObjectsWithPrefixes("warehouse", "events/", "", 1000, null, null))
                 .thenReturn(new S3Service.ListObjectsResult(List.of(data), List.of(), false, null));
@@ -182,7 +182,7 @@ class SpectrumS3ReaderTest {
     @Test
     void deniesRoleListBucketBeforeListingObjects() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         IamService iam = iamWithRole();
         String role = "arn:aws:iam::000000000000:role/Reader";
         when(iam.resolvePrincipalContext(role)).thenReturn(CallerContext.of(List.of(policy(
@@ -225,7 +225,7 @@ class SpectrumS3ReaderTest {
     @Test
     void deniesReadsThatOnlyTheBucketPolicyForbids() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         S3Object data = object("events/data.csv", "value\n");
         when(s3.listObjectsWithPrefixes("warehouse", "events/", "", 1000, null, null))
                 .thenReturn(new S3Service.ListObjectsResult(List.of(data), List.of(), false, null));
@@ -277,6 +277,37 @@ class SpectrumS3ReaderTest {
                 .read(session(role), schema(role), table(SpectrumColumn.Type.VARCHAR)).toList());
 
         verify(iam).unregisterSession(eq("000000000000"), anyString());
+    }
+
+    @Test
+    void readsThroughARoleChainWhoseFirstRoleIsAssociatedWithTheCluster() {
+        String first = "arn:aws:iam::000000000000:role/Reader";
+        String terminal = "arn:aws:iam::222222222222:role/Lake";
+        String chain = first + "," + terminal;
+        S3Service s3 = mock(S3Service.class);
+        S3Object data = object("events/data.csv", "hello\n");
+        when(s3.listObjectsWithPrefixes("warehouse", "events/", "", 1000, null, null))
+                .thenReturn(new S3Service.ListObjectsResult(List.of(data), List.of(), false, null));
+        when(s3.getObject("warehouse", "events/data.csv")).thenReturn(data);
+        IamService iam = iamWithRole();
+        IamRole lake = new IamRole();
+        lake.setArn(terminal);
+        lake.setAssumeRolePolicyDocument("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Principal":{"AWS":"%s"},"Action":"sts:AssumeRole"}]}""".formatted(first));
+        when(iam.findRole("222222222222", "Lake")).thenReturn(Optional.of(lake));
+        when(iam.resolvePrincipalContext(first))
+                .thenReturn(CallerContext.of(List.of(policy("sts:AssumeRole", terminal))));
+
+        try (Stream<SpectrumRow> rows = new SpectrumS3Reader(s3, iam)
+                .read(session(first), schema(chain), table(SpectrumColumn.Type.VARCHAR))) {
+            assertEquals(List.of(new SpectrumRow(List.of("hello"))), rows.toList());
+        }
+        verify(iam).unregisterSession(eq("222222222222"), anyString());
+
+        SpectrumReadException refused = assertThrows(SpectrumReadException.class, () -> new SpectrumS3Reader(s3, iam)
+                .read(session(terminal), schema(chain), table(SpectrumColumn.Type.VARCHAR)));
+        assertEquals("42501", refused.sqlState());
     }
 
     private static IamService iamWithRole() {

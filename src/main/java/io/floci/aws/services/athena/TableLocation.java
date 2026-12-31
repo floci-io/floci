@@ -1,6 +1,7 @@
 package io.floci.aws.services.athena;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.glue.GlueTableResolver;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 
@@ -47,9 +48,9 @@ record TableLocation(String bucket, String prefix) {
     }
 
     /**
-     * Whether no object the read of {@code <location>/**} reaches holds data: there is none, or only the zero-byte
-     * folder markers (keys ending in a slash) the S3 console creates. A location with {@code *} in it, a projected
-     * table's read path, is listed from the literal prefix before its first {@code *}, an object counting when its
+     * Whether no object the read of the location reaches holds data: there is none, or only files Athena treats as
+     * hidden, such as {@code _SUCCESS}, and the zero-byte folder markers (keys ending in a slash) the S3 console
+     * creates. A location with {@code *} in it, a projected table's read path, is listed from the literal prefix before its first {@code *}, an object counting when its
      * key matches, each {@code *} taking part or all of one folder name. False when the location holds a glob
      * character this does not model ({@code ?}, a bracket or brace expression, an escape), which the read keeps, and
      * when the bucket does not exist, which reading the location reports as it did. The location is listed in one
@@ -65,7 +66,7 @@ record TableLocation(String bucket, String prefix) {
                 .map(Pattern::quote).collect(Collectors.joining("[^/]*")) + ".+");
         try {
             return s3.listObjects(bucket, listed, null, Integer.MAX_VALUE).stream().map(S3Object::getKey)
-                    .noneMatch(key -> !key.endsWith("/") && (reached == null || reached.matcher(key).matches()));
+                    .noneMatch(key -> GlueTableResolver.isVisibleFile(key) && (reached == null || reached.matcher(key).matches()));
         } catch (AwsException e) {
             if ("NoSuchBucket".equals(e.getErrorCode())) {
                 return false;
@@ -80,9 +81,9 @@ record TableLocation(String bucket, String prefix) {
     }
 
     /**
-     * The keys under the location that hold data, folder markers left out, from one scan, so the locations it covers
-     * can be told apart without a listing each. Null when the location holds a glob character or its bucket does not
-     * exist, which reading it reports as it did.
+     * The keys under the location that hold data, folder markers and hidden files left out, from one scan, so the
+     * locations it covers can be told apart without a listing each. Null when the location holds a glob character or
+     * its bucket does not exist, which reading it reports as it did.
      */
     NavigableSet<String> keysHoldingData(S3Service s3) {
         if (UNMODELED_GLOB.matcher(prefix).find() || prefix.indexOf('*') >= 0) {
@@ -90,7 +91,7 @@ record TableLocation(String bucket, String prefix) {
         }
         try {
             return s3.listObjects(bucket, prefix, null, Integer.MAX_VALUE).stream().map(S3Object::getKey)
-                    .filter(key -> !key.endsWith("/")).collect(Collectors.toCollection(TreeSet::new));
+                    .filter(GlueTableResolver::isVisibleFile).collect(Collectors.toCollection(TreeSet::new));
         } catch (AwsException e) {
             if ("NoSuchBucket".equals(e.getErrorCode())) {
                 return null;

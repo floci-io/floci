@@ -5,6 +5,8 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -23,20 +25,21 @@ public final class CfnCreateOnlyProperties {
     private static final String RESOURCE_NAME = "cloudformation/create-only-properties.json";
     private static final String CONDITIONAL_RESOURCE_NAME =
             "cloudformation/conditional-create-only-properties.json";
-    private static final Map<String, Set<String>> PROPERTIES = load(RESOURCE_NAME);
-    private static final Map<String, Set<String>> CONDITIONAL_PROPERTIES = load(CONDITIONAL_RESOURCE_NAME);
+    private static final TypeReference<Map<String, Set<String>>> PROPERTY_SETS = new TypeReference<>() {};
+    private static final Map<String, Set<String>> PROPERTIES = load(RESOURCE_NAME, PROPERTY_SETS);
+    private static final Map<String, Set<String>> CONDITIONAL_PROPERTIES = load(CONDITIONAL_RESOURCE_NAME, PROPERTY_SETS);
 
     private CfnCreateOnlyProperties() {
     }
 
-    private static Map<String, Set<String>> load(String resourceName) {
+    static <T> Map<String, T> load(String resourceName, TypeReference<Map<String, T>> type) {
         try (InputStream in = CfnCreateOnlyProperties.class.getClassLoader().getResourceAsStream(resourceName)) {
             if (in == null) {
                 LOG.warnv("Resource {0} not found on classpath", resourceName);
                 return Collections.emptyMap();
             }
             ObjectMapper mapper = JacksonConfig.jsonMapper();
-            return mapper.readValue(in, new TypeReference<Map<String, Set<String>>>() {});
+            return mapper.readValue(in, type);
         } catch (Exception e) {
             LOG.warnv(e, "Failed to load {0}", resourceName);
             return Collections.emptyMap();
@@ -111,6 +114,12 @@ public final class CfnCreateOnlyProperties {
         return false;
     }
 
+    /** The pointers of the type's table whose value differs between the two states. */
+    public static List<String> changedPointers(String resourceType, JsonNode oldProps, JsonNode newProps) {
+        return replacementPointers(resourceType).stream()
+                .filter(pointer -> createOnlyPointerChanged(pointer, oldProps, newProps)).toList();
+    }
+
     /** {@link #createOnlyValueChanged} for one pointer of the type's table. */
     public static boolean createOnlyPointerChanged(String pointer, JsonNode oldProps, JsonNode newProps) {
         String[] segments = pointer.split("/");
@@ -143,6 +152,40 @@ public final class CfnCreateOnlyProperties {
     /** Whether the pointer is at or under the top-level property; a null property matches every pointer. */
     static boolean isUnder(String pointer, String property) {
         return property == null || pointer.equals(property) || pointer.startsWith(property + "/");
+    }
+
+    /** Whether {@code path}, the names and indexes leading to a value, leads to what the pointer names or into it. */
+    public static boolean leadsInto(List<String> path, String pointer) {
+        String[] segments = pointer.split("/");
+        if (path.size() < segments.length) {
+            return false;
+        }
+        for (int i = 0; i < segments.length; i++) {
+            if (!"*".equals(segments[i]) && !segments[i].equals(path.get(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Removes what the pointer names from {@code props}, in each element where it leads through a list. */
+    public static void removeAt(String pointer, JsonNode props) {
+        remove(props, pointer.split("/"), 0);
+    }
+
+    private static void remove(JsonNode node, String[] segments, int index) {
+        if (node instanceof ArrayNode list) {
+            int next = "*".equals(segments[index]) ? index + 1 : index;
+            if (next < segments.length) {
+                list.forEach(element -> remove(element, segments, next));
+            }
+        } else if (node instanceof ObjectNode object) {
+            if (index == segments.length - 1) {
+                object.remove(segments[index]);
+            } else if (object.has(segments[index])) {
+                remove(object.get(segments[index]), segments, index + 1);
+            }
+        }
     }
 
     private static boolean pointerChanged(JsonNode oldNode, JsonNode newNode, String[] segments, int index) {

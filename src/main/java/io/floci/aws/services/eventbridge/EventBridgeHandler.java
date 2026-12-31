@@ -165,11 +165,16 @@ public class EventBridgeHandler {
 
     private Response handleListEventBuses(JsonNode request, String region) {
         String namePrefix = JsonNodes.asText(request.path("NamePrefix"), null);
-        List<EventBus> buses = eventBridgeService.listEventBuses(namePrefix, region);
+        PaginatedResult<EventBus> page = eventBridgeService.listEventBuses(namePrefix,
+                readLimit(request.path("Limit")),
+                Pagination.parseNextToken(request, "NextToken", "SerializationException"), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode busesArray = response.putArray("EventBuses");
-        for (EventBus bus : buses) {
+        for (EventBus bus : page.items()) {
             busesArray.add(buildBusNode(bus));
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
     }
@@ -375,10 +380,12 @@ public class EventBridgeHandler {
     private Response handleListTargetsByRule(JsonNode request, String region) {
         String ruleName = JsonNodes.asText(request.path("Rule"), null);
         String busName = JsonNodes.asText(request.path("EventBusName"), null);
-        List<Target> targets = eventBridgeService.listTargetsByRule(ruleName, busName, region);
+        PaginatedResult<Target> page = eventBridgeService.listTargetsByRule(ruleName, busName,
+                readLimit(request.path("Limit")),
+                Pagination.parseNextToken(request, "NextToken", "SerializationException"), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode targetsArray = response.putArray("Targets");
-        for (Target t : targets) {
+        for (Target t : page.items()) {
             ObjectNode node = objectMapper.createObjectNode();
             node.put("Id", t.getId());
             node.put("Arn", t.getArn());
@@ -427,6 +434,9 @@ public class EventBridgeHandler {
                 node.set("AppSyncParameters", objectMapper.valueToTree(t.getAppSyncParameters()));
             }
             targetsArray.add(node);
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
     }
@@ -543,6 +553,11 @@ public class EventBridgeHandler {
     // ──────────────────────────── Archives ────────────────────────────
 
     private Response handleCreateArchive(JsonNode request, String region) {
+        // AWS refuses a tag list on an archive, as it does the tag operations, and creates nothing; an empty list is accepted.
+        JsonNode tags = request.path("Tags");
+        if (tags.isArray() && !tags.isEmpty()) {
+            throw EventBridgeErrors.archiveTagsUnsupported();
+        }
         String archiveName = JsonNodes.asText(request.path("ArchiveName"), null);
         String eventSourceArn = JsonNodes.asText(request.path("EventSourceArn"), null);
         String description = JsonNodes.asText(request.path("Description"), null);
@@ -588,11 +603,16 @@ public class EventBridgeHandler {
         String namePrefix = JsonNodes.asText(request.path("NamePrefix"), null);
         String eventSourceArn = JsonNodes.asText(request.path("EventSourceArn"), null);
         ArchiveState state = parseArchiveState(JsonNodes.asText(request.path("State"), null));
-        List<Archive> archives = eventBridgeService.listArchives(namePrefix, eventSourceArn, state, region);
+        PaginatedResult<Archive> page = eventBridgeService.listArchives(namePrefix, eventSourceArn, state,
+                readLimit(request.path("Limit")),
+                Pagination.parseNextToken(request, "NextToken", "SerializationException"), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode archivesArray = response.putArray("Archives");
-        for (Archive archive : archives) {
+        for (Archive archive : page.items()) {
             archivesArray.add(buildArchiveNode(archive, false));
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
     }
@@ -810,11 +830,16 @@ public class EventBridgeHandler {
         String namePrefix = JsonNodes.asText(request.path("NamePrefix"), null);
         String eventSourceArn = JsonNodes.asText(request.path("EventSourceArn"), null);
         ReplayState state = parseReplayState(JsonNodes.asText(request.path("State"), null));
-        List<Replay> replays = eventBridgeService.listReplays(namePrefix, eventSourceArn, state, region);
+        PaginatedResult<Replay> page = eventBridgeService.listReplays(namePrefix, eventSourceArn, state,
+                readLimit(request.path("Limit")),
+                Pagination.parseNextToken(request, "NextToken", "SerializationException"), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode replaysArray = response.putArray("Replays");
-        for (Replay replay : replays) {
+        for (Replay replay : page.items()) {
             replaysArray.add(buildReplayNode(replay, false));
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
     }

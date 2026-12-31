@@ -87,7 +87,9 @@ When Floci runs in Docker, publish `5432` alongside `4566`.
   Floci issued. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`, the principal also needs
   `dsql:DbConnectAdmin` or `dsql:DbConnect` on the cluster ARN, and the cluster's resource-based
   policy is evaluated as DSQL evaluates it on connect, with the client's address as
-  `aws:SourceIp`. An explicit `Deny` in it refuses the connection with the hint `User: <caller> is
+  `aws:SourceIp`, one of the keys DSQL's guide lists for it ("Use condition keys like
+  aws:SourceVpc and aws:SourceIp to control network access"). Service control policies,
+  permissions boundaries and session policies apply as they do to a signed request. An explicit `Deny` in it refuses the connection with the hint `User: <caller> is
   not authorized to perform: dsql:<action> on resource: <cluster ARN> with an explicit deny in a
   resource-based policy`.
 - Refusals are `FATAL` with DSQL's text and a `Session Id` detail: `08P01` without TLS, `08006` for
@@ -119,16 +121,24 @@ the `public` schema and can create roles and databases, and DSQL's dialect insta
   the failed transaction. The limit holds for a statement outside a transaction block too. A failed
   transaction left idle as long is closed with `25P03`. A connection closes after an hour.
 - Refused with DSQL's SQLSTATE and message: temporary and partitioned tables, `CREATE TABLE AS`,
-  `SELECT INTO` and materialized views, triggers, `CREATE TYPE`, PL/pgSQL functions and `DO`,
-  extensions, array columns, `jsonb` and `bytea` keys (an expression's, or a domain's over either,
-  included), `TRUNCATE`, `LISTEN`/`NOTIFY`, `VACUUM`, sequences without a `CACHE` of 1 or at least
-  65536, `ALTER TABLE ... ADD COLUMN` with a constraint or default, `ADD CONSTRAINT`, `ALTER DATABASE
-  ... SET`, `FOR SHARE` and `FOR NO KEY UPDATE`, advisory locks, and isolation levels other than
-  repeatable read, whether chosen for a transaction, set for the session, set with `set_config` or
-  set for a role.
+  `SELECT INTO` and materialized views, `CREATE TYPE`, extensions, array
+  columns, `jsonb` and `bytea` keys (an expression's, or a domain's over either, included), `TRUNCATE`,
+  `LISTEN`/`NOTIFY`, `VACUUM`, sequences without a `CACHE` of 1 or at least 65536,
+  `ALTER TABLE ... ADD COLUMN` with a constraint or default, `ADD CONSTRAINT` other than a
+  foreign key or a check added `NOT VALID`, `VALIDATE CONSTRAINT`, `ALTER DATABASE ... SET`,
+  `FOR SHARE` and `FOR NO KEY UPDATE`, advisory locks, and isolation levels other than repeatable
+  read, whether chosen for a transaction, set for the session, set with `set_config` or set for a role.
+- Triggers and PL/pgSQL functions, procedures and `DO` blocks work as on DSQL: `BEFORE`, `AFTER` and
+  `INSTEAD OF`, for each row or statement, with `WHEN`, `UPDATE OF` and transition tables, and
+  constraint triggers. A trigger on `TRUNCATE` is refused with `0A000`, and so is PL/pgSQL with an
+  `EXCEPTION` block or an explicit cursor (`CURSOR` or `refcursor`).
 - Foreign keys work as on DSQL: declared in `CREATE TABLE`, enforced, with their `ON DELETE` and
   `ON UPDATE` actions and `DEFERRABLE`; rows a cascade changes count toward the 3,000-row limit.
-  Adding one with `ALTER TABLE` is refused, as DSQL refuses it.
+  A foreign key or a check added with `ALTER TABLE ... ADD [CONSTRAINT name] ... NOT VALID` is
+  accepted, as DSQL accepts it: enforced for new writes, with existing rows not checked. Adding one
+  without `NOT VALID` is refused, as DSQL refuses it. The `ALTER TABLE ASYNC` form of
+  `VALIDATE CONSTRAINT` is not refused by Floci and reaches PostgreSQL unchanged, so it does not
+  answer a job id as DSQL does.
 - `sys.iam_session_user()` answers the connection's IAM principal and `sys.current_session_id()`
   its session id; `sys.dsql_major_version()`, `sys.cluster_size()` and `sys.cluster_size_limit()`
   answer as on DSQL.
@@ -146,9 +156,20 @@ the `public` schema and can create roles and databases, and DSQL's dialect insta
   database is PostgreSQL, so a write that conflicts waits for the other transaction and fails when
   it commits, with DSQL's error.
 - `sys` also holds the tables behind Floci's jobs, IAM mappings, session identities and
-  transaction counts, and each table has the three `dsql_rows_*` triggers that count its writes.
-  Disabling them changes nothing, and dropping one is refused as for a trigger that does not exist.
-- Floci checks the statements a client sends, not what a SQL function's body runs. In one, `SET`,
+  transaction counts, and each table has four `dsql_rows_*` triggers: three count its writes and
+  one refuses a `TRUNCATE` that a function's body runs. Disabling them changes nothing, and dropping one
+  is refused as for a trigger that does not exist. Creating or renaming a trigger under one of their
+  names is refused with `0A000`.
+- DSQL checks primary and unique keys at the end of the statement and foreign keys after its `AFTER`
+  triggers, so an `AFTER` trigger that raises hides the `23505` or `23503`. Floci keeps PostgreSQL's
+  order: a duplicate key fails with `23505` before any `AFTER` trigger runs, and a foreign key is
+  checked among the row's `AFTER` triggers, in name order, usually before a client's own.
+- DSQL refuses parts of PL/pgSQL that Floci runs: `RAISE LOG` and `RAISE DEBUG`, and system error codes
+  in `RAISE`. Floci refuses an `EXCEPTION` block or an explicit cursor when the function is created or
+  the `DO` block sent, with a message of its own, and does not see one in a function that a body
+  creates with `EXECUTE`.
+- Floci checks the statements a client sends, not what a function's or a `DO` block's body runs, but
+  for an advisory lock a PL/pgSQL body calls, which it refuses when the body is sent. In a body, `SET`,
   `RESET` and `set_config` of a `dsql.` parameter set it where DSQL refuses it, since only a
   PostgreSQL extension written in C can reserve a prefix, and so does `set_config` of a name built
   at run time, as in `set_config(chr(100) || 'sql.x', ...)`. Nothing Floci reads lives in such a

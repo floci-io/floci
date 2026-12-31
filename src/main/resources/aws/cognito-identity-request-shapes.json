@@ -1,0 +1,195 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_cognito_identity_shapes.py",
+    "botocore": "botocore 1.45.9 (installed package)"
+  },
+  "operations": {
+    "DeleteIdentities": "DeleteIdentitiesInput",
+    "DescribeIdentity": "DescribeIdentityInput",
+    "GetCredentialsForIdentity": "GetCredentialsForIdentityInput",
+    "GetOpenIdToken": "GetOpenIdTokenInput",
+    "ListIdentities": "ListIdentitiesInput",
+    "LookupDeveloperIdentity": "LookupDeveloperIdentityInput",
+    "MergeDeveloperIdentities": "MergeDeveloperIdentitiesInput",
+    "UnlinkDeveloperIdentity": "UnlinkDeveloperIdentityInput",
+    "UnlinkIdentity": "UnlinkIdentityInput"
+  },
+  "shapes": {
+    "ARNString": {
+      "type": "string",
+      "min": 20,
+      "max": 2048
+    },
+    "DeleteIdentitiesInput": {
+      "type": "structure",
+      "required": [
+        "IdentityIdsToDelete"
+      ],
+      "members": {
+        "IdentityIdsToDelete": "IdentityIdList"
+      }
+    },
+    "DescribeIdentityInput": {
+      "type": "structure",
+      "required": [
+        "IdentityId"
+      ],
+      "members": {
+        "IdentityId": "IdentityId"
+      }
+    },
+    "DeveloperProviderName": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[\\w._-]+"
+    },
+    "DeveloperUserIdentifier": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    },
+    "GetCredentialsForIdentityInput": {
+      "type": "structure",
+      "required": [
+        "IdentityId"
+      ],
+      "members": {
+        "IdentityId": "IdentityId",
+        "Logins": "LoginsMap",
+        "CustomRoleArn": "ARNString"
+      }
+    },
+    "GetOpenIdTokenInput": {
+      "type": "structure",
+      "required": [
+        "IdentityId"
+      ],
+      "members": {
+        "IdentityId": "IdentityId",
+        "Logins": "LoginsMap"
+      }
+    },
+    "HideDisabled": {
+      "type": "boolean"
+    },
+    "IdentityId": {
+      "type": "string",
+      "min": 1,
+      "max": 55,
+      "pattern": "[\\w-]+:[0-9a-f-]+"
+    },
+    "IdentityIdList": {
+      "type": "list",
+      "min": 1,
+      "max": 60,
+      "member": "IdentityId"
+    },
+    "IdentityPoolId": {
+      "type": "string",
+      "min": 1,
+      "max": 55,
+      "pattern": "[\\w-]+:[0-9a-f-]+"
+    },
+    "IdentityProviderName": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "IdentityProviderToken": {
+      "type": "string",
+      "min": 1,
+      "max": 50000
+    },
+    "ListIdentitiesInput": {
+      "type": "structure",
+      "required": [
+        "IdentityPoolId",
+        "MaxResults"
+      ],
+      "members": {
+        "IdentityPoolId": "IdentityPoolId",
+        "MaxResults": "QueryLimit",
+        "NextToken": "PaginationKey",
+        "HideDisabled": "HideDisabled"
+      }
+    },
+    "LoginsList": {
+      "type": "list",
+      "member": "IdentityProviderName"
+    },
+    "LoginsMap": {
+      "type": "map",
+      "max": 10,
+      "key": "IdentityProviderName",
+      "value": "IdentityProviderToken"
+    },
+    "LookupDeveloperIdentityInput": {
+      "type": "structure",
+      "required": [
+        "IdentityPoolId"
+      ],
+      "members": {
+        "IdentityPoolId": "IdentityPoolId",
+        "IdentityId": "IdentityId",
+        "DeveloperUserIdentifier": "DeveloperUserIdentifier",
+        "MaxResults": "QueryLimit",
+        "NextToken": "PaginationKey"
+      }
+    },
+    "MergeDeveloperIdentitiesInput": {
+      "type": "structure",
+      "required": [
+        "SourceUserIdentifier",
+        "DestinationUserIdentifier",
+        "DeveloperProviderName",
+        "IdentityPoolId"
+      ],
+      "members": {
+        "SourceUserIdentifier": "DeveloperUserIdentifier",
+        "DestinationUserIdentifier": "DeveloperUserIdentifier",
+        "DeveloperProviderName": "DeveloperProviderName",
+        "IdentityPoolId": "IdentityPoolId"
+      }
+    },
+    "PaginationKey": {
+      "type": "string",
+      "min": 1,
+      "max": 65535,
+      "pattern": "[\\S]+"
+    },
+    "QueryLimit": {
+      "type": "integer",
+      "min": 1,
+      "max": 60
+    },
+    "UnlinkDeveloperIdentityInput": {
+      "type": "structure",
+      "required": [
+        "IdentityId",
+        "IdentityPoolId",
+        "DeveloperProviderName",
+        "DeveloperUserIdentifier"
+      ],
+      "members": {
+        "IdentityId": "IdentityId",
+        "IdentityPoolId": "IdentityPoolId",
+        "DeveloperProviderName": "DeveloperProviderName",
+        "DeveloperUserIdentifier": "DeveloperUserIdentifier"
+      }
+    },
+    "UnlinkIdentityInput": {
+      "type": "structure",
+      "required": [
+        "IdentityId",
+        "Logins",
+        "LoginsToRemove"
+      ],
+      "members": {
+        "IdentityId": "IdentityId",
+        "Logins": "LoginsMap",
+        "LoginsToRemove": "LoginsList"
+      }
+    }
+  }
+}

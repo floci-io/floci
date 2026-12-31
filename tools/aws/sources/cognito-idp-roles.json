@@ -1,0 +1,30 @@
+{
+  "_source": {
+    "namespace": "cognito-idp",
+    "pages": [
+      "https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_SmsConfigurationType.html",
+      "https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_EumsSmsConfigurationType.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "type": "SmsConfigurationType",
+      "member": "SnsCallerArn",
+      "page": "https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_SmsConfigurationType.html",
+      "description": "The Amazon Resource Name (ARN) of the Amazon SNS caller. This is the ARN of the IAM role in your AWS account that Amazon Cognito will use to send SMS messages. SMS messages are subject to a spending limit .",
+      "sentence": "This is the ARN of the IAM role in your AWS account that Amazon Cognito will use to send SMS messages.",
+      "namesRole": true
+    },
+    {
+      "type": "EumsSmsConfigurationType",
+      "member": "CallerArn",
+      "page": "https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_EumsSmsConfigurationType.html",
+      "description": "The ARN of the IAM role that Amazon Cognito assumes to send SMS messages through AWS End User Messaging SMS. The role must grant permission to call the sms-voice:SendTextMessage operation.",
+      "sentence": "The ARN of the IAM role that Amazon Cognito assumes to send SMS messages",
+      "namesRole": true
+    }
+  ]
+}

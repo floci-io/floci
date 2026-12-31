@@ -255,17 +255,24 @@ public class PipesFilterMatcher {
         return equalsExactly(excluded, value);
     }
 
-    /** A prefix or suffix, given as a string or as {@code {"equals-ignore-case": ...}}. */
-    private static boolean matchesAffix(JsonNode affix, JsonNode value, boolean prefix) {
+    /**
+     * Whether a string value starts or ends with a prefix or suffix, given as a string or as
+     * {@code {"equals-ignore-case": "..."}}. Amazon EventBridge User Guide, Comparison operators for use in event
+     * patterns: prefix and suffix matching while ignoring case. Any other object matches nothing.
+     */
+    public static boolean matchesAffix(JsonNode affix, JsonNode value, boolean prefix) {
         if (!value.isString()) {
             return false;
         }
         String text = value.stringValue(null);
-        if (affix.isObject() && affix.has("equals-ignore-case")) {
-            String wanted = JsonNodes.asText(affix.get("equals-ignore-case"));
-            return text.length() >= wanted.length() && (prefix
-                    ? text.regionMatches(true, 0, wanted, 0, wanted.length())
-                    : text.regionMatches(true, text.length() - wanted.length(), wanted, 0, wanted.length()));
+        if (affix.isObject()) {
+            JsonNode ignoreCase = affix.get("equals-ignore-case");
+            if (affix.size() != 1 || ignoreCase == null || !ignoreCase.isString()) {
+                return false;
+            }
+            String wanted = ignoreCase.stringValue(null);
+            int offset = prefix ? 0 : text.length() - wanted.length();
+            return offset >= 0 && text.regionMatches(true, offset, wanted, 0, wanted.length());
         }
         return prefix ? text.startsWith(JsonNodes.asText(affix)) : text.endsWith(JsonNodes.asText(affix));
     }

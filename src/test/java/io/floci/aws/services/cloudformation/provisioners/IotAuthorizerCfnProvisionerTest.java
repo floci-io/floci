@@ -68,6 +68,7 @@ class IotAuthorizerCfnProvisionerTest {
     private final IotAuthorizerCfnProvisioner provisioner = new IotAuthorizerCfnProvisioner(service);
     /** What the mocked service holds, so describe and the tag calls see what earlier calls stored. */
     private final Map<String, IotAuthorizer> authorizers = new HashMap<>();
+    private JsonNode previousProperties;
 
     @BeforeEach
     void setUp() {
@@ -144,7 +145,7 @@ class IotAuthorizerCfnProvisionerTest {
                  "enableCachingForHttp": true, "tags": [{"Key": "team", "Value": "a"}]}
                 """.formatted(FUNCTION)), REGION);
         assertEquals("auth", resource.getPhysicalId());
-        assertEquals(arn("auth"), resource.getAttributes().get("Arn"));
+        assertEquals(Map.of("Arn", arn("auth")), resource.getAttributes());
         verify(service, never()).tagResource(anyString(), anyMap());
     }
 
@@ -474,15 +475,31 @@ class IotAuthorizerCfnProvisionerTest {
 
     @Test
     void anUnchangedGeneratedNameIsKept() {
-        StackResource resource = create(props(null).put("SigningDisabled", true));
+        StackResource resource = create(signedProperties().set("Tags", tags("team", "a")));
         String generated = resource.getPhysicalId();
         clearInvocations(service);
 
-        update(resource, props(null).put("SigningDisabled", true).put("Status", "ACTIVE"));
+        update(resource, signedProperties().put("Status", "ACTIVE").set("Tags", tags("env", "dev")));
 
         assertEquals(generated, resource.getPhysicalId());
+        verify(service).updateAuthorizer(eq(generated), any(), eq(REGION));
+        assertEquals("ACTIVE", stored(generated).getStatus());
+        verify(service).untagResource(arn(generated), List.of("team"));
+        verify(service).tagResource(arn(generated), Map.of("env", "dev"));
         verify(service, never()).createAuthorizer(anyString(), any(), anyString());
         assertFalse(provisioner.hasReplacementUpdate(resource));
+    }
+
+    @Test
+    void declaringSigningDisabledFalseReplacesAnAuthorizerThatOmittedIt() {
+        StackResource resource = create(signedProperties());
+        assertSigningDefaultChangeReplaces(resource, signedProperties().put("SigningDisabled", false));
+    }
+
+    @Test
+    void droppingSigningDisabledFalseReplacesTheAuthorizer() {
+        StackResource resource = create(signedProperties().put("SigningDisabled", false));
+        assertSigningDefaultChangeReplaces(resource, signedProperties());
     }
 
     @Test
@@ -495,7 +512,12 @@ class IotAuthorizerCfnProvisionerTest {
         String generated = resource.getPhysicalId();
         assertTrue(generated.matches("Auth_[A-Za-z0-9]{12}"), generated);
         verify(service).createAuthorizer(eq(generated), any(), eq(REGION));
+        verify(service, never()).deleteAuthorizer(anyString(), anyString());
         assertEquals("auth", provisioner.updateCleanupPhysicalId(resource));
+
+        commit(resource);
+
+        verify(service).deleteAuthorizer("auth", REGION);
     }
 
     @Test
@@ -540,6 +562,7 @@ class IotAuthorizerCfnProvisionerTest {
         resource.setPhysicalId("Auth-1a2b3c4d");
         resource.getAttributes().put("Arn", "arn:aws:stub:::Auth");
 
+        previousProperties = props(null).put("SigningDisabled", true);
         update(resource, props(null).put("SigningDisabled", true));
 
         String generated = resource.getPhysicalId();
@@ -557,6 +580,7 @@ class IotAuthorizerCfnProvisionerTest {
         resource.setPhysicalId("Auth-1a2b3c4d");
         resource.getAttributes().put("Arn", "arn:aws:stub:::Auth");
 
+        previousProperties = props("auth").put("SigningDisabled", true);
         update(resource, props("auth").put("SigningDisabled", true));
 
         assertEquals("auth", resource.getPhysicalId());
@@ -584,6 +608,7 @@ class IotAuthorizerCfnProvisionerTest {
         StackResource resource = resource();
         resource.setPhysicalId("Auth-1a2b3c4d");
         resource.getAttributes().put("Arn", "arn:aws:stub:::Auth");
+        previousProperties = props("Auth-1a2b3c4d").put("SigningDisabled", true);
         update(resource, props("Auth-1a2b3c4d").put("SigningDisabled", true));
         verify(service).createAuthorizer(eq("Auth-1a2b3c4d"), any(), eq(REGION));
         clearInvocations(service);
@@ -629,12 +654,35 @@ class IotAuthorizerCfnProvisionerTest {
     private StackResource create(ObjectNode properties) {
         StackResource resource = resource();
         provisioner.provision(resource, properties, new ProvisionContext(engine, REGION, ACCOUNT, STACK));
+        previousProperties = properties;
         return resource;
     }
 
     private void update(StackResource resource, ObjectNode properties) {
-        provisioner.provision(resource, properties,
-                new ProvisionContext(engine, REGION, ACCOUNT, STACK, resource.getPhysicalId()));
+        provisioner.provision(resource, properties, updateContext(resource));
+    }
+
+    private ProvisionContext updateContext(StackResource resource) {
+        return new ProvisionContext(engine, REGION, ACCOUNT, STACK, resource.getPhysicalId(),
+                event -> {}, previousProperties);
+    }
+
+    private void assertSigningDefaultChangeReplaces(StackResource resource, ObjectNode properties) {
+        String original = resource.getPhysicalId();
+        clearInvocations(service);
+        ProvisionContext context = updateContext(resource);
+        assertTrue(context.changes(TYPE, properties).requiresReplacement(),
+                "The change in template declaration requires replacement");
+
+        provisioner.provision(resource, properties, context);
+
+        assertNotEquals(original, resource.getPhysicalId());
+        verify(service).createAuthorizer(eq(resource.getPhysicalId()), any(), eq(REGION));
+        assertEquals(original, provisioner.updateCleanupPhysicalId(resource));
+    }
+
+    private static ObjectNode signedProperties() {
+        return props(null).put("TokenKeyName", "tok").set("TokenSigningPublicKeys", keys());
     }
 
     private void commit(StackResource resource) {

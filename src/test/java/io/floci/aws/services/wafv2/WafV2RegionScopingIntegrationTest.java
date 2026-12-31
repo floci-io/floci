@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.UUID;
 
@@ -48,6 +49,12 @@ class WafV2RegionScopingIntegrationTest {
             waf("ListWebACLs", OTHER, "{\"Scope\":\"REGIONAL\"}").statusCode(200)
                     .body("WebACLs.Name", not(hasItem(name)));
             nonexistent(waf("GetWebACL", OTHER, byId + "}"));
+            invalidArn("GetWebACL", OTHER, arn);
+            String ipSetArn = arn.replace("/webacl/", "/ipset/");
+            invalidArn("GetWebACL", OTHER, ipSetArn);
+            waf("GetWebACL", HOME, "{\"ARN\":\"" + ipSetArn + "\"}").statusCode(400)
+                    .body("__type", equalTo("AccessDeniedException"))
+                    .body("message", equalTo("Invalid ARN provided for GetWebACLRequest " + ipSetArn));
             nonexistent(waf("DeleteWebACL", OTHER, byId + ",\"LockToken\":\"" + lockToken + "\"}"));
             nonexistent(waf("ListTagsForResource", OTHER, "{\"ResourceARN\":\"" + arn + "\"}"));
             nonexistent(waf("PutLoggingConfiguration", OTHER, "{\"LoggingConfiguration\":{\"ResourceArn\":\""
@@ -121,6 +128,46 @@ class WafV2RegionScopingIntegrationTest {
             waf("DeleteWebACL", OTHER, byId + ",\"LockToken\":\"" + created.extract().path("Summary.LockToken")
                     + "\"}");
         }
+    }
+
+    @Test
+    void aCloudFrontIpSetAWebAclReferencesIsNotDeletedFromAnotherRegion() {
+        String name = "edge-" + UUID.randomUUID().toString().substring(0, 8);
+        ValidatableResponse set = waf("CreateIPSet", HOME, "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\","
+                + "\"IPAddressVersion\":\"IPV4\",\"Addresses\":[\"192.0.2.0/24\"]}").statusCode(200);
+        ValidatableResponse acl = waf("CreateWebACL", HOME, "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\","
+                + "\"DefaultAction\":{\"Allow\":{}}," + VISIBILITY + ",\"Rules\":[{\"Name\":\"r\",\"Priority\":0,"
+                + "\"Action\":{\"Block\":{}},\"Statement\":{\"IPSetReferenceStatement\":{\"ARN\":\""
+                + set.extract().path("Summary.ARN") + "\"}}," + VISIBILITY + "}]}").statusCode(200);
+        String deleteSet = "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\",\"Id\":\""
+                + set.extract().path("Summary.Id") + "\",\"LockToken\":\"" + set.extract().path("Summary.LockToken")
+                + "\"}";
+        try {
+            waf("DeleteIPSet", OTHER, deleteSet).statusCode(400)
+                    .body("__type", equalTo("WAFAssociatedItemException"));
+        } finally {
+            waf("DeleteWebACL", OTHER, "{\"Name\":\"" + name + "\",\"Scope\":\"CLOUDFRONT\",\"Id\":\""
+                    + acl.extract().path("Summary.Id") + "\",\"LockToken\":\""
+                    + acl.extract().path("Summary.LockToken") + "\"}");
+            waf("DeleteIPSet", OTHER, deleteSet);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"GetWebACL", "GetRuleGroup"})
+    void malformedArnIsRefused(String action) {
+        invalidArn(action, HOME, "not-a-waf-resource-arn");
+    }
+
+    private static void invalidArn(String action, String region, String arn) {
+        String reason = "The ARN isn't valid. A valid ARN begins with arn: and includes other information "
+                + "separated by colons or slashes.";
+        waf(action, region, "{\"ARN\":\"" + arn + "\"}").statusCode(400)
+                .body("__type", equalTo("WAFInvalidParameterException"))
+                .body("Field", equalTo("RESOURCE_ARN"))
+                .body("Parameter", equalTo(arn))
+                .body("Reason", equalTo(reason))
+                .body("message", equalTo("Error reason: " + reason + ", field: RESOURCE_ARN, parameter: " + arn));
     }
 
     private static void nonexistent(ValidatableResponse response) {

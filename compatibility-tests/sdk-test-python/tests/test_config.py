@@ -9,13 +9,16 @@ LAMBDA_SOURCE = "arn:aws:lambda:us-east-1:000000000000:function:compliance-check
 
 
 def _put_custom_rule(config_client, rule_name, **overrides):
-    """Create a minimal CUSTOM_LAMBDA config rule."""
+    """Create a minimal config rule, CUSTOM_LAMBDA-sourced unless overridden (e.g. Source=...)."""
     rule = {
         "ConfigRuleName": rule_name,
         "Source": {"Owner": "CUSTOM_LAMBDA", "SourceIdentifier": LAMBDA_SOURCE},
     }
     rule.update(overrides)
     config_client.put_config_rule(ConfigRule=rule)
+
+
+PROCESS_CHECK_SOURCE = {"Owner": "AWS", "SourceIdentifier": "AWS_CONFIG_PROCESS_CHECK"}
 
 
 class TestConfigRuleLifecycle:
@@ -171,9 +174,17 @@ class TestComplianceLoop:
             config_client.delete_config_rule(ConfigRuleName=rule_name)
 
     def test_put_external_evaluation(self, config_client, unique_name):
-        """Test PutExternalEvaluation records a result for the named rule."""
+        """Test PutExternalEvaluation records a result for an AWS_CONFIG_PROCESS_CHECK rule.
+
+        PutConfigRule itself accepting Owner=AWS/AWS_CONFIG_PROCESS_CHECK here is a known
+        Floci divergence (real AWS refuses it directly; a process-check rule is only ever
+        created through a conformance pack, and Floci's own conformance-pack handling
+        creates no rules at all, so there's no better fixture available here yet). This test
+        exercises PutExternalEvaluation's own restriction logic, which is this PR's actual
+        target, not PutConfigRule's or the conformance-pack gap.
+        """
         rule_name = f"external-{unique_name}"
-        _put_custom_rule(config_client, rule_name)
+        _put_custom_rule(config_client, rule_name, Source=PROCESS_CHECK_SOURCE)
 
         try:
             config_client.put_external_evaluation(
@@ -192,6 +203,33 @@ class TestComplianceLoop:
         finally:
             config_client.delete_config_rule(ConfigRuleName=rule_name)
 
+    def test_put_external_evaluation_rejects_a_non_process_check_rule(self, config_client, unique_name):
+        """Test PutExternalEvaluation refuses a rule that is not AWS_CONFIG_PROCESS_CHECK."""
+        rule_name = f"external-custom-{unique_name}"
+        _put_custom_rule(config_client, rule_name)
+
+        try:
+            with pytest.raises(ClientError) as exc:
+                config_client.put_external_evaluation(
+                    ConfigRuleName=rule_name,
+                    ExternalEvaluation={
+                        "ComplianceResourceType": "AWS::EC2::Instance",
+                        "ComplianceResourceId": f"i-{unique_name}",
+                        "ComplianceType": "COMPLIANT",
+                        "OrderingTimestamp": datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc),
+                    },
+                )
+            assert exc.value.response["Error"]["Code"] == "InvalidParameterValueException"
+            assert exc.value.response["Error"]["Message"] == (
+                "This API can only be applied to rules with sourceIdentifier as AWS_CONFIG_PROCESS_CHECK."
+            )
+            compliance = config_client.describe_compliance_by_config_rule(
+                ConfigRuleNames=[rule_name]
+            )["ComplianceByConfigRules"][0]["Compliance"]
+            assert compliance["ComplianceType"] == "INSUFFICIENT_DATA"
+        finally:
+            config_client.delete_config_rule(ConfigRuleName=rule_name)
+
     def test_put_evaluations_error_cases(self, config_client, unique_name):
         """Test PutEvaluations validation errors surface AWS error codes."""
         evaluation = {
@@ -205,11 +243,17 @@ class TestComplianceLoop:
             config_client.put_evaluations(ResultToken="", Evaluations=[evaluation])
         assert exc.value.response["Error"]["Code"] == "InvalidResultTokenException"
 
+        # A token not tied to any active evaluation invocation is rejected as invalid, distinct
+        # from a rule-not-found failure, whether or not its embedded name matches a real rule --
+        # verified against real AWS by aws-emulator-evaluation-suite's
+        # check_start_config_rules_evaluation_transition.py ("bogus-result-token-" + an existing
+        # rule's own name still gets InvalidResultTokenException, not NoSuchConfigRuleException).
         with pytest.raises(ClientError) as exc:
             config_client.put_evaluations(
                 ResultToken=f"missing-{unique_name}", Evaluations=[evaluation]
             )
-        assert exc.value.response["Error"]["Code"] == "NoSuchConfigRuleException"
+        assert exc.value.response["Error"]["Code"] == "InvalidResultTokenException"
+        assert exc.value.response["Error"]["Message"] == "Result Token provided is invalid"
 
 
 class TestRecorderChannelLifecycle:

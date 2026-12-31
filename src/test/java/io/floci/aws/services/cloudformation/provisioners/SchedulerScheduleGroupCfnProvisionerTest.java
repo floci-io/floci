@@ -177,7 +177,7 @@ class SchedulerScheduleGroupCfnProvisionerTest {
         StackResource r = resource("MyGroup");
         String stubId = "MyGroup-0123abcd";
         r.setPhysicalId(stubId);
-        r.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + r.getLogicalId());
+        r.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", r.getLogicalId()));
         when(schedulerService.getScheduleGroup(stubId, "us-east-1"))
                 .thenThrow(IotCfnProvisionerTestSupport.notFound(stubId));
         ObjectNode props = mapper.createObjectNode();

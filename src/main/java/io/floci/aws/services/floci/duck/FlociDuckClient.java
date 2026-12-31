@@ -2,6 +2,7 @@ package io.floci.aws.services.floci.duck;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -22,6 +23,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -32,6 +34,12 @@ import java.util.stream.Stream;
  * Wraps the two duck endpoints used across services:
  * - /execute — fire-and-forget SQL, writes results to S3 (used by Athena)
  * - /query   — SQL that returns rows as JSON maps (used by S3 Select)
+ *
+ * <p>floci-duck runs a request's setup SQL first and then locks its database down: the statement itself must be one
+ * statement of a type the request allows ({@code SELECT} when it names none), and it reads files and URLs only under
+ * {@code s3://} and the request's {@link #READ_PREFIXES}. A caller whose statement is not a {@code SELECT} passes its
+ * DuckDB statement type ({@code INSERT}, {@code COPY}, {@code MERGE_INTO}, ...). A statement in Athena mode, with an
+ * output path, runs inside the sidecar's own {@code COPY} and needs no type.
  */
 @ApplicationScoped
 public class FlociDuckClient {
@@ -39,37 +47,49 @@ public class FlociDuckClient {
     /** A bucket an {@code s3://} path in the SQL, the setup or the output path names. */
     private static final Pattern S3_BUCKET = Pattern.compile("s3://([a-z0-9][a-z0-9.-]{1,62})");
 
+    /**
+     * The paths besides {@code s3://} a statement may read once floci-duck has locked its database: Hadoop's
+     * {@code s3a://} and {@code s3n://}, which name the same buckets (see {@link io.floci.aws.core.common.S3Uri}) and
+     * which a Glue table's location or an Iceberg table's metadata, written by Spark on EMR, often uses. DuckDB reads
+     * them through the same S3 settings and endpoint as {@code s3://}.
+     */
+    static final List<String> READ_PREFIXES = List.of("s3a://", "s3n://");
+
+    /** The statement types of a {@code COPY ... TO}, which floci-duck admits only when a request names them. */
+    public static final List<String> COPY_STATEMENT = List.of("COPY");
+
     private final FlociDuckManager duckManager;
-    private final EmulatorConfig config;
     private final ContainerReachableEndpoint containerEndpoint;
     private final ObjectMapper mapper;
     private final HttpClient httpClient;
+    private final Supplier<String> callerRegion;
     private final Function<String, Optional<String>> bucketRegions;
 
     @Inject
     public FlociDuckClient(FlociDuckManager duckManager,
-                           EmulatorConfig config,
+                           RegionResolver regionResolver,
                            ContainerReachableEndpoint containerEndpoint,
                            ObjectMapper mapper,
                            Instance<S3Service> s3Service) {
         // Looked up per call: S3 Select, a part of S3, uses this client.
-        this(duckManager, config, containerEndpoint, mapper, bucket -> s3Service.get().findBucketRegion(bucket));
+        this(duckManager, regionResolver::getRegion, containerEndpoint, mapper,
+                bucket -> s3Service.get().findBucketRegion(bucket));
     }
 
     FlociDuckClient(FlociDuckManager duckManager,
                     EmulatorConfig config,
                     ContainerReachableEndpoint containerEndpoint,
                     ObjectMapper mapper) {
-        this(duckManager, config, containerEndpoint, mapper, bucket -> Optional.empty());
+        this(duckManager, config::defaultRegion, containerEndpoint, mapper, bucket -> Optional.empty());
     }
 
     FlociDuckClient(FlociDuckManager duckManager,
-                    EmulatorConfig config,
+                    Supplier<String> callerRegion,
                     ContainerReachableEndpoint containerEndpoint,
                     ObjectMapper mapper,
                     Function<String, Optional<String>> bucketRegions) {
         this.duckManager = duckManager;
-        this.config = config;
+        this.callerRegion = callerRegion;
         this.containerEndpoint = containerEndpoint;
         this.mapper = mapper;
         this.httpClient = HttpClient.newHttpClient();
@@ -109,16 +129,35 @@ public class FlociDuckClient {
     }
 
     /**
+     * Variant of {@link #execute(String, String, String, String)} for a statement of one of {@code statementTypes},
+     * DuckDB's names for statement types ({@code INSERT}, {@code MERGE_INTO}, ...); empty allows only {@code SELECT}.
+     */
+    public void execute(String sql, String setupDdl, String outputS3Path, String accessKeyId,
+                        List<String> statementTypes) {
+        execute(sql, setupDdl, outputS3Path, accessKeyId, null, null, statementTypes);
+    }
+
+    /**
      * Variant of {@link #execute(String, String, String, String)} that passes
      * explicit credentials (including session token for SigV4 authentication).
      */
     public void execute(String sql, String setupDdl, String outputS3Path,
                         String accessKeyId, String secretAccessKey, String sessionToken) {
+        execute(sql, setupDdl, outputS3Path, accessKeyId, secretAccessKey, sessionToken, List.of());
+    }
+
+    /**
+     * Variant of {@link #execute(String, String, String, String, String, String)} for a statement of one of
+     * {@code statementTypes}; see {@link #execute(String, String, String, String, List)}.
+     */
+    public void execute(String sql, String setupDdl, String outputS3Path,
+                        String accessKeyId, String secretAccessKey, String sessionToken,
+                        List<String> statementTypes) {
         String duckUrl = duckManager.ensureReady();
 
         String effectiveSetup = withBucketRegions(injectSessionToken(setupDdl, sessionToken),
                 accessKeyId, secretAccessKey, sessionToken, sql, setupDdl, outputS3Path);
-        Map<String, Object> body = buildBaseBody(sql, effectiveSetup, accessKeyId, secretAccessKey);
+        Map<String, Object> body = buildBaseBody(sql, effectiveSetup, accessKeyId, secretAccessKey, statementTypes);
         if (outputS3Path != null) {
             body.put("output_s3_path", outputS3Path);
         }
@@ -128,7 +167,7 @@ public class FlociDuckClient {
 
     /**
      * Executes SQL via floci-duck and returns the result rows as a list of column→value maps.
-     * Used by S3 Select for formats that require DuckDB evaluation (e.g. Parquet).
+     * Used by S3 Select for the queries DuckDB runs.
      *
      * @param sql      the SQL to run (FROM clauses reference s3:// paths)
      * @param setupDdl optional DDL to run before the query
@@ -153,11 +192,30 @@ public class FlociDuckClient {
      */
     public List<Map<String, Object>> query(String sql, String setupDdl,
                                            String accessKeyId, String secretAccessKey, String sessionToken) {
+        return query(sql, setupDdl, accessKeyId, secretAccessKey, sessionToken, List.of());
+    }
+
+    /**
+     * Variant of {@link #query(String, String, String)} for a statement of one of {@code statementTypes}; see
+     * {@link #execute(String, String, String, String, List)}.
+     */
+    public List<Map<String, Object>> query(String sql, String setupDdl, String accessKeyId,
+                                           List<String> statementTypes) {
+        return query(sql, setupDdl, accessKeyId, null, null, statementTypes);
+    }
+
+    /**
+     * Variant of {@link #query(String, String, String, String, String)} for a statement of one of
+     * {@code statementTypes}; see {@link #execute(String, String, String, String, List)}.
+     */
+    public List<Map<String, Object>> query(String sql, String setupDdl,
+                                           String accessKeyId, String secretAccessKey, String sessionToken,
+                                           List<String> statementTypes) {
         String duckUrl = duckManager.ensureReady();
 
         String effectiveSetup = withBucketRegions(injectSessionToken(setupDdl, sessionToken),
                 accessKeyId, secretAccessKey, sessionToken, sql, setupDdl, null);
-        Map<String, Object> body = buildBaseBody(sql, effectiveSetup, accessKeyId, secretAccessKey);
+        Map<String, Object> body = buildBaseBody(sql, effectiveSetup, accessKeyId, secretAccessKey, statementTypes);
 
         String responseBody = post(duckUrl + "/query", body, "query");
         return parseQueryRows(responseBody);
@@ -173,9 +231,11 @@ public class FlociDuckClient {
 
     /**
      * S3 answers a bucket only in its own Region, and DuckDB signs every request for its one {@code s3_region}: it
-     * re-signs a read that gets 301 PermanentRedirect but not a write. Each bucket the statement names in another
-     * Region than the default therefore gets a secret scoped to it and signed for its Region, with the request's
-     * credentials; DuckDB picks the secret whose scope matches a path and the {@code s3_*} settings for the rest.
+     * re-signs a read that gets 301 PermanentRedirect but not a write. {@code s3_region} is the caller's Region, the
+     * one an S3 Tables table's bucket is in, which DuckDB learns from the catalog and no statement names. Each bucket
+     * the statement does name in another Region gets a secret scoped to it and signed for its Region, with the
+     * request's credentials; DuckDB picks the secret whose scope matches a path and the {@code s3_*} settings for the
+     * rest.
      * The secrets are temporary, and floci-duck runs every request in a DuckDB instance of its own, so no other
      * request, of this account or another, can see or use them, even one running at the same time
      * ({@code FlociDuckBucketRegionSidecarIntegrationTest} holds the pinned image to that).
@@ -191,10 +251,11 @@ public class FlociDuckClient {
         }
         StringBuilder secrets = new StringBuilder();
         URI endpoint = URI.create(containerEndpoint.baseUrl());
+        String signingRegion = callerRegion.get();
         int index = 0;
         for (String bucket : buckets) {
             Optional<String> region = bucketRegions.apply(bucket);
-            if (region.isEmpty() || region.get().equals(config.defaultRegion())) {
+            if (region.isEmpty() || region.get().equals(signingRegion)) {
                 continue;
             }
             secrets.append("CREATE OR REPLACE TEMPORARY SECRET floci_bucket_").append(index++).append(" (TYPE s3")
@@ -215,46 +276,44 @@ public class FlociDuckClient {
         return setupDdl == null || setupDdl.isBlank() ? secrets.toString() : secrets + setupDdl;
     }
 
-    private static String literal(String value) {
+    /** {@code value} as a DuckDB string literal. */
+    public static String literal(String value) {
         return "'" + value.replace("'", "''") + "'";
     }
 
     // ── internals ─────────────────────────────────────────────────────────────
 
-    private Map<String, Object> buildBaseBody(String sql, String setupDdl) {
-        return buildBaseBody(sql, setupDdl, null, null);
-    }
-
-    private Map<String, Object> buildBaseBody(String sql, String setupDdl, String accessKeyId) {
-        return buildBaseBody(sql, setupDdl, accessKeyId, null);
-    }
-
-    private Map<String, Object> buildBaseBody(String sql, String setupDdl, String accessKeyId, String secretAccessKey) {
+    private Map<String, Object> buildBaseBody(String sql, String setupDdl, String accessKeyId, String secretAccessKey,
+                                              List<String> statementTypes) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("sql", sql);
         if (setupDdl != null && !setupDdl.isBlank()) {
             body.put("setup_sql", setupDdl);
         }
         body.put("s3_endpoint", containerEndpoint.baseUrl());
-        body.put("s3_region", config.defaultRegion());
+        body.put("s3_region", callerRegion.get());
         // A 12-digit access key flows through AccountResolver and selects the
         // matching account partition for any S3 read/write the SQL performs.
         // Anything else falls back to the configured default account.
         body.put("s3_access_key", accessKeyId == null || accessKeyId.isEmpty() ? "test" : accessKeyId);
         body.put("s3_secret_key", secretAccessKey == null || secretAccessKey.isEmpty() ? "test" : secretAccessKey);
         body.put("s3_url_style", "path");
+        if (statementTypes != null && !statementTypes.isEmpty()) {
+            body.put("allowed_statement_types", statementTypes);
+        }
+        body.put("allowed_prefixes", READ_PREFIXES);
         return body;
     }
 
     private String post(String url, Map<String, Object> body, String operation) {
         try {
             String json = mapper.writeValueAsString(body);
-            HttpRequest request = HttpRequest.newBuilder()
+            HttpRequest.Builder request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
                     .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(json))
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                    .POST(HttpRequest.BodyPublishers.ofString(json));
+            duckManager.token().ifPresent(token -> request.header("Authorization", "Bearer " + token));
+            HttpResponse<String> response = httpClient.send(request.build(), HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
                 throw new RuntimeException("floci-duck " + operation + " returned HTTP "
                         + response.statusCode() + ": " + response.body());

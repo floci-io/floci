@@ -240,8 +240,8 @@ final class PromQlScan implements AutoCloseable {
      * Hands {@code selected} each sample from {@code from} to {@code to} of the series any of {@code selectors}, or
      * none given, selects, reading the stored requests one at a time.
      */
-    void run(Iterable<byte[]> requests, String account, String region, List<PromQlSelector> selectors, long from,
-             long to, SelectedPoint selected) {
+    void run(Iterable<OtlpMetricsService.StoredRequest> requests, String account, String region,
+             List<PromQlSelector> selectors, long from, long to, SelectedPoint selected) {
         PromQlSeries.forEachPoint(requests, account, region, (labels, millis, value, histogram) -> {
             work();
             if (millis < from || millis > to) {

@@ -1,8 +1,10 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
 import io.floci.aws.services.codeartifact.ReposiliteSidecarClient.DeployOutcome;
+import io.floci.aws.services.codeartifact.ReposiliteSidecarClient.FetchedArtifact;
 import io.floci.aws.services.codeartifact.ReposiliteSidecarClient.StreamedArtifact;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
@@ -21,9 +23,11 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -65,7 +69,7 @@ class CodeArtifactMavenControllerTest {
         externalConnectionImporter = mock(CodeArtifactMavenExternalConnectionImporter.class);
         upstreamRepositoryImporter = mock(CodeArtifactMavenUpstreamRepositoryImporter.class);
         controller = new CodeArtifactMavenController(service, reposilite, externalConnectionImporter,
-                upstreamRepositoryImporter);
+                upstreamRepositoryImporter, mock(CodeArtifactPackageAuthorizer.class));
         headers = mock(HttpHeaders.class);
         when(headers.getHeaderString(HttpHeaders.AUTHORIZATION)).thenReturn("Bearer some-token");
         when(service.resolveAuthorizationToken("some-token", DOMAIN))
@@ -132,6 +136,101 @@ class CodeArtifactMavenControllerTest {
 
         assertEquals(200, response.getStatus());
         verify(externalConnectionImporter, never()).tryImport(any(), any(), any(), any(), any(), any());
+    }
+
+    private static final String LISTED_METADATA = """
+            <metadata>
+              <groupId>com.example</groupId>
+              <artifactId>widget</artifactId>
+              <versioning>
+                <latest>2.0</latest>
+                <release>2.0</release>
+                <versions>
+                  <version>1.0</version>
+                  <version>2.0</version>
+                </versions>
+              </versioning>
+            </metadata>
+            """;
+
+    private static StreamedArtifact streamed(String content) {
+        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        return new StreamedArtifact(new ByteArrayInputStream(bytes), bytes.length, "application/xml");
+    }
+
+    /**
+     * A version a status change hid is left out of the metadata's version list, the one a version range resolves
+     * against (the User Guide's packages overview: "not included in the list of versions returned to package
+     * managers"); {@code latest} and {@code release} stay, as an npm packument's dist-tags do.
+     */
+    @Test
+    void theMetadataLeavesAVersionAStatusChangeHidOutOfItsVersionList() {
+        when(reposilite.fetchArtifactStreamed(REPO_ID, METADATA_GAV))
+                .thenReturn(Optional.of(streamed(LISTED_METADATA)));
+        when(service.containerBackedVersionsLeftOffPackageLists(OWNER, REGION, DOMAIN, REPOSITORY, "maven",
+                "com.example", "widget")).thenReturn(Set.of("2.0"));
+
+        Response response = controller.fetch(headers, DOMAIN, REPOSITORY, METADATA_GAV);
+
+        assertEquals(200, response.getStatus());
+        assertEquals(listedOnly("1.0"), new String((byte[]) response.getEntity(), StandardCharsets.UTF_8));
+    }
+
+    /** The version list {@code LISTED_METADATA} holds as served with only {@code version} left in it. */
+    private static String listedOnly(String version) {
+        return "<metadata><groupId>com.example</groupId><artifactId>widget</artifactId><versioning>"
+                + "<latest>2.0</latest><release>2.0</release><versions><version>" + version + "</version></versions>"
+                + "</versioning></metadata>";
+    }
+
+    /**
+     * The metadata of an artifact whose name ends in {@code -SNAPSHOT} sits where a snapshot version's would, so its
+     * path is read at artifact level too, as the publish check reads it.
+     */
+    @Test
+    void theMetadataOfAnArtifactNamedLikeASnapshotIsFilteredByThatArtifact() {
+        String gav = "com/example/widget-SNAPSHOT/maven-metadata.xml";
+        when(reposilite.fetchArtifactStreamed(REPO_ID, gav)).thenReturn(Optional.of(streamed(LISTED_METADATA)));
+        when(service.containerBackedVersionsLeftOffPackageLists(OWNER, REGION, DOMAIN, REPOSITORY, "maven",
+                "com.example", "widget-SNAPSHOT")).thenReturn(Set.of("2.0"));
+
+        Response response = controller.fetch(headers, DOMAIN, REPOSITORY, gav);
+
+        assertEquals(listedOnly("1.0"), new String((byte[]) response.getEntity(), StandardCharsets.UTF_8));
+    }
+
+    /** A checksum sibling of the metadata is that of the list as served, so a client verifying it still agrees. */
+    @Test
+    void theMetadataChecksumIsThatOfTheListAsServed() {
+        byte[] stored = LISTED_METADATA.getBytes(StandardCharsets.UTF_8);
+        when(reposilite.fetchArtifactStreamed(REPO_ID, METADATA_GAV + ".sha1"))
+                .thenReturn(Optional.of(streamed(Digests.sha1Hex(stored))));
+        when(reposilite.fetchArtifact(REPO_ID, METADATA_GAV))
+                .thenReturn(Optional.of(new FetchedArtifact(stored, "application/xml")));
+        when(service.containerBackedVersionsLeftOffPackageLists(OWNER, REGION, DOMAIN, REPOSITORY, "maven",
+                "com.example", "widget")).thenReturn(Set.of("1.0"));
+
+        Response response = controller.fetch(headers, DOMAIN, REPOSITORY, METADATA_GAV + ".sha1");
+
+        assertEquals(Digests.sha1Hex(listedOnly("2.0").getBytes(StandardCharsets.UTF_8)),
+                new String((byte[]) response.getEntity(), StandardCharsets.UTF_8));
+    }
+
+    /** A version is read as XML reads it: by its decoded text, under whatever namespace prefix the file uses. */
+    @Test
+    void withoutVersionsReadsAnEncodedVersionUnderANamespacePrefix() {
+        String prefixed = "<m:metadata xmlns:m=\"http://maven.apache.org/METADATA/1.1.0\"><m:versioning><m:versions>"
+                + "<m:version>1.&#48;</m:version><m:version>2.0</m:version></m:versions></m:versioning></m:metadata>";
+
+        assertEquals("<metadata><versioning><versions><version>2.0</version></versions></versioning></metadata>",
+                CodeArtifactMavenController.withoutVersions(prefixed, Set.of("1.0")));
+    }
+
+    @Test
+    void withoutVersionsLeavesAMetadataWithNoVersionListAsItIs() {
+        String noList = "<metadata><versioning><latest>1.0</latest></versioning></metadata>";
+
+        assertEquals(noList, CodeArtifactMavenController.withoutVersions(noList, Set.of("1.0")));
     }
 
     private static byte[] readEntity(Response response) {
@@ -207,6 +306,13 @@ class CodeArtifactMavenControllerTest {
 
         assertArrayEquals(new String[] {"com.example", "widget", "1.0-SNAPSHOT"}, snapshot);
         assertArrayEquals(new String[] {"com.example", "widget", null}, bare);
+    }
+
+    /** A path of separators alone names no package, rather than failing the request before its token is read. */
+    @Test
+    void parseNamespaceAndPackageNameNamesNoPackageForAPathOfSeparatorsAlone() {
+        assertTrue(CodeArtifactMavenController.parseNamespaceAndPackageName("//").isEmpty());
+        assertTrue(CodeArtifactMavenController.publishCheckedPackages("//").isEmpty());
     }
 
     /**

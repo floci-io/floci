@@ -297,7 +297,7 @@ class AslExecutorLambdaInvokeResultTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"echo-lambda", "000000000000:function:echo-lambda",
+    @ValueSource(strings = {"echo-lambda", "function:echo-lambda", "000000000000:function:echo-lambda",
             "arn:aws:lambda:us-east-2:000000000000:function:echo-lambda"})
     void optimizedInvokeUsesAnExplicitAlias(String reference) throws Exception {
         stubVersion("2", "V2");

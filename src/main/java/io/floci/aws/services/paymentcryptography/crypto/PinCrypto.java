@@ -7,13 +7,15 @@ import java.util.Random;
  * Issuer PIN primitives: the ISO 9564-1 PIN blocks and their decoders.
  *
  * <p>The account field is the 12 right-most PAN digits <em>excluding the check
- * digit</em>. The API takes a primary account number, which carries its own
- * check digit, so the digit is dropped and the twelve right-most of what is
- * left are the field. A PAN of twelve digits leaves eleven, and the field is
- * padded with a zero on the left.
+ * digit</em>. The API takes a primary account number, which may be the whole
+ * PAN or the account field itself. A whole PAN carries its own check digit,
+ * so the digit is dropped and the twelve right-most of what is left are the
+ * field. A twelve-digit account number carries no check digit, so it is the
+ * field itself.
  *
- * <p>Format 4 is the odd one out. It does not use the account field at all:
- * it carries the whole PAN, and it is the only format an AES key can protect.
+ * <p>Format 4 is the odd one out: it is the only format an AES key can protect,
+ * and its PAN field, which ISO 9564-1 fills with the whole PAN, carries the
+ * account field instead, as the reference builds it (see {@link #iso4PanField}).
  *
  * <p>The blocks are enciphered in ECB mode, which is what ISO 9564-1 defines: one block
  * goes in and one block comes out. The ciphers are BouncyCastle's, so the block that goes
@@ -30,25 +32,49 @@ public final class PinCrypto {
     /**
      * The 12-digit ISO-0 account field.
      *
-     * <p>The field is the twelve right-most digits of the PAN without its check
-     * digit, so the digit is dropped and the twelve right-most of what is left
-     * are the field. A PAN of twelve digits leaves eleven, and the field is
-     * padded with a zero on the left.
+     * <p>The field is the twelve right-most digits of the account number, and the account
+     * number is the PAN without its check digit, so the digit is dropped and the twelve
+     * right-most of what is left are the field.</p>
+     *
+     * <p>A twelve-digit account number is the field itself. The formats 0 and 3 bind the
+     * PIN to the field, and a caller that holds the field sends it as it is: it carries no
+     * check digit to drop, and dropping one would leave eleven digits, which is not a
+     * field. A caller that holds the field rather than the PAN is therefore read the way
+     * the reference reads it.</p>
      *
      * @throws IllegalArgumentException if the PAN has fewer than twelve digits,
      *         which is fewer than the field holds
      */
     public static String account12(String pan) {
+        String accountNumber = accountNumber(pan);
+        return accountNumber.substring(accountNumber.length() - 12);
+    }
+
+    /**
+     * The account number the request carries.
+     *
+     * <p>The account number is the PAN without its check digit, and the PIN block's
+     * account field is the twelve right-most digits of it. Every format this service makes
+     * binds the PIN to that field, the format 4 too (see {@link #iso4PanField}), and a
+     * caller that holds the field sends it as it is, so a twelve-digit value is the field
+     * and carries no check digit to leave out.
+     *
+     * <p>Whatever the form, the twelve right-most digits of the account number are the
+     * field and the eleven right-most are the digits of the verification value.
+     *
+     * @throws IllegalArgumentException if the PAN has fewer than twelve digits,
+     *         which is fewer than the account number holds
+     */
+    private static String accountNumber(String pan) {
         String d = digits(pan);
         if (d.length() < 12) {
             throw new IllegalArgumentException("the account field is twelve digits, and the PAN "
                     + "has fewer");
         }
-        String withoutCheckDigit = d.substring(0, d.length() - 1);
-        if (withoutCheckDigit.length() >= 12) {
-            return withoutCheckDigit.substring(withoutCheckDigit.length() - 12);
+        if (d.length() == 12) {
+            return d;
         }
-        return "0" + withoutCheckDigit;
+        return d.substring(0, d.length() - 1);
     }
 
     /**
@@ -59,20 +85,41 @@ public final class PinCrypto {
      * {@code 0000} followed by the account field.
      */
     public static String iso0PinBlock(String pin, String pan) {
+        String panField = "0000" + account12(pan);
+        return HEX.formatHex(Ciphers.xor(
+                HEX.parseHex(filledPinField('0', pin)), HEX.parseHex(panField)));
+    }
+
+    /**
+     * A PIN field: the control nibble, the PIN length, the PIN digits, then {@code F} up to
+     * 16 hex characters.
+     */
+    private static String filledPinField(char control, String pin) {
+        StringBuilder pinField = openPinField(control, pin);
+        while (pinField.length() < 16) {
+            pinField.append('F');
+        }
+        return pinField.toString();
+    }
+
+    /** A PIN field whose fill nibbles are random values from {@code lowest} to F. */
+    private static String randomPinField(char control, String pin, int lowest, Random random) {
+        StringBuilder pinField = openPinField(control, pin);
+        while (pinField.length() < 16) {
+            pinField.append(Integer.toHexString(lowest + random.nextInt(16 - lowest)).toUpperCase());
+        }
+        return pinField.toString();
+    }
+
+    private static StringBuilder openPinField(char control, String pin) {
         String p = digits(pin);
         if (p.length() < 4 || p.length() > 12) {
             throw new IllegalArgumentException("PIN length must be 4..12");
         }
-        StringBuilder pinField = new StringBuilder();
-        pinField.append('0');
-        pinField.append(Integer.toHexString(p.length()).toUpperCase());
-        pinField.append(p);
-        while (pinField.length() < 16) {
-            pinField.append('F');
-        }
-        String panField = "0000" + account12(pan);
-        return HEX.formatHex(Ciphers.xor(
-                HEX.parseHex(pinField.toString()), HEX.parseHex(panField)));
+        return new StringBuilder()
+                .append(control)
+                .append(Integer.toHexString(p.length()).toUpperCase())
+                .append(p);
     }
 
     /**
@@ -102,18 +149,8 @@ public final class PinCrypto {
             throw new IllegalArgumentException("the PIN block is a format " + formatNibble
                     + " block, and a " + format.label() + " block was expected");
         }
-        int len = Character.digit(pinField.charAt(1), 16);
-        if (len < 4 || len > 12) {
-            throw new IllegalArgumentException("the PIN block says the PIN is " + len
-                    + " digits; it is 4 to 12");
-        }
-        String pin = pinField.substring(2, 2 + len);
-        for (int i = 0; i < pin.length(); i++) {
-            if (!Character.isDigit(pin.charAt(i))) {
-                throw new IllegalArgumentException("the PIN block does not carry digits");
-            }
-        }
-        for (int i = 2 + len; i < pinField.length(); i++) {
+        String pin = readPin(pinField);
+        for (int i = 2 + pin.length(); i < pinField.length(); i++) {
             char fill = pinField.charAt(i);
             // Format 0 fills with F, and format 3 with a value in the range A to F.
             boolean good = format == PinBlockFormat.ISO_FORMAT_3
@@ -125,6 +162,69 @@ public final class PinCrypto {
             }
         }
         return pin;
+    }
+
+    /** The PIN digits a PIN field carries after its control and length nibbles. */
+    private static String readPin(String pinField) {
+        int len = Character.digit(pinField.charAt(1), 16);
+        if (len < 4 || len > 12) {
+            throw new IllegalArgumentException("the PIN block says the PIN is " + len
+                    + " digits; it is 4 to 12");
+        }
+        String pin = pinField.substring(2, 2 + len);
+        for (int i = 0; i < pin.length(); i++) {
+            if (!Character.isDigit(pin.charAt(i))) {
+                throw new IllegalArgumentException("the PIN block does not carry digits");
+            }
+        }
+        return pin;
+    }
+
+    // ---- ISO 9564-1 Format 1 ------------------------------------------------
+
+    /**
+     * The ISO 9564-1 Format-1 clear PIN block, as 16 upper-case hex characters.
+     *
+     * <p>The block carries no account number. Its fill is a transaction field, which the
+     * standard lets be random.
+     */
+    public static String iso1PinBlock(String pin, Random random) {
+        return randomPinField('1', pin, 0, random);
+    }
+
+    /** Recover the clear PIN digits from a clear Format-1 block, whose fill may be anything. */
+    public static String decodeIso1PinBlock(String blockHex) {
+        if (blockHex.charAt(0) != '1') {
+            throw new IllegalArgumentException("the PIN block is a format " + blockHex.charAt(0)
+                    + " block, and a " + PinBlockFormat.ISO_FORMAT_1.label() + " block was expected");
+        }
+        return readPin(blockHex);
+    }
+
+    // ---- the blocks a card reads --------------------------------------------
+
+    /** The ISO 9564-1 Format-2 clear PIN block, the one an issuer script sends to a card. */
+    public static byte[] iso2PinBlock(String pin) {
+        return HEX.parseHex(filledPinField('2', pin));
+    }
+
+    /**
+     * The clear PIN block of the Visa Integrated Circuit Card Specification.
+     *
+     * <p>The PIN field is XORed with the right half of the left key of the card's application
+     * cryptogram master key, and with the current PIN when the change carries it.
+     *
+     * @param acMasterKey the card's application cryptogram master key
+     * @param currentPin the PIN the card holds, or null
+     */
+    public static byte[] visaPinBlock(byte[] acMasterKey, String pin, String currentPin) {
+        byte[] authenticationCode = new byte[8];
+        System.arraycopy(acMasterKey, 4, authenticationCode, 4, 4);
+        byte[] block = Ciphers.xor(HEX.parseHex(filledPinField('0', pin)), authenticationCode);
+        if (currentPin == null) {
+            return block;
+        }
+        return Ciphers.xor(block, HEX.parseHex(currentPin + "0".repeat(16 - currentPin.length())));
     }
 
     // ---- ISO 9564-1 Format 3 ------------------------------------------------
@@ -140,21 +240,9 @@ public final class PinCrypto {
      * @param random the source of the fill nibbles
      */
     public static String iso3PinBlock(String pin, String pan, Random random) {
-        String p = digits(pin);
-        if (p.length() < 4 || p.length() > 12) {
-            throw new IllegalArgumentException("PIN length must be 4..12");
-        }
-        StringBuilder pinField = new StringBuilder();
-        pinField.append('3');
-        pinField.append(Integer.toHexString(p.length()).toUpperCase());
-        pinField.append(p);
-        while (pinField.length() < 16) {
-            // 10 to 15, which is A to F.
-            pinField.append(Integer.toHexString(10 + random.nextInt(6)).toUpperCase());
-        }
         String panField = "0000" + account12(pan);
         return HEX.formatHex(Ciphers.xor(
-                HEX.parseHex(pinField.toString()), HEX.parseHex(panField)));
+                HEX.parseHex(randomPinField('3', pin, 10, random)), HEX.parseHex(panField)));
     }
 
     // ---- ISO 9564-1 Format 4 ------------------------------------------------
@@ -192,34 +280,19 @@ public final class PinCrypto {
      * The ISO 9564-1 Format-4 plain-text PAN field: 16 bytes.
      *
      * <p>Layout: the M nibble, which records the PAN length as 12 plus its own
-     * value, then the PAN digits, then zero padding to 32 nibbles. A PAN
-     * shorter than 12 digits is right justified and padded to the left with
-     * zeros, and M is then zero.
+     * value, then the PAN digits, then zero padding to 32 nibbles.
      *
-     * <p>The field carries the whole PAN, the check digit included, which is
-     * what the standard says: the format 4 PAN field is the complete PAN,
-     * where the account field of the formats 0 and 3 is the twelve right-most
-     * digits without the check digit.
-     *
-     * <p>The M nibble is four bits, so the PAN it records may be up to twenty
-     * seven digits, which is what the field holds beside the nibble.
+     * <p>The PAN the field carries is the twelve-digit account field of the
+     * formats 0 and 3, so M is zero. The standard would carry the complete PAN,
+     * check digit included, but the reference builds the block with what its
+     * page for {@code TranslatePinData} calls the legacy PAN length: "PAN is the
+     * right most 12 digits excluding the check digits". A format 4 block made
+     * here is then one the reference deciphers under the same account number,
+     * and a caller that holds the field reads the block the way one that holds
+     * the PAN does.
      */
     public static byte[] iso4PanField(String pan) {
-        String d = digits(pan);
-        if (d.isEmpty() || d.length() > 27) {
-            throw new IllegalArgumentException("the PAN field holds up to twenty seven digits");
-        }
-        StringBuilder panField = new StringBuilder();
-        panField.append(Integer.toHexString(Math.max(0, d.length() - 12)));
-        String panDigits = d;
-        while (panDigits.length() < 12) {
-            panDigits = "0" + panDigits;
-        }
-        panField.append(panDigits);
-        while (panField.length() < 32) {
-            panField.append('0');
-        }
-        return HEX.parseHex(panField.toString());
+        return HEX.parseHex("0" + account12(pan) + "0".repeat(19));
     }
 
     /**
@@ -291,10 +364,9 @@ public final class PinCrypto {
      *
      * @param format the ISO 9564-1 format
      * @param pin the clear PIN
-     * @param pan the PAN in the form the format takes: a whole PAN for format 4,
-     *            and anything the account field can be derived from for
-     *            formats 0 and 3
-     * @param key the PIN encryption key: TDES for formats 0 and 3, AES for
+     * @param pan the PAN, or the account field it gives, which is what every
+     *            format but the format 1 binds the PIN to
+     * @param key the PIN encryption key: TDES for formats 0, 1 and 3, AES for
      *            format 4
      * @param random the source of the random fill
      */
@@ -304,6 +376,9 @@ public final class PinCrypto {
             case ISO_FORMAT_0:
                 return HEX.formatHex(Ciphers.tdes3Encrypt(
                         HEX.parseHex(iso0PinBlock(pin, pan)), key));
+            case ISO_FORMAT_1:
+                return HEX.formatHex(Ciphers.tdes3Encrypt(
+                        HEX.parseHex(iso1PinBlock(pin, random)), key));
             case ISO_FORMAT_3:
                 return HEX.formatHex(Ciphers.tdes3Encrypt(
                         HEX.parseHex(iso3PinBlock(pin, pan, random)), key));
@@ -317,7 +392,7 @@ public final class PinCrypto {
     /**
      * Decipher a PIN block of the given format and recover the PIN.
      *
-     * @param pan the PAN in the form the format takes
+     * @param pan the PAN, or the account field it gives
      * @param key the PIN encryption key
      * @return the PIN digits, or null when the block does not carry a
      *         well-formed PIN field
@@ -330,6 +405,9 @@ public final class PinCrypto {
                 return decodeIso0PinBlock(
                         HEX.formatHex(Ciphers.tdesEcbDecrypt(HEX.parseHex(blockHex), key)), pan,
                         format);
+            case ISO_FORMAT_1:
+                return decodeIso1PinBlock(
+                        HEX.formatHex(Ciphers.tdesEcbDecrypt(HEX.parseHex(blockHex), key)));
             case ISO_FORMAT_4:
                 return decodeIso4PinBlock(blockHex, pan, key);
             default:
@@ -346,11 +424,17 @@ public final class PinCrypto {
      *   PVV = decimalize(3DES_EDE(PVK, TSP as an 8-byte block), 4)
      * </pre>
      *
+     * <p>The eleven digits of the transformed security parameter are the eleven right-most
+     * of the account number. Every format binds the PIN to the account field, so the value
+     * may be that field, and the two forms of the account number give the same eleven
+     * digits and the same value: a party that holds the field and one that holds the PAN
+     * agree on it.
+     *
      * <p>{@code pvkHex} is a double-length (16-byte) key.
      */
     public static String computePvv(String pan, int pvki, String pin, String pvkHex) {
-        String d = digits(pan);
-        String pan11 = tspDigits(d);
+        String accountNumber = accountNumber(pan);
+        String pan11 = accountNumber.substring(accountNumber.length() - 11);
         String p4 = digits(pin);
         if (p4.length() != 4) {
             throw new IllegalArgumentException("Visa PVV uses a 4-digit PIN");
@@ -361,19 +445,6 @@ public final class PinCrypto {
         }
         return Decimalize.of(
                 HEX.formatHex(Ciphers.tdes2Encrypt(HEX.parseHex(tsp), HEX.parseHex(pvkHex))), 4);
-    }
-
-    /**
-     * The 11 digits of the TSP: the 11 right-most digits of the account
-     * number, excluding the check digit.
-     *
-     * <p>The API takes a primary account number, which carries its own check
-     * digit, so the digit is dropped and the eleven right-most of what is left
-     * are the TSP's.
-     */
-    private static String tspDigits(String pan) {
-        return pan.substring(0, pan.length() - 1)
-                .substring(pan.length() - 1 - 11);
     }
 
     /** Strip everything that is not a decimal digit. */

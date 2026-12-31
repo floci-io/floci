@@ -14,6 +14,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * IMDSv2 session tokens, as documented in the EC2 User Guide: the PUT must carry a TTL between
@@ -101,15 +102,17 @@ class Ec2MetadataTokenTest {
         assertEquals(401, getInstanceId(token).statusCode());
     }
 
+    /** A valid token is honoured only from the source registered to its instance; it does not stand in for one. */
     @Test
-    void tokenIdentifiesItsInstanceWhenTheCallerIpIsNotRegistered() throws Exception {
+    void aValidTokenFromASourceRegisteredToNoInstanceIsRefused() throws Exception {
         String token = fixture.putToken("60").body();
+        assertEquals(200, getInstanceId(token).statusCode());
         fixture.server().unregisterContainer(Ec2MetadataTestFixture.CALLER_IP, instance);
 
         HttpResponse<String> response = getInstanceId(token);
 
-        assertEquals(200, response.statusCode());
-        assertEquals("i-0123456789abcdef0", response.body());
+        assertEquals(404, response.statusCode());
+        assertFalse(response.body().contains("i-0123456789abcdef0"), response.body());
     }
 
     @Test

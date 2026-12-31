@@ -7,6 +7,7 @@ import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.ApiGatewayService.StoredMapping;
 import io.floci.aws.services.apigateway.model.CustomDomain;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -21,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * Provisions {@code AWS::ApiGatewayV2::DomainName} and {@code AWS::ApiGatewayV2::ApiMapping}.
@@ -42,6 +44,7 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
     private static final Logger LOG = Logger.getLogger(ApiGatewayV2DomainCfnProvisioner.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String DOMAIN_NAME_TYPE = "AWS::ApiGatewayV2::DomainName";
+    private static final int DOMAIN_NAME_MAX_LENGTH = 255;
     private static final String API_MAPPING_TYPE = "AWS::ApiGatewayV2::ApiMapping";
     private static final String NOT_FOUND = "NotFoundException";
     /** The domain a mapping belongs to: its delete needs it, and its physical id does not carry it. */
@@ -149,16 +152,20 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
 
     private void provisionDomainName(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
-        String domainName = ctx.resolveOptional(props, "DomainName");
-        if (isBlank(domainName)) {
+        String explicitName = ctx.resolveOptional(props, "DomainName");
+        if (isBlank(explicitName)) {
             throw new IllegalArgumentException("AWS::ApiGatewayV2::DomainName requires DomainName");
         }
+        NamedChange change = ctx.changes(DOMAIN_NAME_TYPE, props, explicitName, r.getLogicalId(),
+                DOMAIN_NAME_MAX_LENGTH, false, UnaryOperator.identity());
+        String domainName = change.name();
+        boolean inPlace = ctx.isUpdate() && !change.replaces();
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         Map<String, Object> request = domainRequest(domainName, props, tags, ctx);
 
         CustomDomain existing = ctx.isUpdate() ? findDomain(ctx.priorPhysicalId(), ctx.region()) : null;
         CustomDomain provisioned;
-        if (existing != null && ctx.reusesPriorEntity(domainName)) {
+        if (existing != null && inPlace) {
             // Snapshotted before the first change, so a later resource failing the update can put the
             // domain back. The service validates before it writes, so a template the API would refuse
             // changes nothing.
@@ -175,7 +182,7 @@ public class ApiGatewayV2DomainCfnProvisioner implements CfnResourceProvisioner 
                 ApiGatewayService.domainNameArn(ctx.region(), domainName));
         r.getAttributes().put("RegionalDomainName", orEmpty(provisioned.getRegionalDomainName()));
         r.getAttributes().put("RegionalHostedZoneId", orEmpty(provisioned.getRegionalHostedZoneId()));
-        ReplacementCleanup.record(r, ctx, attributesBefore);
+        ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
     }
 
     /** The template's domain in the shape of a v2 {@code CreateDomainName} body. */

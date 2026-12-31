@@ -6,22 +6,26 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
+import io.floci.aws.services.kinesisanalytics.ApplicationConfigurations;
+import io.floci.aws.services.kinesisanalytics.ApplicationConfigurations.LogDestination;
 import io.floci.aws.services.kinesisanalytics.KinesisAnalyticsRuntimes;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
 import io.floci.aws.services.kinesisanalytics.model.SnapshotStatus;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -31,6 +35,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.Closeable;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -56,7 +61,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * code artifact comes up RUNNING as a bare cluster (no job).
  */
 @ApplicationScoped
-public class FlinkContainerManager {
+public class FlinkContainerManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(FlinkContainerManager.class);
     private static final int JOBMANAGER_REST_PORT = 8081;
@@ -177,7 +182,7 @@ public class FlinkContainerManager {
                 .withCmd("jobmanager")
                 .withEnv(awsBaselineEnv)
                 .withEnv("FLINK_PROPERTIES", jmProps)
-                .withDockerNetwork(config.services().dockerNetwork())
+                .withDockerNetwork(config.docker().network())
                 .withHostDockerInternalOnLinux()
                 .withEmbeddedDns()
                 .withLogRotation()
@@ -688,6 +693,21 @@ public class FlinkContainerManager {
         app.setFlinkJobId(null);
     }
 
+    @Override
+    public String shutdownHookName() {
+        return "Flink";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SIDECAR_CONTAINERS + 80;
+    }
+
+    @Override
+    public void onShutdown() {
+        stopAll();
+    }
+
     /**
      * Stops and removes every running Flink container (JobManagers and TaskManagers). Wired into
      * {@code EmulatorLifecycle.onStop()} so containers are torn down on shutdown alongside the other
@@ -764,16 +784,50 @@ public class FlinkContainerManager {
         return container.filter(running -> "running".equals(running.getState()));
     }
 
-    private void attachLogs(FlinkApplication app, String containerId) {
-        String shortId = containerId.length() >= 8 ? containerId.substring(0, 8) : containerId;
-        String logGroup = "/aws/kinesis-analytics/" + app.getApplicationName();
-        String logStream = logStreamer.generateLogStreamName(shortId);
-        String region = regionOf(app);
-        Closeable logHandle = logStreamer.attachPolled(containerId, logGroup, logStream, region,
-                "kinesisanalytics:" + runtimeKey(app));
+    /** Sends what a running cluster logs from now on to the stream the application's logging options name. */
+    public void redirectLogs(FlinkApplication app) {
+        String containerId = containerIds.get(runtimeKey(app));
+        if (containerId == null) {
+            return;
+        }
+        Closeable previous = logStreams.remove(runtimeKey(app));
+        if (previous != null) {
+            try {
+                previous.close();
+            } catch (IOException e) {
+                LOG.warnv(e, "Could not stop forwarding the logs of application {0} to its previous stream",
+                        app.getApplicationName());
+            }
+        }
+        LogDestination destination = logDestination(app, containerId);
+        keepLogStream(app, logStreamer.attachPolledFromNowForAccount(destination.accountId(), containerId,
+                destination.group(), destination.stream(), destination.region(), logPrefix(app)));
+    }
+
+    /** The stream of the application's first logging option, or one in a group of Floci's own when it has none. */
+    private LogDestination logDestination(FlinkApplication app, String containerId) {
+        return app.getLoggingOptions().stream().findFirst()
+                .flatMap(option -> ApplicationConfigurations.logDestination(option.logStreamArn()))
+                .orElseGet(() -> new LogDestination(null, regionOf(app),
+                        "/aws/kinesis-analytics/" + app.getApplicationName(),
+                        logStreamer.generateLogStreamName(
+                                containerId.length() >= 8 ? containerId.substring(0, 8) : containerId)));
+    }
+
+    private String logPrefix(FlinkApplication app) {
+        return "kinesisanalytics:" + runtimeKey(app);
+    }
+
+    private void keepLogStream(FlinkApplication app, Closeable logHandle) {
         if (logHandle != null) {
             logStreams.put(runtimeKey(app), logHandle);
         }
+    }
+
+    private void attachLogs(FlinkApplication app, String containerId) {
+        LogDestination destination = logDestination(app, containerId);
+        keepLogStream(app, logStreamer.attachPolledForAccount(destination.accountId(), containerId,
+                destination.group(), destination.stream(), destination.region(), logPrefix(app)));
     }
 
     private ContainerExec.Result execInContainer(String containerId, String[] cmd) throws Exception {

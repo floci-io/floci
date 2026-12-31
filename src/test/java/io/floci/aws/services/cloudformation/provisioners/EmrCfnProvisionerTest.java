@@ -111,7 +111,7 @@ class EmrCfnProvisionerTest {
         String changed = ENCRYPTION.replace("\"EnableAtRestEncryption\": false", "\"EnableAtRestEncryption\": true");
         StackResource unnamed = resource("my-stack-Security-OLD");
 
-        provisioner.provision(unnamed, json(props(null, changed)),
+        unnamed = ProvisionContexts.provisionUpdate(provisioner, unnamed, json(props(null, changed)),
                 ctx("my-stack-Security-OLD", props(null, ENCRYPTION)));
         AwsException named = assertThrows(AwsException.class,
                 () -> provisioner.provision(resource("tls"), json(props("tls", changed)),
@@ -280,12 +280,12 @@ class EmrCfnProvisionerTest {
 
     @Test
     void anotherCoreInstanceTypeReplacesTheCluster() {
-        StackResource r = created();
+        StackResource previous = created();
         when(emr.runJobFlow(any(), eq("us-east-1"))).thenReturn(emrCluster("j-REPLACEMENT", "STARTING"));
         when(emr.describeCluster("j-REPLACEMENT")).thenReturn(emrCluster("j-REPLACEMENT", "WAITING"));
 
-        provisioner.provision(r, json(clusterProps(2, "m5.2xlarge", "")), ctx(CLUSTER_ID, clusterProps(2, "m5.xlarge",
-                "")));
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, previous,
+                json(clusterProps(2, "m5.2xlarge", "")), ctx(CLUSTER_ID, clusterProps(2, "m5.xlarge", "")));
 
         assertEquals("j-REPLACEMENT", r.getPhysicalId());
         assertEquals(CLUSTER_ID, provisioner.updateCleanupPhysicalId(r));

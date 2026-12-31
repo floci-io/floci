@@ -6,6 +6,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -238,6 +241,57 @@ class IcebergTableMetadataTest {
         assertTrue(metadata.path("partition-specs").get(0).path("type").isMissingNode());
         assertEquals("lake", metadata.path("properties").path("owner").asString());
         assertEquals("s3://lake-bucket/lake/events", metadata.path("location").asString());
+    }
+
+    @Test
+    void aCreateRequestWithoutASchemaIsRefusedAsIcebergRefusesIt() throws Exception {
+        for (String request : List.of("{\"name\":\"events\",\"stage-create\":false}",
+                "{\"name\":\"events\",\"schema\":null}")) {
+            IcebergRestException e = assertThrows(IcebergRestException.class,
+                    () -> IcebergTableMetadata.forCreate(json(request), "s3://lake-bucket/lake/events", 3_000L));
+
+            assertEquals(400, e.code(), request);
+            assertEquals("BadRequestException", e.type(), request);
+            assertEquals("Invalid schema: null", e.getMessage(), request);
+        }
+    }
+
+    @Test
+    void aCreateRequestWhoseSchemaSpecOrOrderIsNotAnObjectIsABadRequest() throws Exception {
+        String schema = "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,"
+                + "\"type\":\"long\"}]}";
+        Map<String, String> requests = Map.of(
+                "{\"name\":\"events\",\"schema\":\"struct\"}", "Cannot parse schema from non-object: \"struct\"",
+                "{\"name\":\"events\",\"schema\":" + schema + ",\"partition-spec\":[]}",
+                "Cannot parse partition spec from non-object: []",
+                "{\"name\":\"events\",\"schema\":" + schema + ",\"write-order\":1}",
+                "Cannot parse sort order from non-object: 1");
+        for (Map.Entry<String, String> request : requests.entrySet()) {
+            IcebergRestException e = assertThrows(IcebergRestException.class, () -> IcebergTableMetadata.forCreate(
+                    json(request.getKey()), "s3://lake-bucket/lake/events", 3_000L));
+
+            assertEquals("BadRequestException", e.type(), request.getKey());
+            assertEquals(request.getValue(), e.getMessage(), request.getKey());
+        }
+    }
+
+    @Test
+    void anUpdateWhoseSchemaSpecOrderOrSnapshotIsMissingOrNotAnObjectIsABadRequest() throws Exception {
+        Map<String, String> updates = Map.of(
+                "{\"action\":\"add-schema\"}", "Cannot parse missing field: schema",
+                "{\"action\":\"add-schema\",\"schema\":null}", "Cannot parse missing field: schema",
+                "{\"action\":\"add-spec\",\"spec\":[]}", "Cannot parse partition spec from non-object: []",
+                "{\"action\":\"add-sort-order\",\"sort-order\":\"x\"}", "Cannot parse sort order from non-object: \"x\"",
+                "{\"action\":\"add-snapshot\"}", "Cannot parse missing field: snapshot");
+        for (Map.Entry<String, String> update : updates.entrySet()) {
+            ObjectNode metadata = IcebergTableMetadata.empty(1_000L);
+
+            IcebergRestException e = assertThrows(IcebergRestException.class,
+                    () -> IcebergTableMetadata.apply(metadata, json("[" + update.getKey() + "]"), 2_000L));
+
+            assertEquals("BadRequestException", e.type(), update.getKey());
+            assertEquals(update.getValue(), e.getMessage(), update.getKey());
+        }
     }
 
     @Test

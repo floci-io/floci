@@ -17,6 +17,7 @@ import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.LaunchType;
+import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.services.eventbridge.model.EcsParameters;
@@ -27,6 +28,8 @@ import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -99,6 +102,7 @@ public class EventBridgeInvoker {
     private final RedshiftDataTargetSubmitter redshiftSubmitter;
     private final AppSyncTargetInvoker appSyncTargetInvoker;
     private final EventBridgeV2Service eventBridgeV2Service;
+    private final ServiceRoleAuthorizer serviceRoles;
     private final ServiceRegistry serviceRegistry;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
@@ -114,12 +118,25 @@ public class EventBridgeInvoker {
                               RedshiftDataService redshiftDataService, RedshiftTargetAuthorizer redshiftTargetAuthorizer,
                               ServiceRegistry serviceRegistry, RegionResolver regionResolver, ObjectMapper objectMapper,
                               EmulatorConfig config, AppSyncTargetInvoker appSyncTargetInvoker,
-                              EventBridgeV2Service eventBridgeV2Service) {
+                              EventBridgeV2Service eventBridgeV2Service, ServiceRoleAuthorizer serviceRoles) {
         this(lambdaService, sqsService, snsService, batchService, firehoseService, kinesisService, eventBridgeService,
                 ecsService, ecsJsonHandler, stepFunctionsService, redshiftDataService, redshiftTargetAuthorizer,
                 serviceRegistry, regionResolver, objectMapper, config,
                 apiDestinationClient(ContainerCaBundle.sslContext(config).orElse(null)), appSyncTargetInvoker,
-                eventBridgeV2Service);
+                eventBridgeV2Service, serviceRoles);
+    }
+
+    public EventBridgeInvoker(LambdaService lambdaService, SqsService sqsService, SnsService snsService,
+                              BatchService batchService, FirehoseService firehoseService, KinesisService kinesisService,
+                              EventBridgeService eventBridgeService, EcsService ecsService,
+                              EcsJsonHandler ecsJsonHandler, StepFunctionsService stepFunctionsService,
+                              RedshiftDataService redshiftDataService, RedshiftTargetAuthorizer redshiftTargetAuthorizer,
+                              ServiceRegistry serviceRegistry, RegionResolver regionResolver, ObjectMapper objectMapper,
+                              EmulatorConfig config, AppSyncTargetInvoker appSyncTargetInvoker,
+                              EventBridgeV2Service eventBridgeV2Service) {
+        this(lambdaService, sqsService, snsService, batchService, firehoseService, kinesisService, eventBridgeService,
+                ecsService, ecsJsonHandler, stepFunctionsService, redshiftDataService, redshiftTargetAuthorizer,
+                serviceRegistry, regionResolver, objectMapper, config, appSyncTargetInvoker, eventBridgeV2Service, null);
     }
 
     public EventBridgeInvoker(LambdaService lambdaService, SqsService sqsService, SnsService snsService,
@@ -188,7 +205,7 @@ public class EventBridgeInvoker {
                                EmulatorConfig config, HttpClient httpClient, AppSyncTargetInvoker appSyncTargetInvoker) {
         this(lambdaService, sqsService, snsService, batchService, firehoseService, null, eventBridgeService,
                 ecsService, ecsJsonHandler, stepFunctionsService, redshiftDataService, redshiftTargetAuthorizer,
-                serviceRegistry, regionResolver, objectMapper, config, httpClient, appSyncTargetInvoker, null);
+                serviceRegistry, regionResolver, objectMapper, config, httpClient, appSyncTargetInvoker, null, null);
     }
 
     private EventBridgeInvoker(LambdaService lambdaService, SqsService sqsService, SnsService snsService,
@@ -198,7 +215,7 @@ public class EventBridgeInvoker {
                                RedshiftDataService redshiftDataService, RedshiftTargetAuthorizer redshiftTargetAuthorizer,
                                ServiceRegistry serviceRegistry, RegionResolver regionResolver, ObjectMapper objectMapper,
                                EmulatorConfig config, HttpClient httpClient, AppSyncTargetInvoker appSyncTargetInvoker,
-                               EventBridgeV2Service eventBridgeV2Service) {
+                               EventBridgeV2Service eventBridgeV2Service, ServiceRoleAuthorizer serviceRoles) {
         this.lambdaService = lambdaService;
         this.sqsService = sqsService;
         this.snsService = snsService;
@@ -214,6 +231,7 @@ public class EventBridgeInvoker {
         this.redshiftSubmitter = new RedshiftDataTargetSubmitter(redshiftDataService, objectMapper);
         this.appSyncTargetInvoker = appSyncTargetInvoker;
         this.eventBridgeV2Service = eventBridgeV2Service;
+        this.serviceRoles = serviceRoles;
         this.serviceRegistry = serviceRegistry;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
@@ -264,6 +282,19 @@ public class EventBridgeInvoker {
 
     /** {@code ruleArn} is the rule that matched, which a role's trust policy may name in {@code aws:SourceArn}. */
     public void invokeTarget(Target target, String eventJson, String region, String ruleArn) {
+        requireRole(target, ruleArn);
+        deliver(target, eventJson, region, ruleArn);
+    }
+
+    /**
+     * Delivers to a target of a rule an AWS service manages: the service sets the rule's targets, not the account, so
+     * the role in a target's RoleArn the account would set is not asked for.
+     */
+    public void invokeManagedTarget(Target target, String eventJson, String region, String ruleArn) {
+        deliver(target, eventJson, region, ruleArn);
+    }
+
+    private void deliver(Target target, String eventJson, String region, String ruleArn) {
         String arn = target.getArn();
         String payload;
         if (target.getInput() != null) {
@@ -277,25 +308,25 @@ public class EventBridgeInvoker {
         }
 
         try {
-            if (arn.contains(":lambda:") || arn.contains(":function:")) {
+            if (AwsArnUtils.isArnFor(arn, "lambda")) {
                 lambdaService.invokeArn(arn, payload.getBytes(), InvocationType.Event);
                 LOG.debugv("EventBridge delivered to Lambda: {0}", arn);
-            } else if (arn.contains(":sqs:")) {
+            } else if (AwsArnUtils.isArnFor(arn, "sqs")) {
                 String queueUrl = AwsArnUtils.arnToQueueUrl(arn, baseUrl);
                 String messageGroupId = target.getSqsParameters() != null
                         ? target.getSqsParameters().getMessageGroupId() : null;
-                sqsService.sendMessage(queueUrl, payload, 0, messageGroupId, null, region);
+                sqsService.sendMessage(queueUrl, payload, null, messageGroupId, null, region);
                 LOG.debugv("EventBridge delivered to SQS: {0}", arn);
-            } else if (arn.contains(":sns:")) {
-                String topicRegion = extractRegionFromArn(arn, region);
+            } else if (AwsArnUtils.isArnFor(arn, "sns")) {
+                String topicRegion = AwsArnUtils.regionOrDefault(arn, region);
                 snsService.publish(arn, null, payload, "EventBridge", topicRegion);
                 LOG.debugv("EventBridge delivered to SNS: {0}", arn);
-            } else if (arn.contains(":batch:") && arn.contains(":job-queue/")) {
+            } else if (AwsArnUtils.isArnFor(arn, "batch", "job-queue")) {
                 if (batchService == null || target.getBatchParameters() == null) {
                     LOG.warnv("EventBridge Batch target missing Batch service or parameters: {0}", arn);
                     return;
                 }
-                String targetRegion = extractRegionFromArn(arn, region);
+                String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
                 batchService.submitFromEventBridge(
                         arn,
                         target.getBatchParameters().getJobDefinition(),
@@ -305,18 +336,18 @@ public class EventBridgeInvoker {
                         targetRegion
                 );
                 LOG.debugv("EventBridge delivered to Batch: {0}", arn);
-            } else if (arn.contains(":ecs:") && arn.contains(":cluster/")) {
+            } else if (AwsArnUtils.isArnFor(arn, "ecs", "cluster")) {
                 if (ecsService == null || target.getEcsParameters() == null) {
                     LOG.warnv("EventBridge ECS target missing ECS service or EcsParameters: {0}", arn);
                     return;
                 }
-                String targetRegion = extractRegionFromArn(arn, region);
+                String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
                 boolean inputOverridden = target.getInput() != null
                         || target.getInputPath() != null
                         || target.getInputTransformer() != null;
                 deliverToEcsRunTask(target, payload, inputOverridden, targetRegion);
                 LOG.debugv("EventBridge delivered to ECS RunTask: {0}", arn);
-            } else if (arn.contains(":firehose:") && arn.contains(":deliverystream/")) {
+            } else if (AwsArnUtils.isArnFor(arn, "firehose", "deliverystream")) {
                 if (firehoseService == null) {
                     LOG.warnv("EventBridge Firehose target missing Firehose service: {0}", arn);
                     return;
@@ -333,8 +364,7 @@ public class EventBridgeInvoker {
                     firehoseService.putRecord(streamArn.accountId(), streamArn.region(), streamName, record);
                 }
                 LOG.debugv("EventBridge delivered to Firehose: {0}", arn);
-            } else if (AwsArnUtils.isArnFor(arn, "kinesis")
-                    && AwsArnUtils.parse(arn).resource().startsWith("stream/")) {
+            } else if (AwsArnUtils.isArnFor(arn, "kinesis", "stream")) {
                 if (kinesisService == null) {
                     throw new AwsException("ServiceNotAvailableException", "Kinesis delivery is not available.", 400);
                 }
@@ -359,14 +389,14 @@ public class EventBridgeInvoker {
                     || AwsArnUtils.isArnFor(arn, "redshift-serverless")) {
                 deliverToRedshiftData(target, arn, eventJson, ruleArn);
             } else if (isStateMachineArn(arn)) {
-                String targetRegion = extractRegionFromArn(arn, region);
+                String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
                 String targetAccount = AwsArnUtils.parse(arn).accountId();
                 RequestScopes.runAs(targetAccount,
                         () -> stepFunctionsService.startExecution(arn, null, payload, targetRegion));
                 LOG.debugv("EventBridge started Step Functions execution: {0}", arn);
-            } else if (arn.contains(":events:") && arn.contains(":event-busv2/")) {
+            } else if (AwsArnUtils.isArnFor(arn, "events", "event-busv2")) {
                 forwardToEventBusV2(arn, ruleArn, eventJson);
-            } else if (arn.contains(":events:") && arn.contains(":event-bus/")) {
+            } else if (AwsArnUtils.isArnFor(arn, "events", "event-bus")) {
                 if (eventBridgeService == null) {
                     LOG.warnv("EventBridge event-bus target missing EventBridge service: {0}", arn);
                     return;
@@ -377,7 +407,7 @@ public class EventBridgeInvoker {
                     LOG.warnv("EventBridge bus-to-bus depth {0} exceeded at target {1}; dropping", depth, arn);
                     return;
                 }
-                String targetRegion = extractRegionFromArn(arn, region);
+                String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
                 // Input overrides shape only Detail; the rest of the entry comes from the original
                 // event envelope, matching AWS event-bus target semantics.
                 JsonNode envelope = objectMapper.readTree(eventJson);
@@ -419,6 +449,7 @@ public class EventBridgeInvoker {
                 if (envelope.hasNonNull("resources") && envelope.get("resources").isArray()) {
                     entry.put("Resources", envelope.get("resources"));
                 }
+                entry.put(EventBridgeService.OTHER_FIELDS, EventBridgeService.otherFields(envelope));
                 // null routes through RequestContext, the only path carrying the legacy-key
                 // fallback; Arn.accountId() is "" when the ARN omits the account segment.
                 String targetAccount = AwsArnUtils.parse(arn).accountId();
@@ -443,9 +474,9 @@ public class EventBridgeInvoker {
                         BUS_TO_BUS_DEPTH.set(depth);
                     }
                 }
-            } else if (arn.contains(":events:") && arn.contains(":api-destination/")) {
+            } else if (AwsArnUtils.isArnFor(arn, "events", "api-destination")) {
                 deliverToApiDestination(target, payload, region);
-            } else if (arn.contains(":appsync:")) {
+            } else if (AwsArnUtils.isArnFor(arn, "appsync")) {
                 if (appSyncTargetInvoker == null) {
                     throw new AwsException("ServiceNotAvailableException", "AppSync delivery is not available.", 400);
                 }
@@ -456,6 +487,28 @@ public class EventBridgeInvoker {
         } catch (JacksonException e) {
             throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
+    }
+
+    /**
+     * Refuses a delivery to a target the rule reaches only as the role in its RoleArn, unless that is a role of the
+     * rule's account trusting EventBridge for the rule. A target reached through its resource-based policy needs no
+     * role.
+     */
+    private void requireRole(Target target, String ruleArn) {
+        if (serviceRoles == null) {
+            return;
+        }
+        IamAuthorizedActions.RuleTargets targets = IamAuthorizedActions.ruleTargets();
+        String service = AwsArnUtils.isArn(target.getArn()) ? AwsArnUtils.parse(target.getArn()).service() : null;
+        if (!targets.needRole(service)) {
+            return;
+        }
+        String ruleAccount = AwsArnUtils.isArn(ruleArn) ? AwsArnUtils.parse(ruleArn).accountId()
+                : regionResolver.getAccountId();
+        serviceRoles.refusal(target.getRoleArn(), ruleAccount, targets.principal(), ruleArn, List.of())
+                .ifPresent(reason -> {
+                    throw new AwsException(targets.roleNotAssumed(), reason, 403);
+                });
     }
 
     private void deliverToRedshiftData(Target target, String targetArn, String eventJson, String ruleArn) {
@@ -470,7 +523,7 @@ public class EventBridgeInvoker {
 
         AwsArnUtils.Arn arn = AwsArnUtils.parse(targetArn);
         String fallbackRegion = regionResolver == null ? null : regionResolver.getRegion();
-        String targetRegion = extractRegionFromArn(targetArn, fallbackRegion);
+        String targetRegion = AwsArnUtils.regionOrDefault(targetArn, fallbackRegion);
         String ruleAccount = regionResolver != null && regionResolver.getAccountId() != null
                 ? regionResolver.getAccountId()
                 : arn.accountId();
@@ -519,16 +572,24 @@ public class EventBridgeInvoker {
                         + "launching without container overrides: {1}", target.getArn(), e.getMessage());
             }
         }
-        ecsService.runTask(
+        RunTaskRequest request = EcsService.runTaskRequest(
                 target.getArn(),
                 ecs.getTaskDefinitionArn(),
                 ecs.getTaskCount() != null ? ecs.getTaskCount() : 1,
                 parseLaunchType(ecs.getLaunchType()),
-                null,
-                ecs.getGroup() != null ? ecs.getGroup() : "eventbridge",
+                ecs.getGroup(),
+                "eventbridge",
                 containerOverrides,
-                ecsNetworkConfiguration(ecs.getNetworkConfiguration()),
-                region);
+                ecsNetworkConfiguration(ecs.getNetworkConfiguration()));
+        request.setCapacityProviderStrategy(
+                EcsJsonHandler.parseCapacityProviderStrategy(ecs.getCapacityProviderStrategy()));
+        request.setPlatformVersion(ecs.getPlatformVersion());
+        request.setReferenceId(ecs.getReferenceId());
+        request.setEnableExecuteCommand(Boolean.TRUE.equals(ecs.getEnableExecuteCommand()));
+        request.setEnableECSManagedTags(Boolean.TRUE.equals(ecs.getEnableECSManagedTags()));
+        request.setPropagateTags(ecs.getPropagateTags());
+        request.setTags(EcsJsonHandler.parseTagMap(ecs.getTags(), "Key", "Value"));
+        ecsService.runTask(request, region);
     }
 
     private static LaunchType parseLaunchType(String launchType) {
@@ -680,10 +741,6 @@ public class EventBridgeInvoker {
             LOG.debugv("EventBridge Batch payload is not a JSON object with Parameters: {0}", e.getMessage());
         }
         return parameters;
-    }
-
-    private static String extractRegionFromArn(String arn, String defaultRegion) {
-        return AwsArnUtils.regionOrDefault(arn, defaultRegion);
     }
 
     private static boolean isStateMachineArn(String arn) {
@@ -936,7 +993,10 @@ public class EventBridgeInvoker {
      * Callers apply them over their own: on a conflict, the connection's value wins.
      */
     public ConnectionHttpParameters connectionHttpParameters(String connectionArn, String region) {
-        Connection connection = eventBridgeService.findConnectionByArn(connectionArn, region);
+        return connectionHttpParameters(eventBridgeService.findConnectionByArn(connectionArn, region));
+    }
+
+    public ConnectionHttpParameters connectionHttpParameters(Connection connection) {
         JsonNode authNode = readAuthParameters(connection);
         ConnectionHttpParameters parameters = invocationHttpParameters(authNode);
         applyConnectionAuth(connection, authNode, parameters.headers());

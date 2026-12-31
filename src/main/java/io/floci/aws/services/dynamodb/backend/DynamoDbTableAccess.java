@@ -58,6 +58,9 @@ public interface DynamoDbTableAccess {
      */
     TableDefinition enableServerSideEncryption(Scope scope, String tableName, String sseType, String kmsMasterKeyId);
 
+    /** One UpdateTable that turns deletion protection on or off. */
+    TableDefinition setDeletionProtection(Scope scope, String tableName, boolean enabled);
+
     TableDefinition createOnDemandTable(Scope scope, String tableName, List<KeySchemaElement> keySchema,
                                         List<AttributeDefinition> attributeDefinitions,
                                         List<GlobalSecondaryIndex> globalSecondaryIndexes,
@@ -67,13 +70,16 @@ public interface DynamoDbTableAccess {
 
     Optional<TableDefinition> findTable(Scope scope, String tableName);
 
-    /**
-     * The direct engine delete, with no deletion-protection check. The public DeleteTable wire
-     * operation, which checks deletion protection, goes through {@link DynamoDbOperations}.
-     */
+    /** Deletes the table, or refuses as DeleteTable does while its deletion protection is on. */
     void deleteTable(Scope scope, String tableName);
 
     TableDefinition enableStream(Scope scope, String tableName, String viewType);
+
+    /**
+     * Puts back the stream a table had before a stack update that is rolled back. When that is not possible, another
+     * stream with {@code viewType} takes its place, so the caller compares the ARN.
+     */
+    TableDefinition restoreStream(Scope scope, String tableName, String streamArn, String viewType);
 
     TableDefinition disableStream(Scope scope, String tableName);
 
@@ -85,9 +91,25 @@ public interface DynamoDbTableAccess {
     TableDefinition updateKinesisStreamingDestination(Scope scope, String tableName, String streamArn,
                                                       String precision);
 
+    /**
+     * Turns point-in-time recovery on or off, as UpdateContinuousBackups does. A null
+     * {@code recoveryPeriodInDays} keeps the period of a table that already has recovery on.
+     */
+    TableDefinition updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
+                                              Integer recoveryPeriodInDays);
+
     TimeToLive timeToLive(Scope scope, String tableName);
 
     void updateTimeToLive(Scope scope, String tableName, String attributeName, boolean enabled);
+
+    /** The resource-based policy attached to the table, empty when it has none. */
+    Optional<String> resourcePolicy(Scope scope, String tableName);
+
+    /** Attaches {@code policy} to the table, replacing the one it has. */
+    void putResourcePolicy(Scope scope, String tableName, String policy);
+
+    /** Detaches the table's resource-based policy; a table with none is left as it is. */
+    void deleteResourcePolicy(Scope scope, String tableName);
 
     Map<String, String> listTagsOfResource(Scope scope, String resourceArn);
 
@@ -102,10 +124,19 @@ public interface DynamoDbTableAccess {
      */
     Map<String, String> storedTags(String arn);
 
+    /**
+     * The table {@code arn} names, in the account and Region the ARN names, read without changing anything; empty for
+     * an ARN naming no table held, an index's, or any other resource's.
+     */
+    Optional<TableDefinition> storedTable(String arn);
+
     TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                         List<String> removeRegions);
 
-    TableDefinition ensureGlobalTable(Scope scope, String tableName);
+    TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled);
+
+    /** Makes the table of the scope's Region a regional one that keeps its items. */
+    TableDefinition disassociateReplica(Scope scope, String tableName);
 
     List<ExplorerResource> resources(String accountId);
 }

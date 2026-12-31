@@ -1,8 +1,8 @@
 package io.floci.aws.config;
 
 import io.floci.aws.core.common.Pem;
-import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
@@ -25,14 +25,14 @@ public final class ServerCertificateRenewal {
     private static final Duration RENEWAL_MARGIN = Duration.ofSeconds(60);
 
     private final FlociCertificateAuthority authority;
-    private final CertificateGenerator generator;
+    private final TlsCertificateGenerator generator;
     private final Clock clock;
 
     /** A listener's server context and the end of its leaf's validity. */
     public record Leaf(SSLContext context, Instant notAfter) {
     }
 
-    public ServerCertificateRenewal(FlociCertificateAuthority authority, CertificateGenerator generator, Clock clock) {
+    public ServerCertificateRenewal(FlociCertificateAuthority authority, TlsCertificateGenerator generator, Clock clock) {
         this.authority = authority;
         this.generator = generator;
         this.clock = clock;
@@ -48,9 +48,9 @@ public final class ServerCertificateRenewal {
         if (caNotAfter.isBefore(notAfter)) {
             notAfter = caNotAfter;
         }
-        CertificateGenerator.GeneratedCertificate generated = generator.generateIssuedCertificate(
-                "localhost", sans, KeyAlgorithm.RSA_2048, null, authority.issuer(),
-                CertificateGenerator.LeafUsage.SERVER, notAfter);
+        TlsCertificateGenerator.GeneratedCertificate generated = generator.generateIssuedCertificate(
+                "localhost", sans, TlsKeyAlgorithm.RSA_2048, null, authority.issuer(),
+                TlsCertificateGenerator.LeafUsage.SERVER, notAfter);
         SSLContext context = authority.serverSslContext(Pem.parseCertificate(generated.certificatePem()),
                 Pem.parsePrivateKey(generated.privateKeyPem()));
         return new Leaf(context, generated.notAfter());

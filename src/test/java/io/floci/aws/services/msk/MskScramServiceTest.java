@@ -116,7 +116,8 @@ class MskScramServiceTest {
         when(kms.describeKey(eq("customer-key"), anyString()))
             .thenReturn(new KmsKey());
         mapper = JacksonConfig.jsonMapper();
-        clusterService = spy(new MskService(storageFactory, config, regionResolver, redpanda));
+        clusterService = spy(new MskService(storageFactory, config, regionResolver, redpanda,
+                mock(MskBrokerAddresses.class)));
         service = new MskScramSecretsService(storageFactory, config, clusterService, redpanda, secrets, kms, mapper);
         cluster = clusterService.createCluster("scram");
         cluster.setContainerId("broker-1");

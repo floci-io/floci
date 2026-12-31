@@ -3,11 +3,14 @@ package io.floci.aws.testutil;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
 
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
 
@@ -69,6 +72,12 @@ public final class IamInlinePolicyMock {
         });
     }
 
+    /** Runs the changes a provisioner makes to a role as one step, which a plain mock would skip. */
+    public static void runRoleChanges(IamService iam) {
+        lenient().when(iam.withRole(any(), any())).thenAnswer(call ->
+                call.<Function<IamRole, Object>>getArgument(1).apply(iam.getRole(call.getArgument(0))));
+    }
+
     private static String userDocument(IamService iam, String principal, String name) {
         IamUser user = iam.getUser(principal);
         return user == null ? iam.getUserPolicy(principal, name) : user.getInlinePolicies().get(name);
@@ -86,7 +95,7 @@ public final class IamInlinePolicyMock {
     }
 
     private static InlinePolicyChange change(String previous, Runnable delete, Consumer<String> write) {
-        return new InlinePolicyChange(previous, () -> {
+        return new InlinePolicyChange(previous, 0, () -> {
             if (previous == null) {
                 delete.run();
             } else {

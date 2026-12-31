@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.tags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -111,15 +112,6 @@ class EmrServerlessCfnProvisionerTest {
         } catch (JacksonException e) {
             throw new IllegalArgumentException(text, e);
         }
-    }
-
-    /** Tags in the order given, as key, value, key, value. */
-    private static Map<String, String> tags(String... keysAndValues) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (int i = 0; i < keysAndValues.length; i += 2) {
-            tags.put(keysAndValues[i], keysAndValues[i + 1]);
-        }
-        return tags;
     }
 
     /** What ListTagsForResource answers for application {@link #ID}, the first time and then every time after. */
@@ -385,9 +377,9 @@ class EmrServerlessCfnProvisionerTest {
     @Test
     void changingTheNameReplacesTheApplicationAndLeavesTheOldOneForTheCleanup() {
         when(applications.createApplication(any())).thenReturn(app("00fnewapp02", Map.of()));
-        StackResource r = provisioned();
 
-        provisioner.provision(r, json("{\"Name\": \"b\", \"ReleaseLabel\": \"emr-7.5.0\", \"Type\": \"SPARK\"}"),
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, provisioned(),
+                json("{\"Name\": \"b\", \"ReleaseLabel\": \"emr-7.5.0\", \"Type\": \"SPARK\"}"),
                 ctx(ID, "{\"Name\": \"a\", \"ReleaseLabel\": \"emr-7.5.0\", \"Type\": \"SPARK\"}"));
 
         assertEquals("00fnewapp02", r.getPhysicalId());
@@ -402,7 +394,7 @@ class EmrServerlessCfnProvisionerTest {
         when(applications.createApplication(any())).thenReturn(app(ID, Map.of()));
         StackResource r = resource();
         r.setPhysicalId("App-0a1b2c3d");
-        r.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "App");
+        r.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", "App"));
 
         provisioner.provision(r, json("{\"ReleaseLabel\": \"emr-7.5.0\", \"Type\": \"SPARK\"}"),
                 ctx("App-0a1b2c3d", "{\"ReleaseLabel\": \"emr-7.5.0\", \"Type\": \"SPARK\"}"));

@@ -11,6 +11,8 @@ public class DocDbInstance {
     private Map<String, String> tags = new LinkedHashMap<>();
     private String dbClusterIdentifier;
     private String dbInstanceClass;
+    /** Null only on a record persisted before the field, which is filled from its cluster on read. */
+    private String availabilityZone;
     private String engineVersion;
     private String status;
     private String endpoint;
@@ -35,6 +37,9 @@ public class DocDbInstance {
 
     public String getDbInstanceClass() { return dbInstanceClass; }
     public void setDbInstanceClass(String dbInstanceClass) { this.dbInstanceClass = dbInstanceClass; }
+
+    public String getAvailabilityZone() { return availabilityZone; }
+    public void setAvailabilityZone(String availabilityZone) { this.availabilityZone = availabilityZone; }
 
     public String getEngineVersion() { return engineVersion; }
     public void setEngineVersion(String engineVersion) { this.engineVersion = engineVersion; }

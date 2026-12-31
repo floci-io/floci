@@ -38,6 +38,11 @@ import static io.floci.aws.services.cloudwatch.metrics.OtlpMetricsValidation.get
  * A data point attribute is also read as {@code @datapoint.<key>}, and the metric name as {@code @datapoint.@name}:
  * "{"http.server.active_requests"} and {"@datapoint.@name"="http.server.active_requests"} are equivalent".
  *
+ * <p>A vended metric OTel enrichment republishes carries its resource's tags as {@code tag.*} resource attributes, the
+ * user guide's "Supported resources and metrics" page says, which PromQL reads as AWS resource tags,
+ * {@code "@aws.tag.Environment"} in the guide's "Querying vended AWS metrics with PromQL". Only a request enrichment
+ * wrote is read so, as a caller cannot set an {@code @aws.} label.
+ *
  * <p>A label with an empty value is no label, as in Prometheus. An attribute value that is not a string is rendered
  * as the OpenTelemetry Collector renders one as a string: a boolean as {@code true} or {@code false}, an integer in
  * decimal, a double as JavaScript prints a number, bytes in base64, and an array or a key-value list as JSON.
@@ -51,6 +56,10 @@ final class PromQlSeries {
     static final String TEMPORALITY = "__temporality__";
     static final String ACCOUNT = "@aws.account";
     static final String REGION = "@aws.region";
+    /** An AWS resource tag of a vended metric, {@code @aws.tag.<key>}. */
+    static final String AWS_TAG = "@aws.tag.";
+    /** The resource attribute OTel enrichment gives a resource tag, {@code tag.<key>}. */
+    static final String TAG_ATTRIBUTE = "tag.";
     static final String RESOURCE = "@resource.";
     static final String RESOURCE_SCHEMA_URL = "@resource.@schema_url";
     static final String SCOPE = "@instrumentation.";
@@ -122,20 +131,23 @@ final class PromQlSeries {
      * explicit-bucket histogram's data points as histogram samples; a data point flagged as having no recorded value
      * carries no sample, nor does a summary's, which the guide does not list among the metric types it stores.
      */
-    static void forEachPoint(Iterable<byte[]> requests, String account, String region, PointVisitor visitor) {
+    static void forEachPoint(Iterable<OtlpMetricsService.StoredRequest> requests, String account, String region,
+                             PointVisitor visitor) {
         OtlpMetricsDecoder decoder = new OtlpMetricsDecoder();
-        for (byte[] bytes : requests) {
+        for (OtlpMetricsService.StoredRequest stored : requests) {
             DynamicMessage request;
             try {
-                request = decoder.decodeProtobuf(bytes);
+                request = decoder.decodeProtobuf(stored.bytes());
             } catch (InvalidProtocolBufferException e) {
-                LOG.warnv(e, "Skipping a stored OTLP metrics request that no longer parses ({0} bytes)", bytes.length);
+                LOG.warnv(e, "Skipping a stored OTLP metrics request that no longer parses ({0} bytes)",
+                        stored.bytes().length);
                 continue;
             }
             for (DynamicMessage resourceMetrics : getList(request, OtlpDescriptors.RESOURCE_METRICS_LIST)) {
                 Map<String, String> resourceLabels = new TreeMap<>();
                 DynamicMessage resource = (DynamicMessage) resourceMetrics.getField(OtlpDescriptors.RESOURCE_FIELD);
-                putAttributes(resourceLabels, RESOURCE, getList(resource, OtlpDescriptors.RESOURCE_ATTRIBUTES));
+                putResourceAttributes(resourceLabels, getList(resource, OtlpDescriptors.RESOURCE_ATTRIBUTES),
+                        stored.enriched());
                 put(resourceLabels, RESOURCE_SCHEMA_URL,
                         (String) resourceMetrics.getField(OtlpDescriptors.RESOURCE_METRICS_SCHEMA_URL));
                 for (DynamicMessage scopeMetrics : getList(resourceMetrics, OtlpDescriptors.SCOPE_METRICS_LIST)) {
@@ -344,6 +356,22 @@ final class PromQlSeries {
             return ((Long) point.getField(OtlpDescriptors.NUMBER_POINT_AS_INT)).doubleValue();
         }
         return null;
+    }
+
+    /**
+     * A resource's attributes as {@code @resource.<key>}, but for an enriched request's {@code tag.<key>}, an AWS
+     * resource tag, which is {@code @aws.tag.<key>}.
+     */
+    private static void putResourceAttributes(Map<String, String> labels, List<DynamicMessage> attributes,
+                                              boolean enriched) {
+        for (DynamicMessage attribute : attributes) {
+            String key = (String) attribute.getField(OtlpDescriptors.KV_KEY);
+            if (!key.isEmpty()) {
+                String name = enriched && key.startsWith(TAG_ATTRIBUTE) && key.length() > TAG_ATTRIBUTE.length()
+                        ? AWS_TAG + key.substring(TAG_ATTRIBUTE.length()) : RESOURCE + key;
+                put(labels, name, text((DynamicMessage) attribute.getField(OtlpDescriptors.KV_VALUE)));
+            }
+        }
     }
 
     private static void putAttributes(Map<String, String> labels, String prefix, List<DynamicMessage> attributes) {

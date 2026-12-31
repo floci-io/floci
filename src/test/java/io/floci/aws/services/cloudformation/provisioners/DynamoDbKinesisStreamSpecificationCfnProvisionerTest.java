@@ -12,6 +12,7 @@ import io.floci.aws.services.dynamodb.NativeDynamoDbTableService;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -28,6 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -60,14 +63,16 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
             + "\"BillingMode\":\"PAY_PER_REQUEST\",\"KinesisStreamSpecification\":"
             + "{\"StreamArn\":\"" + OTHER_STREAM_ARN + "\"}}";
     private static final String UNDECLARED = "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}";
+    private static final String ENABLE = "dynamodb:EnableKinesisStreamingDestination";
 
     private final DynamoDbService dynamoDb = mock(DynamoDbService.class);
     private final NativeDynamoDbTableService tableService = mock(NativeDynamoDbTableService.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final NativeDynamoDbBackend backend =
             new NativeDynamoDbBackend(null, null, tableService, dynamoDb, null, null, mapper);
+    private final CreatedServiceLinkedRoles createdRoles = mock(CreatedServiceLinkedRoles.class);
     private final DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
-            new DynamoDbFacade(backend, backend, new RegionResolver(REGION, "000000000000")));
+            new DynamoDbFacade(backend, backend, new RegionResolver(REGION, "000000000000")), createdRoles);
 
     private ProvisionContext ctx() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
@@ -135,6 +140,25 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
         provisioner.provision(resource(), props(DECLARED), ctx());
 
         verify(tableService).enableKinesisStreamingDestination(TABLE_NAME, STREAM_ARN, MILLISECOND, REGION);
+    }
+
+    /**
+     * An enabled destination has DynamoDB create the service-linked roles of the operation the
+     * generated table records a {@code KinesisStreamSpecification} putting into force,
+     * {@code EnableKinesisStreamingDestination}, where the account has none yet, as that request made
+     * directly does once it succeeds.
+     */
+    @Test
+    void createHasDynamoDbMakeTheRoleItsEnableCreates() throws Exception {
+        newTable();
+
+        provisioner.provision(resource(), props(DECLARED_MICROSECOND), ctx());
+
+        verify(createdRoles).create(eq(ENABLE), argThat(request ->
+                TABLE_NAME.equals(request.path("TableName").asString())
+                && STREAM_ARN.equals(request.path("StreamArn").asString())
+                && MICROSECOND.equals(request.path("EnableKinesisStreamingConfiguration")
+                        .path("ApproximateCreationDateTimePrecision").asString())));
     }
 
     @Test
@@ -231,6 +255,7 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
         assertEquals("Resource of type 'AWS::DynamoDB::Table' with identifier 'orders' did not stabilize.",
                 e.getMessage());
         verify(dynamoDb).deleteTable(TABLE_NAME, REGION);
+        verifyNoInteractions(createdRoles);
     }
 
     /** A stream's name, which {@code Ref} of an AWS::Kinesis::Stream returns, is not its ARN. */
@@ -325,6 +350,8 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
 
         verify(tableService).disableKinesisStreamingDestination(TABLE_NAME, OTHER_STREAM_ARN, REGION);
         verify(tableService).enableKinesisStreamingDestination(TABLE_NAME, STREAM_ARN, MILLISECOND, REGION);
+        verify(createdRoles).create(eq(ENABLE), argThat(request ->
+                STREAM_ARN.equals(request.path("StreamArn").asString())));
     }
 
     /**
@@ -339,6 +366,7 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
 
         verify(tableService).updateKinesisStreamingDestination(TABLE_NAME, STREAM_ARN, MICROSECOND, REGION);
         verifyNoMoreInteractions(tableService);
+        verifyNoInteractions(createdRoles);
     }
 
     @Test
@@ -353,6 +381,8 @@ class DynamoDbKinesisStreamSpecificationCfnProvisionerTest {
 
         verify(tableService).disableKinesisStreamingDestination(TABLE_NAME, STREAM_ARN, REGION);
         verify(tableService).enableKinesisStreamingDestination(TABLE_NAME, OTHER_STREAM_ARN, MILLISECOND, REGION);
+        verify(createdRoles).create(eq(ENABLE), argThat(request ->
+                OTHER_STREAM_ARN.equals(request.path("StreamArn").asString())));
         assertFalse(r.getAttributes().containsKey(CfnRollback.DYNAMODB_TABLE_UPDATE_SNAPSHOT_ATTR));
     }
 

@@ -1,5 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.stepfunctions.model.Execution;
@@ -12,11 +13,14 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -33,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -88,14 +93,43 @@ class AslExecutorNestedSyncTimeoutTest {
                 .findFirst().orElseThrow(() -> new AssertionError("no TaskTimedOut event in " + history));
         assertEquals("states", timedOut.getDetails().get("resourceType"));
         // AWS aborts the child it was waiting on: no error, this exact cause (measured).
-        verify(sfnService).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+        verify(sfnService).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
+    }
+
+    /**
+     * Under enforcement the call aborting the child is checked as the task's role, as a StopExecution made directly
+     * is; refused, it is not made and the child runs on, as the guide says of a role lacking "permission to make the
+     * corresponding API call".
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void underEnforcementTheChildIsAbortedOnlyWhenTheRoleMayStopIt(boolean allowed) {
+        when(sfnService.describeExecution(CHILD_ARN)).thenReturn(child("RUNNING"));
+        LambdaTaskAuthorizer authorizer = mock(LambdaTaskAuthorizer.class);
+        when(authorizer.cancelRefusal(any(), any(), any()))
+                .thenReturn(allowed ? Optional.empty() : Optional.of("not authorized"));
+        // As the real one, at least one set of condition keys: the check's own where the request carries none.
+        when(authorizer.checkContexts(any(), any(), any(), any(), any())).thenReturn(List.of(Map.of()));
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+
+        Execution execution = run(builder(TimeUnit.NANOSECONDS::sleep, System::nanoTime, objectMapper)
+                .config(config).lambdaTaskAuthorizer(authorizer).build(), ".sync", 1, false);
+
+        assertEquals("States.Timeout", execution.getError());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<LambdaTaskAuthorizer.Permission>> checked = ArgumentCaptor.forClass(List.class);
+        verify(authorizer).cancelRefusal(any(), isNull(), checked.capture());
+        assertEquals(List.of(new LambdaTaskAuthorizer.Permission("states:StopExecution", CHILD_ARN)),
+                checked.getValue());
+        verify(sfnService, times(allowed ? 1 : 0)).stopChildExecution(eq(CHILD_ARN), any());
     }
 
     @Test
     void syncStillTimesOutWhenTheChildItAbortsIsGone() {
         when(sfnService.describeExecution(CHILD_ARN)).thenReturn(child("RUNNING"));
         doThrow(new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400))
-                .when(sfnService).stopExecution(eq(CHILD_ARN), any(), any());
+                .when(sfnService).stopChildExecution(eq(CHILD_ARN), any());
 
         Execution execution = run(newExecutor(TimeUnit.NANOSECONDS::sleep), ".sync", 1, false);
 
@@ -107,7 +141,7 @@ class AslExecutorNestedSyncTimeoutTest {
     void anotherRefusalAbortingTheChildFailsTheStateWithIt() {
         when(sfnService.describeExecution(CHILD_ARN)).thenReturn(child("RUNNING"));
         doThrow(new AwsException("ValidationException", "The execution could not be stopped", 400))
-                .when(sfnService).stopExecution(eq(CHILD_ARN), any(), any());
+                .when(sfnService).stopChildExecution(eq(CHILD_ARN), any());
 
         Execution execution = run(newExecutor(TimeUnit.NANOSECONDS::sleep), ".sync", 1, false);
 
@@ -125,7 +159,7 @@ class AslExecutorNestedSyncTimeoutTest {
         JsonNode output = objectMapper.readTree(execution.getOutput());
         assertEquals("States.Timeout", output.path("Error").asString());
         assertTrue(history.stream().anyMatch(event -> "TaskTimedOut".equals(event.getType())));
-        verify(sfnService).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+        verify(sfnService).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
     }
 
     @ParameterizedTest
@@ -146,7 +180,7 @@ class AslExecutorNestedSyncTimeoutTest {
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
         assertEquals(TimeUnit.MILLISECONDS.toNanos(350), nanos.get());
         assertTrue(objectMapper.readTree(execution.getOutput()).path("Output").toString().contains("42"));
-        verify(sfnService, never()).stopExecution(any(), any(), any());
+        verify(sfnService, never()).stopChildExecution(any(), any());
     }
 
     @Test
@@ -158,7 +192,7 @@ class AslExecutorNestedSyncTimeoutTest {
         assertEquals("TIMED_OUT", execution.getStatus());
         assertTrue(history.stream().noneMatch(event -> "TaskTimedOut".equals(event.getType())));
         // Measured on AWS: the child is aborted on the parent's budget too, with the same cause.
-        verify(sfnService).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+        verify(sfnService).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
     }
 
     @Test
@@ -176,7 +210,7 @@ class AslExecutorNestedSyncTimeoutTest {
                 ".sync", 0, false);
 
         assertEquals(1, childPolls.get(), "the parent cancellation wakes the wait without rereading its child");
-        verify(sfnService).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+        verify(sfnService).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
         List<String> types = history.stream().map(HistoryEvent::getType).toList();
         assertTrue(types.stream().noneMatch(type -> type.equals("TaskTimedOut")
                 || type.equals("TaskFailed") || type.startsWith("Execution")
@@ -215,7 +249,7 @@ class AslExecutorNestedSyncTimeoutTest {
             assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
             assertTrue(objectMapper.readTree(execution.getOutput()).path("Output").toString().contains("42"));
             verify(sfnService, times(2)).describeExecution(CHILD_ARN);
-            verify(sfnService, never()).stopExecution(any(), any(), any());
+            verify(sfnService, never()).stopChildExecution(any(), any());
         } finally {
             if (!result.isDone() && waitingThread.get() != null) {
                 waitingThread.get().interrupt();
@@ -237,7 +271,7 @@ class AslExecutorNestedSyncTimeoutTest {
 
         assertEquals("FAILED", execution.getStatus());
         assertEquals("States.TaskFailed", execution.getError());
-        verify(sfnService).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+        verify(sfnService).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
     }
 
     @Test
@@ -254,7 +288,7 @@ class AslExecutorNestedSyncTimeoutTest {
 
         assertEquals("FAILED", execution.getStatus());
         assertEquals("States.TaskFailed", execution.getError());
-        verify(sfnService).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+        verify(sfnService).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
     }
 
     @ParameterizedTest
@@ -279,7 +313,7 @@ class AslExecutorNestedSyncTimeoutTest {
         assertEquals(1, resets.get(), "reset occurs while encoding the child's input");
         assertEquals("FAILED", execution.getStatus());
         assertEquals("States.TaskFailed", execution.getError());
-        verify(sfnService).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+        verify(sfnService).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
     }
 
     @ParameterizedTest
@@ -302,7 +336,7 @@ class AslExecutorNestedSyncTimeoutTest {
         assertEquals(1, waits.get());
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
         assertTrue(history.stream().anyMatch(event -> "TaskTimedOut".equals(event.getType())));
-        verify(sfnService).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+        verify(sfnService).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
     }
 
     @ParameterizedTest
@@ -326,7 +360,7 @@ class AslExecutorNestedSyncTimeoutTest {
         assertEquals("TIMED_OUT", execution.getStatus());
         assertEquals("ExecutionTimedOut", history.getLast().getType());
         assertTrue(history.stream().noneMatch(event -> "TaskTimedOut".equals(event.getType())));
-        verify(sfnService).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+        verify(sfnService).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
     }
 
     @ParameterizedTest
@@ -357,7 +391,7 @@ class AslExecutorNestedSyncTimeoutTest {
             Execution execution = result.get(2, TimeUnit.SECONDS);
             assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
             assertTrue(history.stream().anyMatch(event -> "TaskTimedOut".equals(event.getType())));
-            verify(sfnService).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+            verify(sfnService).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
         } finally {
             executor.clearNestedExecutionWaits();
             result.get(2, TimeUnit.SECONDS);
@@ -389,8 +423,12 @@ class AslExecutorNestedSyncTimeoutTest {
         return newExecutor(sleeper, nanoTime, objectMapper);
     }
 
-    @SuppressWarnings("unchecked")
     private AslExecutor newExecutor(AslExecutor.Sleeper sleeper, LongSupplier nanoTime, ObjectMapper mapper) {
+        return builder(sleeper, nanoTime, mapper).build();
+    }
+
+    @SuppressWarnings("unchecked")
+    private AslExecutorFixture.Builder builder(AslExecutor.Sleeper sleeper, LongSupplier nanoTime, ObjectMapper mapper) {
         Instance<StepFunctionsService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(sfnService);
         return AslExecutorFixture.builder()
@@ -399,8 +437,7 @@ class AslExecutorNestedSyncTimeoutTest {
                 .customResourceLiveness(null)
                 .sleeper(sleeper)
                 .nanoTime(nanoTime)
-                .nestedWaiter(nestedWaiter)
-                .build();
+                .nestedWaiter(nestedWaiter);
     }
 
     private Execution run(AslExecutor executor, String mode, int timeoutSeconds, boolean catchTimeout) {

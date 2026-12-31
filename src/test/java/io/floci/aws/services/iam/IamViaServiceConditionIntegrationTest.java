@@ -49,7 +49,7 @@ class IamViaServiceConditionIntegrationTest {
         try (user; IamClient client = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
                 .credentialsProvider(StaticCredentialsProvider.create(
                         AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey()))).build()) {
-            ListUsersRequest request = ListUsersRequest.builder().overrideConfiguration(
+            ListUsersRequest request = ListUsersRequest.builder().maxItems(1000).overrideConfiguration(
                     override -> override.putHeader("X-Amz-Via-Aws-Service", "true")).build();
             if (allowed) {
                 assertTrue(client.listUsers(request).users().stream().anyMatch(found -> user.name().equals(found.userName())));

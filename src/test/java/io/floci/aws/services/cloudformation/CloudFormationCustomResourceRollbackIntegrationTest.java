@@ -17,11 +17,11 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.CfnRequests.physicalIdUnauthenticated;
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.testing.CfnStackWaits.awaitStatus;
+import static io.floci.aws.testing.QueryRequests.postUnsignedQuery;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * A stack update that changes a custom resource and then fails on a later resource rolls the custom
@@ -57,14 +57,14 @@ class CloudFormationCustomResourceRollbackIntegrationTest {
     }
 
     @Test
-    void laterFailureSendsTheCustomResourceItsOldPropertiesBack() throws InterruptedException {
+    void laterFailureSendsTheCustomResourceItsOldPropertiesBack() {
         String stackName = "cr-rollback-" + Long.toString(System.nanoTime(), 36);
         String stackId = createStack(stackName, template("1", false));
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
         String physicalId = physicalIdUnauthenticated(stackName, "Probe");
 
         updateStack(stackName, template("2", true));
-        awaitStackStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
+        awaitStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
 
         assertEquals(List.of("Create:1", "Update:2", "Update:1"), requests());
         assertProperties(probe.events().get(0), "1", null);
@@ -76,14 +76,14 @@ class CloudFormationCustomResourceRollbackIntegrationTest {
     }
 
     @Test
-    void handlerThatFailsTheRollbackLeavesTheStackUpdateRollbackFailed() throws InterruptedException {
+    void handlerThatFailsTheRollbackLeavesTheStackUpdateRollbackFailed() {
         failOn("Update:1", "cannot restore revision 1");
         String stackName = "cr-rollback-failed-" + Long.toString(System.nanoTime(), 36);
         String stackId = createStack(stackName, template("1", false));
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
 
         updateStack(stackName, template("2", true));
-        awaitStackStatus(stackId, "UPDATE_ROLLBACK_FAILED");
+        awaitStatus(stackId, "UPDATE_ROLLBACK_FAILED");
 
         assertEquals(List.of("Create:1", "Update:2", "Update:1"), requests());
         List<Map<String, String>> probeFailures = XmlParser.extractGroups(describeStackEvents(stackId), "member")
@@ -97,15 +97,15 @@ class CloudFormationCustomResourceRollbackIntegrationTest {
     }
 
     @Test
-    void customResourceWhoseOwnUpdateFailsIsSentItsOldPropertiesBack() throws InterruptedException {
+    void customResourceWhoseOwnUpdateFailsIsSentItsOldPropertiesBack() {
         failOn("Update:3", "forced failure for Update v3");
         String stackName = "cr-own-update-failed-" + Long.toString(System.nanoTime(), 36);
         String stackId = createStack(stackName, template("1", false));
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
         String physicalId = physicalIdUnauthenticated(stackName, "Probe");
 
         updateStack(stackName, template("3", false));
-        awaitStackStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
+        awaitStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
 
         assertEquals(List.of("Create:1", "Update:3", "Update:1"), requests());
         assertProperties(probe.events().get(0), "1", null);
@@ -124,17 +124,17 @@ class CloudFormationCustomResourceRollbackIntegrationTest {
     }
 
     @Test
-    void deleteAfterAFailedRollbackSendsTheOldProperties() throws InterruptedException {
+    void deleteAfterAFailedRollbackSendsTheOldProperties() {
         failOn("Update:1", "cannot restore revision 1");
         String stackName = "cr-delete-after-failed-" + Long.toString(System.nanoTime(), 36);
         String stackId = createStack(stackName, template("1", false));
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
         String physicalId = physicalIdUnauthenticated(stackName, "Probe");
         updateStack(stackName, template("2", true));
-        awaitStackStatus(stackId, "UPDATE_ROLLBACK_FAILED");
+        awaitStatus(stackId, "UPDATE_ROLLBACK_FAILED");
 
         deleteStack(stackName);
-        awaitStackStatus(stackId, "DELETE_COMPLETE");
+        awaitStatus(stackId, "DELETE_COMPLETE");
 
         assertEquals(List.of("Create:1", "Update:2", "Update:1", "Delete:1"), requests());
         assertProperties(probe.events().get(3), "1", null);
@@ -142,14 +142,14 @@ class CloudFormationCustomResourceRollbackIntegrationTest {
     }
 
     @Test
-    void committedReplacementSendsTheReplacedIdADeleteInTheCleanupPhase() throws InterruptedException {
+    void committedReplacementSendsTheReplacedIdADeleteInTheCleanupPhase() {
         probe.physicalId(event -> "probe-" + event.get("ResourceProperties").get("Revision").asString());
         String stackName = "cr-replaced-" + Long.toString(System.nanoTime(), 36);
         String stackId = createStack(stackName, template("1", false));
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
 
         updateStack(stackName, template("2", false));
-        awaitStackStatus(stackId, "UPDATE_COMPLETE");
+        awaitStatus(stackId, "UPDATE_COMPLETE");
 
         assertEquals(List.of("Create:1", "Update:2", "Delete:1"), requests());
         JsonNode delete = probe.events().get(2);
@@ -166,15 +166,15 @@ class CloudFormationCustomResourceRollbackIntegrationTest {
     }
 
     @Test
-    void replacedIdWhoseDeleteFailsDoesNotFailTheUpdate() throws InterruptedException {
+    void replacedIdWhoseDeleteFailsDoesNotFailTheUpdate() {
         probe.physicalId(event -> "probe-" + event.get("ResourceProperties").get("Revision").asString());
         failOn("Delete:1", "still in use");
         String stackName = "cr-replaced-failed-" + Long.toString(System.nanoTime(), 36);
         String stackId = createStack(stackName, template("1", false));
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        awaitStatus(stackId, "CREATE_COMPLETE");
 
         updateStack(stackName, template("2", false));
-        awaitStackStatus(stackId, "UPDATE_COMPLETE");
+        awaitStatus(stackId, "UPDATE_COMPLETE");
 
         assertEquals(List.of("Create:1", "Update:2", "Delete:1", "Delete:1", "Delete:1"), requests());
         List<Map<String, String>> failures = XmlParser.extractGroups(describeStackEvents(stackId), "member")
@@ -258,45 +258,20 @@ class CloudFormationCustomResourceRollbackIntegrationTest {
     }
 
     private static String createStack(String stackName, String template) {
-        String xml = cfn(Map.of("Action", "CreateStack", "StackName", stackName, "TemplateBody", template));
+        String xml = postUnsignedQuery(Map.of(
+                "Action", "CreateStack", "StackName", stackName, "TemplateBody", template));
         return XmlParser.extractFirst(xml, "StackId", null);
     }
 
     private static void updateStack(String stackName, String template) {
-        cfn(Map.of("Action", "UpdateStack", "StackName", stackName, "TemplateBody", template));
+        postUnsignedQuery(Map.of("Action", "UpdateStack", "StackName", stackName, "TemplateBody", template));
     }
 
     private static void deleteStack(String stackName) {
-        cfn(Map.of("Action", "DeleteStack", "StackName", stackName));
+        postUnsignedQuery(Map.of("Action", "DeleteStack", "StackName", stackName));
     }
 
     private static String describeStackEvents(String stackId) {
-        return cfn(Map.of("Action", "DescribeStackEvents", "StackName", stackId));
-    }
-
-    /** Polls DescribeStacks by stack id and returns its XML once the stack reaches {@code status}. */
-    private static String awaitStackStatus(String stackId, String status) throws InterruptedException {
-        String xml = "";
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            xml = cfn(Map.of("Action", "DescribeStacks", "StackName", stackId));
-            if (xml.contains("<StackStatus>" + status + "</StackStatus>")) {
-                return xml;
-            }
-            Thread.sleep(50);
-        }
-        fail("stack " + stackId + " never reached " + status + ": " + xml);
-        return xml;
-    }
-
-    private static String cfn(Map<String, String> params) {
-        return given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParams(params)
-        .when()
-                .post("/")
-        .then()
-                .statusCode(200)
-                .extract().asString();
+        return postUnsignedQuery(Map.of("Action", "DescribeStackEvents", "StackName", stackId));
     }
 }

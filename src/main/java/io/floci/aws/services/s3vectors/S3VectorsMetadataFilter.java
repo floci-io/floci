@@ -9,6 +9,7 @@ import java.util.Map;
 
 final class S3VectorsMetadataFilter {
 
+    private static final int MAX_CONSTRAINTS = 100;
     private static final S3VectorsMetadataFilter MATCH_ALL = new S3VectorsMetadataFilter(metadata -> true);
 
     private final FilterNode root;
@@ -17,11 +18,41 @@ final class S3VectorsMetadataFilter {
         this.root = root;
     }
 
-    static S3VectorsMetadataFilter compile(Object filter) {
+    /**
+     * Compiles {@code filter} for a query of {@code ENHANCED} or of {@code CLASSIC} behavior: only the first takes
+     * {@code $startsWith}, and only the first caps the filter at {@link #MAX_CONSTRAINTS} constraints.
+     */
+    static S3VectorsMetadataFilter compile(Object filter, boolean enhanced) {
         if (filter == null) {
             return MATCH_ALL;
         }
-        return new S3VectorsMetadataFilter(compileFilter(filter));
+        S3VectorsMetadataFilter compiled = new S3VectorsMetadataFilter(compileFilter(filter));
+        if (enhanced && constraints(filter) > MAX_CONSTRAINTS) {
+            throw validation("A metadata filter can have at most " + MAX_CONSTRAINTS + " constraints.");
+        }
+        if (!enhanced && usesPrefix(filter)) {
+            throw validation(Operator.STARTS_WITH.wireValue + " requires the ENHANCED index or query mode.");
+        }
+        return compiled;
+    }
+
+    /** The values {@code filter} evaluates: one for each comparison, and each element of an {@code $in} array. */
+    private static int constraints(Object filter) {
+        if (filter instanceof Map<?, ?> clauses) {
+            return clauses.values().stream().mapToInt(S3VectorsMetadataFilter::constraints).sum();
+        }
+        if (filter instanceof List<?> values) {
+            return values.stream().mapToInt(S3VectorsMetadataFilter::constraints).sum();
+        }
+        return 1;
+    }
+
+    private static boolean usesPrefix(Object filter) {
+        if (filter instanceof Map<?, ?> clauses) {
+            return clauses.containsKey(Operator.STARTS_WITH.wireValue)
+                    || clauses.values().stream().anyMatch(S3VectorsMetadataFilter::usesPrefix);
+        }
+        return filter instanceof List<?> values && values.stream().anyMatch(S3VectorsMetadataFilter::usesPrefix);
     }
 
     boolean matches(Map<String, Object> metadata) {
@@ -93,6 +124,13 @@ final class S3VectorsMetadataFilter {
                 BigDecimal expected = decimal(number, operator.wireValue + " operand");
                 yield orderedComparison(field, operator, expected);
             }
+            case STARTS_WITH -> {
+                if (!(operand instanceof String prefix)) {
+                    throw validation(operator.wireValue + " requires a string operand.");
+                }
+                yield comparison(field, Operator.EQ, actual -> actual instanceof String text
+                        && text.startsWith(prefix));
+            }
             case IN, NIN -> compileMembership(field, operator, operand);
             case EXISTS -> {
                 if (!(operand instanceof Boolean expected)) {
@@ -117,7 +155,7 @@ final class S3VectorsMetadataFilter {
             case GTE -> metadata -> compareNumber(metadata, field, expected, comparison -> comparison >= 0);
             case LT -> metadata -> compareNumber(metadata, field, expected, comparison -> comparison < 0);
             case LTE -> metadata -> compareNumber(metadata, field, expected, comparison -> comparison <= 0);
-            case EQ, NE, IN, NIN, EXISTS, AND, OR ->
+            case EQ, NE, STARTS_WITH, IN, NIN, EXISTS, AND, OR ->
                     throw new IllegalArgumentException("Not an ordered comparison: " + operator.wireValue);
         };
     }
@@ -240,6 +278,7 @@ final class S3VectorsMetadataFilter {
         GTE("$gte"),
         LT("$lt"),
         LTE("$lte"),
+        STARTS_WITH("$startsWith"),
         IN("$in"),
         NIN("$nin"),
         EXISTS("$exists"),

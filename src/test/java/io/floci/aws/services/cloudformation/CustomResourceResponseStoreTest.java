@@ -126,6 +126,27 @@ class CustomResourceResponseStoreTest {
     }
 
     @Test
+    void theWaitSliceLogNamesNoToken() throws Exception {
+        String[] registered = new String[1];
+        List<LogRecord> records = LogCapture.capture(CustomResourceResponseStore.class, () -> {
+            String token = store.register();
+            registered[0] = token;
+            heartbeatDuringWait(token);
+            response.onWait(remaining -> store.complete(token, success()));
+            try {
+                store.await(token, IDLE_TIMEOUT);
+            } catch (TimeoutException e) {
+                throw new AssertionError("the wait timed out", e);
+            }
+        });
+
+        assertTrue(records.stream().anyMatch(record -> LogCapture.formatted(record).contains("wait slice")),
+                "expected the wait-slice record, got: " + records);
+        assertTrue(records.stream().noneMatch(record -> LogCapture.formatted(record).contains(registered[0])),
+                "a token in the log: " + records);
+    }
+
+    @Test
     void toleratedWaitSliceTimeoutIsLogged() throws Exception {
         List<LogRecord> records = LogCapture.capture(CustomResourceResponseStore.class, () -> {
             String token = store.register();

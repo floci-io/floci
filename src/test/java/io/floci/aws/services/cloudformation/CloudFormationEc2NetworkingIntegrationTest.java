@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
 import static io.restassured.RestAssured.given;
@@ -31,7 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * every one of the seven networking resources, which the legacy switch left behind. A second case
  * changes a route table's tag and a subnet's MapPublicIpOnLaunch in place next to a resource that
  * fails, and asserts the rollback puts both back. A third provisions a prefix list that a route
- * targets, updates it in place and rolls a change back. The VPC is
+ * targets, updates it in place and rolls a change back. Another routes to a transit gateway attached
+ * through the EC2 API. The VPC is
  * created through the EC2 API and passed in as a literal: {@code Ec2VpcCfnProvisioner} still
  * re-creates a VPC on every update (the #3033 fix), which would rightly replace everything in it.
  */
@@ -94,6 +96,48 @@ class CloudFormationEc2NetworkingIntegrationTest {
         ec2("DeleteVpc", Map.of("VpcId", vpcId));
     }
 
+    /** A subnet placed by zone id. */
+    private static String zoneIdTemplate(String vpcId, String cidr, String zoneId) {
+        return """
+        {
+          "Resources": {
+            "Subnet": {"Type": "AWS::EC2::Subnet",
+                       "Properties": {"VpcId": "%s", "CidrBlock": "%s", "AvailabilityZoneId": "%s"}}
+          },
+          "Outputs": {"SubnetId": {"Value": {"Ref": "Subnet"}},
+                      "ZoneId": {"Value": {"Fn::GetAtt": ["Subnet", "AvailabilityZoneId"]}}}
+        }
+        """.formatted(vpcId, cidr, zoneId);
+    }
+
+    @Test
+    void aSubnetIsPlacedInTheZoneItsAvailabilityZoneIdNamesAndReplacedWhenTheIdChanges() {
+        String stack = "ec2-subnet-zone-id-" + UUID.randomUUID().toString().substring(0, 8);
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.52.0.0/16")), "<vpcId>", "</vpcId>");
+        try {
+            cloudFormation(stack, "CreateStack", zoneIdTemplate(vpcId, "10.52.0.0/24", "use1-az2"));
+            Map<String, String> created = XmlParser.extractPairs(describeStacks(stack, "CREATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            String subnet = subnetXml(created.get("SubnetId"));
+            assertTrue(subnet.contains("<availabilityZone>us-east-1b</availabilityZone>")
+                    && subnet.contains("<availabilityZoneId>use1-az2</availabilityZoneId>"), subnet);
+            assertEquals("use1-az2", created.get("ZoneId"));
+
+            cloudFormation(stack, "UpdateStack", zoneIdTemplate(vpcId, "10.52.1.0/24", "use1-az3"));
+
+            Map<String, String> moved = XmlParser.extractPairs(describeStacks(stack, "UPDATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            assertFalse(created.get("SubnetId").equals(moved.get("SubnetId")), "a new zone id replaces the subnet");
+            String replacement = subnetXml(moved.get("SubnetId"));
+            assertTrue(replacement.contains("<availabilityZone>us-east-1c</availabilityZone>")
+                    && replacement.contains("<availabilityZoneId>use1-az3</availabilityZoneId>"), replacement);
+        } finally {
+            cloudFormation(stack, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(stack);
+            ec2("DeleteVpc", Map.of("VpcId", vpcId));
+        }
+    }
+
     private static final String REMOVAL_STACK = "ec2-networking-removal-it";
 
     /** A subnet, a route table and an internet gateway that declare their Tags, plus a route table that never does. */
@@ -122,6 +166,7 @@ class CloudFormationEc2NetworkingIntegrationTest {
         Map<String, String> out = XmlParser.extractPairs(describeStacks(REMOVAL_STACK, "CREATE_COMPLETE"),
                 "Outputs", "OutputKey", "OutputValue");
         ec2("CreateTags", Map.of("ResourceId.1", out.get("PlainId"), "Tag.1.Key", "owner", "Tag.1.Value", "outside-owner"));
+        ec2("CreateTags", Map.of("ResourceId.1", out.get("SubnetId"), "Tag.1.Key", "cost-center", "Tag.1.Value", "outside-subnet"));
         assertTrue(subnetXml(out.get("SubnetId")).contains("<value>subnet-net</value>"));
         assertTrue(subnetXml(out.get("SubnetId")).contains("<mapPublicIpOnLaunch>true</mapPublicIpOnLaunch>"));
 
@@ -130,6 +175,8 @@ class CloudFormationEc2NetworkingIntegrationTest {
         describeStacks(REMOVAL_STACK, "UPDATE_COMPLETE");
         String subnet = subnetXml(out.get("SubnetId"));
         assertFalse(subnet.contains("subnet-net"), "the subnet's dropped tag must be gone: " + subnet);
+        assertTrue(subnet.contains("<value>outside-subnet</value>"),
+                "a tag added outside the stack stays when the template drops its Tags: " + subnet);
         assertTrue(subnet.contains("<mapPublicIpOnLaunch>false</mapPublicIpOnLaunch>"), "the dropped flag goes back to false");
         String routeTables = ec2("DescribeRouteTables");
         assertFalse(routeTables.contains("rt-marker"), "the route table's dropped tag must be gone");
@@ -556,6 +603,56 @@ class CloudFormationEc2NetworkingIntegrationTest {
           }
         }
         """.formatted(vpcId, family, maxEntries, entries, tags.isEmpty() ? "" : ", \"Tags\": " + tags, boom);
+    }
+
+    private static final String TRANSIT_GATEWAY_STACK = "ec2-networking-tgw-route-it";
+
+    @Test
+    void aRouteCanTargetATransitGatewayAttachedToItsVpc() {
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.44.0.0/16")), "<vpcId>", "</vpcId>");
+        String subnetId = null;
+        String gatewayId = null;
+        String attachmentId = null;
+        try {
+            subnetId = between(ec2("CreateSubnet", Map.of("VpcId", vpcId, "CidrBlock", "10.44.1.0/24")),
+                    "<subnetId>", "</subnetId>");
+            gatewayId = between(ec2("CreateTransitGateway"), "<transitGatewayId>", "</transitGatewayId>");
+            attachmentId = between(ec2("CreateTransitGatewayVpcAttachment", Map.of("TransitGatewayId", gatewayId,
+                    "VpcId", vpcId, "SubnetIds.1", subnetId)), "<transitGatewayAttachmentId>",
+                    "</transitGatewayAttachmentId>");
+            cloudFormation(TRANSIT_GATEWAY_STACK, "CreateStack", """
+            {
+              "Resources": {
+                "Rt": {"Type": "AWS::EC2::RouteTable", "Properties": {"VpcId": "%s"}},
+                "ToTgw": {"Type": "AWS::EC2::Route",
+                          "Properties": {"RouteTableId": {"Ref": "Rt"}, "DestinationCidrBlock": "10.45.0.0/16",
+                                         "TransitGatewayId": "%s"}}
+              },
+              "Outputs": {"RtId": {"Value": {"Ref": "Rt"}}}
+            }
+            """.formatted(vpcId, gatewayId));
+
+            String rtId = XmlParser.extractPairs(describeStacks(TRANSIT_GATEWAY_STACK, "CREATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue").get("RtId");
+            String routes = ec2("DescribeRouteTables", Map.of("RouteTableId.1", rtId,
+                    "Filter.1.Name", "route.transit-gateway-id", "Filter.1.Value.1", gatewayId));
+            String route = between(routes, "<destinationCidrBlock>10.45.0.0/16</destinationCidrBlock>", "</item>");
+            assertEquals(gatewayId, between(route, "<transitGatewayId>", "</transitGatewayId>"));
+            assertEquals("active", between(route, "<state>", "</state>"));
+        } finally {
+            cloudFormation(TRANSIT_GATEWAY_STACK, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(TRANSIT_GATEWAY_STACK);
+            if (attachmentId != null) {
+                ec2("DeleteTransitGatewayVpcAttachment", Map.of("TransitGatewayAttachmentId", attachmentId));
+            }
+            if (gatewayId != null) {
+                ec2("DeleteTransitGateway", Map.of("TransitGatewayId", gatewayId));
+            }
+            if (subnetId != null) {
+                ec2("DeleteSubnet", Map.of("SubnetId", subnetId));
+            }
+            ec2("DeleteVpc", Map.of("VpcId", vpcId));
+        }
     }
 
     @Test

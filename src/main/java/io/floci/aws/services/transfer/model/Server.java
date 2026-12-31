@@ -16,6 +16,7 @@ public class Server {
     private List<String> protocols;
     private String endpointType;
     private Map<String, Object> endpointDetails;
+    private String vpcEndpointId;
     private String identityProviderType;
     private Map<String, String> identityProviderDetails;
     private String loggingRole;
@@ -46,6 +47,9 @@ public class Server {
 
     public Map<String, Object> getEndpointDetails() { return endpointDetails; }
     public void setEndpointDetails(Map<String, Object> endpointDetails) { this.endpointDetails = endpointDetails; }
+
+    public String getVpcEndpointId() { return vpcEndpointId; }
+    public void setVpcEndpointId(String vpcEndpointId) { this.vpcEndpointId = vpcEndpointId; }
 
     public String getIdentityProviderType() { return identityProviderType; }
     public void setIdentityProviderType(String identityProviderType) { this.identityProviderType = identityProviderType; }

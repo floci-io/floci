@@ -13,7 +13,7 @@ import java.util.UUID;
 
 import static io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreTagFixtures.invalidTagMaps;
 import static io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreTagFixtures.malformedTagBodies;
-import static io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreTagFixtures.numberedTags;
+import static io.floci.aws.testing.TagFixtures.numberedTags;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -47,25 +47,25 @@ class BedrockAgentCoreTagRequestValidationIntegrationTest {
                 } else {
                     spec.body(request);
                 }
-                spec.when().post("/tags/" + arn).then().statusCode(400)
+                spec.when().post("/tags/{arn}", arn).then().statusCode(400)
                         .body("__type", equalTo("ValidationException"));
-                given().when().get("/tags/" + arn).then().statusCode(200)
+                given().when().get("/tags/{arn}", arn).then().statusCode(200)
                         .body("tags", equalTo(Map.of("existing", "kept")));
             }
 
-            Map<String, String> boundary = numberedTags(47);
+            Map<String, String> boundary = numberedTags(0, 47);
             boundary.put("existing", "changed");
             boundary.put("k".repeat(128), "v".repeat(256));
             boundary.put("empty", "");
             given().contentType("application/json").body(Map.of("tags", boundary))
-                    .when().post("/tags/" + arn).then().statusCode(204);
-            given().when().get("/tags/" + arn).then().statusCode(200).body("tags", equalTo(boundary));
+                    .when().post("/tags/{arn}", arn).then().statusCode(204);
+            given().when().get("/tags/{arn}", arn).then().statusCode(200).body("tags", equalTo(boundary));
             given().contentType("application/json").body(Map.of("tags", Map.of("key0", "overwritten")))
-                    .when().post("/tags/" + arn).then().statusCode(204);
+                    .when().post("/tags/{arn}", arn).then().statusCode(204);
             boundary.put("key0", "overwritten");
             given().contentType("application/json").body("{\"tags\":{}}")
-                    .when().post("/tags/" + arn).then().statusCode(204);
-            given().when().get("/tags/" + arn).then().statusCode(200).body("tags", equalTo(boundary));
+                    .when().post("/tags/{arn}", arn).then().statusCode(204);
+            given().when().get("/tags/{arn}", arn).then().statusCode(200).body("tags", equalTo(boundary));
         } finally {
             given().when().delete("/runtimes/" + runtimeId).then().statusCode(202);
         }

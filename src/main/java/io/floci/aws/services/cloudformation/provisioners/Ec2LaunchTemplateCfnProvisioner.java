@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -8,6 +9,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2UserDataDecoder;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -69,8 +71,9 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
             data.setIamInstanceProfile(iamInstanceProfile(node.path("IamInstanceProfile")));
             // MetadataOptions is read as the template writes it: resolving turns AWS::NoValue into ""
             // first, which the typed read would refuse for the block or the hop limit. A
-            // LaunchTemplateData that is absent or an intrinsic call carries no MetadataOptions member.
-            JsonNode written = ctx.engine().omitNoValue(props.get("LaunchTemplateData"));
+            // LaunchTemplateData chosen by Fn::Select, Fn::FindInMap or Fn::GetAtt is read as the
+            // object it resolves to. One that is still a call, such as a Ref, has no members to read.
+            JsonNode written = ctx.engine().resolvePropertyShape(props.get("LaunchTemplateData"));
             JsonNode metadataOptions = written.isObject() && !CloudFormationTemplateEngine.callsIntrinsic(written)
                     ? written.get("MetadataOptions") : null;
             data.setMetadataOptions(Ec2CfnMetadataOptions.read("LaunchTemplateData/MetadataOptions",
@@ -78,6 +81,13 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
             JsonNode capacity = written.isObject() && !CloudFormationTemplateEngine.callsIntrinsic(written)
                     ? written.get("CapacityReservationSpecification") : null;
             data.setCapacityReservationSpecification(capacityReservationSpecification(capacity, ctx.engine()));
+            JsonNode interfaces = launchTemplateMember("NetworkInterfaces", written.get("NetworkInterfaces"), ctx.engine());
+            if (interfaces != null) {
+                for (JsonNode networkInterface : interfaces) {
+                    JsonNode converted = ApiShapeConverter.convert(networkInterface, ApiShapeConverter.OMIT_NULL_PROPERTIES);
+                    data.getNetworkInterfaces().add(MAPPER.treeToValue(converted, LaunchTemplateData.NetworkInterface.class));
+                }
+            }
             if (node.has("SecurityGroupIds")) {
                 List<String> securityGroupIds = new ArrayList<>();
                 for (JsonNode securityGroup : node.get("SecurityGroupIds")) {
@@ -151,11 +161,19 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         return false;
     }
 
+    /** An in-place update records no replacement, so the default would leave the snapshot behind. */
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR);
+        return CfnResourceProvisioner.super.completeUpdate(resource);
+    }
+
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR);
     }
 
+    @RegisterForReflection
     public record LaunchTemplateSnapshot(
             String region,
             String launchTemplateId,
@@ -174,14 +192,18 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification(
-            JsonNode raw, CloudFormationTemplateEngine engine) {
+    private static JsonNode launchTemplateMember(String name, JsonNode raw, CloudFormationTemplateEngine engine) {
         CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(engine);
         String shape = CfnPropertyTypes.memberShape(
-                CfnPropertyTypes.propertyShape("AWS::EC2::LaunchTemplate", "LaunchTemplateData"),
-                "CapacityReservationSpecification");
-        JsonNode block = types.read("LaunchTemplateData/CapacityReservationSpecification", raw, shape);
+                CfnPropertyTypes.propertyShape("AWS::EC2::LaunchTemplate", "LaunchTemplateData"), name);
+        JsonNode block = types.read("LaunchTemplateData/" + name, raw, shape);
         types.finish();
+        return block;
+    }
+
+    private LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification(
+            JsonNode raw, CloudFormationTemplateEngine engine) {
+        JsonNode block = launchTemplateMember("CapacityReservationSpecification", raw, engine);
         if (block == null || block.isEmpty()) {
             return null;
         }

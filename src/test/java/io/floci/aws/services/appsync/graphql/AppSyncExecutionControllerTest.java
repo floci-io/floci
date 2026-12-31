@@ -40,8 +40,12 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -123,6 +127,31 @@ class AppSyncExecutionControllerTest {
     }
 
     @Test
+    void aCallerItsPoliciesAllowNothingOfTheQueryIsRefusedBeforeItRuns() {
+        GraphqlApi api = new GraphqlApi();
+        api.setApiId("api-1");
+        GraphqlSidecarClient.PlanResult plan = new GraphqlSidecarClient.PlanResult("QUERY", List.of());
+        when(appSyncService.getGraphqlApi("api-1")).thenReturn(api);
+        when(authMiddleware.authenticate(any(), any(), any())).thenReturn(authContext(api));
+        when(schemaRegistry.getSdl("api-1")).thenReturn(Optional.of("type Query { hello: String }"));
+        when(schemaCompiler.withDirectivesAndScalars(any())).thenReturn("prepared-sdl");
+        when(schemaCompiler.scalarKindMapping()).thenReturn(Map.of());
+        when(sidecarClient.plan(any(), any(), any(), any())).thenReturn(plan);
+        doThrow(AppSyncAuth.permissionDenied()).when(fieldAuthorizationPlanner).requirePermission(eq(plan), any());
+
+        Response response = controller.execute("api-1", jsonHeaders, "{\"query\":\"{ hello }\"}");
+
+        assertEquals(401, response.getStatus());
+        assertEquals("UnauthorizedException", response.getHeaderString("x-amzn-errortype"));
+        verify(sidecarClient, never()).execute(any(), any(), any(), any(), any(), any());
+
+        // An API with no schema refuses it too, rather than answering that it has none.
+        when(schemaRegistry.getSdl("api-1")).thenReturn(Optional.empty());
+        doThrow(AppSyncAuth.permissionDenied()).when(fieldAuthorizationPlanner).requirePermission(isNull(), any());
+        assertEquals(401, controller.execute("api-1", jsonHeaders, "{\"query\":\"{ hello }\"}").getStatus());
+    }
+
+    @Test
     void emptyBodyReturns400WithErrorTypeHeader() {
         Response response = controller.execute("api-1", jsonHeaders, "");
 
@@ -182,6 +211,36 @@ class AppSyncExecutionControllerTest {
         ArgumentCaptor<AuthRequestInfo> info = ArgumentCaptor.forClass(AuthRequestInfo.class);
         verify(authMiddleware).authenticate(any(), any(), info.capture());
         assertEquals("cn-north-1", info.getValue().region());
+    }
+
+    @Test
+    void aVariableSentAsNullReachesTheAuthorizerAndTheEngine() {
+        GraphqlApi api = new GraphqlApi();
+        api.setApiId("api-1");
+        when(appSyncService.getGraphqlApi("api-1")).thenReturn(api);
+        when(authMiddleware.authenticate(any(), any(), any())).thenReturn(authContext(api));
+        when(schemaRegistry.getSdl("api-1")).thenReturn(Optional.of("type Query { echo(limit: Int): String }"));
+        when(schemaCompiler.withDirectivesAndScalars(any())).thenReturn("prepared-sdl");
+        when(schemaCompiler.scalarKindMapping()).thenReturn(Map.of());
+        when(sidecarClient.plan(any(), any(), any(), any()))
+                .thenReturn(new GraphqlSidecarClient.PlanResult("QUERY", List.of()));
+        when(fieldAuthorizationPlanner.planDenyFields(any(), any())).thenReturn(List.of());
+        AtomicReference<Map<String, Object>> sentToEngine = new AtomicReference<>();
+        when(sidecarClient.execute(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            sentToEngine.set(call.getArgument(3));
+            return Map.of("data", Map.of());
+        });
+
+        Response response = controller.execute("api-1", jsonHeaders,
+                "{\"query\":\"query($limit: Int) { echo(limit: $limit) }\",\"variables\":{\"limit\":null}}");
+
+        assertEquals(200, response.getStatus());
+        ArgumentCaptor<AuthRequestInfo> info = ArgumentCaptor.forClass(AuthRequestInfo.class);
+        verify(authMiddleware).authenticate(any(), any(), info.capture());
+        assertTrue(info.getValue().variables().containsKey("limit"));
+        assertNull(info.getValue().variables().get("limit"));
+        assertTrue(sentToEngine.get().containsKey("limit"));
+        assertNull(sentToEngine.get().get("limit"));
     }
 
     @Test

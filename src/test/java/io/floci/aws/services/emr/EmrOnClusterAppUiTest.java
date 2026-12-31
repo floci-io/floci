@@ -16,6 +16,8 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -121,6 +123,56 @@ class EmrOnClusterAppUiTest {
     }
 
     @Test
+    void theYarnInterfacesOfAClusterWithPemCertificatesAreReachedOverHttpsAndTheirHttpsLinksAreTheBrowsers() {
+        fixture.clusterStorage.webInterfaces.put(RESOURCE_MANAGER, RESOURCE_MANAGER_ON_HOST);
+        fixture.clusterStorage.webInterfaces.put(EmrServerlessSparkRunner.JOB_HISTORY_HTTPS_PORT,
+                new ContainerLifecycleManager.EndpointInfo("localhost", 32803));
+        fixture.service.createSecurityConfiguration("pem", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("tls", true);
+        requested.setReleaseLabel("emr-7.5.0");
+        requested.setApplications("[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"}]");
+        requested.setSecurityConfiguration("pem");
+        EmrCluster cluster = fixture.service.runJobFlow(requested, REGION);
+
+        URI url = URI.create(appUis.onClusterUrl(cluster.getId(), null, null, false).url());
+        AppUiRoute route = appUis.route(url.getAuthority(), "http");
+
+        // The ResourceManager serves HTTPS on its own port, which the proxy reaches, its certificate taken as it is.
+        assertTrue(route.tls());
+        String secret = url.getHost().substring(0, 26);
+        String primary = EmrService.masterPrivateDnsName(cluster);
+        assertEquals("http://" + secret + "-" + RESOURCE_MANAGER + ".emrappui.localhost:4566",
+                route.rewrites().get("https://" + primary + ":" + RESOURCE_MANAGER));
+        // Its JobHistory server, the timeline server and the NodeManager of a primary node that works, on their HTTPS
+        // ports.
+        int jobHistory = EmrServerlessSparkRunner.JOB_HISTORY_HTTPS_PORT;
+        assertEquals("http://" + secret + "-" + jobHistory + ".emrappui.localhost:4566",
+                route.rewrites().get("https://" + primary + ":" + jobHistory));
+        assertTrue(route.rewrites().containsKey("https://" + primary + ":" + EmrClusterStorage.TIMELINE_WEB_PORT));
+        assertTrue(route.rewrites().containsKey("https://" + primary + ":"
+                + EmrClusterStorage.NODE_MANAGER_HTTPS_PORT));
+        assertFalse(route.rewrites().containsKey("http://" + primary + ":" + JOB_HISTORY));
+        URI history = URI.create(appUis.onClusterUrl(cluster.getId(), "JobHistoryServer", null, false).url());
+        assertTrue(history.getAuthority().contains("-19890."), history.toString());
+        assertTrue(appUis.route(history.getAuthority(), "http").tls());
+        // Spark's History Server on its own HTTPS port, where its HTTP one, which YARN's links to an ended application
+        // name on a release that links over HTTP, sends a browser.
+        URI spark = URI.create(appUis.onClusterUrl(cluster.getId(), "SparkHistoryServer", null, false).url());
+        assertTrue(spark.getAuthority().contains("-18480."), spark.toString());
+        String sparkHistory = "http://" + secret + "-18480.emrappui.localhost:4566";
+        assertEquals(sparkHistory, route.rewrites().get("https://" + primary + ":18480"));
+        assertEquals(sparkHistory, route.rewrites().get("http://" + primary + ":18080"));
+        assertFalse(route.rewrites().containsKey("https://" + primary + ":18080"));
+        fixture.clusterStorage.webInterfaces.put(EmrServerlessSparkRunner.SPARK_HISTORY_HTTPS_PORT,
+                new ContainerLifecycleManager.EndpointInfo("localhost", 32804));
+        assertTrue(appUis.route(spark.getAuthority(), "http").tls());
+    }
+
+    @Test
     void aLinkAskedBeforeThePrimaryNodeRunsStartsItOnceAndIsNotReadyUntilThen() {
         String clusterId = yarnCluster().getId();
 
@@ -213,6 +265,35 @@ class EmrOnClusterAppUiTest {
         assertTrue(link.ready());
         assertTrue(link.url().startsWith("http://localhost:4566" + EmrAppUiService.PATH + "?"), link.url());
         assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    /**
+     * Each request through a live interface's link keeps its cluster busy for its AutoTerminationPolicy until the next
+     * look at its work, a minute on; once they stop, the cluster's idle time counts from that look.
+     */
+    @Test
+    void aLinksRequestsKeepItsClusterBusyForItsAutoTerminationPolicy() {
+        fixture.clusterStorage.webInterfaces.put(RESOURCE_MANAGER, RESOURCE_MANAGER_ON_HOST);
+        String clusterId = yarnCluster().getId();
+        fixture.service.putAutoTerminationPolicy(clusterId,
+                EmrService.SNAPSHOT_MAPPER.readTree("{\"IdleTimeout\":60}"));
+        String host = URI.create(appUis.onClusterUrl(clusterId, null, null, false).url()).getAuthority();
+
+        for (int minute = 0; minute < 5; minute++) {
+            assertNull(appUis.route(host, "http").refusal());
+            fixture.pass(Duration.ofMinutes(1));
+        }
+        fixture.pass(Duration.ofSeconds(30));
+        EmrCluster busy = fixture.service.describeCluster(clusterId);
+        assertEquals("WAITING", busy.getState());
+        Instant busyUntil = Collections.max(busy.getWorkUntil().values());
+        fixture.pass(Duration.ofMinutes(1));
+        assertEquals("WAITING", fixture.service.describeCluster(clusterId).getState());
+        fixture.pass(Duration.ofMinutes(1));
+
+        EmrCluster ended = fixture.service.describeCluster(clusterId);
+        assertEquals("TERMINATED", ended.getState());
+        assertEquals(busyUntil.plusSeconds(60), ended.getEndDateTime());
     }
 
     private EmrCluster yarnCluster() {

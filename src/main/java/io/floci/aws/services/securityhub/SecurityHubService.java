@@ -6,14 +6,13 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
-import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.securityhub.model.SecurityHubAssociation;
 import io.floci.aws.services.securityhub.model.SecurityHubMember;
 import io.floci.aws.services.securityhub.model.SecurityHubState;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -31,7 +30,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 @ApplicationScoped
-public class SecurityHubService implements Resettable, StoredResourceArns {
+public class SecurityHubService implements Resettable {
     private static final String SELF_MANAGED = "SELF_MANAGED_SECURITY_HUB";
     private static final String MEMBER_CREATED = "Created";
     private static final String MEMBER_ENABLED = "Enabled";
@@ -255,6 +254,19 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
                 50, 50, "InvalidInputException", "NextToken");
     }
 
+    /** The administrator the request's account is an enabled member of in the Region, or the account itself. */
+    synchronized String administratorOf(String region) {
+        String account = regionResolver.getAccountId();
+        return organizationsService.findManagementAccountForResource(account)
+                .flatMap(management -> states.getForAccount(management, region))
+                .filter(management -> "SecurityHub".equals(management.getAdminFeature()))
+                .map(SecurityHubState::getAdminAccountId)
+                .filter(administrator -> states.getForAccount(administrator, region)
+                        .map(state -> state.getMembers().get(account))
+                        .filter(member -> MEMBER_ENABLED.equals(member.getMemberStatus())).isPresent())
+                .orElse(account);
+    }
+
     /** GetMembers: the named members whatever their status; an account that is not one is reported back. */
     public synchronized MemberLookup getMembers(String region, JsonNode request) {
         SecurityHubState administrator = requireSubscribed(region);
@@ -470,7 +482,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         return result;
     }
 
-    private SecurityHubState requireSubscribed(String region) {
+    SecurityHubState requireSubscribed(String region) {
         SecurityHubState state = state(region);
         if (!state.isEnabled()) {
             throw invalidAccess("Account " + regionResolver.getAccountId() + " is not subscribed to AWS Security Hub");
@@ -824,20 +836,6 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         return result;
     }
 
-    @Override
-    public String namespace() {
-        return "securityhub";
-    }
-
-    /**
-     * A request names its hub by the Region it is signed for, and a configuration policy by the id Security Hub minted,
-     * which its ARN ends in: nothing to find.
-     */
-    @Override
-    public Optional<String> find(String type, List<String> names, String region) {
-        return Optional.empty();
-    }
-
     /**
      * The tags of the hub or the configuration policy whose ARN is {@code arn}, in the request's account, where the tag
      * handlers read: an ARN of another account names none. Read in place from the account's state for the Region the
@@ -845,7 +843,6 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
      * {@link #hubArn} or {@link #policyArn} gives; a hub reads its tags only while Security Hub is enabled there, as
      * the tag handlers do. A policy's tags change in place under this service's lock, so the read takes that lock.
      */
-    @Override
     public synchronized Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "securityhub")) {
             return Map.of();
@@ -1002,7 +999,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         tags.properties().iterator().forEachRemaining(entry -> validateTag(entry.getKey(), entry.getValue()));
     }
 
-    private static void validateTags(Map<String, String> tags) {
+    static void validateTags(Map<String, String> tags) {
         if (tags.size() > 50) {
             throw invalid("Tags must contain at most 50 entries.");
         }
@@ -1012,7 +1009,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
 
     private static void validateTag(String key, JsonNode value) {
         if (key == null || key.isBlank() || key.length() > 128 || key.startsWith("aws:")
-                || !key.matches("[a-zA-Z+\\-=._:/]+")
+                || !key.matches("[a-zA-Z+-=._:/]+")
                 || value == null || !value.isString() || value.stringValue(null).length() > 256) {
             throw invalid("Tags contain an invalid key or value.");
         }
@@ -1188,7 +1185,7 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         return JsonNodes.intValue(node);
     }
 
-    private static AwsException invalid(String message) {
+    static AwsException invalid(String message) {
         return new AwsException("InvalidInputException", message, 400);
     }
 
@@ -1196,11 +1193,15 @@ public class SecurityHubService implements Resettable, StoredResourceArns {
         return new AwsException("InvalidAccessException", message, 401);
     }
 
-    private static AwsException conflict(String message) {
+    static AwsException conflict(String message) {
         return new AwsException("ResourceConflictException", message, 409);
     }
 
-    private static AwsException notFound(String message) {
+    static AwsException limitExceeded(String message) {
+        return new AwsException("LimitExceededException", message, 429);
+    }
+
+    static AwsException notFound(String message) {
         return new AwsException("ResourceNotFoundException", message, 404);
     }
 

@@ -1,18 +1,52 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.PartitionMatrix;
+import io.floci.aws.testing.PartitionMatrix.PartitionCase;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AwsRegionsTest {
+
+    /** Each partition's {@code implicitGlobalRegion} in botocore's {@code partitions.json}. */
+    private static final Map<String, String> GLOBAL_REGIONS = Map.of(
+            "aws", "us-east-1",
+            "aws-cn", "cn-northwest-1",
+            "aws-us-gov", "us-gov-west-1",
+            "aws-iso", "us-iso-east-1",
+            "aws-iso-b", "us-isob-east-1",
+            "aws-iso-e", "eu-isoe-west-1",
+            "aws-iso-f", "us-isof-south-1",
+            "aws-eusc", "eusc-de-east-1");
+
+    @ParameterizedTest
+    @MethodSource("io.floci.aws.testing.PartitionMatrix#cases")
+    void everyRegionOfAPartitionSharesItsGlobalRegion(PartitionCase partitionCase) {
+        String expected = GLOBAL_REGIONS.get(partitionCase.partition());
+
+        assertEquals(expected, AwsRegions.globalRegionFor(partitionCase.region()));
+        for (String region : AwsRegions.advertised(partitionCase.partition())) {
+            assertEquals(expected, AwsRegions.globalRegionFor(region), region);
+        }
+        assertEquals(expected, PartitionMatrix.regionResolver(partitionCase).getGlobalRegion());
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = "polygondwanaland-west-1")
+    void aRegionNoPartitionPublishesGetsTheCommercialGlobalRegion(String region) {
+        assertEquals("us-east-1", AwsRegions.globalRegionFor(region));
+    }
 
     @ParameterizedTest
     @CsvSource({

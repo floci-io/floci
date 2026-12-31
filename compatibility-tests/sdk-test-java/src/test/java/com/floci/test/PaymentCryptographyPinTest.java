@@ -9,8 +9,16 @@ import software.amazon.awssdk.services.paymentcryptography.model.KeyClass;
 import software.amazon.awssdk.services.paymentcryptography.model.KeyModesOfUse;
 import software.amazon.awssdk.services.paymentcryptography.model.KeyUsage;
 import software.amazon.awssdk.services.paymentcryptographydata.PaymentCryptographyDataClient;
+import software.amazon.awssdk.services.paymentcryptographydata.model.DerivationMethodAttributes;
+import software.amazon.awssdk.services.paymentcryptographydata.model.EmvCommonAttributes;
+import software.amazon.awssdk.services.paymentcryptographydata.model.EmvEncryptionMode;
+import software.amazon.awssdk.services.paymentcryptographydata.model.GenerateMacEmvPinChangeResponse;
 import software.amazon.awssdk.services.paymentcryptographydata.model.GeneratePinDataResponse;
+import software.amazon.awssdk.services.paymentcryptographydata.model.MajorKeyDerivationMode;
+import software.amazon.awssdk.services.paymentcryptographydata.model.PinBlockFormatForEmvPinChange;
 import software.amazon.awssdk.services.paymentcryptographydata.model.PinBlockFormatForPinData;
+import software.amazon.awssdk.services.paymentcryptographydata.model.PinBlockLengthPosition;
+import software.amazon.awssdk.services.paymentcryptographydata.model.PinBlockPaddingType;
 import software.amazon.awssdk.services.paymentcryptographydata.model.PinData;
 import software.amazon.awssdk.services.paymentcryptographydata.model.PinGenerationAttributes;
 import software.amazon.awssdk.services.paymentcryptographydata.model.PinVerificationAttributes;
@@ -31,6 +39,10 @@ class PaymentCryptographyPinTest {
 
     /** The account number the PIN belongs to. */
     private static final String PAN = "5081470082639564";
+
+    /** The account field of the account number: its twelve right-most digits without the
+     * check digit. It is what a caller that holds the PIN block holds. */
+    private static final String ACCOUNT_FIELD = "147008263956";
 
     /** The index of the verification key the PVV is computed under. */
     private static final int VERIFICATION_KEY_INDEX = 1;
@@ -224,6 +236,109 @@ class PaymentCryptographyPinTest {
 
         assertThat(block0).isNotBlank();
         assertThat(block0).hasSize(16);
+    }
+
+    @Test
+    @DisplayName("a PIN block bound to the account field translates")
+    void aPinBlockBoundToTheAccountFieldTranslates() {
+        // The account field is the twelve right-most digits of the account number without
+        // its check digit, and a caller that holds the PIN block holds the field: the
+        // translation attributes carry it, and the service reads it as the field.
+        String outgoingKeyArn = createKeyArn(KeyAlgorithm.TDES_2_KEY,
+                KeyUsage.TR31_P0_PIN_ENCRYPTION_KEY, m -> m.encrypt(true).decrypt(true));
+
+        // The block the acquirer sends is bound to the account field of the account number.
+        GeneratePinDataResponse generated = client.generatePinData(r -> r
+                .encryptionKeyIdentifier(pinEncryptionKeyArn)
+                .generationKeyIdentifier(visaVerificationKeyArn)
+                .pinBlockFormat(PinBlockFormatForPinData.ISO_FORMAT_0)
+                .primaryAccountNumber(PAN)
+                .generationAttributes(PinGenerationAttributes.builder()
+                        .visaPin(VisaPin.builder()
+                                .pinVerificationKeyIndex(VERIFICATION_KEY_INDEX)
+                                .build())
+                        .build()));
+        String block0 = generated.encryptedPinBlock();
+        String value = generated.pinData().verificationValue();
+
+        String translated = client.translatePinData(r -> r
+                .encryptedPinBlock(block0)
+                .incomingKeyIdentifier(pinEncryptionKeyArn)
+                .outgoingKeyIdentifier(outgoingKeyArn)
+                .incomingTranslationAttributes(TranslationIsoFormats.builder()
+                        .isoFormat0(TranslationPinDataIsoFormat034.builder()
+                                .primaryAccountNumber(ACCOUNT_FIELD)
+                                .build())
+                        .build())
+                .outgoingTranslationAttributes(TranslationIsoFormats.builder()
+                        .isoFormat0(TranslationPinDataIsoFormat034.builder()
+                                .primaryAccountNumber(ACCOUNT_FIELD)
+                                .build())
+                        .build()))
+                .pinBlock();
+
+        assertThat(translated).isNotBlank();
+        assertThat(translated).hasSize(16);
+
+        // The translated block still verifies against the verification value that goes
+        // with it: the PIN survived the translation, bound to the same account.
+        client.verifyPinData(r -> r
+                .encryptionKeyIdentifier(outgoingKeyArn)
+                .verificationKeyIdentifier(visaVerificationKeyArn)
+                .pinBlockFormat(PinBlockFormatForPinData.ISO_FORMAT_0)
+                .primaryAccountNumber(PAN)
+                .encryptedPinBlock(translated)
+                .verificationAttributes(PinVerificationAttributes.builder()
+                        .visaPin(VisaPinVerification.builder()
+                                .pinVerificationKeyIndex(VERIFICATION_KEY_INDEX)
+                                .verificationValue(value)
+                                .build())
+                        .build()));
+    }
+
+    @Test
+    @DisplayName("an EMV PIN change answers the enciphered PIN block and the script MAC")
+    void anEmvPinChangeAnswersTheBlockAndTheMac() {
+        String integrityKeyArn = createKeyArn(KeyAlgorithm.TDES_2_KEY,
+                KeyUsage.TR31_E2_EMV_MKEY_INTEGRITY, m -> m.deriveKey(true));
+        String confidentialityKeyArn = createKeyArn(KeyAlgorithm.TDES_2_KEY,
+                KeyUsage.TR31_E1_EMV_MKEY_CONFIDENTIALITY, m -> m.deriveKey(true));
+        String newBlock = client.generatePinData(r -> r
+                .encryptionKeyIdentifier(pinEncryptionKeyArn)
+                .generationKeyIdentifier(visaVerificationKeyArn)
+                .pinBlockFormat(PinBlockFormatForPinData.ISO_FORMAT_0)
+                .primaryAccountNumber(PAN)
+                .generationAttributes(PinGenerationAttributes.builder()
+                        .visaPin(VisaPin.builder()
+                                .pinVerificationKeyIndex(VERIFICATION_KEY_INDEX)
+                                .build())
+                        .build()))
+                .encryptedPinBlock();
+
+        GenerateMacEmvPinChangeResponse changed = client.generateMacEmvPinChange(r -> r
+                .newPinPekIdentifier(pinEncryptionKeyArn)
+                .newEncryptedPinBlock(newBlock)
+                .pinBlockFormat(PinBlockFormatForEmvPinChange.ISO_FORMAT_0)
+                .secureMessagingIntegrityKeyIdentifier(integrityKeyArn)
+                .secureMessagingConfidentialityKeyIdentifier(confidentialityKeyArn)
+                .messageData("00A4040008A000000004101080D80500000001010A04000000000000")
+                .derivationMethodAttributes(DerivationMethodAttributes.builder()
+                        .emvCommon(EmvCommonAttributes.builder()
+                                .majorKeyDerivationMode(MajorKeyDerivationMode.EMV_OPTION_A)
+                                .primaryAccountNumber(PAN)
+                                .panSequenceNumber("00")
+                                .applicationCryptogram("1234567890123457")
+                                .mode(EmvEncryptionMode.CBC)
+                                .pinBlockPaddingType(PinBlockPaddingType.NO_PADDING)
+                                .pinBlockLengthPosition(PinBlockLengthPosition.NONE)
+                                .build())
+                        .build()));
+
+        assertThat(changed.encryptedPinBlock()).hasSize(16).isNotEqualTo(newBlock);
+        assertThat(changed.mac()).hasSize(16);
+        assertThat(changed.newPinPekArn()).isEqualTo(pinEncryptionKeyArn);
+        assertThat(changed.secureMessagingIntegrityKeyArn()).isEqualTo(integrityKeyArn);
+        assertThat(changed.secureMessagingConfidentialityKeyArn()).isEqualTo(confidentialityKeyArn);
     }
 
     @Test

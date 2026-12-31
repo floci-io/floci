@@ -40,7 +40,7 @@ selects Classic. With neither present the request goes to ELB v2.
 | ConfigureHealthCheck | Replaces the health check and re-arms Floci's checker. |
 | RegisterInstancesWithLoadBalancer | Registers EC2 instances and returns the full registered set. |
 | DeregisterInstancesFromLoadBalancer | Removes instances and returns the remaining set. |
-| DescribeInstanceHealth | Returns `InstanceStates` for the named instances, or for every registered instance. |
+| DescribeInstanceHealth | Returns health for named instances, including `OutOfService` for a deregistered EC2 instance. Omitting the IDs lists current registrations. Terminated instances are omitted. |
 | ModifyLoadBalancerAttributes | Updates cross-zone, access log, connection draining, connection settings, and additional attributes. Unsent members keep their current value. |
 | DescribeLoadBalancerAttributes | Returns the full attribute structure. |
 | ApplySecurityGroupsToLoadBalancer | Replaces the security groups. |
@@ -88,6 +88,10 @@ opened and no traffic is forwarded. Only the control plane and health checking a
 - An Auto Scaling group that names Classic load balancers in `LoadBalancerNames` has its instances
   registered and deregistered automatically, so a Terraform `min_elb_capacity` wait can be
   satisfied.
+- A Query list is read at every number the request gives, past a gap and in the bare `Subnets.N`
+  spelling too, so IAM checks each subnet, security group, load balancer and tag a request acts on.
+  A member numbered 0 is refused with `MalformedInput`, and a tag without a `Key` with
+  `ValidationError`.
 - A listener's `SSLCertificateId` must name an existing certificate: an IAM server certificate ARN
   or an ACM certificate ARN. `CreateLoadBalancer` and `CreateLoadBalancerListeners` reject a
   missing one with `CertificateNotFound`, and a blank one on an HTTPS or SSL listener; an HTTP or

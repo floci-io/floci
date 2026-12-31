@@ -314,6 +314,40 @@ class EcsFargateEdgeCaseIntegrationTest {
     }
 
     /**
+     * The deserializer reads every member of a container definition as it reads its
+     * linuxParameters: a {@code privileged} of 1 is refused as {@code initProcessEnabled}'s is,
+     * not read as true, and a boolean as text is read in any case, a mount point's and a volume's
+     * {@code readOnly} too.
+     */
+    @Test
+    void aContainerDefinitionMemberOfTheWrongJsonTypeIsRefusedFirst() {
+        String body = "{\"family\":\"edge-container-types-%s\",\"requiresCompatibilities\":[\"EC2\"],"
+                + "\"networkMode\":\"bridge\",\"memory\":\"512\",\"containerDefinitions\":"
+                + "[{\"name\":\"app\",\"image\":\"nginx:latest\",%s}]}";
+        String[][] refused = {
+                {"privnum", "\"privileged\":1", "NUMBER_VALUE cannot be converted to Boolean"},
+                {"privtext", "\"privileged\":\"abc\"", "Unexpected token received from parser"},
+                {"essentialnum", "\"essential\":0", "NUMBER_VALUE cannot be converted to Boolean"},
+                {"cpustring", "\"cpu\":\"256\"", "STRING_VALUE cannot be converted to Integer"},
+        };
+        for (String[] c : refused) {
+            call("RegisterTaskDefinition", body.formatted(c[0], c[1]), 400).then()
+                    .body("__type", containsString("InvalidParameterException"))
+                    .body("message", equalTo(c[2]));
+        }
+        call("RegisterTaskDefinition", body.formatted("privcase", "\"privileged\":\"TRUE\""), 200).then()
+                .body("taskDefinition.containerDefinitions[0].privileged", equalTo(true));
+        String mounts = "{\"family\":\"edge-container-types-mounts\",\"requiresCompatibilities\":[\"EC2\"],"
+                + "\"networkMode\":\"bridge\",\"memory\":\"512\",\"volumes\":[{\"name\":\"data\"}],"
+                + "\"containerDefinitions\":[{\"name\":\"store\",\"image\":\"nginx:latest\"},{\"name\":\"app\","
+                + "\"image\":\"nginx:latest\",\"mountPoints\":[{\"sourceVolume\":\"data\",\"containerPath\":\"/d\","
+                + "\"readOnly\":\"TRUE\"}],\"volumesFrom\":[{\"sourceContainer\":\"store\",\"readOnly\":\"True\"}]}]}";
+        call("RegisterTaskDefinition", mounts, 200).then()
+                .body("taskDefinition.containerDefinitions[1].mountPoints[0].readOnly", equalTo(true))
+                .body("taskDefinition.containerDefinitions[1].volumesFrom[0].readOnly", equalTo(true));
+    }
+
+    /**
      * Measured: numbers are stored as the integers AWS reads (the fraction dropped, the range
      * capped), a boolean as text is read in any case, and a null member or list entry is absent.
      */
@@ -422,6 +456,49 @@ class EcsFargateEdgeCaseIntegrationTest {
                 .then()
                 .body("tasks[0].tags[0].key", equalTo("owner"))
                 .body("tasks[0].tags[0].value", equalTo("platform"));
+    }
+
+    @Test
+    void managedTagsNameTheClusterOfAStandaloneTask() {
+        String family = seed("edge-managed-tags");
+
+        call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"" + family
+                + "\",\"launchType\":\"FARGATE\"," + NETWORK + ",\"enableECSManagedTags\":true}", 200)
+                .then()
+                .body("tasks[0].tags.size()", equalTo(1))
+                .body("tasks[0].tags[0].key", equalTo("aws:ecs:clusterName"))
+                .body("tasks[0].tags[0].value", equalTo(CLUSTER));
+    }
+
+    @Test
+    void aCallerCannotSetOrRemoveAManagedTag() {
+        String family = seed("edge-reserved-tags");
+        String task = call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"" + family
+                + "\",\"launchType\":\"FARGATE\"," + NETWORK + ",\"enableECSManagedTags\":true}", 200)
+                .path("tasks[0].taskArn");
+
+        call("TagResource", "{\"resourceArn\":\"" + task
+                + "\",\"tags\":[{\"key\":\"aws:ecs:clusterName\",\"value\":\"other\"}]}", 400)
+                .then().body("message", containsString("reserved for AWS use"));
+        call("UntagResource", "{\"resourceArn\":\"" + task + "\",\"tagKeys\":[\"AWS:ecs:clusterName\"]}", 400)
+                .then().body("message", containsString("reserved for AWS use"));
+
+        call("ListTagsForResource", "{\"resourceArn\":\"" + task + "\"}", 200)
+                .then()
+                .body("tags.size()", equalTo(1))
+                .body("tags[0].value", equalTo(CLUSTER));
+    }
+
+    @Test
+    void aTagValueWithTheReservedPrefixIsRefused() {
+        String cluster = call("CreateCluster", "{\"clusterName\":\"" + CLUSTER + "\"}", 200).path("cluster.clusterArn");
+
+        call("TagResource", "{\"resourceArn\":\"" + cluster
+                + "\",\"tags\":[{\"key\":\"team\",\"value\":\"AWS:something\"}]}", 400)
+                .then().body("message", equalTo("Tag values cannot start with aws:, which is reserved for AWS use."));
+
+        call("ListTagsForResource", "{\"resourceArn\":\"" + cluster + "\"}", 200)
+                .then().body("tags.key", not(hasItems("team")));
     }
 
     /**
@@ -1112,6 +1189,34 @@ class EcsFargateEdgeCaseIntegrationTest {
     }
 
     @Test
+    void aServiceAndItsTaskSetsTakeNoClusterOfAnotherRegion() {
+        String otherClusterArn = given().contentType(CT).header("X-Amz-Target", TARGET + "CreateCluster")
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=AKID/20260215/us-west-2/ecs/aws4_request, "
+                        + "SignedHeaders=host, Signature=abc")
+                .body("{\"clusterName\":\"" + CLUSTER + "\"}")
+                .when().post("/")
+                .then().statusCode(200)
+                .extract().path("cluster.clusterArn");
+        assertEquals("arn:aws:ecs:us-west-2:000000000000:cluster/" + CLUSTER, otherClusterArn);
+        String family = seedExternalService("edge-taskset-region");
+        String taskSetArns = "arn:aws:ecs:us-east-1:000000000000:task-set/" + CLUSTER + "/edge-taskset-region/";
+
+        String members = ",\"taskDefinition\":\"" + family + "\",\"cluster\":\"" + otherClusterArn + "\"}";
+        call("CreateService", "{\"serviceName\":\"edge-taskset-other\"" + members, 400)
+                .then().body("message", equalTo("Invalid Region in ARN"));
+        call("CreateTaskSet", "{\"service\":\"edge-taskset-region\"" + members, 400)
+                .then().body("message", equalTo("Invalid Region in ARN"));
+        call("DescribeTaskSets", "{\"cluster\":\"" + otherClusterArn + "\",\"service\":\"edge-taskset-region\"}", 400)
+                .then().body("message", equalTo("Invalid Region in ARN"));
+        Response created = call("CreateTaskSet", "{\"cluster\":\"" + CLUSTER
+                + "\",\"service\":\"edge-taskset-region\",\"taskDefinition\":\"" + family + "\"}", 200);
+        created.then().body("taskSet.taskSetArn", equalTo(taskSetArns + created.jsonPath().getString("taskSet.id")));
+        call("DescribeTaskSets", "{\"cluster\":\"" + CLUSTER + "\",\"service\":\"edge-taskset-region\","
+                + "\"taskSets\":[\"ecs-svc/0000000000000000001\"]}", 200)
+                .then().body("failures[0].arn", equalTo(taskSetArns + "ecs-svc/0000000000000000001"));
+    }
+
+    @Test
     void aTaskSetNeedsAServiceThatUsesAnExternalDeploymentController() {
         String family = seed("edge-rolling-td");
         call("CreateService", "{\"cluster\":\"" + CLUSTER + "\",\"serviceName\":\"edge-rolling-svc\","
@@ -1155,6 +1260,16 @@ class EcsFargateEdgeCaseIntegrationTest {
                 .body("taskSet.loadBalancers[0].containerPort", equalTo(80));
 
         String id = created.jsonPath().getString("taskSet.id");
+        String taskSetArns = "arn:aws:ecs:us-east-1:000000000000:task-set/" + CLUSTER + "/edge-taskset-svc/";
+        created.then().body("taskSet.taskSetArn", equalTo(taskSetArns + id));
+
+        // A task set the service doesn't have is reported MISSING under the ARN it would have had.
+        call("DescribeTaskSets", "{\"cluster\":\"" + CLUSTER + "\",\"service\":\"edge-taskset-svc\","
+                + "\"taskSets\":[\"ecs-svc/0000000000000000000\"]}", 200)
+                .then()
+                .body("taskSets", hasSize(0))
+                .body("failures[0].arn", equalTo(taskSetArns + "ecs-svc/0000000000000000000"))
+                .body("failures[0].reason", equalTo("MISSING"));
 
         // Tags come back from DescribeTaskSets only when the request asks for them.
         call("DescribeTaskSets", "{\"cluster\":\"" + CLUSTER + "\",\"service\":\"edge-taskset-svc\"}", 200)
@@ -1655,8 +1770,7 @@ class EcsFargateEdgeCaseIntegrationTest {
                 + "\"capacityProviders\":[],\"defaultCapacityProviderStrategy\":[]}", 200);
         call("DeleteCapacityProvider", "{\"capacityProvider\":\"" + name + "\"}", 200)
                 .then().body("capacityProvider.updateStatus", equalTo("DELETE_IN_PROGRESS"))
-                // DELETE_IN_PROGRESS is an updateStatus, never one of the four status values.
-                .body("capacityProvider.status", equalTo("ACTIVE"));
+                .body("capacityProvider.status", equalTo("DEPROVISIONING"));
     }
 
     @Test

@@ -1,15 +1,21 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
+import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
@@ -21,6 +27,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -30,6 +37,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -40,6 +48,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /** {@code AWS::SNS::Topic}, {@code AWS::SNS::Subscription} and {@code AWS::SNS::TopicPolicy}. */
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class SnsCfnProvisionerTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -132,8 +141,37 @@ class SnsCfnProvisionerTest {
         assertEquals(TOPIC_ARN, r.getPhysicalId());
         // TopicArn is the attribute aws-sns-topic.json declares; Arn is kept for templates written
         // against earlier releases.
-        assertEquals(Map.of("TopicArn", TOPIC_ARN, "Arn", TOPIC_ARN, "TopicName", "events"),
-                r.getAttributes());
+        assertEquals(Map.of("TopicArn", TOPIC_ARN, "Arn", TOPIC_ARN, "TopicName", "events",
+                SnsCfnProvisioner.TAG_KEYS_ATTR, "[]"), r.getAttributes());
+    }
+
+    @Test
+    void anUpdateWritesOnlyTheTagKeysTheStackOwns() {
+        when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
+        Topic live = topic(TOPIC_ARN);
+        live.setTags(Map.of("team", "core", "env", "dev", "owner", "ops"));
+        when(sns.createTopicWithStatus(eq("events"), anyMap(), anyMap(), eq(REGION)))
+                .thenReturn(new SnsService.TopicCreation(live, false));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource r = new StackResource();
+        r.setLogicalId("Topic");
+        r.setResourceType("AWS::SNS::Topic");
+        r.setPhysicalId(TOPIC_ARN);
+        r.setAttributes(new HashMap<>(Map.of("TopicName", "events",
+                SnsCfnProvisioner.TAG_KEYS_ATTR, "[\"team\",\"env\"]")));
+
+        provisioner.provision(r, props("""
+                {"TopicName": "events", "Tags": [{"Key": "team", "Value": "platform"}]}
+                """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
+
+        verify(sns).untagResource(TOPIC_ARN, List.of("env"), REGION);
+        verify(sns).tagResource(TOPIC_ARN, Map.of("team", "platform"), REGION);
+        assertEquals("[\"team\"]", r.getAttributes().get(SnsCfnProvisioner.TAG_KEYS_ATTR));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(sns).tagResource(TOPIC_ARN, Map.of("team", "core", "env", "dev"), REGION);
+        assertEquals("[\"team\",\"env\"]", r.getAttributes().get(SnsCfnProvisioner.TAG_KEYS_ATTR));
     }
 
     @Test
@@ -408,7 +446,7 @@ class SnsCfnProvisionerTest {
                 """);
         assertTrue(name.getValue().startsWith("my-stack-Topic-"));
         assertTrue(name.getValue().endsWith(".fifo"),
-                "SnsService reads FifoTopic off the name, so a generated one must carry the suffix");
+                "SnsService refuses FifoTopic=true for a name without the suffix");
 
         setUp();
         ArgumentCaptor<String> standard = ArgumentCaptor.forClass(String.class);
@@ -442,7 +480,25 @@ class SnsCfnProvisionerTest {
         verify(sns, never()).createTopic(anyString(), anyMap(), anyMap(), anyString());
     }
 
-    /** The suffix carries FifoTopic on its own, so this is the same topic, not a mode change. */
+    /** What the template declares goes to CreateTopic, which refuses it when the name does not match. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"FifoTopic": true}                             | true
+            {"TopicName": "events.fifo", "FifoTopic": true} | true
+            {"TopicName": "events", "FifoTopic": true}      | true
+            {"TopicName": "events.fifo"}                    |
+            {"TopicName": "events", "FifoTopic": false}     |
+            """)
+    void aCreateSendsFifoTopicOnlyWhenTheTemplateTurnsItOn(String properties, String sent) {
+        ArgumentCaptor<Map<String, String>> attributes = ArgumentCaptor.forClass(Map.class);
+        when(sns.createTopic(anyString(), attributes.capture(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provision("AWS::SNS::Topic", properties);
+
+        assertEquals(sent, attributes.getValue().get("FifoTopic"));
+    }
+
+    /** Earlier versions created a stack's FIFO topic from its name alone; such a stack still updates in place. */
     @Test
     void anExplicitlyNamedFifoTopicUpdatesWithoutTheFlag() {
         when(sns.createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
@@ -451,7 +507,8 @@ class SnsCfnProvisionerTest {
                 {"TopicName": "events.fifo"}
                 """);
 
-        verify(sns).createTopic(eq("events.fifo"), anyMap(), anyMap(), eq(REGION));
+        verify(sns).createTopic("events.fifo", Map.of("FifoTopic", "true"), Map.of(), REGION);
+        verify(sns, never()).setTopicAttributes(anyString(), eq("FifoTopic"), any(), anyString());
     }
 
     @Test
@@ -552,6 +609,36 @@ class SnsCfnProvisionerTest {
     }
 
     @Test
+    void signatureVersionAndTracingConfigAreForwardedOnlyWhenSet() {
+        ArgumentCaptor<Map<String, String>> attrs = ArgumentCaptor.forClass(Map.class);
+        when(sns.createTopic(anyString(), attrs.capture(), anyMap(), anyString())).thenReturn(topic(TOPIC_ARN));
+
+        provision("AWS::SNS::Topic", """
+                {"TopicName": "events", "SignatureVersion": "2", "TracingConfig": "Active"}
+                """);
+        assertEquals(Map.of("SignatureVersion", "2", "TracingConfig", "Active"), attrs.getValue());
+
+        provision("AWS::SNS::Topic", """
+                {"TopicName": "events", "SignatureVersion": {"Ref": "AWS::NoValue"}}
+                """);
+        assertEquals(Map.of(), attrs.getValue());
+    }
+
+    @Test
+    void anUpdateThatDropsSignatureVersionAndTracingConfigWritesTheirDefaults() {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+
+        provisionUpdate("""
+                {"TopicName": "events", "SignatureVersion": "2", "TracingConfig": "Active"}
+                """, """
+                {"TopicName": "events"}
+                """);
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "SignatureVersion", "1", REGION);
+        verify(sns).setTopicAttributes(TOPIC_ARN, "TracingConfig", "PassThrough", REGION);
+    }
+
+    @Test
     void displayNameOverOneHundredCharactersIsRejectedBeforeAnythingIsCreated() {
         String atLimit = "x".repeat(100);
         when(sns.createTopic(anyString(), anyMap(), anyMap(), anyString())).thenReturn(topic(TOPIC_ARN));
@@ -580,7 +667,7 @@ class SnsCfnProvisionerTest {
         provisionUpdate(null, json);
     }
 
-    private void provisionUpdate(String priorJson, String json) {
+    private StackResource provisionUpdate(String priorJson, String json) {
         StackResource r = new StackResource();
         r.setLogicalId("Topic");
         r.setResourceType("AWS::SNS::Topic");
@@ -591,6 +678,123 @@ class SnsCfnProvisionerTest {
         JsonNode prior = priorJson == null ? null : props(priorJson);
         provisioner.provision(r, resolved,
                 new ProvisionContext(ctx.engine(), REGION, "000000000000", "my-stack", TOPIC_ARN, null, prior));
+        return r;
+    }
+
+    /** An update of a topic that is there, which sets {@code property} and adds an inline subscription. */
+    private StackResource updateThatSubscribes(String property, String value) {
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(topic(TOPIC_ARN));
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        return provisionUpdate(null, """
+                {"TopicName":"events","%s":"%s",
+                 "Subscription":[{"Protocol":"sqs","Endpoint":"arn:orders"}]}
+                """.formatted(property, value));
+    }
+
+    @Test
+    void keyRollbackFailsWhenTheStackTopicIsGone() {
+        Topic original = topic(TOPIC_ARN);
+        original.getAttributes().put("KmsMasterKeyId", "alias/original");
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(original);
+        StackResource resource = provisionUpdate(null, """
+                {"TopicName":"events","KmsMasterKeyId":"alias/orders"}
+                """);
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(false);
+
+        assertFalse(provisioner.rollbackUpdate(resource));
+
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(sns).setTopicAttributes(TOPIC_ARN, "KmsMasterKeyId", "alias/original", REGION);
+    }
+
+    @Test
+    void rollingBackAnAddedSubscriptionDoesNotBlockTheNextKeyRollback() {
+        StackResource resource = updateThatSubscribes("KmsMasterKeyId", "alias/orders");
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(sns).unsubscribe("arn:prior", REGION);
+
+        provisioner.provision(resource, props("""
+                {"TopicName":"events","KmsMasterKeyId":"alias/alerts"}
+                """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
+        assertTrue(provisioner.rollbackUpdate(resource));
+    }
+
+    // Catches: an update that only changed the message size was reported as not rolled back and left the new
+    // size, as no snapshot was taken unless a key, a tag, the signature version or the tracing changed with it.
+    @Test
+    void rollingBackAnUpdateThatOnlyChangedTheMessageSizeGivesTheSizeBack() {
+        Topic live = topic(TOPIC_ARN);
+        live.getAttributes().put("MaximumMessageSize", "1024");
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(live);
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource resource = provisionUpdate(null, """
+                {"TopicName":"events","MaximumMessageSize":"2048"}
+                """);
+        verify(sns).setTopicAttributes(TOPIC_ARN, "MaximumMessageSize", "2048", REGION);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "MaximumMessageSize", "1024", REGION);
+    }
+
+    // Catches: a subscriber the update added stayed after the rollback, as an update that changed no key,
+    // tag, signature version or tracing took no record of what it subscribed.
+    @Test
+    void rollingBackAnUpdateWithoutAKeyUnsubscribesTheInlineSubscriptionItAdded() {
+        StackResource resource = updateThatSubscribes("MaximumMessageSize", "2048");
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(sns).unsubscribe("arn:prior", REGION);
+    }
+
+    // Catches: a subscriber the update removed stayed away after the rollback, as the snapshot only said that
+    // there had been one.
+    @Test
+    void rollingBackAnUpdateThatRemovedAnInlineSubscriptionSubscribesItsEndpointAgain() {
+        Topic live = topic(TOPIC_ARN);
+        live.getAttributes().put("MaximumMessageSize", "1024");
+        when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(live);
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        Subscription inline = subscription("arn:old");
+        inline.setProtocol("sqs");
+        inline.setEndpoint("arn:queue");
+        when(sns.listSubscriptionsByTopic(TOPIC_ARN, REGION)).thenReturn(List.of(inline));
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Topic");
+        resource.setResourceType("AWS::SNS::Topic");
+        resource.setPhysicalId(TOPIC_ARN);
+        resource.setAttributes(new HashMap<>(Map.of("TopicName", "events",
+                "__FlociInlineSubscription:arn:old", "true")));
+        provisioner.provision(resource, props("""
+                {"TopicName":"events","MaximumMessageSize":"2048"}
+                """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
+        verify(sns).unsubscribe("arn:old", REGION);
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "MaximumMessageSize", "1024", REGION);
+        verify(sns).subscribe(TOPIC_ARN, "sqs", "arn:queue", REGION, Map.of());
+        assertEquals("true", resource.getAttributes().get("__FlociInlineSubscription:arn:prior"));
+    }
+
+    // A stack that an earlier version paused holds a snapshot without the endpoint, so the rollback has to
+    // report the topic as not rolled back.
+    @Test
+    void aStoredSnapshotThatNamesNoRemovedSubscriptionDoesNotCountAsRolledBack() {
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Topic");
+        resource.setResourceType("AWS::SNS::Topic");
+        resource.setPhysicalId(TOPIC_ARN);
+        resource.setAttributes(new HashMap<>(Map.of(CfnRollback.SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR, """
+                {"removedSubscription":true,"topicArn":"%s","region":"%s","attributes":{"DisplayName":"before"}}
+                """.formatted(TOPIC_ARN, REGION))));
+
+        assertFalse(provisioner.rollbackUpdate(resource));
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "DisplayName", "before", REGION);
     }
 
     @Test
@@ -725,7 +929,7 @@ class SnsCfnProvisionerTest {
 
     @Test
     void subscriptionUpdateSetsMutableAttributesOnThePriorIdentity() {
-        StackResource resource = existingSubscription();
+        StackResource resource = existingSubscription("arn:prior");
         when(sns.getSubscriptionAttributes("arn:prior", REGION))
                 .thenReturn(Map.of("TopicArn", "t", "Protocol", "sqs", "Endpoint", "e"));
 
@@ -733,7 +937,7 @@ class SnsCfnProvisionerTest {
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e","FilterPolicy":{"kind":["updated"]},
                  "RawMessageDelivery":true,"FilterPolicyScope":"MessageBody",
                  "RedrivePolicy":{"deadLetterTargetArn":"arn:dlq"}}
-                """), subscriptionUpdate(null));
+                """), subscriptionUpdate("arn:prior", null));
 
         verify(sns, never()).subscribe(anyString(), anyString(), anyString(), anyString(), anyMap());
         verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicy", "{\"kind\":[\"updated\"]}", REGION);
@@ -749,9 +953,9 @@ class SnsCfnProvisionerTest {
         when(sns.getSubscriptionAttributes("arn:prior", REGION))
                 .thenReturn(Map.of("TopicArn", "t", "Protocol", "sqs", "Endpoint", "e"));
 
-        provisioner.provision(existingSubscription(), props("""
+        provisioner.provision(existingSubscription("arn:prior"), props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
-                """), subscriptionUpdate(props("""
+                """), subscriptionUpdate("arn:prior", props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e",
                  "FilterPolicy":{"kind":["created"]},"RawMessageDelivery":true,
                  "FilterPolicyScope":"MessageBody","RedrivePolicy":{"deadLetterTargetArn":"arn:dlq"}}
@@ -770,9 +974,9 @@ class SnsCfnProvisionerTest {
                 .thenReturn(Map.of("TopicArn", "t", "Protocol", "sqs", "Endpoint", "e",
                         "FilterPolicy", "{\"kind\":[\"external\"]}"));
 
-        provisioner.provision(existingSubscription(), props("""
+        provisioner.provision(existingSubscription("arn:prior"), props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
-                """), subscriptionUpdate(props("""
+                """), subscriptionUpdate("arn:prior", props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
                 """)));
 
@@ -786,11 +990,11 @@ class SnsCfnProvisionerTest {
                 .thenReturn(Map.of("TopicArn", "t", "Protocol", "sqs", "Endpoint", "e"));
         when(sns.subscribe("t", "sqs", "replacement", REGION, Map.of("RawMessageDelivery", "true")))
                 .thenReturn(subscription("arn:replacement"));
-        StackResource resource = existingSubscription();
+        StackResource resource = existingSubscription("arn:prior");
 
         provisioner.provision(resource, props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"replacement","RawMessageDelivery":true}
-                """), subscriptionUpdate(props("""
+                """), subscriptionUpdate("arn:prior", props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
                 """)));
 
@@ -801,10 +1005,10 @@ class SnsCfnProvisionerTest {
         // A replacement that only adopted a subscription somebody else made is not unsubscribed on rollback.
         doReturn(new SnsService.SubscriptionCreation(subscription("arn:adopted"), false))
                 .when(sns).subscribeWithStatus("t", "sqs", "adopted", REGION, Map.of());
-        StackResource adopting = existingSubscription();
+        StackResource adopting = existingSubscription("arn:prior");
         provisioner.provision(adopting, props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"adopted"}
-                """), subscriptionUpdate(props("""
+                """), subscriptionUpdate("arn:prior", props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
                 """)));
         assertEquals("arn:adopted", adopting.getPhysicalId());
@@ -818,11 +1022,11 @@ class SnsCfnProvisionerTest {
     void missingPriorSubscriptionDoesNotAdoptAnotherCallersSubscription() {
         when(sns.getSubscriptionAttributes("arn:prior", REGION))
                 .thenThrow(new AwsException("NotFound", "Subscription does not exist.", 404));
-        StackResource resource = existingSubscription();
+        StackResource resource = existingSubscription("arn:prior");
 
         AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource, props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e","RawMessageDelivery":true}
-                """), subscriptionUpdate(null)));
+                """), subscriptionUpdate("arn:prior", null)));
 
         assertEquals("NotFound", error.getErrorCode());
         assertEquals("arn:prior", resource.getPhysicalId());
@@ -836,11 +1040,11 @@ class SnsCfnProvisionerTest {
                 .thenReturn(Map.of("TopicArn", "t", "Protocol", "firehose", "Endpoint", "e"));
         doThrow(new AwsException("InvalidParameter", "A role is required.", 400)).when(sns)
                 .setSubscriptionAttribute("arn:prior", "SubscriptionRoleArn", "", REGION);
-        StackResource resource = existingSubscription();
+        StackResource resource = existingSubscription("arn:prior");
 
         AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource, props("""
                 {"TopicArn":"t","Protocol":"firehose","Endpoint":"e","RawMessageDelivery":true}
-                """), subscriptionUpdate(props("""
+                """), subscriptionUpdate("arn:prior", props("""
                 {"TopicArn":"t","Protocol":"firehose","Endpoint":"e",
                  "SubscriptionRoleArn":"arn:aws:iam::000000000000:role/previous"}
                 """))));
@@ -850,17 +1054,91 @@ class SnsCfnProvisionerTest {
         verify(sns, never()).setSubscriptionAttribute(anyString(), eq("RawMessageDelivery"), anyString(), anyString());
     }
 
-    private static StackResource existingSubscription() {
+    // Catches: settings that only the failed update declared stayed when the rollback did not know that
+    // update's properties, as after RollbackStack.
+    @Test
+    void rollingBackASubscriptionUpdateGivesBackEachAttributeItWrote() {
+        when(sns.getSubscriptionAttributes("arn:prior", REGION)).thenReturn(Map.of("RawMessageDelivery", "true"));
+        // As SetSubscriptionAttributes without an AttributeValue stores it.
+        Subscription stored = subscription("arn:prior");
+        stored.getAttributes().put("FilterPolicy", null);
+        when(sns.listSubscriptionsByTopic("t", REGION)).thenReturn(List.of(stored));
+        StackResource resource = existingSubscription("arn:prior");
+        provisioner.provision(resource, props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"e","RawMessageDelivery":false,
+                 "FilterPolicy":{"kind":["updated"]},"FilterPolicyScope":"MessageBody"}
+                """), subscriptionUpdate("arn:prior", null));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(sns).setSubscriptionAttribute("arn:prior", "RawMessageDelivery", "true", REGION);
+        verify(sns).restoreSubscriptionFilterPolicy("arn:prior", "", REGION);
+        verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicyScope", "MessageAttributes", REGION);
+        verify(sns, never()).setSubscriptionAttribute(anyString(), eq("RedrivePolicy"), anyString(), anyString());
+        assertEquals(Map.of("Arn", "arn:prior"), resource.getAttributes());
+    }
+
+    // Catches: an update refused at its dead-letter queue left the filter policy and the scope it had written
+    // before, and the rollback took the subscription for unchanged. SNS does not report the stored scope.
+    @Test
+    void aSubscriptionUpdateRefusedHalfwayTakesBackWhatItWrote() {
+        when(sns.getSubscriptionAttributes("arn:prior", REGION)).thenReturn(Map.of("RawMessageDelivery", "false"));
+        Subscription stored = subscription("arn:prior");
+        stored.getAttributes().put("FilterPolicyScope", "MessageBody");
+        when(sns.listSubscriptionsByTopic("t", REGION)).thenReturn(List.of(stored));
+        doThrow(new AwsException("InvalidParameter", "Invalid parameter: RedrivePolicy", 400)).when(sns)
+                .setSubscriptionAttribute(eq("arn:prior"), eq("RedrivePolicy"), anyString(), eq(REGION));
+        StackResource resource = existingSubscription("arn:prior");
+
+        JsonNode refused = props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"e","FilterPolicy":{"kind":["updated"]},
+                 "FilterPolicyScope":"MessageAttributes","RedrivePolicy":{"deadLetterTargetArn":"arn:dlq"}}
+                """);
+        assertRefused("InvalidParameter", "Invalid parameter: RedrivePolicy",
+                () -> provisioner.provision(resource, refused, subscriptionUpdate("arn:prior", null)));
+
+        verify(sns).restoreSubscriptionFilterPolicy("arn:prior", "", REGION);
+        verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicyScope", "MessageBody", REGION);
+        assertEquals(Map.of("Arn", "arn:prior"), resource.getAttributes());
+    }
+
+    @Test
+    void subscriptionRollbackRestoresLegacyFilterFromBeforeValidation() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
+        SnsService liveService = new SnsService(new InMemoryStorageFactory("000000000000"), config,
+                new RegionResolver(REGION, "000000000000"), null, null, null, MAPPER, null, null);
+        SnsCfnProvisioner liveProvisioner = new SnsCfnProvisioner(liveService);
+        String topic = liveService.createTopic("legacy-filter", null, null, REGION).getTopicArn();
+        String endpoint = "arn:aws:sqs:us-east-1:000000000000:legacy-filter";
+        Subscription stored = liveService.subscribe(topic, "sqs", endpoint, REGION, Map.of());
+        String arn = stored.getSubscriptionArn();
+        // Simulate a persisted policy from a release before match-type validation was introduced.
+        String legacy = "{\"color\":[{\"unknown\":\"blue\"}]}";
+        stored.getAttributes().put("FilterPolicy", legacy);
+        assertEquals(legacy, liveService.getSubscriptionAttributes(arn, REGION).get("FilterPolicy"));
+        StackResource resource = existingSubscription(arn);
+        ProvisionContext update = subscriptionUpdate(arn, null);
+        liveProvisioner.provision(resource, props("""
+                {"TopicArn":"%s","Protocol":"sqs","Endpoint":"%s","FilterPolicy":{"color":["red"]}}
+                """.formatted(topic, endpoint)), update);
+        assertEquals("{\"color\":[\"red\"]}", liveService.getSubscriptionAttributes(arn, REGION).get("FilterPolicy"));
+        assertTrue(liveProvisioner.rollbackUpdate(resource));
+        assertEquals(legacy, liveService.getSubscriptionAttributes(arn, REGION).get("FilterPolicy"));
+        assertThrows(AwsException.class, () -> liveService.setSubscriptionAttribute(arn, "FilterPolicy", legacy, REGION));
+    }
+
+    private static StackResource existingSubscription(String arn) {
         StackResource resource = new StackResource();
         resource.setLogicalId("Sub");
         resource.setResourceType("AWS::SNS::Subscription");
-        resource.setPhysicalId("arn:prior");
-        resource.setAttributes(new HashMap<>(Map.of("Arn", "arn:prior")));
+        resource.setPhysicalId(arn);
+        resource.setAttributes(new HashMap<>(Map.of("Arn", arn)));
         return resource;
     }
 
-    private ProvisionContext subscriptionUpdate(JsonNode priorProperties) {
-        return new ProvisionContext(engine, REGION, "000000000000", "my-stack", "arn:prior",
+    private ProvisionContext subscriptionUpdate(String arn, JsonNode priorProperties) {
+        return new ProvisionContext(engine, REGION, "000000000000", "my-stack", arn,
                 event -> { }, priorProperties);
     }
 

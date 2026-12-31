@@ -1,11 +1,14 @@
 package io.floci.aws.services.dynamodb.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
+// An image left out is read back as null. Written as a JSON null, it would come back as a NullNode.
+@JsonInclude(JsonInclude.Include.NON_NULL)
 public class DynamoDbStreamRecord {
 
     private String eventId;
@@ -15,6 +18,7 @@ public class DynamoDbStreamRecord {
     private String awsRegion;
     private String sequenceNumber;
     private long approximateCreationDateTime;
+    private long createdAtMillis;
     private JsonNode keys;
     private JsonNode newImage;
     private JsonNode oldImage;
@@ -45,6 +49,9 @@ public class DynamoDbStreamRecord {
     public void setApproximateCreationDateTime(long approximateCreationDateTime) {
         this.approximateCreationDateTime = approximateCreationDateTime;
     }
+
+    public long getCreatedAtMillis() { return createdAtMillis; }
+    public void setCreatedAtMillis(long createdAtMillis) { this.createdAtMillis = createdAtMillis; }
 
     public JsonNode getKeys() { return keys; }
     public void setKeys(JsonNode keys) { this.keys = keys; }

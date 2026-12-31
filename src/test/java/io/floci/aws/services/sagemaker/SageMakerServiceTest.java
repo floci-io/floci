@@ -4,11 +4,11 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -559,6 +559,30 @@ class SageMakerServiceTest {
         assertNull(current.invokeHost);
     }
 
+    /** Deleting a configuration, or making another of its name, leaves the endpoints made with it as they are. */
+    @Test
+    void anEndpointKeepsTheAsyncConfigurationItWasMadeWith() throws Exception {
+        SageMakerService service = service();
+        service.createModel(mapper.readTree("""
+                {"ModelName": "m", "PrimaryContainer": {"Image": "busybox:stable"}}"""), "us-east-1");
+        String config = """
+                {"EndpointConfigName": "c", "ProductionVariants": [{"VariantName": "v", "ModelName": "m"}]%s}""";
+        String async = """
+                , "AsyncInferenceConfig": {"OutputConfig": {"S3OutputPath": "s3://results/out"}}""";
+        service.createEndpointConfig(mapper.readTree(config.formatted(async)), "us-east-1");
+        JsonNode endpoint = mapper.readTree("""
+                {"EndpointName": "e", "EndpointConfigName": "c"}""");
+        service.createEndpoint(endpoint, "us-east-1");
+
+        service.deleteEndpointConfig(mapper.readTree("{\"EndpointConfigName\": \"c\"}"), "us-east-1");
+        service.createEndpointConfig(mapper.readTree(config.formatted("")), "us-east-1");
+
+        assertEquals("s3://results/out", service.asyncInferenceConfig(service.endpoint("us-east-1", "e").orElseThrow())
+                .orElseThrow().path("OutputConfig").path("S3OutputPath").stringValue());
+        service.updateEndpoint(endpoint, "us-east-1");
+        assertTrue(service.asyncInferenceConfig(service.endpoint("us-east-1", "e").orElseThrow()).isEmpty());
+    }
+
     /** A start publishes its own fields onto the stored endpoint, keeping what was written to it meanwhile. */
     @Test
     void aStartsResultKeepsTagsAddedWhileItRan() {
@@ -567,6 +591,7 @@ class SageMakerServiceTest {
         EndpointResource run = endpoint("InService");
         run.invokeHost = "172.17.0.9";
         run.invokePort = 32768;
+        run.hostedVariant = "AllTraffic";
 
         assertTrue(fixture.service().finalizeEndpointStart(run));
 
@@ -574,6 +599,7 @@ class SageMakerServiceTest {
         assertEquals("InService", current.endpointStatus);
         assertEquals("172.17.0.9", current.invokeHost);
         assertEquals(32768, current.invokePort);
+        assertEquals("AllTraffic", current.hostedVariant);
         assertEquals(Map.of("team", "ml"), current.tags);
     }
 

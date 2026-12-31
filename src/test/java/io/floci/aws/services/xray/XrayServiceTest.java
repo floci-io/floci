@@ -3,15 +3,17 @@ package io.floci.aws.services.xray;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageJson;
 import io.floci.aws.services.xray.model.SamplingRule;
 import io.floci.aws.services.xray.model.Trace;
+import io.floci.aws.services.xray.model.XrayGroup;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.MissingNode;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -19,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -44,12 +47,14 @@ class XrayServiceTest {
     private static final String SEGMENT_ID = "0f1e2d3c4b5a6978";
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
+    private final XrayGroupService groups =
+            new XrayGroupService(AccountAwareStorageBackend.inMemory("000000000000"));
     private XrayService service;
 
     @BeforeEach
     void setUp() {
         service = new XrayService(AccountAwareStorageBackend.inMemory("000000000000"),
-                AccountAwareStorageBackend.inMemory("000000000000"));
+                AccountAwareStorageBackend.inMemory("000000000000"), groups);
     }
 
     private static String segment(String traceId, String id, String name, double start, double end) {
@@ -218,7 +223,7 @@ class XrayServiceTest {
         service.putTraceSegments(List.of(traceWithACall(OTHER_TRACE_ID, NOW + 1, 0.5, true, 500)),
                 REGION);
 
-        List<XrayGraph.Node> nodes = service.serviceGraph(NOW - 10, NOW + 10, REGION);
+        List<XrayGraph.Node> nodes = service.serviceGraph(NOW - 10, NOW + 10, MissingNode.getInstance(), REGION);
 
         assertEquals(2, nodes.size());
         XrayGraph.Node orders = nodes.get(0);
@@ -388,7 +393,7 @@ class XrayServiceTest {
                 + ",\"throttle\":true}";
         service.putTraceSegments(List.of(throttled), REGION);
 
-        List<XrayGraph.Node> nodes = service.serviceGraph(NOW - 10, NOW + 10, REGION);
+        List<XrayGraph.Node> nodes = service.serviceGraph(NOW - 10, NOW + 10, MissingNode.getInstance(), REGION);
 
         assertEquals(1, nodes.size());
         assertEquals("throttle", nodes.get(0).state());
@@ -658,11 +663,11 @@ class XrayServiceTest {
     @Test
     void aRulesTagsSurviveARestart(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("xray-sampling-rules.json");
-        service = new XrayService(AccountAwareStorageBackend.inMemory("000000000000"), storedRules(file));
+        service = new XrayService(AccountAwareStorageBackend.inMemory("000000000000"), storedRules(file), groups);
         String arn = service.createSamplingRule(objectMapper.readTree(withTags(rule("orders", 1, 0.5),
                 "[{\"Key\":\"team\",\"Value\":\"orders\"}]")), REGION).getRuleArn();
 
-        service = new XrayService(AccountAwareStorageBackend.inMemory("000000000000"), storedRules(file));
+        service = new XrayService(AccountAwareStorageBackend.inMemory("000000000000"), storedRules(file), groups);
 
         assertEquals(Map.of("team", "orders"), tags(arn));
     }
@@ -683,7 +688,7 @@ class XrayServiceTest {
     @Test
     void iamReadsTheTagsOfARuleAnotherAccountHolds() {
         AccountAwareStorageBackend<SamplingRule> rules = AccountAwareStorageBackend.inMemory("000000000000");
-        service = new XrayService(AccountAwareStorageBackend.inMemory("000000000000"), rules);
+        service = new XrayService(AccountAwareStorageBackend.inMemory("000000000000"), rules, groups);
         String arn = "arn:aws:xray:us-east-1:111111111111:sampling-rule/orders";
         SamplingRule other = new SamplingRule();
         other.setRuleName("orders");
@@ -700,6 +705,33 @@ class XrayServiceTest {
                 SamplingRule.class);
 
         assertEquals(Map.of(), stored.copy().getTags());
+    }
+
+    @Test
+    void groupsSurviveARestartAndIamReadsTheirTagsAndArns(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("xray-groups.json");
+        XrayGroup created = new XrayGroupService(storedGroups(file)).create(objectMapper.readTree("""
+                {"GroupName":"orders","FilterExpression":"error","Tags":[{"Key":"team","Value":"orders"}]}"""), REGION);
+
+        XrayGroupService restarted = new XrayGroupService(storedGroups(file));
+        assertEquals(created, restarted.list(REGION).get(1));
+        assertEquals(Optional.of(created.arn()), restarted.storedArn("orders", REGION));
+        assertEquals(Optional.empty(), restarted.storedArn("orders", "eu-west-1"));
+        service = new XrayService(AccountAwareStorageBackend.inMemory("000000000000"),
+                AccountAwareStorageBackend.inMemory("000000000000"), restarted);
+        assertEquals(Map.of("team", "orders"), service.storedTags(created.arn()));
+        for (String other : List.of(created.arn() + "0", created.arn().replace(REGION, "eu-west-1"),
+                created.arn().replace("000000000000", "111111111111"),
+                created.arn().replace("arn:aws:", "arn:aws-cn:"))) {
+            assertEquals(Map.of(), service.storedTags(other), other);
+        }
+    }
+
+    private static AccountAwareStorageBackend<XrayGroup> storedGroups(Path file) {
+        AccountAwareStorageBackend<XrayGroup> stored = new AccountAwareStorageBackend<>(
+                new PersistentStorage<>(file, new TypeReference<Map<String, XrayGroup>>() {}), null, "000000000000");
+        stored.load();
+        return stored;
     }
 
     private static AccountAwareStorageBackend<SamplingRule> storedRules(Path file) {

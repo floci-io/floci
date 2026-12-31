@@ -20,14 +20,33 @@ management surfaces over one underlying export pipeline.
 | `DeleteExport` | Idempotent; deletes orphan executions too |
 | `ListExecutions` | Returns a page of execution records for an export |
 | `GetExecution` | Returns one execution record |
+| `GetTable` | Returns a table's columns with the given table properties |
+| `ListTables` | Returns a page of the tables an export can query, with their properties |
+| `TagResource` | Adds tags to an export; a key it already has takes the new value |
+| `UntagResource` | Removes tags from an export by key |
+| `ListTagsForResource` | Returns a page of an export's tags, ordered by key |
 
-`ListExports` and `ListExecutions` accept `MaxResults` from 1 to 300 and an optional
+`ListExports`, `ListExecutions`, `ListTables` and `ListTagsForResource` accept `MaxResults` from 1 to 300 and an optional
 `NextToken` of up to 8192 characters. Floci defaults to 300 results per page. It
 returns `NextToken` only when more results remain. Cursors use stable export ARN
-or execution ID order and can resume after a previously returned item is deleted.
-Tokens are scoped to the action and calling account, and execution tokens also
+order, execution ID order, table name order or tag key order and can resume after a previously returned item is deleted.
+Tokens are scoped to the action and, except for tables, the calling account, and execution tokens also
 belong to the requested export. Invalid pagination fields return
 `ValidationException` (400).
+
+## Tables
+
+`ListTables` and `GetTable` answer from AWS's published table dictionary: CUR 2.0, FOCUS 1.0 and 1.2, cost
+optimization recommendations, the cost and usage dashboard and carbon emissions. A table property adds or
+removes the columns AWS documents for it, such as `INCLUDE_RESOURCES` and `line_item_resource_id`. An unknown
+table, property or value returns `ValidationException` (400).
+
+- `DefaultValue` is only returned for the properties AWS documents a default for. Floci treats the others as off unless
+  the request sets them, and `GetTable` leaves them out of `TableProperties`.
+- `Type` is the data type the dictionary gives. It gives none for `COST_AND_USAGE_DASHBOARD`.
+- A description over the API's 1,024 characters keeps the lines that fit.
+- The tables describe what AWS exports. Floci's own files keep the FOCUS schema described under
+  [Emission](#emission), whatever table the query names.
 
 ## Validation rules
 

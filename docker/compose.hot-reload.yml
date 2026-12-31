@@ -1,0 +1,13 @@
+# Overlay that turns Lambda hot reload on with the allow-list the compatibility workflows give CI
+# (.github/workflows/compatibility.yml), for sdk-test-java's hot-reload test, which writes its code
+# under /tmp/floci-hot-reload:
+#
+#   docker compose -f docker-compose.yml -f docker/compose.hot-reload.yml up -d
+#
+# docker/run-docker-tests.sh and `make native-up` layer it on. docker-compose.yml leaves hot reload
+# off, since it is copied as a template and hot reload mounts host directories into functions.
+services:
+  floci:
+    environment:
+      FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED: "true"
+      FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS: /tmp/floci-hot-reload

@@ -50,4 +50,9 @@ public record KinesisViewBinding(String accountId, String clusterKey, String dat
         return new KinesisViewBinding(accountId, clusterKey, databaseName, viewSchema, viewName, streamSchema,
                 streamName, select, updated);
     }
+
+    public KinesisViewBinding withDatabaseName(String newDatabaseName) {
+        return new KinesisViewBinding(accountId, clusterKey, newDatabaseName, viewSchema, viewName, streamSchema,
+                streamName, select, checkpoints);
+    }
 }

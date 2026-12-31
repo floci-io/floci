@@ -2,16 +2,24 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.LogsRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
 import io.restassured.http.ContentType;
+import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.List;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * End-to-end check that CloudFormation provisions an AWS::Logs::LogGroup for real (into
@@ -507,7 +515,179 @@ class CloudFormationLogsIntegrationTest {
             .body(not(containsString(explicitName)));
     }
 
-    private static String logGroupTemplate(String logGroupName, int retentionInDays) {
+    @ParameterizedTest
+    @ValueSource(strings = {"STANDARD", "INFREQUENT_ACCESS", "DELIVERY"})
+    void createStackGivesTheLogGroupTheClassItDeclares(String logGroupClass) {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/test/class-" + suffix;
+        String stackName = "cfn-logs-class-" + suffix;
+
+        stackAction("CreateStack", stackName, classTemplate(logGroupName, logGroupClass, 7));
+
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+        assertEquals(logGroupClass, logGroup(logGroupName).get("logGroupClass"));
+    }
+
+    @Test
+    void createStackWithoutAClassGivesTheLogGroupTheStandardOne() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/test/class-default-" + suffix;
+        String stackName = "cfn-logs-class-default-" + suffix;
+
+        stackAction("CreateStack", stackName, logGroupTemplate(logGroupName, 7));
+
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+        assertEquals("STANDARD", logGroup(logGroupName).get("logGroupClass"));
+    }
+
+    @Test
+    void createStackRefusesALogGroupClassOutsideTheEnum() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/test/class-invalid-" + suffix;
+        String stackName = "cfn-logs-class-invalid-" + suffix;
+
+        stackAction("CreateStack", stackName, classTemplate(logGroupName, "ARCHIVE", 7));
+
+        CfnStackWaits.awaitStatus(stackName, "ROLLBACK_COMPLETE", CFN_AUTH);
+        assertEquals(List.of(), logGroups(logGroupName));
+    }
+
+    @Test
+    void updateStackKeepingTheClassReconcilesTheLogGroupInPlace() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/test/class-keep-" + suffix;
+        String stackName = "cfn-logs-class-keep-" + suffix;
+        stackAction("CreateStack", stackName, classTemplate(logGroupName, "INFREQUENT_ACCESS", 7));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+
+        stackAction("UpdateStack", stackName, classTemplate(logGroupName, "INFREQUENT_ACCESS", 14));
+
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        Map<String, Object> group = logGroup(logGroupName);
+        assertEquals("INFREQUENT_ACCESS", group.get("logGroupClass"));
+        assertEquals(14, group.get("retentionInDays"));
+    }
+
+    @Test
+    void updateStackChangingTheClassFailsBeforeTheLogGroupChanges() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/test/class-change-" + suffix;
+        String stackName = "cfn-logs-class-change-" + suffix;
+        stackAction("CreateStack", stackName, classTemplate(logGroupName, "STANDARD", 7));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+
+        stackAction("UpdateStack", stackName, classTemplate(logGroupName, "INFREQUENT_ACCESS", 14));
+
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE", CFN_AUTH);
+        Map<String, Object> group = logGroup(logGroupName);
+        assertEquals("STANDARD", group.get("logGroupClass"));
+        assertEquals(7, group.get("retentionInDays"));
+    }
+
+    @Test
+    void updateStackRenamingTheLogGroupCreatesTheNewOneWithItsClass() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String oldName = "/cfn/test/class-old-" + suffix;
+        String newName = "/cfn/test/class-new-" + suffix;
+        String stackName = "cfn-logs-class-rename-" + suffix;
+        stackAction("CreateStack", stackName, classTemplate(oldName, "STANDARD", 7));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+
+        stackAction("UpdateStack", stackName, classTemplate(newName, "INFREQUENT_ACCESS", 7));
+
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        assertEquals("INFREQUENT_ACCESS", logGroup(newName).get("logGroupClass"));
+        assertEquals(List.of(), logGroups(oldName));
+    }
+
+    @Test
+    void kmsKeyIdIsCreatedChangedAndDroppedOnUpdate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/test/kms-" + suffix;
+        String stackName = "cfn-logs-kms-stack-" + suffix;
+        String firstKey = "arn:aws:kms:us-east-1:000000000000:key/11111111-1111-1111-1111-111111111111";
+        String secondKey = "arn:aws:kms:us-east-1:000000000000:key/22222222-2222-2222-2222-222222222222";
+
+        stackAction("CreateStack", stackName, kmsTemplate(logGroupName, firstKey));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+        assertEquals(firstKey, logGroup(logGroupName).get("kmsKeyId"));
+
+        stackAction("UpdateStack", stackName, kmsTemplate(logGroupName, secondKey));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        assertEquals(secondKey, logGroup(logGroupName).get("kmsKeyId"));
+
+        stackAction("UpdateStack", stackName, logGroupTemplate(logGroupName, 7));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        assertNull(logGroup(logGroupName).get("kmsKeyId"));
+    }
+
+    @Test
+    void deletionProtectionIsCreatedChangedAndDroppedOnUpdate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/protected-" + suffix;
+        String stackName = "cfn-logs-protection-" + suffix;
+        String enabled = logGroupTemplate(logGroupName, 7, ", \"DeletionProtectionEnabled\": true");
+        String disabled = logGroupTemplate(logGroupName, 7, ", \"DeletionProtectionEnabled\": \"false\"");
+
+        stackAction("CreateStack", stackName, enabled);
+        try {
+            CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+            assertEquals(true, logGroup(logGroupName).get("deletionProtectionEnabled"));
+
+            updateAndExpectProtection(stackName, disabled, logGroupName, false);
+            updateAndExpectProtection(stackName, enabled, logGroupName, true);
+            updateAndExpectProtection(stackName, logGroupTemplate(logGroupName, 7, ""), logGroupName, false);
+        } finally {
+            turnProtectionOff(logGroupName);
+            CfnStackWaits.deleteStack(stackName);
+        }
+    }
+
+    @Test
+    void aFailedUpdatePutsTheLogGroupBack() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/restored-" + suffix;
+        String stackName = "cfn-logs-restored-" + suffix;
+        String firstKey = "arn:aws:kms:us-east-1:000000000000:key/11111111-1111-1111-1111-111111111111";
+        String secondKey = "arn:aws:kms:us-east-1:000000000000:key/22222222-2222-2222-2222-222222222222";
+
+        stackAction("CreateStack", stackName,
+                everyValueTemplate(logGroupName, 7, firstKey, true, "before", ""));
+        try {
+            CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+
+            stackAction("UpdateStack", stackName,
+                    everyValueTemplate(logGroupName, 14, secondKey, false, "after",
+                            CfnStackWaits.failingResourceAfter("LogGroup")));
+
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE", CFN_AUTH);
+            Map<String, Object> group = logGroup(logGroupName);
+            assertEquals(7, group.get("retentionInDays"));
+            assertEquals(firstKey, group.get("kmsKeyId"));
+            assertEquals(true, group.get("deletionProtectionEnabled"));
+            assertEquals(Map.of("before", "1"), LogsRequests.logs("ListTagsLogGroup",
+                    Map.of("logGroupName", logGroupName)).jsonPath().getMap("tags"));
+        } finally {
+            turnProtectionOff(logGroupName);
+            CfnStackWaits.deleteStack(stackName);
+        }
+    }
+
+    /** Lets the stack be deleted when the test failed while its group was protected. */
+    private static void turnProtectionOff(String logGroupName) {
+        LogsRequests.logs("PutLogGroupDeletionProtection",
+                Map.of("logGroupIdentifier", logGroupName, "deletionProtectionEnabled", false));
+    }
+
+    private static void updateAndExpectProtection(String stackName, String template, String logGroupName,
+                                                  boolean expected) {
+        stackAction("UpdateStack", stackName, template);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        assertEquals(expected, logGroup(logGroupName).get("deletionProtectionEnabled"));
+    }
+
+    private static String everyValueTemplate(String logGroupName, int retentionInDays, String kmsKeyId,
+                                             boolean protection, String tagKey, String laterResource) {
         return """
                 {
                   "Resources": {
@@ -515,7 +695,89 @@ class CloudFormationLogsIntegrationTest {
                       "Type": "AWS::Logs::LogGroup",
                       "Properties": {
                         "LogGroupName": "%s",
+                        "RetentionInDays": %d,
+                        "KmsKeyId": "%s",
+                        "DeletionProtectionEnabled": %s,
+                        "Tags": [{"Key": "%s", "Value": "1"}]
+                      }
+                    }%s
+                  }
+                }
+                """.formatted(logGroupName, retentionInDays, kmsKeyId, protection, tagKey, laterResource);
+    }
+
+    private static String kmsTemplate(String logGroupName, String kmsKeyId) {
+        return logGroupTemplate(logGroupName, 7, ", \"KmsKeyId\": \"" + kmsKeyId + "\"");
+    }
+
+    private static void stackAction(String action, String stackName, String template) {
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", CFN_AUTH)
+            .formParam("Action", action)
+            .formParam("StackName", stackName)
+            .formParam("TemplateBody", template)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+    }
+
+    private static List<String> logGroups(String logGroupName) {
+        return describeLogGroups(logGroupName).getList("logGroups.findAll { it.logGroupName == '"
+                + logGroupName + "' }.logGroupName", String.class);
+    }
+
+    private static Map<String, Object> logGroup(String logGroupName) {
+        return describeLogGroups(logGroupName).getMap("logGroups.find { it.logGroupName == '"
+                + logGroupName + "' }");
+    }
+
+    private static JsonPath describeLogGroups(String logGroupName) {
+        return given()
+            .config(RestAssured.config().encoderConfig(EncoderConfig.encoderConfig()
+                    .encodeContentTypeAs("application/x-amz-json-1.1", ContentType.TEXT)))
+            .header("Authorization", LOGS_AUTH)
+            .header("X-Amz-Target", "Logs_20140328.DescribeLogGroups")
+            .contentType("application/x-amz-json-1.1")
+            .body("{\"logGroupNamePrefix\":\"" + logGroupName + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().jsonPath();
+    }
+
+    private static String classTemplate(String logGroupName, String logGroupClass, int retentionInDays) {
+        return """
+                {
+                  "Resources": {
+                    "LogGroup": {
+                      "Type": "AWS::Logs::LogGroup",
+                      "Properties": {
+                        "LogGroupName": "%s",
+                        "LogGroupClass": "%s",
                         "RetentionInDays": %d
+                      }
+                    }
+                  }
+                }
+                """.formatted(logGroupName, logGroupClass, retentionInDays);
+    }
+
+    private static String logGroupTemplate(String logGroupName, int retentionInDays) {
+        return logGroupTemplate(logGroupName, retentionInDays, "");
+    }
+
+    private static String logGroupTemplate(String logGroupName, int retentionInDays, String extraProperties) {
+        return """
+                {
+                  "Resources": {
+                    "LogGroup": {
+                      "Type": "AWS::Logs::LogGroup",
+                      "Properties": {
+                        "LogGroupName": "%s",
+                        "RetentionInDays": %d%s
                       }
                     }
                   },
@@ -523,6 +785,6 @@ class CloudFormationLogsIntegrationTest {
                     "GroupArn": {"Value": {"Fn::GetAtt": ["LogGroup", "Arn"]}}
                   }
                 }
-                """.formatted(logGroupName, retentionInDays);
+                """.formatted(logGroupName, retentionInDays, extraProperties);
     }
 }

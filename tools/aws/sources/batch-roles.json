@@ -13,11 +13,14 @@
       "https://docs.aws.amazon.com/batch/latest/userguide/spot-fleet-roles-cli.html",
       "https://docs.aws.amazon.com/batch/latest/APIReference/API_ComputeResourceUpdate.html",
       "https://docs.aws.amazon.com/batch/latest/APIReference/API_ManagedInstancesProvider.html",
-      "https://docs.aws.amazon.com/batch/latest/APIReference/API_UpdateManagedInstancesProviderConfiguration.html"
+      "https://docs.aws.amazon.com/batch/latest/APIReference/API_UpdateManagedInstancesProviderConfiguration.html",
+      "https://docs.aws.amazon.com/batch/latest/APIReference/API_SubmitServiceJob.html",
+      "https://docs.aws.amazon.com/batch/latest/userguide/service-job-payload.html",
+      "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_CreateTrainingJob.html"
     ],
     "fetcher": "tools/aws/fetch_batch_roles.py",
-    "retrieved": "2026-11-28",
-    "note": "Each member's description on its API reference page, copied as it stands; the service it names where it names one, the role of the member it updates where it names that role in the same words (sameRoleAs), and otherwise the title of the user guide's page of its role and the service principals that page's trust policies name, or those of the pages it lists (trustPages)."
+    "retrieved": "2026-12-09",
+    "note": "Each member's description on its API reference page, copied as it stands; the service it names where it names one, the role of the member it updates where it names that role in the same words (sameRoleAs), and otherwise the title of the user guide's page of its role and the service principals that page's trust policies name, or those of the pages it lists (trustPages). A member holding the request of the service a job queues names the role of that request's key (document) while the job's type is the value its entry gives (when), by the user guide's sentence naming the service's operation (requestSentence) and that operation's entry for the key (documentSentence)."
   },
   "members": [
     {
@@ -110,6 +113,21 @@
       "passedToService": [
         "ecs.amazonaws.com"
       ]
+    },
+    {
+      "operation": "SubmitServiceJob",
+      "member": "serviceRequestPayload",
+      "description": "The request, in JSON, for the service that the SubmitServiceJob operation is queueing.",
+      "namesRole": true,
+      "document": "RoleArn",
+      "when": {
+        "serviceJobType": "SAGEMAKER_TRAINING"
+      },
+      "whenSentence": "For SageMaker Training jobs, specify SAGEMAKER_TRAINING .",
+      "requestPage": "https://docs.aws.amazon.com/batch/latest/userguide/service-job-payload.html",
+      "requestSentence": "For SageMaker Training jobs, this payload contains the same parameters you would use with the SageMaker AI CreateTrainingJob API.",
+      "documentPage": "https://docs.aws.amazon.com/sagemaker/latest/APIReference/API_CreateTrainingJob.html",
+      "documentSentence": "To be able to pass this role to SageMaker, the caller of this API must have the iam:PassRole permission."
     }
   ]
 }

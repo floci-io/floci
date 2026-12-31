@@ -1,10 +1,17 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.Totp;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ExtractableResponse;
+import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.Base64;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anyOf;
@@ -12,10 +19,12 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 
 /**
- * Which dependency a blocked delete names, and in the sentence AWS was recorded answering. Four
+ * Which dependency a blocked delete names, and in the sentence AWS was recorded answering. The
  * sentences cover the refusals: an instance profile still holding the role, a managed policy that
- * has to be detached, an inline policy that has to be deleted, and a managed policy of the
- * account's own that still has a version beside the default one its delete would take. Each is
+ * has to be detached, an inline policy that has to be deleted, a group that still has members, a
+ * policy attached to an entity, a policy's default version, a virtual MFA device still enabled,
+ * and a managed policy of the account's own that still has a version beside the default one its
+ * delete would take. Each is
  * entirely fixed text, so a caller reading it to pick its next step gets the dependency that is
  * actually there.
  *
@@ -41,7 +50,12 @@ class IamDeleteConflictDependencyIntegrationTest {
             "This policy has more than one version. Before you delete a policy, you must delete"
                     + " the policy's versions. The default version is deleted with the policy.";
     private static final String MUST_DETACH_FROM_ENTITIES =
-            "Cannot delete a policy attached to entities. Detach it first.";
+            "Cannot delete a policy attached to entities.";
+    private static final String MUST_REMOVE_GROUP_USERS =
+            "Cannot delete entity, must remove users from group first.";
+    private static final String MUST_KEEP_DEFAULT_VERSION =
+            "Cannot delete the default version of a policy.";
+    private static final String MFA_IN_USE = "MFA VirtualDevice in use. Must deactivate first.";
 
     private static final String TRUST_POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":"
             + "[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},"
@@ -168,6 +182,29 @@ class IamDeleteConflictDependencyIntegrationTest {
         cleanup.register(() -> cleared(iam(undo).formParam(param, entityName)
                 .formParam("PolicyName", policyName)));
         return policyName;
+    }
+
+    /** Puts the user in the group, and takes it out again at teardown. */
+    private void join(String groupName, String userName) {
+        iam("AddUserToGroup").formParam("GroupName", groupName).formParam("UserName", userName)
+                .when().post("/").then().statusCode(200);
+        cleanup.register(() -> cleared(iam("RemoveUserFromGroup")
+                .formParam("GroupName", groupName).formParam("UserName", userName)));
+    }
+
+    private void leave(String groupName, String userName) {
+        iam("RemoveUserFromGroup").formParam("GroupName", groupName).formParam("UserName", userName)
+                .when().post("/").then().statusCode(200);
+    }
+
+    private void refused(RequestSpecification request, String message) {
+        request.when().post("/").then().statusCode(409)
+                .body(CODE, equalTo("DeleteConflict"))
+                .body(MESSAGE, equalTo(message));
+    }
+
+    private void deleted(RequestSpecification request) {
+        request.when().post("/").then().statusCode(200);
     }
 
     /** The role an instance profile holds: the caller is told to take it out of the profile. */
@@ -317,5 +354,84 @@ class IamDeleteConflictDependencyIntegrationTest {
         iam("DeleteRolePolicy").formParam("RoleName", roleName).formParam("PolicyName", inlineName)
                 .when().post("/").then().statusCode(200);
         iam("DeleteRole").formParam("RoleName", roleName).when().post("/").then().statusCode(200);
+    }
+
+    /** A group with a member names the users, and goes once the member leaves. */
+    @Test
+    void aGroupWithAMemberAsksForTheUsersToBeRemoved() {
+        String groupName = createGroup();
+        String userName = createUser();
+        join(groupName, userName);
+        refused(iam("DeleteGroup").formParam("GroupName", groupName), MUST_REMOVE_GROUP_USERS);
+
+        leave(groupName, userName);
+        deleted(iam("DeleteGroup").formParam("GroupName", groupName));
+    }
+
+    /** The user's end of the membership carries the same sentence. */
+    @Test
+    void aUserInAGroupCarriesTheSameSentence() {
+        String groupName = createGroup();
+        String userName = createUser();
+        join(groupName, userName);
+        refused(iam("DeleteUser").formParam("UserName", userName), MUST_REMOVE_GROUP_USERS);
+
+        leave(groupName, userName);
+        deleted(iam("DeleteUser").formParam("UserName", userName));
+    }
+
+    /** A user's managed policy is a detach, and the user goes once it is detached. */
+    @Test
+    void aUserCarryingAManagedPolicyAsksForADetach() {
+        String userName = createUser();
+        String policyArn = attach("AttachUserPolicy", "DetachUserPolicy", "UserName", userName);
+        refused(iam("DeleteUser").formParam("UserName", userName), MUST_DETACH_POLICIES);
+
+        deleted(iam("DetachUserPolicy").formParam("UserName", userName).formParam("PolicyArn", policyArn));
+        deleted(iam("DeleteUser").formParam("UserName", userName));
+    }
+
+    /** The policy's own delete while an entity holds it, and it goes once detached. */
+    @Test
+    void anAttachedPolicyAsksForADetachFromItsEntities() {
+        String userName = createUser();
+        String policyArn = attach("AttachUserPolicy", "DetachUserPolicy", "UserName", userName);
+        refused(iam("DeletePolicy").formParam("PolicyArn", policyArn), MUST_DETACH_FROM_ENTITIES);
+
+        deleted(iam("DetachUserPolicy").formParam("UserName", userName).formParam("PolicyArn", policyArn));
+        deleted(iam("DeletePolicy").formParam("PolicyArn", policyArn));
+    }
+
+    /** The default version is deleted with the policy, never on its own. */
+    @Test
+    void theDefaultVersionOfAPolicyCannotBeDeletedOnItsOwn() {
+        String policyArn = managedPolicy();
+        refused(iam("DeletePolicyVersion").formParam("PolicyArn", policyArn).formParam("VersionId", "v1"),
+                MUST_KEEP_DEFAULT_VERSION);
+        deleted(iam("DeletePolicy").formParam("PolicyArn", policyArn));
+    }
+
+    /** A virtual MFA device enabled for a user is deactivated first, then it goes. */
+    @Test
+    void aVirtualMfaDeviceInUseAsksForADeactivate() {
+        String userName = createUser();
+        ExtractableResponse<Response> created = iam("CreateVirtualMFADevice")
+                .formParam("VirtualMFADeviceName", unique("conflict-mfa"))
+                .when().post("/").then().statusCode(200).extract();
+        String base = "CreateVirtualMFADeviceResponse.CreateVirtualMFADeviceResult.VirtualMFADevice.";
+        String serial = created.xmlPath().getString(base + "SerialNumber");
+        cleanup.register(() -> cleared(iam("DeleteVirtualMFADevice").formParam("SerialNumber", serial)));
+        String seed = new String(Base64.getDecoder().decode(
+                created.xmlPath().getString(base + "Base32StringSeed").trim()), StandardCharsets.UTF_8);
+        long step = Totp.stepAt(Instant.now());
+        deleted(iam("EnableMFADevice").formParam("UserName", userName).formParam("SerialNumber", serial)
+                .formParam("AuthenticationCode1", Totp.codeAt(seed, step - 1))
+                .formParam("AuthenticationCode2", Totp.codeAt(seed, step)));
+        cleanup.register(() -> cleared(iam("DeactivateMFADevice")
+                .formParam("UserName", userName).formParam("SerialNumber", serial)));
+        refused(iam("DeleteVirtualMFADevice").formParam("SerialNumber", serial), MFA_IN_USE);
+
+        deleted(iam("DeactivateMFADevice").formParam("UserName", userName).formParam("SerialNumber", serial));
+        deleted(iam("DeleteVirtualMFADevice").formParam("SerialNumber", serial));
     }
 }

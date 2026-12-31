@@ -4,10 +4,10 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.ssm.model.Parameter;
 import io.floci.aws.services.ssm.model.ParameterStringFilter;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -188,12 +188,12 @@ class SsmServicePublicAmiParameterTest {
         assertTrue(names.contains(AMZN2_DEFAULT), names.toString());
         assertEquals(9, names.size());
         assertTrue(ssmService.getParametersByPath("/aws/service", false, REGION).isEmpty());
-        assertEquals(81, ssmService.getParametersByPath("/aws/service", true, REGION).size());
+        assertEquals(85, ssmService.getParametersByPath("/aws/service", true, REGION).size());
     }
 
     @Test
     void appliesPathTypeFiltersToPublicParameters() {
-        assertEquals(81, ssmService.getParametersByPath("/aws/service", true,
+        assertEquals(85, ssmService.getParametersByPath("/aws/service", true,
                 List.of(new ParameterStringFilter("Type", null, List.of("String"))), REGION).size());
         assertTrue(ssmService.getParametersByPath("/aws/service", true,
                 List.of(new ParameterStringFilter("Type", null, List.of("StringList"))), REGION).isEmpty());
@@ -240,6 +240,9 @@ class SsmServicePublicAmiParameterTest {
         assertEquals("String", al2023.getType());
         assertEquals(1, al2023.getVersion());
         assertEquals("arn:aws:ssm:eu-west-1::parameter" + al2023Param136, al2023.getArn());
+
+        String al2023Param137 = "/aws/service/eks/optimized-ami/1.37/amazon-linux-2023/x86_64/standard/recommended/image_id";
+        assertEquals("ami-0abcdef1234567891", ssmService.getParameter(al2023Param137, REGION).getValue());
     }
 
     @Test
@@ -287,7 +290,7 @@ class SsmServicePublicAmiParameterTest {
         assertEquals("ParameterNotFound", exAl2_136.getErrorCode());
         assertEquals(400, exAl2_136.getHttpStatus());
 
-        String unseededFutureVersion = "/aws/service/eks/optimized-ami/1.37/amazon-linux-2023/x86_64/standard/recommended/image_id";
+        String unseededFutureVersion = "/aws/service/eks/optimized-ami/1.38/amazon-linux-2023/x86_64/standard/recommended/image_id";
         AwsException exFuture = assertThrows(AwsException.class, () -> ssmService.getParameter(unseededFutureVersion, REGION));
         assertEquals("ParameterNotFound", exFuture.getErrorCode());
         assertEquals(400, exFuture.getHttpStatus());

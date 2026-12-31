@@ -4,9 +4,9 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.athena.model.NamedQuery;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -86,10 +86,10 @@ public class AthenaNamedQueryService {
                                                         Integer maxResults, String nextToken) {
         String group = resolveWorkGroup(workGroup);
         athenaService.getWorkGroup(group, region);
-        int limit = maxResults == null || maxResults == 0 ? 50 : maxResults;
+        int limit = maxResults == null || maxResults == 0 ? AthenaService.DEFAULT_PAGE_SIZE : maxResults;
         return Pagination.paginate(queriesInWorkGroup(region, group), NamedQuery::namedQueryId, limit, nextToken,
                 "ListNamedQueries:" + regionResolver.getAccountId() + ":" + region + ":" + group,
-                token -> invalid("Invalid NextToken."));
+                AthenaService::invalidNextToken);
     }
 
     public synchronized void updateNamedQuery(String region, String id, String name,

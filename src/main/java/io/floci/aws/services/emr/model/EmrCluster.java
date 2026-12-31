@@ -5,8 +5,10 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * An EMR cluster (job flow). State machine:
@@ -44,6 +46,15 @@ public class EmrCluster {
     // Whether its security configuration turned on runtime roles as it was created; null for a cluster stored before
     // Floci kept it.
     private Boolean runtimeRoleEnabled;
+    // Whether its security configuration allowed only IMDSv2 as it was created; null for a cluster stored before Floci
+    // kept it.
+    private Boolean imdsV2Only;
+    // The configurations its security configuration gave its nodes as it was created, raw JSON; null where it gave
+    // none, or for a cluster stored before Floci kept them.
+    private String securityConfigurations;
+    // Where its security configuration's in-transit encryption had its PEM certificates as it was created, an s3://
+    // path or an S3 ARN; null where it had none, or for a cluster stored before Floci kept it.
+    private String tlsCertificates;
     private int normalizedInstanceHours;
     private int stepConcurrencyLevel = 1;
     private int ebsRootVolumeSize;
@@ -56,6 +67,9 @@ public class EmrCluster {
     private String repoUpgradeOnBoot;
     // The realm of the cluster's KerberosAttributes, and nothing else of them: their passwords are never kept.
     private String kerberosRealm;
+    // Whether its KerberosAttributes named a CrossRealmTrustPrincipalPassword, which RunJobFlow checks against its
+    // security configuration; never the password. Null for a cluster stored before Floci kept it.
+    private Boolean kerberosCrossRealmTrust;
     // Its PlacementGroupConfigs and MonitoringConfiguration as given, raw JSON; null when none.
     private String placementGroups;
     private String monitoringConfiguration;
@@ -70,6 +84,14 @@ public class EmrCluster {
     private String bootstrapImage;
     // Whether that image holds what a node needs to run YARN, which an image from an earlier Floci may not; Floci's own.
     private boolean bootstrapImageRunsYarn;
+    // Whether that image holds EMR's Flink, which one made while Floci had it off does not; Floci's own.
+    private boolean bootstrapImageHasFlink;
+    // Whether that image holds Floci's Sqoop, which one made while Floci had it off does not; Floci's own.
+    private boolean bootstrapImageHasSqoop;
+    // Whether that image holds Floci's Zeppelin, which one made while Floci had it off does not; Floci's own.
+    private boolean bootstrapImageHasZeppelin;
+    // Whether that image holds Floci's Oozie, which one made while Floci had it off does not; Floci's own.
+    private boolean bootstrapImageHasOozie;
     // The image each core or task node's own bootstrap left, which it runs from, by node id, and those of the nodes the
     // cluster no longer has, which one being decommissioned may still run from, until the cluster ends; Floci's own.
     private Map<String, String> nodeBootstrapImages = new LinkedHashMap<>();
@@ -83,6 +105,13 @@ public class EmrCluster {
     // The cluster's ManagedScalingPolicy and AutoTerminationPolicy as given, raw JSON; null when none.
     private String managedScalingPolicy;
     private String autoTerminationPolicy;
+    // Floci's own, for the idle time its AutoTerminationPolicy counts: when its policy was last put, null while it has
+    // none; when the last of its notebook executions that no longer run ended; those that run by time, by id, with
+    // when each ends; and the runs on it, by id, that run until they end.
+    private Instant autoTerminationSince;
+    private Instant workEndedAt;
+    private Map<String, Instant> workUntil = new LinkedHashMap<>();
+    private Set<String> workRunning = new LinkedHashSet<>();
     private String region;
     private Instant creationDateTime;
     private Instant readyDateTime;
@@ -210,6 +239,11 @@ public class EmrCluster {
     public String getKerberosRealm() { return kerberosRealm; }
     public void setKerberosRealm(String kerberosRealm) { this.kerberosRealm = kerberosRealm; }
 
+    public Boolean getKerberosCrossRealmTrust() { return kerberosCrossRealmTrust; }
+    public void setKerberosCrossRealmTrust(Boolean kerberosCrossRealmTrust) {
+        this.kerberosCrossRealmTrust = kerberosCrossRealmTrust;
+    }
+
     public String getPlacementGroups() { return placementGroups; }
     public void setPlacementGroups(String placementGroups) { this.placementGroups = placementGroups; }
 
@@ -253,6 +287,26 @@ public class EmrCluster {
         this.bootstrapImageRunsYarn = bootstrapImageRunsYarn;
     }
 
+    public boolean isBootstrapImageHasFlink() { return bootstrapImageHasFlink; }
+    public void setBootstrapImageHasFlink(boolean bootstrapImageHasFlink) {
+        this.bootstrapImageHasFlink = bootstrapImageHasFlink;
+    }
+
+    public boolean isBootstrapImageHasSqoop() { return bootstrapImageHasSqoop; }
+    public void setBootstrapImageHasSqoop(boolean bootstrapImageHasSqoop) {
+        this.bootstrapImageHasSqoop = bootstrapImageHasSqoop;
+    }
+
+    public boolean isBootstrapImageHasZeppelin() { return bootstrapImageHasZeppelin; }
+    public void setBootstrapImageHasZeppelin(boolean bootstrapImageHasZeppelin) {
+        this.bootstrapImageHasZeppelin = bootstrapImageHasZeppelin;
+    }
+
+    public boolean isBootstrapImageHasOozie() { return bootstrapImageHasOozie; }
+    public void setBootstrapImageHasOozie(boolean bootstrapImageHasOozie) {
+        this.bootstrapImageHasOozie = bootstrapImageHasOozie;
+    }
+
     public boolean isStorageCreated() { return storageCreated; }
     public void setStorageCreated(boolean storageCreated) { this.storageCreated = storageCreated; }
 
@@ -264,6 +318,24 @@ public class EmrCluster {
 
     public String getAutoTerminationPolicy() { return autoTerminationPolicy; }
     public void setAutoTerminationPolicy(String autoTerminationPolicy) { this.autoTerminationPolicy = autoTerminationPolicy; }
+
+    public Instant getAutoTerminationSince() { return autoTerminationSince; }
+    public void setAutoTerminationSince(Instant autoTerminationSince) {
+        this.autoTerminationSince = autoTerminationSince;
+    }
+
+    public Instant getWorkEndedAt() { return workEndedAt; }
+    public void setWorkEndedAt(Instant workEndedAt) { this.workEndedAt = workEndedAt; }
+
+    public Map<String, Instant> getWorkUntil() { return workUntil; }
+    public void setWorkUntil(Map<String, Instant> workUntil) {
+        this.workUntil = workUntil != null ? workUntil : new LinkedHashMap<>();
+    }
+
+    public Set<String> getWorkRunning() { return workRunning; }
+    public void setWorkRunning(Set<String> workRunning) {
+        this.workRunning = workRunning != null ? workRunning : new LinkedHashSet<>();
+    }
 
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }
@@ -300,4 +372,15 @@ public class EmrCluster {
 
     public Boolean getRuntimeRoleEnabled() { return runtimeRoleEnabled; }
     public void setRuntimeRoleEnabled(Boolean runtimeRoleEnabled) { this.runtimeRoleEnabled = runtimeRoleEnabled; }
+
+    public Boolean getImdsV2Only() { return imdsV2Only; }
+    public void setImdsV2Only(Boolean imdsV2Only) { this.imdsV2Only = imdsV2Only; }
+
+    public String getSecurityConfigurations() { return securityConfigurations; }
+    public void setSecurityConfigurations(String securityConfigurations) {
+        this.securityConfigurations = securityConfigurations;
+    }
+
+    public String getTlsCertificates() { return tlsCertificates; }
+    public void setTlsCertificates(String tlsCertificates) { this.tlsCertificates = tlsCertificates; }
 }

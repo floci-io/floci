@@ -5,28 +5,33 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
-import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.CrossAccountPassRoles;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.PublicAccessConditions;
+import io.floci.aws.services.iam.PublicAccessTrustedKeys;
+import io.floci.aws.services.iam.PublicAccessTrustedKeys.TrustedKey;
+import io.floci.aws.services.iam.StoredPolicyForm;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
 import io.floci.aws.services.lambdaweb.model.WebFunctionRevision;
+import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.lifecycle.Resettable;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
@@ -93,19 +98,16 @@ public class LambdaWebService implements Resettable {
             "AWS_SECURITY_TOKEN", "AWS_SESSION_TOKEN", "AWS_DEFAULT_REGION", "AWS_REGION",
             "AWS_LAMBDA_HTTP_ENDPOINT", "AWS_LAMBDA_RUNTIME_API", "AWS_LAMBDA_INITIALIZATION_TYPE",
             "AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "AWS_LAMBDA_METADATA_API", "AWS_LAMBDA_METADATA_TOKEN");
-    /** A wildcard principal pinned by one of these condition keys does not make a policy public. */
-    static final Set<String> TRUSTED_CONDITION_KEYS =
-            PublicAccessConditions.with(PublicAccessConditions.TRUSTED_KEYS, "lambda:SourceFunctionArn");
+    /**
+     * The condition keys Lambda's web function page trusts, as it spells them: a wildcard principal pinned by one
+     * does not make a policy public.
+     */
+    static final Map<String, TrustedKey> TRUSTED_CONDITION_KEYS = PublicAccessTrustedKeys.of("lambda");
     /** The operators whose match pins the caller. Negated and IfExists forms do not. */
     private static final Set<String> PINNING_OPERATORS = Set.of(
             "StringEquals", "StringEqualsIgnoreCase", "StringLike", "ArnEquals", "ArnLike", "Bool");
-    private static final Set<String> ARN_CONDITION_KEYS =
-            PublicAccessConditions.with(PublicAccessConditions.ARN_KEYS, "lambda:SourceFunctionArn");
-    private static final Set<String> STATEMENT_KEYS = Set.of(
-            "Sid", "Effect", "Principal", "NotPrincipal", "Action", "NotAction", "Resource", "NotResource", "Condition");
-    private static final Set<String> PRINCIPAL_KEYS = Set.of("AWS", "Service", "Federated", "CanonicalUser");
     private static final String POLICY_SYNTAX = "Policy has syntax errors.";
-    static final String INVALID_PRINCIPAL = "The provided principal was invalid. Please check the principal and try again.";
+    public static final String INVALID_PRINCIPAL = "The provided principal was invalid. Please check the principal and try again.";
     private static final String NOT_A_ZIP = "Failed to read zip file: zip: not a valid zip file";
     private static final String INVALID_TAGS = "One or more of your tags are invalid. Please ensure none of your tag keys"
             + " start with \"aws:\", none are empty, and there are no duplicate tag keys.";
@@ -356,7 +358,7 @@ public class LambdaWebService implements Resettable {
                     "The revisionConfig and endpointConfig must be specified.", 400);
         }
         requireValidTags(tags);
-        validateRevisionRules(region, revisionConfig);
+        validateRevisionRules(region, revisionConfig, "CreateWebFunction");
         String accountId = regionResolver.getAccountId();
         WebFunctionEndpoint endpoint = draftEndpoint(region, accountId, functionName, endpointConfig, false);
         if (connectorArn(revisionConfig) != null && !"HomeRegion".equals(endpoint.endpointType)) {
@@ -473,7 +475,7 @@ public class LambdaWebService implements Resettable {
         validateRevisionShape(validation, request, "");
         validation.throwIfAny();
         String functionName = resolveFunctionName(region, functionNameOrArn, "CreateWebFunctionRevision");
-        validateRevisionRules(region, request);
+        validateRevisionRules(region, request, "CreateWebFunctionRevision");
         synchronized (lockFor(region, functionName)) {
             WebFunction fn = function(region, functionName);
             requireUsableConnector(region, request);
@@ -610,19 +612,32 @@ public class LambdaWebService implements Resettable {
         return revision;
     }
 
-    /** The rules a revision request must meet before the function is looked up. */
-    private void validateRevisionRules(String region, JsonNode request) {
+    /**
+     * Raises Lambda's refusal of {@code value}, passed as {@code passed} to {@code operation}, when it is one the
+     * caller's account does not hold, in Lambda's error body.
+     */
+    private void refuseAnotherAccounts(CrossAccountPassRoles.Passed passed, String operation, String value) {
+        CrossAccountPassRoles.ordered(passed, "lambda", operation, value, regionResolver.getAccountId())
+                .ifPresent(refusal -> {
+                    throw LambdaWebAccessDeniedException.CODE.equals(refusal.code())
+                            ? new LambdaWebAccessDeniedException(refusal.message()) : refusal.exception();
+                });
+    }
+
+    /**
+     * The rules a revision request for {@code operation} must meet before the function is looked up, whichever way it
+     * comes: a request or a stack's provisioner.
+     */
+    private void validateRevisionRules(String region, JsonNode request, String operation) {
         JsonNode service = LambdaWebJson.structure(request, "serviceConfig");
         String role = LambdaWebJson.text(service, "executionRoleArn");
-        if (!AwsArnUtils.parse(role).accountId().equals(regionResolver.getAccountId())) {
-            throw new LambdaWebAccessDeniedException("Cross-account pass role is not allowed.");
-        }
+        // A role of another account is refused after the shape checks and the function name.
+        refuseAnotherAccounts(CrossAccountPassRoles.Passed.ROLE, operation, role);
         String connectorArn = connectorArn(request);
         if (connectorArn != null) {
             requireValidConnectorArn(connectorArn);
-            if (!AwsArnUtils.parse(connectorArn).accountId().equals(regionResolver.getAccountId())) {
-                throw new LambdaWebAccessDeniedException("Cross-account pass lambda-network-connector is not allowed.");
-            }
+            // A connector of another account is refused after the cross-account role and the connector ARN's checks.
+            refuseAnotherAccounts(CrossAccountPassRoles.Passed.NETWORK_CONNECTOR, operation, connectorArn);
         }
         Map<String, String> environment = LambdaWebJson.stringMap(service, "environmentVariables", false);
         if (environment != null) {
@@ -842,9 +857,10 @@ public class LambdaWebService implements Resettable {
         AwsArnUtils.Arn function = AwsArnUtils.parse(fn.functionArn);
         String objectArn = AwsArnUtils.Arn.global(function.partition(), "s3", "", build.bucket + "/" + build.key)
                 .toString();
-        return serviceCalls.authorize("lambda", "s3:GetObjectVersion", objectArn, revision.revisionArn,
-                function.accountId(), Map.of(IamConditionContextResolver.VERSION_ID, List.of(versionId)))
-                != Decision.DENY;
+        // The code is read by its version, which the caller always has: the version action of GetObject's.
+        String action = S3ObjectActions.forVersion(IamAuthorizedActions.actionFor("s3", "GetObject"), versionId);
+        return serviceCalls.authorize("lambda", action, objectArn, revision.revisionArn, function.accountId(),
+                S3ObjectActions.versionConditions(action, versionId)) != Decision.DENY;
     }
 
     private static String lambdaCannotRead(WebFunctionRevision.BuildConfig build) {
@@ -1566,7 +1582,7 @@ public class LambdaWebService implements Resettable {
         }
         Iterator<String> principalKeys = principal.propertyNames().iterator();
         while (principalKeys.hasNext()) {
-            if (!PRINCIPAL_KEYS.contains(principalKeys.next())) {
+            if (!StoredPolicyForm.principalTypes().contains(principalKeys.next())) {
                 throw syntaxPosition();
             }
         }
@@ -1580,7 +1596,7 @@ public class LambdaWebService implements Resettable {
         }
         Iterator<String> keys = statement.propertyNames().iterator();
         while (keys.hasNext()) {
-            if (!STATEMENT_KEYS.contains(keys.next())) {
+            if (!StoredPolicyForm.STATEMENT_ELEMENTS.contains(keys.next())) {
                 throw syntaxPosition();
             }
         }
@@ -1723,10 +1739,13 @@ public class LambdaWebService implements Resettable {
                 continue;
             }
             boolean pattern = operator.getKey().endsWith("Like") || "ArnEquals".equals(operator.getKey());
+            boolean bool = "Bool".equals(operator.getKey());
             Iterator<Map.Entry<String, JsonNode>> keys = operator.getValue().properties().iterator();
             while (keys.hasNext()) {
                 Map.Entry<String, JsonNode> key = keys.next();
-                if (TRUSTED_CONDITION_KEYS.contains(key.getKey()) && (!pattern || pinned(key.getKey(), key.getValue()))) {
+                TrustedKey trusted = TRUSTED_CONDITION_KEYS.get(key.getKey());
+                if (trusted != null && (trusted.holdsBoolean() ? allTrue(key.getValue())
+                        : !bool && (!pattern || pinned(trusted, key.getValue())))) {
                     return true;
                 }
             }
@@ -1734,22 +1753,33 @@ public class LambdaWebService implements Resettable {
         return false;
     }
 
+    /** A boolean trusted key pins the caller only when every value is {@code true}, as the page requires. */
+    private static boolean allTrue(JsonNode values) {
+        List<String> each = conditionValues(values);
+        return !each.isEmpty() && each.stream().allMatch("true"::equalsIgnoreCase);
+    }
+
     /** Under a pattern operator a value pins the caller only without a wildcard, or none in an ARN's account. */
-    private static boolean pinned(String key, JsonNode values) {
-        List<String> each = new ArrayList<>();
-        if (values.isArray()) {
-            values.forEach(value -> each.add(JsonNodes.asText(value)));
-        } else {
-            each.add(JsonNodes.asText(values));
-        }
+    private static boolean pinned(TrustedKey key, JsonNode values) {
+        List<String> each = conditionValues(values);
         for (String value : each) {
-            boolean pins = ARN_CONDITION_KEYS.contains(key)
+            boolean pins = key.holdsArn()
                     ? PublicAccessConditions.pinsAccount(value) : !PublicAccessConditions.hasWildcard(value);
             if (!pins) {
                 return false;
             }
         }
         return !each.isEmpty();
+    }
+
+    private static List<String> conditionValues(JsonNode values) {
+        List<String> each = new ArrayList<>();
+        if (values.isArray()) {
+            values.forEach(value -> each.add(JsonNodes.asText(value)));
+        } else {
+            each.add(JsonNodes.asText(values));
+        }
+        return each;
     }
 
     private static AwsException policySyntax() {

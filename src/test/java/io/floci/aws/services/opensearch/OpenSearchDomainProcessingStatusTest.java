@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class OpenSearchDomainProcessingStatusTest {
 
     private final OpenSearchController controller = new OpenSearchController(
-            Mockito.mock(OpenSearchService.class), null, JacksonConfig.jsonMapper());
+            Mockito.mock(OpenSearchService.class), null, null, JacksonConfig.jsonMapper());
 
     private String statusOf(boolean processing, boolean deleted) {
         Domain domain = new Domain();

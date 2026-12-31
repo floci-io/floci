@@ -1,0 +1,51 @@
+{
+  "_source": {
+    "handlers": "https://raw.githubusercontent.com/apache/iceberg/main/core/src/main/java/org/apache/iceberg/rest/CatalogHandlers.java",
+    "catalog": "https://raw.githubusercontent.com/awslabs/s3-tables-catalog/main/src/software/amazon/s3tables/iceberg/S3TablesCatalog.java",
+    "fetcher": "tools/aws/fetch_s3tables_iceberg_rest_translations.py",
+    "retrieved": "2026-12-10",
+    "note": "Each position of an Iceberg REST request body naming a table more than once, with the S3 Tables member it is: Apache Iceberg's REST catalog handlers pass each to the catalog's call, and AWS's S3 Tables Catalog for Apache Iceberg gives each part of that call's argument to its S3 Tables request, copied as the sources give them."
+  },
+  "translations": [
+    {
+      "operation": "renameTable",
+      "request": "RenameTableRequest",
+      "s3tables": "RenameTable",
+      "handler": "public static void renameTable(Catalog catalog, RenameTableRequest request) {",
+      "catalog": "public void renameTable(TableIdentifier from, TableIdentifier to) {",
+      "body": {
+        "destination.name": {
+          "member": "newName",
+          "sent": [
+            "catalog.renameTable(request.source(), request.destination());",
+            ".newName(to.name())"
+          ]
+        },
+        "destination.namespace": {
+          "member": "newNamespaceName",
+          "sent": [
+            "catalog.renameTable(request.source(), request.destination());",
+            "targetNamespaceName = to.namespace().level(sourceNamespaceLevel);",
+            "targetNamespaceName = to.namespace().toString();",
+            ".newNamespaceName(targetNamespaceName)"
+          ]
+        },
+        "source.name": {
+          "member": "name",
+          "sent": [
+            "catalog.renameTable(request.source(), request.destination());",
+            ".name(from.name())"
+          ]
+        },
+        "source.namespace": {
+          "member": "namespace",
+          "sent": [
+            "catalog.renameTable(request.source(), request.destination());",
+            "String sourceNamespaceName = from.namespace().toString();",
+            ".namespace(sourceNamespaceName)"
+          ]
+        }
+      }
+    }
+  ]
+}

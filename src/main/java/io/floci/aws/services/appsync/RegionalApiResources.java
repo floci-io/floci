@@ -1,6 +1,7 @@
 package io.floci.aws.services.appsync;
 
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 
 import java.util.List;
 import java.util.Map;
@@ -38,9 +39,11 @@ final class RegionalApiResources<V> implements StorageBackend<String, V> {
         delegate.putAll(entries);
     }
 
+    /** Puts go through; deletes reach only the request's Region's resources, as {@link #delete} does. */
     @Override
-    public void putAllAtomically(Map<String, V> entries) {
-        delegate.putAllAtomically(entries);
+    public void apply(StorageBatch<String, V> batch) {
+        delegate.apply(StorageBatch.of(batch.puts(),
+                batch.deletes().stream().filter(this::visible).collect(Collectors.toSet())));
     }
 
     @Override
@@ -53,11 +56,6 @@ final class RegionalApiResources<V> implements StorageBackend<String, V> {
         if (visible(key)) {
             delegate.delete(key);
         }
-    }
-
-    @Override
-    public void deleteAllAtomically(Set<String> keys) {
-        delegate.deleteAllAtomically(keys.stream().filter(this::visible).collect(Collectors.toSet()));
     }
 
     @Override

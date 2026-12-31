@@ -1,19 +1,15 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.SsrfProtection;
-import io.floci.aws.core.common.ValidatingDnsResolver;
+import io.floci.aws.core.common.OutboundHttpClient;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.apache.hc.client5.http.DnsResolver;
 import org.apache.hc.client5.http.SystemDefaultDnsResolver;
 import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
-import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
-import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
-import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
@@ -24,7 +20,6 @@ import org.jboss.logging.Logger;
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.UnknownHostException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -55,7 +50,7 @@ class HttpDataSourceTransport implements AutoCloseable {
     });
 
     HttpDataSourceTransport() {
-        this(client(checkedResolver(SystemDefaultDnsResolver.INSTANCE)));
+        this(client(SystemDefaultDnsResolver.INSTANCE));
     }
 
     HttpDataSourceTransport(CloseableHttpClient client) {
@@ -72,32 +67,12 @@ class HttpDataSourceTransport implements AutoCloseable {
     }
 
     static CloseableHttpClient client(DnsResolver resolver, SSLContext sslContext) {
-        PoolingHttpClientConnectionManagerBuilder connections = PoolingHttpClientConnectionManagerBuilder.create()
-                .setDnsResolver(resolver)
-                .setDefaultConnectionConfig(ConnectionConfig.custom()
-                        .setConnectTimeout(Timeout.ofSeconds(5)).setSocketTimeout(Timeout.ofSeconds(30)).build())
+        PoolingHttpClientConnectionManagerBuilder pool = PoolingHttpClientConnectionManagerBuilder.create()
                 .setMaxConnTotal(32).setMaxConnPerRoute(8);
-        if (sslContext != null) {
-            connections.setTlsSocketStrategy(ClientTlsStrategyBuilder.create().setSslContext(sslContext).buildClassic());
-        }
-        return HttpClients.custom()
-                .setConnectionManager(connections.build())
+        return OutboundHttpClient.builder(pool, resolver, sslContext, Timeout.ofSeconds(30))
                 .setDefaultRequestConfig(RequestConfig.custom()
                         .setConnectionRequestTimeout(Timeout.ofSeconds(5)).setResponseTimeout(Timeout.ofSeconds(30)).build())
-                .disableRedirectHandling().disableAutomaticRetries().disableCookieManagement()
-                .disableAuthCaching().disableContentCompression().build();
-    }
-
-    static DnsResolver checkedResolver(DnsResolver delegate) {
-        return new ValidatingDnsResolver(delegate, (host, addresses) -> {
-            try {
-                SsrfProtection.rejectMetadataAddresses(addresses, host);
-            } catch (IOException e) {
-                UnknownHostException failure = new UnknownHostException("HTTP data source endpoint resolves to a metadata address");
-                failure.initCause(e);
-                throw failure;
-            }
-        });
+                .build();
     }
 
     Map<String, Object> send(HttpDataSourceRequest request) {

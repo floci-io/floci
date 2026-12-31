@@ -206,7 +206,7 @@ public class ApiGatewayDomainCfnProvisioner implements CfnResourceProvisioner {
         BasePathMapping existing = ctx.isUpdate() ? findMapping(ctx.priorPhysicalId(), ctx.region()) : null;
         if (existing != null && ctx.reusesPriorEntity(physicalId)) {
             List<Map<String, String>> operations = new ArrayList<>();
-            addReplace(operations, "/restApiId", existing.getRestApiId(), restApiId);
+            addReplace(operations, "/restapiId", existing.getRestApiId(), restApiId);
             addReplace(operations, "/stage", existing.getStage(), stage);
             if (!operations.isEmpty()) {
                 apiGatewayService.updateBasePathMapping(ctx.region(), domainName, basePath, operations);

@@ -13,6 +13,7 @@ import io.floci.aws.services.iot.rules.RuleSql.Membership;
 import io.floci.aws.services.iot.rules.RuleSql.Negation;
 import io.floci.aws.services.iot.rules.RuleSql.Operator;
 import io.floci.aws.services.iot.rules.RuleSql.Path;
+import io.floci.aws.services.iot.rules.RuleSql.Payload;
 import io.floci.aws.services.iot.rules.RuleSql.Projection;
 import io.floci.aws.services.iot.rules.RuleSql.SelectAll;
 
@@ -31,7 +32,7 @@ import java.util.stream.Stream;
  *
  * <pre>
  * statement  := SELECT item (',' item)* FROM string [WHERE expr]
- * item       := '*' | operand [AS identifier]
+ * item       := '*' [AS identifier] | operand [AS identifier]
  * expr       := term (OR term)*
  * term       := factor (AND factor)*
  * factor     := NOT factor | '(' expr ')' | operand [comparison operand | IN operand]
@@ -40,6 +41,7 @@ import java.util.stream.Stream;
  * array      := '[' [operand (',' operand)*] ']'
  * call       := topic '(' [integer] ')' | (startswith | endswith) '(' operand ',' operand ')'
  *             | (clientid | timestamp | accountid | newuuid) '(' ')' | (isNull | isUndefined) '(' operand ')'
+ *             | parse_time '(' operand ',' operand [',' operand] ')'
  * path       := identifier ('.' identifier)*
  * literal    := 'string' | "string" | number | TRUE | FALSE | NULL
  * </pre>
@@ -64,7 +66,8 @@ public final class RuleSqlParser {
     private static final Map<String, Signature> FUNCTIONS = Stream.of(
                     new Signature("topic", 0, 1), new Signature("startswith", 2, 2), new Signature("endswith", 2, 2),
                     new Signature("clientid", 0, 0), new Signature("timestamp", 0, 0), new Signature("accountid", 0, 0),
-                    new Signature("newuuid", 0, 0), new Signature("isNull", 1, 1), new Signature("isUndefined", 1, 1))
+                    new Signature("newuuid", 0, 0), new Signature("isNull", 1, 1), new Signature("isUndefined", 1, 1),
+                    new Signature("parse_time", 2, 3))
             .collect(Collectors.toMap(signature -> signature.name().toLowerCase(Locale.ROOT), Function.identity()));
 
     private final List<Token> tokens;
@@ -110,19 +113,20 @@ public final class RuleSqlParser {
 
     private Projection projection() {
         if (matchSymbol("*")) {
-            return new SelectAll();
+            return matchKeyword("AS") ? new Aliased(new Payload(), alias()) : new SelectAll();
         }
         Token start = peek();
         Expr expression = operand();
-        if (matchKeyword("AS")) {
-            Token alias = peek();
-            if (alias.kind() != Kind.IDENTIFIER) {
-                throw fail("Expected an alias after AS", alias);
-            }
-            advance();
-            return new Aliased(expression, alias.text());
+        return new Aliased(expression, matchKeyword("AS") ? alias() : defaultAlias(expression, start));
+    }
+
+    private String alias() {
+        Token token = peek();
+        if (token.kind() != Kind.IDENTIFIER) {
+            throw fail("Expected an alias after AS", token);
         }
-        return new Aliased(expression, defaultAlias(expression, start));
+        advance();
+        return token.text();
     }
 
     private String defaultAlias(Expr expression, Token start) {

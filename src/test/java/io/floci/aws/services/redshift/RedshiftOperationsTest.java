@@ -1179,6 +1179,49 @@ public class RedshiftOperationsTest {
                 .setRootPath("DescribeClustersResponse.DescribeClustersResult.Clusters.Cluster");
     }
 
+    /**
+     * A dry run answers with the schedule it would create and creates nothing, after the real call's checks, as AWS
+     * answers it (measured in us-east-1).
+     */
+    @Test
+    void aDryRunCreateSnapshotScheduleAnswersWithTheScheduleAndCreatesNothing() {
+        Response answered = redshift("CreateSnapshotSchedule", "ScheduleIdentifier", "sched-dry",
+                "ScheduleDescription", "dry", "ScheduleDefinitions.ScheduleDefinition.1", "rate(12 hours)",
+                "Tags.Tag.1.Key", "env", "Tags.Tag.1.Value", "test", "DryRun", "true");
+        assertEquals(200, answered.statusCode(), answered.asString());
+        XmlPath result = XmlPath.from(answered.asString())
+                .setRootPath("CreateSnapshotScheduleResponse.CreateSnapshotScheduleResult");
+        assertEquals("sched-dry", result.getString("ScheduleIdentifier"));
+        assertEquals("rate(12 hours)", result.getString("ScheduleDefinitions.ScheduleDefinition"));
+        assertEquals("dry", result.getString("ScheduleDescription"));
+        assertEquals("env", result.getString("Tags.Tag.Key"));
+        assertEquals(0, describeSchedules("ScheduleIdentifier", "sched-dry").getList("SnapshotSchedule").size());
+
+        assertFault(redshift("CreateSnapshotSchedule", "ScheduleIdentifier", "sched-dry",
+                "ScheduleDefinitions.ScheduleDefinition.1", "every tuesday", "DryRun", "true"), 400, "InvalidSchedule");
+        assertFault(redshift("CreateSnapshotSchedule", "ScheduleIdentifier", "sched-dry",
+                "DryRun", "true"), 400, "InvalidSchedule");
+        assertFault(redshift("CreateSnapshotSchedule", "ScheduleIdentifier", "sched dry",
+                "ScheduleDefinitions.ScheduleDefinition.1", "rate(12 hours)", "DryRun", "true"),
+                400, "InvalidParameterValue");
+        assertFault(redshift("CreateSnapshotSchedule", "ScheduleIdentifier", "sched-dry",
+                "ScheduleDefinitions.ScheduleDefinition.1", "rate(12 hours)", "DryRun", "maybe"),
+                400, "InvalidParameterValue");
+        assertEquals(0, describeSchedules("ScheduleIdentifier", "sched-dry").getList("SnapshotSchedule").size());
+
+        try {
+            assertEquals(200, redshift("CreateSnapshotSchedule", "ScheduleIdentifier", "sched-dry",
+                    "ScheduleDefinitions.ScheduleDefinition.1", "rate(12 hours)").statusCode());
+            assertFault(redshift("CreateSnapshotSchedule", "ScheduleIdentifier", "sched-dry",
+                    "ScheduleDefinitions.ScheduleDefinition.1", "rate(1 day)", "DryRun", "true"),
+                    400, "SnapshotScheduleAlreadyExists");
+            assertEquals("rate(12 hours)", describeSchedules("ScheduleIdentifier", "sched-dry")
+                    .getString("SnapshotSchedule.ScheduleDefinitions.ScheduleDefinition"));
+        } finally {
+            redshift("DeleteSnapshotSchedule", "ScheduleIdentifier", "sched-dry");
+        }
+    }
+
     private static XmlPath describeSchedules(String... filters) {
         Response response = redshift("DescribeSnapshotSchedules", filters);
         assertEquals(200, response.statusCode(), response.asString());

@@ -1,5 +1,6 @@
 package io.floci.aws.services.paymentcryptography;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import tools.jackson.databind.JsonNode;
@@ -8,6 +9,10 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The builders the payment cryptography tests share.
@@ -27,6 +32,34 @@ final class PaymentCryptographyTestFixtures {
 
     private PaymentCryptographyTestFixtures() {
     }
+
+    /**
+     * The members the parameters of an operation fill.
+     *
+     * <p>The import and the export fill members of the same names but not the same
+     * members, and the test classes that serve them ask for the same table, so it is
+     * here.
+     *
+     * @param operation the operation the parameters are for
+     * @param materialType the material type the parameters are for
+     * @param tokenMember the member the token is in
+     * @param algorithmMember the member the algorithm is in
+     * @param certificateMember the member the certificate is in
+     * @param chainMember the member the certificate chain is in
+     */
+    record ParameterMembers(String operation, String materialType, String tokenMember,
+            String algorithmMember, String certificateMember, String chainMember) {
+    }
+
+    /** The members the parameters of the import fill. */
+    static final ParameterMembers IMPORT_PARAMETERS = new ParameterMembers("Import",
+            "KEY_CRYPTOGRAM", "ImportToken", "WrappingKeyAlgorithm", "WrappingKeyCertificate",
+            "WrappingKeyCertificateChain");
+
+    /** The members the parameters of the export fill. */
+    static final ParameterMembers EXPORT_PARAMETERS = new ParameterMembers("Export",
+            "TR34_KEY_BLOCK", "ExportToken", "SigningKeyAlgorithm", "SigningKeyCertificate",
+            "SigningKeyCertificateChain");
 
     /**
      * A key of the algorithm and the usage, with the modes of use the test names.
@@ -88,5 +121,17 @@ final class PaymentCryptographyTestFixtures {
             }
         });
         return node;
+    }
+
+    /**
+     * Expects the call to be refused as a validation error.
+     *
+     * @param message what the refusal has to say
+     * @param call the call
+     */
+    static void assertRefused(String message, Runnable call) {
+        AwsException refused = assertThrows(AwsException.class, call::run);
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains(message), refused.getMessage());
     }
 }

@@ -9,6 +9,7 @@ import software.amazon.awssdk.services.controlcatalog.model.ListControlsResponse
 import software.amazon.awssdk.services.controlcatalog.model.ResourceNotFoundException;
 
 import java.util.HashSet;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -18,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ControlCatalogTest {
     private static final String RCP = "AWS::Organizations::Policy::RESOURCE_CONTROL_POLICY";
-    private static final String CONTROL_ARN = "arn:aws:controlcatalog:::control/7mo7a2h2ebsq71l8k6uzr96ou";
+    private static final String CONTROL_ARN = TestFixtures.globalArn("controlcatalog", "", "control/7mo7a2h2ebsq71l8k6uzr96ou");
 
     @Test
     void controlLookupAndFilteringUseAwsSdkContracts() {
@@ -26,7 +27,8 @@ class ControlCatalogTest {
             GetControlResponse control = client.getControl(request -> request.controlArn(CONTROL_ARN));
             assertEquals(CONTROL_ARN, control.arn());
             assertEquals(RCP, control.implementation().type());
-            assertEquals("CT.S3.PV.5", control.implementation().identifier());
+            assertNull(control.implementation().identifier());
+            assertEquals(List.of("CT.S3.PV.5"), control.aliases());
 
             ListControlsResponse page = client.listControls(request -> request
                     .maxResults(2)
@@ -65,7 +67,7 @@ class ControlCatalogTest {
             assertEquals(5, arns.size());
 
             assertThrows(ResourceNotFoundException.class, () -> client.getControl(request -> request
-                    .controlArn("arn:aws:controlcatalog:::control/aaaaaaaaaaaaaaaaaaaaaaaaa")));
+                    .controlArn(TestFixtures.globalArn("controlcatalog", "", "control/aaaaaaaaaaaaaaaaaaaaaaaaa"))));
         }
     }
 }

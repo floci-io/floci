@@ -5,26 +5,31 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.ContainerTeardown;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
@@ -43,7 +48,14 @@ import java.util.regex.Pattern;
 public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettable {
 
     private static final Logger LOG = Logger.getLogger(Ec2VolumeBlockDeviceManager.class);
+    private static final String HELPER_NETWORK_MODE = "none";
     private static final int DEFAULT_TIMEOUT_SECONDS = 30;
+
+    /** The helper image Floci builds itself, from {@link #HELPER_DOCKERFILE}, when it is the one configured. */
+    static final String LOCAL_HELPER_IMAGE = "floci/ec2-volume-helper:local";
+    static final String HELPER_DOCKERFILE = "/docker/ec2-volume-helper.Dockerfile";
+    /** That Dockerfile's base, the helper when the build fails: volumes keep working, snapshots hold no data. */
+    static final String HELPER_BASE_IMAGE = "alpine:3.21";
 
     private final DockerClient dockerClient;
     private final ContainerBuilder containerBuilder;
@@ -52,9 +64,19 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
     private final EmulatorConfig config;
 
     private final Map<String, String> activeLoopDevices = new ConcurrentHashMap<>();
+    private final AtomicBoolean shuttingDown = new AtomicBoolean();
+    /** Whether each helper container has zstd, asked once per container: its image does not change. */
+    private final Map<String, Boolean> zstdByHelper = new ConcurrentHashMap<>();
+    /**
+     * Volume id to the container of the instance it is attached to, as EC2 reported it for the process shutdown; null
+     * until it does, when which loop devices are in use is unknown.
+     */
+    private volatile Map<String, String> attachedAtShutdown;
 
     private volatile Boolean dockerAvailableCached;
     private volatile long dockerAvailableCheckTime;
+    /** ID of the most recent helper this process created or adopted. */
+    private String checkedHelperId;
 
     @Inject
     public Ec2VolumeBlockDeviceManager(DockerClient dockerClient,
@@ -160,7 +182,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                     + "  [ -n \"$loop\" ] || break\n"
                     + "  losetup -d \"$loop\" 2>/dev/null || break\n"
                     + "done\n"
-                    + "rm -f \"$raw\"";
+                    + "rm -f \"$raw\" \"$raw.part\" \"$raw.src\"";
             ContainerExec.Result result = execInContainer(helperId,
                     new String[]{"sh", "-c", script, "delete", rawFile}, DEFAULT_TIMEOUT_SECONDS);
             activeLoopDevices.remove(volumeId);
@@ -264,6 +286,349 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         });
     }
 
+    /** Where a snapshot's copy of its volume's data is kept: {@code <snapshot id>.raw.zst} under it. */
+    static final String SNAPSHOT_DIRECTORY = "/volumes/snapshots";
+
+    /**
+     * The zstd command compressing a volume's data, read from descriptor 3, into a snapshot's file: level 3 on every
+     * core, which turns a volume's unused space, all zeros, into next to nothing.
+     */
+    private static final String SHELL_COMPRESS = "zstd -q -T0 -3 -c <&3";
+
+    /**
+     * The zstd command writing a snapshot's file, read from descriptor 3, back as a volume's data: sparse, so the
+     * zeros the volume held stay holes and cost no space.
+     */
+    private static final String SHELL_EXPAND = "zstd -q -d --sparse -c <&3";
+
+    /** Shell command telling whether the helper can compress: an image without zstd keeps snapshots without data. */
+    static final String SHELL_HAS_ZSTD = "command -v zstd >/dev/null";
+
+    /**
+     * The longest a copy of a volume of {@code sizeGib} may run: generous next to the few seconds a GiB takes, so only a
+     * copy that hangs is stopped.
+     */
+    static int copyTimeoutSeconds(int sizeGib) {
+        return 60 + 30 * Math.max(sizeGib, 1);
+    }
+
+    /**
+     * Whether a snapshot can hold its volume's data: the helper is up and has zstd, which every snapshot's file is
+     * written with. A helper image without it (one configured in place of Floci's own) keeps snapshots without data,
+     * as they are with volume block devices off; that is logged once.
+     */
+    public boolean copiesSnapshotData() {
+        if (!isAvailable()) {
+            return false;
+        }
+        String helperId = ensureHelperContainer();
+        if (helperId == null) {
+            return false;
+        }
+        return zstdByHelper.computeIfAbsent(helperId, id -> {
+            boolean hasZstd = execInContainer(id, new String[]{"sh", "-c", SHELL_HAS_ZSTD},
+                    DEFAULT_TIMEOUT_SECONDS).exitCode() == 0;
+            if (!hasZstd) {
+                LOG.warnv("EC2 volume helper image {0} has no zstd: EBS snapshots keep no data",
+                        config.services().ec2().volumeHelperImage());
+            }
+            return hasZstd;
+        });
+    }
+
+    /** Starts the helper container now, when it is not running, so a later quick exec does not wait on it. */
+    public void prepareHelper() {
+        if (isAvailable()) {
+            ensureHelperContainer();
+        }
+    }
+
+    /**
+     * Pins what snapshot {@code snapshotId} is to copy, in the CreateSnapshot call, so a DeleteVolume before the copy
+     * starts does not take it away: a hard link to volume {@code volumeId}'s backing file. A launch volume that has yet
+     * to get the data of snapshot {@code sourceSnapshotId} gives that data instead: its own pin of it, else the
+     * snapshot's file, else its own file, where a copy that just ended put it. Nothing is pinned for a volume with no
+     * backing file yet, which has only zeros.
+     *
+     * @return whether the source is pinned, or there was none to pin; false when the link failed (storage that allows
+     *         none), so the snapshot is failed rather than later read from a file a delete may have taken
+     */
+    public boolean pinForSnapshot(String volumeId, String sourceSnapshotId, String snapshotId) {
+        // A pin's name says what it holds: .src a volume's data, .src.zst a snapshot's file, already compressed.
+        String raw = snapshotFile(snapshotId) + ".src";
+        String compressed = raw + ".zst";
+        if (sourceSnapshotId == null) {
+            return pin("snapshot " + snapshotId, raw, "/volumes/" + volumeId + ".raw");
+        }
+        // Last the volume's own file: the copy may have put the data in, and taken its pin, just now.
+        return pin("snapshot " + snapshotId, compressed, "/volumes/" + volumeId + ".raw.src",
+                compressed, snapshotFile(sourceSnapshotId), raw, "/volumes/" + volumeId + ".raw");
+    }
+
+    /**
+     * Pins snapshot {@code snapshotId}'s data for volume {@code volumeId}, in the call that makes the volume, so a
+     * DeleteSnapshot before the copy starts does not take it away: a hard link the copy reads instead. Where the storage
+     * allows no link the copy reads the snapshot itself, which the caller then holds.
+     *
+     * @return whether it pinned the data, or the snapshot has no file; false when the link failed or there is no helper
+     */
+    public boolean pinForRestore(String snapshotId, String volumeId) {
+        return pin("volume " + volumeId, "/volumes/" + volumeId + ".raw.src", snapshotFile(snapshotId));
+    }
+
+    /**
+     * {@link #pinForRestore} for every volume a launch makes from a snapshot, keyed by volume ID, in one exec: a launch
+     * pins under a lock DeleteSnapshot takes, which a call per volume would hold the longer.
+     *
+     * @return whether it pinned them all; false when a link failed or there is no helper
+     */
+    public boolean pinForRestores(Map<String, String> snapshotIdsByVolumeId) {
+        if (snapshotIdsByVolumeId.isEmpty()) {
+            return true;
+        }
+        if (!isAvailable()) {
+            return false;
+        }
+        String helperId = ensureHelperContainer();
+        if (helperId == null) {
+            return false;
+        }
+        String script = "while [ $# -ge 2 ]; do\n"
+                + "  pin=\"$1\"; src=\"$2\"; shift 2\n"
+                + "  mkdir -p \"${pin%/*}\" || exit 1\n"
+                + "  [ -f \"$src\" ] || continue\n"
+                + "  ln -f \"$src\" \"$pin\" || exit 1\n"
+                + "done";
+        List<String> command = new ArrayList<>(List.of("sh", "-c", script, "pins"));
+        snapshotIdsByVolumeId.forEach((volumeId, snapshotId) -> {
+            command.add("/volumes/" + volumeId + ".raw.src");
+            command.add(snapshotFile(snapshotId));
+        });
+        ContainerExec.Result result = execInContainer(helperId, command.toArray(String[]::new),
+                DEFAULT_TIMEOUT_SECONDS);
+        if (result.exitCode() != 0) {
+            LOG.warnv("Could not pin the data to copy for volumes {0}; their copies read the snapshots themselves: {1}",
+                    snapshotIdsByVolumeId.keySet(), result.summary());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Links the first of {@code pinsAndSources}' sources that exists (pairs: the pin, then its source) as its pin.
+     *
+     * @return whether it linked one, or none of the sources exists; false when a link failed or there is no helper
+     */
+    private boolean pin(String owner, String... pinsAndSources) {
+        if (!isAvailable()) {
+            return false;
+        }
+        String helperId = ensureHelperContainer();
+        if (helperId == null) {
+            return false;
+        }
+        String script = "while [ $# -ge 2 ]; do\n"
+                + "  pin=\"$1\"; f=\"$2\"; shift 2\n"
+                + "  [ -f \"$f\" ] || continue\n"
+                + "  mkdir -p \"${pin%/*}\" || exit 1\n"
+                + "  ln -f \"$f\" \"$pin\"\n"
+                + "  exit\n"
+                + "done";
+        List<String> command = new ArrayList<>(List.of("sh", "-c", script, "pin"));
+        command.addAll(List.of(pinsAndSources));
+        ContainerExec.Result result = execInContainer(helperId, command.toArray(String[]::new),
+                DEFAULT_TIMEOUT_SECONDS);
+        if (result.exitCode() != 0) {
+            LOG.warnv("Could not pin the data to copy for {0}: {1}", owner, result.summary());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Copies volume {@code volumeId}'s data into snapshot {@code snapshotId}'s file, as a sparse file: from what
+     * {@link #pinForSnapshot} pinned, else from snapshot {@code sourceSnapshotId}'s file for a launch volume yet to get
+     * its data, else from the volume's backing file, read through a descriptor opened first so a delete while the copy runs does
+     * not cut it short. The copy is written beside the file and renamed once
+     * whole, so the file is either missing or complete. A volume with no backing file (one never attached since it was
+     * created without the helper) has only zeros, and so has its snapshot. The copy is not frozen in time: what an
+     * instance writes to the volume while it runs may or may not be in it.
+     *
+     * @return whether the snapshot's file is complete
+     */
+    public boolean snapshotVolume(String volumeId, String sourceSnapshotId, String snapshotId, int sizeGib) {
+        if (!isAvailable()) {
+            return false;
+        }
+        String helperId = ensureHelperContainer();
+        if (helperId == null) {
+            LOG.warnv("EC2 volume helper container unavailable; snapshot {0} of volume {1} holds no data",
+                    snapshotId, volumeId);
+            return false;
+        }
+        int effectiveSize = sizeGib > 0 ? sizeGib : 8;
+        String script = "dst=\"$1\"; shift\n"
+                + "part=\"$dst.part\"; pin=\"$dst.src\"\n"
+                + "mkdir -p \"${dst%/*}\" || exit 1\n"
+                + "rm -f \"$part\"\n"
+                // The pin, else the first source that exists. A volume's data (a pin named .src, a backing file
+                // named .raw) is compressed; a snapshot's file, or a volume's pin of one, is already.
+                + "src=\n"
+                + "for f in \"$pin.zst\" \"$pin\" \"$@\"; do [ -f \"$f\" ] && { src=\"$f\"; break; }; done\n"
+                + "if [ -z \"$src\" ]; then\n"
+                // Only zeros: an empty file, which a restore grows to the volume's size.
+                + "  : | zstd -q -c > \"$part\" || exit 1\n"
+                + "else\n"
+                + "  exec 3< \"$src\" || exit 1\n"
+                + "  case \"$src\" in\n"
+                + "    \"$pin\"|*.raw) " + SHELL_COMPRESS + " > \"$part\" ;;\n"
+                + "    *) cat <&3 > \"$part\" ;;\n"
+                + "  esac || { rm -f \"$part\" \"$pin\" \"$pin.zst\"; exit 1; }\n"
+                + "fi\n"
+                + "rm -f \"$pin\" \"$pin.zst\"\n"
+                + "mv -f \"$part\" \"$dst\"";
+        List<String> args = new ArrayList<>(List.of(snapshotFile(snapshotId)));
+        if (sourceSnapshotId != null) {
+            args.add(snapshotFile(sourceSnapshotId));
+        }
+        args.add("/volumes/" + volumeId + ".raw");
+        ContainerExec.Result result = runCopy(helperId, script, "snapshot", effectiveSize,
+                args.toArray(String[]::new));
+        if (result.exitCode() != 0) {
+            LOG.warnv("Failed to copy volume {0} into snapshot {1}: {2}", volumeId, snapshotId, result.summary());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Writes snapshot {@code snapshotId}'s data as volume {@code volumeId}'s backing file, sparse, grown to
+     * {@code sizeGib} when the snapshot is smaller: from what {@link #pinForRestore} pinned, else from the snapshot's
+     * file, read through a descriptor opened first so a DeleteSnapshot while it runs does not cut it short. Written
+     * beside the backing file and renamed once whole. With {@code keepExisting}, for a launch volume, a backing file
+     * that appeared meanwhile (an attach elsewhere created one, which a loop device may hold) is kept, and the copy
+     * fails; otherwise it is replaced, so the volume must not be attached.
+     *
+     * @return whether the volume's backing file now holds the snapshot's data
+     */
+    public boolean restoreVolume(String snapshotId, String volumeId, int sizeGib, boolean keepExisting) {
+        if (!isAvailable()) {
+            return false;
+        }
+        String helperId = ensureHelperContainer();
+        if (helperId == null) {
+            LOG.warnv("EC2 volume helper container unavailable; volume {0} could not be restored from snapshot {1}",
+                    volumeId, snapshotId);
+            return false;
+        }
+        int effectiveSize = sizeGib > 0 ? sizeGib : 8;
+        String script = "snap=\"$1\"; dst=\"$2\"; size=\"$3\"\n"
+                + "part=\"$dst.part\"; pin=\"$dst.src\"\n"
+                + "rm -f \"$part\"\n"
+                + "[ -f \"$pin\" ] && snap=\"$pin\"\n"
+                + "exec 3< \"$snap\" || exit 1\n"
+                + SHELL_EXPAND + " > \"$part\" || { rm -f \"$part\" \"$pin\"; exit 1; }\n"
+                + "[ \"$(stat -c %s \"$part\")\" -ge $((size * 1073741824)) ] || truncate -s \"${size}G\" \"$part\""
+                + " || { rm -f \"$part\" \"$pin\"; exit 1; }\n"
+                + "rm -f \"$pin\"\n"
+                + "if [ \"$4\" = keep ]; then\n"
+                // A link fails, at once, on a file that exists; storage without links falls back to a check.
+                + "  if ln \"$part\" \"$dst\" 2>/dev/null; then rm -f \"$part\"; exit 0; fi\n"
+                + "  [ -e \"$dst\" ] && { rm -f \"$part\"; exit 3; }\n"
+                + "fi\n"
+                + "mv -f \"$part\" \"$dst\"";
+        ContainerExec.Result result = runCopy(helperId, script, "restore", effectiveSize,
+                snapshotFile(snapshotId), "/volumes/" + volumeId + ".raw", String.valueOf(effectiveSize),
+                keepExisting ? "keep" : "replace");
+        if (result.exitCode() != 0) {
+            LOG.warnv("Failed to restore volume {0} from snapshot {1}: {2}", volumeId, snapshotId, result.summary());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Gives snapshot {@code snapshotId} the data of {@code sourceSnapshotId}, for CopySnapshot. A snapshot's file never
+     * changes once written, so the copy is a hard link to it where the storage allows one, and a sparse copy elsewhere.
+     *
+     * @return whether the copy's file is complete
+     */
+    public boolean copySnapshotData(String sourceSnapshotId, String snapshotId, int sizeGib) {
+        if (!isAvailable()) {
+            return false;
+        }
+        String helperId = ensureHelperContainer();
+        if (helperId == null) {
+            LOG.warnv("EC2 volume helper container unavailable; snapshot {0} could not be copied", sourceSnapshotId);
+            return false;
+        }
+        String script = "src=\"$1\"; dst=\"$2\"\n"
+                + "[ -f \"$src\" ] || exit 1\n"
+                + "ln -f \"$src\" \"$dst\" 2>/dev/null && exit 0\n"
+                + "cat \"$src\" > \"$dst.part\" && mv -f \"$dst.part\" \"$dst\" && exit 0\n"
+                + "rm -f \"$dst.part\"\n"
+                + "exit 1";
+        ContainerExec.Result result = runCopy(helperId, script, "copy", sizeGib > 0 ? sizeGib : 8,
+                snapshotFile(sourceSnapshotId), snapshotFile(snapshotId));
+        if (result.exitCode() != 0) {
+            LOG.warnv("Failed to copy snapshot {0} into {1}: {2}", sourceSnapshotId, snapshotId, result.summary());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Hard-links snapshot {@code sourceSnapshotId}'s file as snapshot {@code snapshotId}'s, a snapshot's data never
+     * changing: a quick exec.
+     *
+     * @return whether it linked; false where the storage allows no link, or there is no helper
+     */
+    public boolean linkSnapshotData(String sourceSnapshotId, String snapshotId) {
+        if (!isAvailable()) {
+            return false;
+        }
+        String helperId = ensureHelperContainer();
+        if (helperId == null) {
+            return false;
+        }
+        return execInContainer(helperId, new String[]{"ln", "-f", snapshotFile(sourceSnapshotId),
+                snapshotFile(snapshotId)}, DEFAULT_TIMEOUT_SECONDS).exitCode() == 0;
+    }
+
+    /** Deletes snapshot {@code snapshotId}'s data, and any copy into it cut short, or pinned for it. */
+    public boolean deleteSnapshotData(String snapshotId) {
+        if (!isAvailable() || snapshotId == null) {
+            return false;
+        }
+        String helperId = ensureHelperContainer();
+        if (helperId == null) {
+            LOG.warnv("EC2 volume helper container unavailable; the data of snapshot {0} could not be deleted",
+                    snapshotId);
+            return false;
+        }
+        String file = snapshotFile(snapshotId);
+        ContainerExec.Result result = execInContainer(helperId,
+                new String[]{"rm", "-f", file, file + ".part", file + ".src", file + ".src.zst"},
+                DEFAULT_TIMEOUT_SECONDS);
+        if (result.exitCode() != 0) {
+            LOG.warnv("Failed to delete the data of snapshot {0}: {1}", snapshotId, result.summary());
+            return false;
+        }
+        return true;
+    }
+
+    private static String snapshotFile(String snapshotId) {
+        return SNAPSHOT_DIRECTORY + "/" + snapshotId + ".raw.zst";
+    }
+
+    /** Runs copy {@code script} under BusyBox {@code timeout}, so a copy that hangs ends in the helper too. */
+    private ContainerExec.Result runCopy(String helperId, String script, String name, int sizeGib, String... args) {
+        int timeout = copyTimeoutSeconds(sizeGib);
+        List<String> command = new ArrayList<>(List.of("timeout", String.valueOf(timeout), "sh", "-c", script, name));
+        command.addAll(List.of(args));
+        return execInContainer(helperId, command.toArray(String[]::new), timeout + DEFAULT_TIMEOUT_SECONDS);
+    }
+
     /**
      * Attaches a volume to a target instance container as a block device.
      *
@@ -315,6 +680,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                 + "loop=$(find_loops \"$file\" | head -n1)\n"
                 + "if [ -z \"$loop\" ]; then\n"
                 + "  loop=$(losetup -f 2>/dev/null)\n"
+                // util-linux appends " (lost)" when the free device has no node inside the helper.
+                + "  loop=${loop%\" (lost)\"}\n"
                 + "  if [ -n \"$loop\" ]; then\n"
                 + "    minor=$(echo \"$loop\" | sed 's/[^0-9]*//g')\n"
                 + "    if [ -n \"$minor\" ] && [ ! -b \"$loop\" ]; then\n"
@@ -326,7 +693,12 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                 + "    exit 1\n"
                 + "  fi\n"
                 + "fi\n"
-                + "echo \"$allocated $loop\"";
+                // A reused loop detached while in use (an earlier release's shutdown, or a detach) goes at its last close.
+                + "autoclear=0\n"
+                + "if [ \"$allocated\" -eq 0 ]; then\n"
+                + "  [ \"$(cat \"/sys/block/${loop##*/}/loop/autoclear\" 2>/dev/null)\" = 1 ] && autoclear=1\n"
+                + "fi\n"
+                + "echo \"$allocated $loop $autoclear\"";
 
         ContainerExec.Result helperResult;
         synchronized (loopAllocationLock) {
@@ -339,13 +711,23 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         }
 
         String[] allocation = helperResult.summary().split("\\s+");
-        if (allocation.length != 2 || !("0".equals(allocation[0]) || "1".equals(allocation[0]))
-                || !allocation[1].matches("/dev/loop[0-9]+")) {
+        if (allocation.length != 3 || !("0".equals(allocation[0]) || "1".equals(allocation[0]))
+                || !allocation[1].matches("/dev/loop[0-9]+")
+                || !("0".equals(allocation[2]) || "1".equals(allocation[2]))) {
             throw attachmentFailure(volume, instance, null, null, null,
                     "Unexpected loop allocation: " + helperResult.summary());
         }
         String loopDev = allocation[1];
         String allocatedLoop = "1".equals(allocation[0]) ? loopDev : null;
+        if ("1".equals(allocation[2])) {
+            // The flag says only that the loop goes at its last close, not who set it.
+            LOG.warnv("The reused loop device {0} of volume {1} on instance {2} is marked to be released when it is"
+                    + " last closed, so the volume loses its device at the instance''s next unmount. An earlier"
+                    + " Floci''s shutdown, or a detach while the volume was mounted, marks it this way. Stop the"
+                    + " instance, or the EKS cluster it belongs to, and restart Floci so the volume gets a new loop"
+                    + " device.",
+                    loopDev, volume.getVolumeId(), instance.getInstanceId());
+        }
         activeLoopDevices.put(volume.getVolumeId(), loopDev);
 
         String minorStr = loopDev.replaceAll("[^0-9]", "");
@@ -466,15 +848,42 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         }
     }
 
+    /**
+     * Check the image and network mode once per helper ID. A helper we started with the base-image fallback
+     * after a failed build can be reused.
+     */
+    private boolean adoptsHelper(InspectContainerResponse inspect) {
+        String helperId = inspect.getId();
+        if (helperId != null && helperId.equals(checkedHelperId)) {
+            return true;
+        }
+        String wanted = config.services().ec2().volumeHelperImage();
+        String found = inspect.getConfig() != null ? inspect.getConfig().getImage() : null;
+        String networkMode = inspect.getHostConfig() == null ? null : inspect.getHostConfig().getNetworkMode();
+        if (wanted != null && found != null && !wanted.equals(found)) {
+            LOG.infov("Recreating EC2 volume helper {0} with image {1} (found {2})", inspect.getName(), wanted, found);
+        } else if (!HELPER_NETWORK_MODE.equals(networkMode)) {
+            LOG.infov("Recreating EC2 volume helper {0} with network mode {1} (found {2})",
+                    inspect.getName(), HELPER_NETWORK_MODE, networkMode);
+        } else {
+            checkedHelperId = helperId;
+            return true;
+        }
+        lifecycleManager.stopAndRemove(helperId, null, 0);
+        return false;
+    }
+
     private synchronized String ensureHelperContainer() {
         String helperName = ContainerStorageHelper.resourceName(config, "ec2", null, "volume-helper");
         try {
             InspectContainerResponse inspect = dockerClient.inspectContainerCmd(helperName).exec();
-            if (Boolean.TRUE.equals(inspect.getState().getRunning())) {
+            if (adoptsHelper(inspect)) {
+                if (Boolean.TRUE.equals(inspect.getState().getRunning())) {
+                    return inspect.getId();
+                }
+                dockerClient.startContainerCmd(helperName).exec();
                 return inspect.getId();
             }
-            dockerClient.startContainerCmd(helperName).exec();
-            return inspect.getId();
         } catch (NotFoundException e) {
             // Container does not exist yet; proceed to create it
         } catch (Exception e) {
@@ -484,9 +893,19 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
 
         try {
             String helperImage = config.services().ec2().volumeHelperImage();
+            try {
+                LocallyBuiltHelperImage.ensureBuilt(dockerClient, containerBuilder, helperImage, LOCAL_HELPER_IMAGE,
+                        HELPER_DOCKERFILE);
+            } catch (RuntimeException e) {
+                // Offline, or the package mirror is down: the base alone still backs volumes, only without zstd.
+                LOG.warnv(e, "Could not build the EC2 volume helper image {0}, using {1}, so EBS snapshots keep no"
+                        + " data", helperImage, HELPER_BASE_IMAGE);
+                helperImage = HELPER_BASE_IMAGE;
+            }
             ContainerBuilder.Builder builder = containerBuilder.newContainer(helperImage)
                     .withName(helperName)
                     .withPrivileged(true)
+                    .withNetworkMode(HELPER_NETWORK_MODE)
                     .withEntrypoint(List.of("sleep", "2147483647"))
                     .withLabels(ContainerStorageHelper.defaultLabels(config))
                     .withLabels(ContainerStorageHelper.resourceIdentityLabels("ec2", "volume-helper", "default", "global"));
@@ -502,17 +921,48 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             }
 
             ContainerSpec spec = builder.build();
-            return lifecycleManager.createAndStart(spec).containerId();
+            checkedHelperId = lifecycleManager.createAndStart(spec).containerId();
+            return checkedHelperId;
         } catch (Exception e) {
             LOG.warnv("Failed to create and start EC2 volume helper container {0}: {1}", helperName, e.getMessage());
             return null;
         }
     }
 
+    /** Marks the coming teardown as the process shutdown, not a reset or nuke (see {@link #stopManagedContainers}). */
+    @Override
+    public void beginShutdown() {
+        shuttingDown.set(true);
+    }
+
+    /**
+     * Runs after EC2's own teardown, which stops the instance containers it does not keep running: a loop device is
+     * held by the instance a volume is attached to, so whether it is still in use is known only once they have stopped.
+     */
+    @Override
+    public int teardownOrder() {
+        return 1;
+    }
+
+    /**
+     * Tells the coming process shutdown which container each attached volume's instance runs in, so the loop devices
+     * of the instances still running when it releases them are kept (see {@link #stopManagedContainers}).
+     */
+    public void attachedAtShutdown(Map<String, String> volumeContainers) {
+        attachedAtShutdown = Map.copyOf(volumeContainers);
+    }
+
     /**
      * Removes the helper container on shutdown and on a state reset. The helper is looked up by
      * name and never created here, so one left behind by an earlier process is collected too.
      * Backing files stay in storage, and the next volume operation recreates the helper.
+     *
+     * <p>On the process shutdown, the loop device of a volume attached to an instance still running (an EKS node
+     * kept running with its cluster) stays bound: detaching a device in use only marks it to be released when it is
+     * last closed, so the instance's next unmount would release it, and its device node, which a restarted Floci
+     * points at the same loop device, would then reach nothing. The restart finds it bound and reuses it. A container
+     * whose state Docker could not tell counts as running, and a shutdown EC2 sent no list of attachments for keeps
+     * every loop device: one left bound is reused, one released while in use is lost.
      */
     @Override
     public synchronized void stopManagedContainers() {
@@ -530,21 +980,33 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             LOG.warnv("Failed to inspect EC2 volume helper container {0}: {1}", helperName, e.getMessage());
             return;
         }
-        if (Boolean.TRUE.equals(helper.getState().getRunning())) {
-            // One pass per file: a loop device still held open by an instance container is
-            // detached lazily and stays listed, so retrying it until it disappears would spin.
-            // Every loop is tried, and one that would not detach fails the script so it is reported.
+        boolean inventoryUnknown = shuttingDown.get() && attachedAtShutdown == null;
+        if (inventoryUnknown) {
+            LOG.warn("EC2 reported no attached volumes for the shutdown, so every loop device is kept");
+        }
+        if (!inventoryUnknown && Boolean.TRUE.equals(helper.getState().getRunning())) {
+            // One pass per file: a loop device something still holds open is only marked to be
+            // released on its last close and stays listed, so retrying it until it disappears would
+            // spin. Every loop is tried, and one that would not detach fails the script so it is
+            // reported. The backing files of the volumes kept in use come as arguments and are skipped.
             String script = SHELL_LOOP_FINDER
                     + "failed=0\n"
                     + "for f in /volumes/*.raw; do\n"
                     + "  [ -f \"$f\" ] || continue\n"
+                    + "  for kept in \"$@\"; do [ \"$f\" = \"$kept\" ] && continue 2; done\n"
                     + "  for loop in $(find_loops \"$f\"); do\n"
                     + "    losetup -d \"$loop\" 2>/dev/null || { echo \"could not detach $loop from $f\"; failed=1; }\n"
                     + "  done\n"
                     + "done\n"
                     + "exit $failed";
+            List<String> command = new ArrayList<>(List.of("sh", "-c", script, "release"));
+            for (String volumeId : volumesInUseAtShutdown()) {
+                LOG.infov("EC2 volume {0} keeps its loop device: its instance is running, or Docker could not tell",
+                        volumeId);
+                command.add("/volumes/" + volumeId + ".raw");
+            }
             ContainerExec.Result released = execInContainer(helper.getId(),
-                    new String[]{"sh", "-c", script}, DEFAULT_TIMEOUT_SECONDS);
+                    command.toArray(String[]::new), DEFAULT_TIMEOUT_SECONDS);
             if (released.exitCode() != 0) {
                 LOG.warnv("Failed to release loop devices before removing EC2 volume helper container {0}: {1}",
                         helperName, released.summary());
@@ -553,6 +1015,26 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         // The helper only sleeps and would ignore SIGTERM as PID 1, so do not wait on a graceful stop.
         lifecycleManager.stopAndRemove(helper.getId(), null, 0);
         activeLoopDevices.clear();
+    }
+
+    /**
+     * On the process shutdown, the volumes attached to an instance whose container Docker does not report stopped or
+     * gone; else none. Each container is probed once, however many volumes it holds.
+     */
+    private List<String> volumesInUseAtShutdown() {
+        Map<String, String> attached = attachedAtShutdown;
+        if (!shuttingDown.get() || attached == null) {
+            return List.of();
+        }
+        Map<String, ContainerLiveness> liveness = new HashMap<>();
+        List<String> inUse = new ArrayList<>();
+        attached.forEach((volumeId, containerId) -> {
+            if (liveness.computeIfAbsent(containerId, lifecycleManager::probeContainer) != ContainerLiveness.NOT_RUNNING) {
+                inUse.add(volumeId);
+            }
+        });
+        inUse.sort(null);
+        return inUse;
     }
 
     private ContainerExec.Result execInContainer(String containerId, String[] cmd, int timeoutSeconds) {
@@ -580,7 +1062,10 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                     + "    losetup -d \"$loop\" 2>/dev/null || break\n"
                     + "  done\n"
                     + "  rm -f \"$f\"\n"
-                    + "done";
+                    + "done\n"
+                    // A restore cut short or pinned, and every snapshot's data.
+                    + "rm -f /volumes/*.raw.part /volumes/*.raw.src\n"
+                    + "rm -rf " + SNAPSHOT_DIRECTORY;
             execInContainer(helperId, new String[]{"sh", "-c", script}, DEFAULT_TIMEOUT_SECONDS);
             // The helper was only needed to delete the files, so a reset ends as a shutdown does:
             // without one.

@@ -75,6 +75,52 @@ class EksPodNetworkRoutingTest {
                 EksPodNetworkRouting.buildImdsForwardCommand("10.0.1.224/28,", true, "10.0.0.5", 9169));
     }
 
+    /**
+     * Port 443 of the node's VPC address goes to the API server, for connections from outside and the node's own, and
+     * stops once private access is off.
+     */
+    @Test
+    void thePrivateEndpointAnswersOnPort443OfTheNodesAddressUntilItIsOff() {
+        String rule = "-d 10.61.1.10/32 -p tcp --dport 443 -j REDIRECT --to-ports 6443";
+        String find = "IPTABLES=$(command -v iptables 2>/dev/null || command -v /bin/aux/iptables 2>/dev/null || true)";
+
+        assertEquals(String.join("\n",
+                "set -eu",
+                find,
+                "if [ -z \"$IPTABLES\" ]; then",
+                "  echo 'iptables not found in container' >&2",
+                "  exit 1",
+                "fi",
+                "while $IPTABLES -t nat -D PREROUTING " + rule + " 2>/dev/null; do :; done",
+                "if $IPTABLES -t nat -C PREROUTING " + rule + " 2>/dev/null; then echo 'could not remove the PREROUTING rule' >&2;"
+                        + " exit 1; fi",
+                "$IPTABLES -t nat -I PREROUTING 1 " + rule,
+                "while $IPTABLES -t nat -D OUTPUT " + rule + " 2>/dev/null; do :; done",
+                "if $IPTABLES -t nat -C OUTPUT " + rule + " 2>/dev/null; then echo 'could not remove the OUTPUT rule' >&2;"
+                        + " exit 1; fi",
+                "$IPTABLES -t nat -I OUTPUT 1 " + rule),
+                EksPodNetworkRouting.buildPrivateEndpointCommand("10.61.1.10", 6443, true)[2]);
+        assertEquals(String.join("\n",
+                "set -eu",
+                find,
+                "if [ -z \"$IPTABLES\" ]; then",
+                "  exit 0",
+                "fi",
+                "while $IPTABLES -t nat -D PREROUTING " + rule + " 2>/dev/null; do :; done",
+                "if $IPTABLES -t nat -C PREROUTING " + rule + " 2>/dev/null; then echo 'could not remove the PREROUTING rule' >&2;"
+                        + " exit 1; fi",
+                "while $IPTABLES -t nat -D OUTPUT " + rule + " 2>/dev/null; do :; done",
+                "if $IPTABLES -t nat -C OUTPUT " + rule + " 2>/dev/null; then echo 'could not remove the OUTPUT rule' >&2;"
+                        + " exit 1; fi"),
+                EksPodNetworkRouting.buildPrivateEndpointCommand("10.61.1.10", 6443, false)[2]);
+        assertThrows(IllegalArgumentException.class,
+                () -> EksPodNetworkRouting.buildPrivateEndpointCommand("10.61.1.10; id", 6443, true));
+        assertThrows(IllegalArgumentException.class,
+                () -> EksPodNetworkRouting.buildPrivateEndpointCommand(null, 6443, false));
+        assertThrows(IllegalArgumentException.class,
+                () -> EksPodNetworkRouting.buildPrivateEndpointCommand("10.61.1.10", 0, true));
+    }
+
     @Test
     void linkLocalEndpointValidatesInput() {
         assertThrows(NullPointerException.class, () -> new LinkLocalEndpoint(null, 80));
@@ -127,15 +173,19 @@ class EksPodNetworkRoutingTest {
      * nslookup answers as BusyBox's does, and wget gets Floci's 400 for a request without a pod token.
      * There is no curl.
      * The host is resolved from the hosts file first, through DNS when that has no entry, and an
-     * address is used as it is.
+     * address is used as it is. DNS is asked for the name as it is first, with a final dot, as
+     * BusyBox's nslookup asks for a name like {@code floci} only under the node's search domains, and
+     * then for the name alone, which finds one that is in a search domain.
      */
     @ParameterizedTest
     @CsvSource({
-            "floci-under-test.internal, '', 172.18.0.2, true",
-            "floci-under-test.internal, '172.18.0.7 other-name floci-under-test.internal', 172.18.0.7, false",
-            "172.18.0.5, '', 172.18.0.5, false"})
+            "floci-under-test.internal, '', 172.18.0.2, floci-under-test.internal.",
+            "floci, '', 172.18.0.2, floci.",
+            "in-search-domain, '', 172.18.0.2, in-search-domain. in-search-domain",
+            "floci-under-test.internal, '172.18.0.7 other-name floci-under-test.internal', 172.18.0.7, ''",
+            "172.18.0.5, '', 172.18.0.5, ''"})
     void podIdentityForwardResolvesTheHostReplacesEarlierRulesAndProbes(String host, String hostsEntry,
-                                                                        String address, boolean looksUp,
+                                                                        String address, String lookups,
                                                                         @TempDir Path dir) throws Exception {
         Path bin = fakeStockNode(dir);
         Path hosts = Files.writeString(dir.resolve("hosts"), "# 172.18.0.8 floci-under-test.internal\n" + hostsEntry + "\n");
@@ -151,7 +201,7 @@ class EksPodNetworkRoutingTest {
         expected.add("-t nat -I OUTPUT 1 -d 169.254.170.23/32 -p tcp --dport 80 -j DNAT --to-destination "
                 + address + ":4566");
         assertEquals(expected, Files.readAllLines(dir.resolve("iptables-calls")));
-        assertEquals(looksUp ? List.of(host) : List.of(), calls(dir.resolve("nslookup-calls")));
+        assertEquals(lookups.isEmpty() ? List.of() : List.of(lookups.split(" ")), calls(dir.resolve("nslookup-calls")));
     }
 
     @Test
@@ -438,7 +488,7 @@ class EksPodNetworkRoutingTest {
                 + " --to-destination 169.254.170.23:80'\n"
                 + "fi\n");
         HelperShellFixture.writeTool(bin, "nslookup", "echo \"$*\" >> '" + dir.resolve("nslookup-calls") + "'\n"
-                + "[ \"$1\" = floci-under-test.internal ] || exit 1\n"
+                + "case \"$1\" in floci-under-test.internal.|floci.|in-search-domain) ;; *) exit 1 ;; esac\n"
                 + "printf 'Server:\\t\\t127.0.0.11\\nAddress:\\t127.0.0.11:53\\n\\nNon-authoritative answer:\\n"
                 + "Name:\\tfloci-under-test.internal\\nAddress: 172.18.0.2\\n'\n");
         HelperShellFixture.writeTool(bin, "wget", "[ -z \"${http_proxy:-}\" ] || exit 2\n"

@@ -1,9 +1,9 @@
 package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.services.redshift.TempCredential;
-import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
@@ -36,7 +37,6 @@ import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
@@ -71,10 +71,7 @@ class RedshiftServerlessIntegrationTest {
 
     @BeforeEach
     void stubRuntime() {
-        when(runtime.generatePassword()).thenReturn("Generated123");
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         when(runtime.issueCredential(any(), any(), any(), any(), anyInt()))
                 .thenAnswer(invocation -> new TempCredential(invocation.getArgument(3), "temporary-password",
                         Instant.now().plusSeconds(900), List.of()));
@@ -126,10 +123,10 @@ class RedshiftServerlessIntegrationTest {
                 .statusCode(200)
                 .body("namespace.namespaceName", equalTo("defaults-ns"))
                 .body("namespace.namespaceId", matchesPattern(
-                        "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
+                        UUID_PATTERN))
                 .body("namespace.namespaceArn", matchesPattern(
                         "arn:aws:redshift-serverless:us-east-1:\\d{12}:namespace/"
-                                + "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
+                                + UUID_PATTERN))
                 .body("namespace.dbName", equalTo("dev"))
                 .body("namespace.kmsKeyId", equalTo("AWS_OWNED_KMS_KEY"))
                 .body("namespace.status", equalTo("AVAILABLE"))
@@ -376,7 +373,7 @@ class RedshiftServerlessIntegrationTest {
                 .body("workgroup.endpoint.port", greaterThan(0))
                 .body("workgroup.workgroupArn", matchesPattern(
                         "arn:aws:redshift-serverless:us-east-1:\\d{12}:workgroup/"
-                                + "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
+                                + UUID_PATTERN))
                 .body("workgroup.creationDate", matchesPattern(
                         "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z"));
 

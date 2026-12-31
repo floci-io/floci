@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
@@ -39,17 +40,19 @@ import java.util.concurrent.ConcurrentHashMap;
  * schema declares is published for {@code Fn::GetAtt}; the runtime's nested
  * {@code WorkloadIdentityDetails} is published in the dotted form GetAtt addresses it by.
  *
- * <p>An update whose create-only properties are unchanged (the runtime's name; the endpoint's
+ * <p>An update whose create-only properties are unchanged (the runtime's name and CPU configurations; the endpoint's
  * runtime id and name; the memory's name and encryption key) is applied in place through the
  * service's update call and a tag diff, so the physical id survives as it does on AWS. The
  * template is the whole declared configuration: a property it no longer carries is cleared on the
  * entity, not left over from the previous update. What the in-place update changes is snapshotted
  * first (see {@link #IN_PLACE_PRIOR_ATTR}) so a stack rollback, or this provision failing after
- * the change, puts the entity back. Any create-only change creates the replacement and leaves the
- * displaced entity to the {@link ReplacementCleanup} record, deleted once the stack update commits.
+ * the change, puts the entity back. Any other create-only change creates the replacement and leaves
+ * the displaced entity to the {@link ReplacementCleanup} record, deleted once the stack update
+ * commits. A runtime's name is always custom, so a replacement that keeps it fails the update, as on
+ * AWS.
  *
- * <p>Template properties the emulated service has no model for are accepted and logged once at
- * warn, by name, rather than failing the stack; the template is still valid CloudFormation.
+ * <p>Template properties the emulated service has no model for are accepted and warned about by
+ * name, rather than failing the stack; the template is still valid CloudFormation.
  */
 @ApplicationScoped
 public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
@@ -67,8 +70,9 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
      * have no representation in the emulated control plane.
      */
     private static final Set<String> RUNTIME_NOT_STORED = Set.of("CapacityProviderConfiguration",
-            "FilesystemConfigurations", "HooksConfiguration", "LifecycleConfiguration", "PlatformVersion",
-            "RequestHeaderConfiguration", "ResourceConfigurations");
+            "CpuConfigurations", "FilesystemConfigurations", "HooksConfiguration", "LifecycleConfiguration",
+            "PlatformVersion", "RequestHeaderConfiguration", "ResourceConfigurations",
+            "WorkloadIdentityTemplateArn");
     private static final Set<String> MEMORY_NOT_STORED = Set.of("IndexedKeys", "MemoryStrategies",
             "NamespaceKeys", "StreamDeliveryResources");
     private static final Set<String> WARNED_NOT_STORED = ConcurrentHashMap.newKeySet();
@@ -106,7 +110,6 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         switch (r.getResourceType()) {
             case RUNTIME -> provisionRuntime(r, props, ctx);
             case RUNTIME_ENDPOINT -> provisionRuntimeEndpoint(r, props, ctx);
@@ -114,15 +117,14 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
             default -> throw new AwsException("ValidationError",
                     "Unsupported resource type: " + r.getResourceType(), 400);
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     // ──────────────────────────── Runtime ────────────────────────────
 
     private void provisionRuntime(StackResource r, JsonNode props, ProvisionContext ctx) {
         String region = ctx.region();
-        String name = required(props, "AgentRuntimeName", ctx, RUNTIME);
-        String roleArn = required(props, "RoleArn", ctx, RUNTIME);
+        String name = ctx.resolveRequired(props, "AgentRuntimeName", RUNTIME);
+        String roleArn = ctx.resolveRequired(props, "RoleArn", RUNTIME);
         JsonNode artifact = apiShape(props, "AgentRuntimeArtifact", ctx);
         if (artifact == null) {
             throw new AwsException("ValidationError", RUNTIME + " requires AgentRuntimeArtifact", 400);
@@ -132,16 +134,21 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
             network = JsonNodeFactory.instance.objectNode().put("networkMode", DEFAULT_NETWORK_MODE);
         }
         String description = ctx.resolveOrDefault(props, "Description", null);
-        Map<String, String> environment = resolveStringMap(props, "EnvironmentVariables", ctx);
+        Map<String, String> declaredEnvironment = ctx.resolveStringMap(props, "EnvironmentVariables", RUNTIME);
+        Map<String, String> environment = declaredEnvironment == null ? new LinkedHashMap<>() : declaredEnvironment;
         JsonNode authorizer = apiShape(props, "AuthorizerConfiguration", ctx);
         // The template's ProtocolConfiguration is the bare protocol enum; the API wraps it.
         String protocol = ctx.resolveOrDefault(props, "ProtocolConfiguration", null);
         JsonNode protocolConfiguration = protocol == null ? null
                 : JsonNodeFactory.instance.objectNode().put("serverProtocol", protocol);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        warnNotStored(RUNTIME, props, RUNTIME_NOT_STORED);
 
         AgentRuntime prior = ctx.isUpdate() ? findRuntime(ctx.priorPhysicalId(), region) : null;
+        if (prior != null && name.equals(prior.getAgentRuntimeName())
+                && ctx.changes(RUNTIME, props).requiresReplacement()) {
+            throw CfnExceptions.customNamedReplacement(name);
+        }
+        warnNotStored(RUNTIME, props, RUNTIME_NOT_STORED);
         if (prior != null && name.equals(prior.getAgentRuntimeName())) {
             // Every UpdateAgentRuntime publishes a new version, as on AWS, so an UpdateStack that
             // left this runtime alone must not call it and bump the version for nothing.
@@ -228,8 +235,8 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionRuntimeEndpoint(StackResource r, JsonNode props, ProvisionContext ctx) {
         String region = ctx.region();
-        String runtimeId = required(props, "AgentRuntimeId", ctx, RUNTIME_ENDPOINT);
-        String name = required(props, "Name", ctx, RUNTIME_ENDPOINT);
+        String runtimeId = ctx.resolveRequired(props, "AgentRuntimeId", RUNTIME_ENDPOINT);
+        String name = ctx.resolveRequired(props, "Name", RUNTIME_ENDPOINT);
         String version = ctx.resolveOrDefault(props, "AgentRuntimeVersion", null);
         String description = ctx.resolveOrDefault(props, "Description", null);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
@@ -301,7 +308,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionMemory(StackResource r, JsonNode props, ProvisionContext ctx) {
         String region = ctx.region();
-        String name = required(props, "Name", ctx, MEMORY);
+        String name = ctx.resolveRequired(props, "Name", MEMORY);
         Integer eventExpiryDuration = eventExpiryDuration(props, ctx);
         String description = ctx.resolveOrDefault(props, "Description", null);
         String encryptionKeyArn = ctx.resolveOrDefault(props, "EncryptionKeyArn", null);
@@ -377,7 +384,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static Integer eventExpiryDuration(JsonNode props, ProvisionContext ctx) {
-        String raw = required(props, "EventExpiryDuration", ctx, MEMORY);
+        String raw = ctx.resolveRequired(props, "EventExpiryDuration", MEMORY);
         try {
             return Integer.valueOf(raw.trim());
         } catch (NumberFormatException e) {
@@ -570,14 +577,6 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
 
     // ──────────────────────────── Helpers ────────────────────────────
 
-    private static String required(JsonNode props, String name, ProvisionContext ctx, String type) {
-        String value = ctx.resolveOptional(props, name);
-        if (value == null || value.isBlank()) {
-            throw new AwsException("ValidationError", type + " requires " + name, 400);
-        }
-        return value;
-    }
-
     /**
      * A resolved object property in the API's camelCase, or null when absent. A member whose
      * {@code Fn::If} selects {@code AWS::NoValue} is omitted, as CloudFormation omits it, rather
@@ -589,23 +588,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
         return resolved == null || resolved.isNull() || !resolved.isObject() ? null
-                : CfnApiShapeConverter.convert(resolved, CfnApiShapeConverter.OMIT_NULL_PROPERTIES);
-    }
-
-    /** A {@code {key: value}} property with each value resolved, or an empty map when absent. */
-    private static Map<String, String> resolveStringMap(JsonNode props, String name, ProvisionContext ctx) {
-        Map<String, String> values = new LinkedHashMap<>();
-        if (props == null || !props.has(name)) {
-            return values;
-        }
-        JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
-        if (resolved != null && resolved.isObject()) {
-            resolved.properties().iterator().forEachRemaining(field -> {
-                String value = ctx.engine().resolve(field.getValue());
-                values.put(field.getKey(), value == null ? "" : value);
-            });
-        }
-        return values;
+                : ApiShapeConverter.convert(resolved, ApiShapeConverter.OMIT_NULL_PROPERTIES);
     }
 
     /** A snapshot's string map member, as a mutable map. */

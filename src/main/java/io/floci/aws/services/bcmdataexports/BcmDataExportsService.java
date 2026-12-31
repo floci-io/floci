@@ -8,13 +8,13 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.S3DestinationValidation;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bcmdataexports.model.DataQuery;
 import io.floci.aws.services.bcmdataexports.model.DestinationConfiguration;
 import io.floci.aws.services.bcmdataexports.model.Export;
 import io.floci.aws.services.bcmdataexports.model.ExportExecution;
 import io.floci.aws.services.bcmdataexports.model.RefreshCadence;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -47,7 +47,9 @@ import java.util.regex.Pattern;
 public class BcmDataExportsService {
 
     private static final Logger LOG = Logger.getLogger(BcmDataExportsService.class);
-    private static final int MAX_PAGE_SIZE = 300;
+    static final int MAX_PAGE_SIZE = 300;
+    static final int MAX_TOKEN_LENGTH = 8192;
+    private static final int MAX_TAGS = 200;
 
     private static final Pattern EXPORT_NAME_PATTERN = Pattern.compile("[A-Za-z0-9_-]+");
     private static final Set<String> ALLOWED_FREQUENCY = Set.of("SYNCHRONOUS");
@@ -93,7 +95,8 @@ public class BcmDataExportsService {
                     "An export with the name " + incoming.getName() + " already exists.", 400);
         }
 
-        String exportArn = buildArn(region, accountId, incoming.getName());
+        String exportArn = regionResolver.buildArn("bcm-data-exports", region, accountId,
+                "export/" + incoming.getName());
         long now = System.currentTimeMillis();
         incoming.setExportArn(exportArn);
         incoming.setCreatedAt(now);
@@ -111,8 +114,8 @@ public class BcmDataExportsService {
 
     /**
      * The tags of the caller's export the ARN names, the {@code ResourceTags} its create gave it, read in place; empty
-     * for an ARN of another account or naming no export this service holds. Every change stores a new export record,
-     * so the copy read is of one whole set.
+     * for an ARN of another account or naming no export this service holds. Every change stores a new set of tags, so
+     * the copy read is of one whole set.
      */
     public Map<String, String> storedTags(String exportArn) {
         String account = regionResolver.getAccountId();
@@ -137,7 +140,7 @@ public class BcmDataExportsService {
     /** Returns one account-scoped page for {@code ListExports}. */
     public PaginatedResult<Export> listExports(Integer maxResults, String nextToken) {
         return Pagination.paginate(exportStore.scan(key -> true), Export::getExportArn, maxResults, nextToken,
-                MAX_PAGE_SIZE, MAX_PAGE_SIZE, 8192, "ValidationException",
+                MAX_PAGE_SIZE, MAX_PAGE_SIZE, MAX_TOKEN_LENGTH, "ValidationException",
                 "ListExports:" + regionResolver.getAccountId());
     }
 
@@ -168,7 +171,7 @@ public class BcmDataExportsService {
     }
 
     /** {@code UpdateExport} — replaces an export's mutable fields. */
-    public Export updateExport(String exportArn, Export incoming) {
+    public synchronized Export updateExport(String exportArn, Export incoming) {
         requireNonEmpty(exportArn, "ExportArn");
         validateExport(incoming);
         String key = exportKey(exportArn);
@@ -191,7 +194,7 @@ public class BcmDataExportsService {
     }
 
     /** {@code DeleteExport} — removes an export. Idempotent. */
-    public Export deleteExport(String exportArn) {
+    public synchronized Export deleteExport(String exportArn) {
         requireNonEmpty(exportArn, "ExportArn");
         String key = exportKey(exportArn);
         Export existing = exportStore.get(key).orElse(null);
@@ -210,6 +213,42 @@ public class BcmDataExportsService {
         return existing;
     }
 
+    /** {@code TagResource} — adds the tags to the export's, replacing the value of a key it already has. */
+    public synchronized void tagResource(String resourceArn, Map<String, String> tags) {
+        Export export = taggedExport(resourceArn);
+        Map<String, String> next = new HashMap<>(export.getResourceTags());
+        next.putAll(tags);
+        if (next.size() > MAX_TAGS) {
+            throw new AwsException("ValidationException", "An export can have at most " + MAX_TAGS + " tags.", 400);
+        }
+        export.setResourceTags(next);
+        exportStore.put(exportKey(resourceArn), export);
+    }
+
+    /** {@code UntagResource} — removes the tags with the given keys from the export. */
+    public synchronized void untagResource(String resourceArn, List<String> tagKeys) {
+        Export export = taggedExport(resourceArn);
+        Map<String, String> next = new HashMap<>(export.getResourceTags());
+        tagKeys.forEach(next::remove);
+        export.setResourceTags(next);
+        exportStore.put(exportKey(resourceArn), export);
+    }
+
+    /** Returns one page of the export's tags, in the order of their keys. */
+    public PaginatedResult<Map.Entry<String, String>> listTagsForResource(String resourceArn, Integer maxResults,
+                                                                          String nextToken) {
+        List<Map.Entry<String, String>> tags = List.copyOf(taggedExport(resourceArn).getResourceTags().entrySet());
+        return Pagination.paginate(tags, Map.Entry::getKey, maxResults, nextToken,
+                MAX_PAGE_SIZE, MAX_PAGE_SIZE, MAX_TOKEN_LENGTH, "ValidationException",
+                "ListTagsForResource:" + regionResolver.getAccountId() + ":" + resourceArn);
+    }
+
+    private Export taggedExport(String resourceArn) {
+        return exportStore.get(exportKey(resourceArn))
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        "Resource " + resourceArn + " not found.", 400));
+    }
+
     /** Returns one page of recorded executions for the export. */
     public PaginatedResult<ExportExecution> listExecutions(String exportArn, Integer maxResults, String nextToken) {
         requireNonEmpty(exportArn, "ExportArn");
@@ -219,7 +258,7 @@ public class BcmDataExportsService {
         }
         String prefix = exportArn + "::";
         return Pagination.paginate(executionStore.scan(key -> key.startsWith(prefix)), ExportExecution::getExecutionId,
-                maxResults, nextToken, MAX_PAGE_SIZE, MAX_PAGE_SIZE, 8192, "ValidationException",
+                maxResults, nextToken, MAX_PAGE_SIZE, MAX_PAGE_SIZE, MAX_TOKEN_LENGTH, "ValidationException",
                 "ListExecutions:" + regionResolver.getAccountId() + ":" + exportArn);
     }
 
@@ -360,10 +399,6 @@ public class BcmDataExportsService {
             throw new AwsException("ValidationException",
                     "RefreshCadence.Frequency must be one of " + ALLOWED_FREQUENCY, 400);
         }
-    }
-
-    private String buildArn(String region, String accountId, String exportName) {
-        return regionResolver.buildArn("bcm-data-exports", region, "export/" + exportName);
     }
 
     private static String exportKey(String exportArn) {

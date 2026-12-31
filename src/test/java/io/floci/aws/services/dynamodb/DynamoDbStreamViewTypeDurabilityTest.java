@@ -2,10 +2,10 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
@@ -52,6 +52,7 @@ class DynamoDbStreamViewTypeDurabilityTest {
     private ObjectNode createTableRequest(String viewType) {
         ObjectNode req = mapper.createObjectNode();
         req.put("TableName", TABLE);
+        req.put("BillingMode", "PAY_PER_REQUEST");
         req.putArray("KeySchema").addObject().put("AttributeName", "id").put("KeyType", "HASH");
         req.putArray("AttributeDefinitions").addObject()
                 .put("AttributeName", "id").put("AttributeType", "S");
@@ -101,7 +102,7 @@ class DynamoDbStreamViewTypeDurabilityTest {
         handler.handle("UpdateTable", updateViewTypeRequest("KEYS_ONLY"), REGION);
 
         assertEquals("KEYS_ONLY", reloadFromDisk(file).getStreamViewType(),
-                "the retargeted view type must be on disk, not only in the live stream");
+                "the new view type must be on disk, not only in the live stream");
 
         // The restart itself: a fresh stream service rebuilds streams from the persisted table.
         StorageBackend<String, TableDefinition> reopened = diskStore(file);

@@ -4,12 +4,13 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
@@ -94,11 +95,7 @@ class SecurityGroupFirewallDockerNightlyIntegrationTest {
     @Test
     void legacyImdsRelayMigratesOfflineAndLeavesWildcardHttpPortAvailable() throws Exception {
         Assumptions.assumeTrue(firewall.enabled());
-        try {
-            Assumptions.assumeTrue("linux".equalsIgnoreCase(docker.infoCmd().exec().getOsType()));
-        } catch (Exception e) {
-            Assumptions.abort("Docker daemon is unavailable");
-        }
+        DockerAvailability.assumeLinuxDocker(docker);
 
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String eniId = "eni-imds-" + suffix;
@@ -229,11 +226,7 @@ class SecurityGroupFirewallDockerNightlyIntegrationTest {
     @Test
     void deniedLogicalCidrBlocksManagedPeerThenRuleUpdatePermitsIt() throws Exception {
         Assumptions.assumeTrue(firewall.enabled());
-        try {
-            Assumptions.assumeTrue("linux".equalsIgnoreCase(docker.infoCmd().exec().getOsType()));
-        } catch (Exception e) {
-            Assumptions.abort("Docker daemon is unavailable");
-        }
+        DockerAvailability.assumeLinuxDocker(docker);
 
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String targetEni = "eni-target-" + suffix;

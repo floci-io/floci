@@ -467,6 +467,20 @@ class FisCatalogTargetValidationTest {
     }
 
     @Test
+    void rejectsOutOfRangePageSizesAcrossFisLists() {
+        for (int maxResults : new int[] {0, 101}) {
+            assertValidationMessage("maxResults must be between 1 and 100.",
+                    () -> service.listActions(REGION, maxResults, null));
+            assertValidationMessage("maxResults must be between 1 and 100.",
+                    () -> service.listExperimentTemplates(REGION, maxResults, null));
+            assertValidationMessage("maxResults must be between 1 and 100.",
+                    () -> service.listExperiments(REGION, maxResults, null, null));
+            assertValidationMessage("maxResults must be between 1 and 100.",
+                    () -> service.listTargetResourceTypes(REGION, maxResults, null));
+        }
+    }
+
+    @Test
     void enforcesTemplateAndTargetAccountQuotasAndMultiAccountStartRequirement() throws Exception {
         ObjectNode tooManyActions = waitTemplate(false);
         ObjectNode actions = (ObjectNode) tooManyActions.path("actions");
@@ -795,10 +809,15 @@ class FisCatalogTargetValidationTest {
         assertFalse(catalogEntry.path("parameters").path(parameter).path("description").asString().isBlank());
     }
 
-    private void assertValidation(ThrowingOperation operation) {
+    private AwsException assertValidation(ThrowingOperation operation) {
         AwsException exception = assertThrows(AwsException.class, operation::run);
         assertEquals("ValidationException", exception.getErrorCode());
         assertEquals(400, exception.getHttpStatus());
+        return exception;
+    }
+
+    private void assertValidationMessage(String message, ThrowingOperation operation) {
+        assertEquals(message, assertValidation(operation).getMessage());
     }
 
     private void assertQuota(ThrowingOperation operation) {

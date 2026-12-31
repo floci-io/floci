@@ -80,7 +80,7 @@ class AppConfigServiceUpdateIsolationTest {
         Environment after = service.getEnvironment(appId, created.getId());
         assertEquals("gamma", after.getName());
         assertNull(after.getMonitors());
-        assertEquals("READY", after.getState(), "an update keeps the environment's state");
+        assertEquals("ReadyForDeployment", after.getState(), "an update leaves the environment ready for deployment");
     }
 
     @Test
@@ -90,7 +90,8 @@ class AppConfigServiceUpdateIsolationTest {
                 Map.of("Name", "settings", "LocationUri", "hosted", "Type", "AWS.Freeform"));
         ConfigurationProfile before = service.getConfigurationProfile(appId, created.getId());
 
-        service.updateConfigurationProfile(appId, created.getId(), "renamed", "Now described");
+        service.replaceConfigurationProfile(appId, created.getId(),
+                Map.of("Name", "renamed", "Description", "Now described"));
 
         assertEquals("settings", before.getName());
         assertNull(before.getDescription());

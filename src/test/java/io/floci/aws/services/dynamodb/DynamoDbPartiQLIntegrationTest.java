@@ -403,6 +403,24 @@ class DynamoDbPartiQLIntegrationTest {
     }
 
     @Test
+    @Order(42)
+    void aFailedInsertInATransactionIsADuplicateItemWithoutTheItem() {
+        putItem("rvocf-tx-ins", "\"val\":{\"S\":\"here\"}");
+
+        request("DynamoDB_20120810.ExecuteTransaction", """
+                {"TransactStatements":[
+                  {"Statement":"INSERT INTO \\"%1$s\\" VALUE {'pk': 'rvocf-tx-ins'}",
+                   "ReturnValuesOnConditionCheckFailure":"ALL_OLD"}]}
+                """.formatted(TABLE))
+            .statusCode(400)
+            .body("__type", equalTo("TransactionCanceledException"))
+            .body("message", equalTo("Transaction cancelled, please refer cancellation reasons for specific reasons [DuplicateItem]"))
+            .body("CancellationReasons[0].Code", equalTo("DuplicateItem"))
+            .body("CancellationReasons[0].Message", equalTo("Duplicate primary key exists in table"))
+            .body("CancellationReasons[0].Item", nullValue());
+    }
+
+    @Test
     @Order(22)
     void isTestsTheTypeOfAnAttribute() {
         putItem("is-type", "\"flag\":{\"BOOL\":true},\"s\":{\"S\":\"str\"},\"n\":{\"N\":\"5\"},"

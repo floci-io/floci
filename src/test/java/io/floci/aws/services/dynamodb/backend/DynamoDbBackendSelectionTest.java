@@ -254,9 +254,11 @@ class DynamoDbBackendSelectionTest {
             ObjectNode read = mapper.createObjectNode().put("ShardIterator", iterator);
 
             for (Scope outside : List.of(ACCOUNT_B, new Scope(ACCOUNT_A.accountId(), "eu-west-1"))) {
-                assertStreamNotFound(outside, "DescribeStream", stream, streamArn);
-                assertStreamNotFound(outside, "GetShardIterator", fromStart, streamArn);
-                assertStreamNotFound(outside, "GetRecords", read, streamArn);
+                assertStreamNotFound(outside, "DescribeStream", stream,
+                        "Requested resource not found: Stream: " + streamArn + " not found");
+                assertStreamNotFound(outside, "GetShardIterator", fromStart,
+                        "Requested resource not found: Stream does not exist");
+                assertStreamNotFound(outside, "GetRecords", read, "Stream not found: " + streamArn);
             }
             assertEquals(1, streams(ACCOUNT_A, "GetRecords", read).path("Records").size());
         } finally {
@@ -268,9 +270,9 @@ class DynamoDbBackendSelectionTest {
         return operations.execute(new Call(scope, Api.DYNAMODB_STREAMS, action, body)).body();
     }
 
-    private void assertStreamNotFound(Scope scope, String action, ObjectNode body, String streamArn) {
+    private void assertStreamNotFound(Scope scope, String action, ObjectNode body, String message) {
         AwsException notFound = assertThrows(AwsException.class, () -> streams(scope, action, body));
         assertEquals("ResourceNotFoundException", notFound.getErrorCode());
-        assertEquals("Stream not found: " + streamArn, notFound.getMessage());
+        assertEquals(message, notFound.getMessage());
     }
 }

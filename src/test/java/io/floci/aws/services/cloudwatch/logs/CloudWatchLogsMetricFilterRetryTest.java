@@ -1,10 +1,10 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -15,7 +15,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -24,10 +23,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
-import java.util.logging.Handler;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
-import java.util.logging.Logger;
 
 import static io.floci.aws.services.cloudwatch.logs.PublicationTestSupport.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -335,37 +333,37 @@ class CloudWatchLogsMetricFilterRetryTest {
     void loggingOneHundredFailedTicksKeepOneDetailPerOutageAndBoundedSummaries(int filters) {
         for (int i = 0; i < filters; i++) { f.put("outage-" + i, "ERROR", "3", 7.0); }
         sink.fail = true;
-        try (FailureLogs logs = new FailureLogs()) {
+        withFailureWarnings(warnings -> {
             f.ingest(TIME, "INFO");
             for (int tick = 0; tick < 100; tick++) { f.service.retryPending(); }
             assertEquals(101 * filters, sink.attempts.size(), "diagnostic throttling must not throttle retries");
             assertEquals(filters, f.service.pendingSamples());
-            assertEquals(filters, logs.details(), "one stack per owning filter outage, not per tick or sample");
-            assertEquals(1, logs.summaries(), "one aggregate stack-free warning after 60 failed ticks, even for 100 filters");
-            LogRecord summary = logs.warnings.stream().filter(record -> record.getThrown() == null).findFirst().orElseThrow();
+            assertEquals(filters, detailCount(warnings), "one stack per owning filter outage, not per tick or sample");
+            assertEquals(1, summaryCount(warnings), "one aggregate stack-free warning after 60 failed ticks, even for 100 filters");
+            LogRecord summary = warnings.stream().filter(record -> record.getThrown() == null).findFirst().orElseThrow();
             assertTrue(LogCapture.formatted(summary).contains("failedSamples=" + filters));
             assertTrue(LogCapture.formatted(summary).contains("filters=" + filters));
-        }
+        });
     }
 
     @Test
     void loggingNewFailedIngestionDoesNotRepeatAnOutstandingOutagesStack() {
         f.put("outage", "ERROR", "3", 7.0);
         sink.fail = true;
-        try (FailureLogs logs = new FailureLogs()) {
+        withFailureWarnings(warnings -> {
             for (int batch = 0; batch < 100; batch++) { f.ingest(TIME, "INFO"); }
             assertEquals(100, f.service.pendingSamples());
             assertEquals(100, sink.attempts.size());
-            assertEquals(1, logs.details());
-            assertEquals(0, logs.summaries(), "new batches must not bypass retry summary throttling");
-        }
+            assertEquals(1, detailCount(warnings));
+            assertEquals(0, summaryCount(warnings), "new batches must not bypass retry summary throttling");
+        });
     }
 
     @Test
     void loggingRecoveryThenNewOutageGetsFreshDetailAndSummaryWindow() {
         f.put("outage", "ERROR", "3", 7.0);
         sink.fail = true;
-        try (FailureLogs logs = new FailureLogs()) {
+        withFailureWarnings(warnings -> {
             f.ingest(TIME, "INFO");
             for (int tick = 0; tick < 100; tick++) { f.service.retryPending(); }
             sink.fail = false;
@@ -374,14 +372,14 @@ class CloudWatchLogsMetricFilterRetryTest {
             f.stats("outage", TIME, 7, 1);
             sink.fail = true;
             f.ingest(TIME, "INFO");
-            assertEquals(2, logs.details(), "recovery must allow fresh detail for the next outage");
+            assertEquals(2, detailCount(warnings), "recovery must allow fresh detail for the next outage");
             for (int tick = 0; tick < 59; tick++) { f.service.retryPending(); }
-            assertEquals(1, logs.summaries(), "recovery must restart the summary window");
+            assertEquals(1, summaryCount(warnings), "recovery must restart the summary window");
             f.service.retryPending();
-            assertEquals(2, logs.summaries());
-            assertEquals(2, logs.details());
+            assertEquals(2, summaryCount(warnings));
+            assertEquals(2, detailCount(warnings));
             assertEquals(163, sink.attempts.size());
-        }
+        });
     }
 
     @ParameterizedTest
@@ -389,7 +387,7 @@ class CloudWatchLogsMetricFilterRetryTest {
     void loggingLastCancellationOrResetReleasesSuppressionAndRestartsSummaryWindow(String operation) {
         f.put("outage", "ERROR", "3", 7.0);
         sink.fail = true;
-        try (FailureLogs logs = new FailureLogs()) {
+        withFailureWarnings(warnings -> {
             f.ingest(TIME, "INFO");
             for (int tick = 0; tick < 59; tick++) { f.service.retryPending(); }
             switch (operation) {
@@ -408,12 +406,12 @@ class CloudWatchLogsMetricFilterRetryTest {
             f.put("outage", "ERROR", "3", 7.0);
             f.ingest(TIME, "INFO");
             f.service.retryPending();
-            assertEquals(2, logs.details());
-            assertEquals(0, logs.summaries(), "cancelling the final pending owner must restart the summary window");
+            assertEquals(2, detailCount(warnings));
+            assertEquals(0, summaryCount(warnings), "cancelling the final pending owner must restart the summary window");
             for (int tick = 0; tick < 59; tick++) { f.service.retryPending(); }
-            assertEquals(1, logs.summaries());
-            assertEquals(2, logs.details());
-        }
+            assertEquals(1, summaryCount(warnings));
+            assertEquals(2, detailCount(warnings));
+        });
     }
 
     @ParameterizedTest
@@ -425,7 +423,7 @@ class CloudWatchLogsMetricFilterRetryTest {
         sibling.setLogGroupName("/other");
         f.service.putMetricFilter(sibling, REGION);
         sink.fail = true;
-        try (FailureLogs logs = new FailureLogs()) {
+        withFailureWarnings(warnings -> {
             f.ingest(TIME, "INFO");
             f.ingest(null, "/other", REGION, TIME, List.of("INFO"));
             for (int tick = 0; tick < 10; tick++) { f.service.retryPending(); }
@@ -441,23 +439,26 @@ class CloudWatchLogsMetricFilterRetryTest {
             f.ingest(null, "/other", REGION, TIME, List.of("INFO"));
             for (int tick = 0; tick < 100; tick++) { f.service.retryPending(); }
             assertEquals(3, f.service.pendingSamples());
-            assertEquals(3, logs.details(), "only the cancelled owner gets new detail; its sibling stays suppressed");
-            assertEquals(1, logs.summaries());
-        }
+            assertEquals(3, detailCount(warnings), "only the cancelled owner gets new detail; its sibling stays suppressed");
+            assertEquals(1, summaryCount(warnings));
+        });
     }
 
-    private static class FailureLogs extends Handler implements AutoCloseable {
-        private final Logger logger = Logger.getLogger(CloudWatchLogsMetricFilterService.class.getName());
-        private final List<LogRecord> warnings = new CopyOnWriteArrayList<>();
+    private static void withFailureWarnings(Consumer<List<LogRecord>> action) {
+        List<LogRecord> warnings = new ArrayList<>();
+        LogCapture.listenFromThisThread(CloudWatchLogsMetricFilterService.class, record -> {
+            if (record.getLevel().intValue() == Level.WARNING.intValue()) {
+                warnings.add(record);
+            }
+        }, () -> action.accept(warnings));
+    }
 
-        FailureLogs() { logger.addHandler(this); }
-        @Override public void publish(LogRecord record) {
-            if (record.getLevel().intValue() == Level.WARNING.intValue()) { warnings.add(record); }
-        }
-        long details() { return warnings.stream().filter(record -> record.getThrown() != null).count(); }
-        long summaries() { return warnings.stream().filter(record -> record.getThrown() == null).count(); }
-        @Override public void flush() {}
-        @Override public void close() { logger.removeHandler(this); }
+    private static long detailCount(List<LogRecord> warnings) {
+        return warnings.stream().filter(record -> record.getThrown() != null).count();
+    }
+
+    private static long summaryCount(List<LogRecord> warnings) {
+        return warnings.stream().filter(record -> record.getThrown() == null).count();
     }
 
     static void await(CountDownLatch latch) {

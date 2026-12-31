@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 
 /**
@@ -327,7 +328,15 @@ public class CodeArtifactMavenUpstreamRepositoryImporter {
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
                 }
+                // What the candidate's own metadata leaves out stays out of this one: an Unlisted version there is
+                // still downloadable, so the checks below let it through, but it "is not included in the list of
+                // versions returned to package managers".
+                Set<String> leftOffAtCandidate = service.containerBackedVersionsLeftOffPackageLists(owner, region,
+                        domain, candidate, "maven", namespace, packageName);
                 Predicate<String> versionAllowed = version -> {
+                    if (leftOffAtCandidate.contains(version)) {
+                        return false;
+                    }
                     try {
                         service.requireContainerBackedVersionDownloadable(owner, region, domain, repository, "maven",
                                 namespace, packageName, version, repoId);

@@ -2,15 +2,16 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
 import io.floci.aws.services.iam.model.SessionCredential;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -30,6 +31,8 @@ class EcsTaskRoleCredentialsTest {
 
     private static final String TASK_ARN = "arn:aws:ecs:us-east-1:000000000000:task/cluster/abc123";
     private static final String OTHER_TASK_ARN = "arn:aws:ecs:us-east-1:000000000000:task/cluster/def456";
+
+    private static final String ENVIRONMENT_ARN = "arn:aws:airflow:us-east-1:000000000000:environment/etl";
 
     private IamService iamService;
     private EcsTaskRoleCredentials credentials;
@@ -227,6 +230,61 @@ class EcsTaskRoleCredentialsTest {
         assertEquals(1, sessions.scan(key -> true).size());
     }
 
+    /** The containers kept their clients, which hold the session Floci minted before it restarted. */
+    @Test
+    void aWorkloadThatOutlivesFlociKeepsItsSessionsAcrossARestart() {
+        Instant now = clock.instant();
+        issueAcrossRestarts(now);
+        String first = sessions.scan(key -> true).getFirst().getAccessKeyId();
+        Instant rotatedAt = at(now.plusSeconds(21600 - 60));
+        SessionCredential second = issueAcrossRestarts(rotatedAt);
+        credentials.issue(TASK_ARN, roleArn, "000000000000", rotatedAt).orElseThrow();
+
+        restart();
+
+        assertEquals(1, iamService.sweepOrphanedEcsTaskRoleSessions(), "the task's");
+        assertEquals(second.getAccessKeyId(), issueAcrossRestarts(rotatedAt).getAccessKeyId());
+        assertEquals(2, sessions.scan(key -> true).size());
+        issueAcrossRestarts(at(now.plusSeconds(21601)));
+        assertTrue(sessions.get(first).isEmpty(), "the older one ends when it expires");
+
+        restart();
+        credentials.revokeAcrossRestarts(ENVIRONMENT_ARN, "000000000000");
+        assertTrue(sessions.scan(key -> true).isEmpty());
+    }
+
+    @Test
+    void anExpiredSessionOfAWorkloadThatOutlivesFlociIsSwept() {
+        SessionCredential session = issueAcrossRestarts(clock.instant());
+        at(session.getExpiration());
+        restart();
+        assertEquals(1, iamService.sweepOrphanedEcsTaskRoleSessions());
+    }
+
+    @Test
+    void aRoleReplacedWhileFlociWasDownGetsNoSessionOfTheOldOne() {
+        String first = issueAcrossRestarts(clock.instant()).getAccessKeyId();
+        iamService.deleteRole("ecsTaskRole");
+        iamService.createRole("ecsTaskRole", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        restart();
+        assertTrue(credentials.issueAcrossRestarts(ENVIRONMENT_ARN, roleArn, "000000000000", "AmazonMWAA-airflow",
+                clock.instant()).isEmpty());
+        assertTrue(sessions.get(first).isEmpty());
+    }
+
+    private SessionCredential issueAcrossRestarts(Instant now) {
+        String path = credentials.issueAcrossRestarts(ENVIRONMENT_ARN, roleArn, "000000000000", "AmazonMWAA-airflow", now)
+                .orElseThrow();
+        return credentials.resolveByPath(path, now).orElseThrow();
+    }
+
+    /** What the next process has: the stored sessions, and nothing issued. */
+    private void restart() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().ecs().taskRoleCredentials().ttlSeconds()).thenReturn(21600L);
+        credentials = new EcsTaskRoleCredentials(iamService, config);
+    }
+
     @Test
     void deletingTheRoleRevokesThePathAndEveryCachedGeneration() {
         Instant now = clock.instant();
@@ -285,6 +343,41 @@ class EcsTaskRoleCredentialsTest {
         assertTrue(credentials.resolveByPath(path, nearExpiry).isEmpty());
         assertEquals(nextRole, credentials.resolveByPath(nextPath, nearExpiry).orElseThrow().getRoleArn());
         assertEquals(1, sessions.scan(key -> true).size());
+    }
+
+    @Test
+    void aWorkloadIssuedWithARenewalCheckKeepsItsSessionUntilItEndsWhileTheCheckRefusesTheNext() {
+        AtomicBoolean renewable = new AtomicBoolean(true);
+        Instant now = clock.instant();
+        String path = credentials.issue(ENVIRONMENT_ARN, roleArn, "000000000000", "collector", renewable::get, now)
+                .orElseThrow();
+        SessionCredential first = credentials.resolveByPath(path, now).orElseThrow();
+
+        renewable.set(false);
+        Instant nearExpiry = at(first.getExpiration().minusSeconds(60));
+        // The endpoint's lookups ask the check the workload was issued with, as its issues do.
+        assertEquals(first.getAccessKeyId(),
+                credentials.resolveByPath(path, nearExpiry).orElseThrow().getAccessKeyId());
+        assertEquals(Optional.of(path), credentials.issue(ENVIRONMENT_ARN, roleArn, "000000000000", "collector",
+                renewable::get, nearExpiry));
+        assertTrue(iamService.findSecretKey(first.getAccessKeyId(), first.getSessionToken()).isPresent());
+        Instant ended = at(first.getExpiration().plusSeconds(1));
+        assertTrue(credentials.resolveByPath(path, ended).isEmpty());
+        assertTrue(sessions.scan(key -> true).isEmpty());
+
+        renewable.set(true);
+        SessionCredential next = credentials.resolveByPath(path, ended).orElseThrow();
+        assertNotEquals(first.getAccessKeyId(), next.getAccessKeyId());
+        assertTrue(iamService.findSecretKey(first.getAccessKeyId(), first.getSessionToken()).isEmpty());
+    }
+
+    @Test
+    void aWorkloadIssuedWithoutARenewalCheckIsRenewedAsBefore() {
+        Instant now = clock.instant();
+        String path = credentials.issue(ENVIRONMENT_ARN, roleArn, "000000000000", "collector", now).orElseThrow();
+        SessionCredential first = credentials.resolveByPath(path, now).orElseThrow();
+        assertNotEquals(first.getAccessKeyId(), credentials.resolveByPath(path,
+                at(first.getExpiration().minusSeconds(60))).orElseThrow().getAccessKeyId());
     }
 
     private Instant at(Instant now) {

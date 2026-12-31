@@ -15,6 +15,9 @@ class RequestScopesRegionIntegrationTest {
     @Inject
     RegionResolver regionResolver;
 
+    @Inject
+    RequestContext requestContext;
+
     @Test
     void runAsWithRegionSetsTheRegionAndItsPartition() {
         AtomicReference<String> seen = new AtomicReference<>();
@@ -62,6 +65,25 @@ class RequestScopesRegionIntegrationTest {
                 RequestScopes.callAs(null, "ap-southeast-2", regionResolver::getRegion)));
         assertEquals("ap-southeast-2", result.get());
         assertNotEquals("ap-southeast-2", regionResolver.getDefaultRegion());
+    }
+
+    @Test
+    void callAsServiceRunsWithoutTheCallersCredentialsAndRestoresThem() {
+        AtomicReference<String> inside = new AtomicReference<>();
+        AtomicReference<String> after = new AtomicReference<>();
+        runOffRequestThread(() -> RequestScopes.runAs("111122223333", () -> {
+            requestContext.setAccessKeyId("AKIACALLER");
+            requestContext.setSessionToken("caller-token");
+            RequestScopes.callAsService("444455556666", "eu-west-1", () -> {
+                inside.set(requestContext.getAccessKeyId() + "|" + requestContext.getSessionToken()
+                        + "|" + regionResolver.getAccountId() + "|" + regionResolver.getRegion());
+                return null;
+            });
+            after.set(requestContext.getAccessKeyId() + "|" + requestContext.getSessionToken()
+                    + "|" + regionResolver.getAccountId());
+        }));
+        assertEquals("null|null|444455556666|eu-west-1", inside.get());
+        assertEquals("AKIACALLER|caller-token|111122223333", after.get());
     }
 
     /**

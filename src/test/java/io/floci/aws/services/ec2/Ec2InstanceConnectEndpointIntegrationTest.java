@@ -2,13 +2,16 @@ package io.floci.aws.services.ec2;
 
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
+import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.testing.Ec2Ipv6Fixtures.subnetPrefix;
 import static io.floci.aws.testing.Ec2Requests.ec2;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
@@ -63,6 +66,7 @@ class Ec2InstanceConnectEndpointIntegrationTest {
                 .body(ITEM + ".preserveClientIp", equalTo("false"))
                 .body(ITEM + ".dnsName", equalTo(id + ".localhost.floci.io"))
                 .body(ITEM + ".publicDnsNames.ipv4.dnsName", equalTo(id + ".localhost.floci.io"))
+                .body(ITEM + ".publicDnsNames.dualstack.dnsName", equalTo(id + "-dualstack.localhost.floci.io"))
                 .body(ITEM + ".securityGroupIdSet.item", containsInAnyOrder(groupA, groupB))
                 .body(ITEM + ".tagSet.item.find { it.key == 'Name' }.value", equalTo(name));
 
@@ -146,6 +150,43 @@ class Ec2InstanceConnectEndpointIntegrationTest {
         ec2("DeleteInstanceConnectEndpoint", "test", "us-east-1").formParam("InstanceConnectEndpointId", id)
                 .post("/").then().statusCode(200);
         deleteAll(List.of(), subnetId, vpcId);
+    }
+
+    @Test
+    void dualstackAndIpv6EndpointsPublishDualstackDnsNames() throws UnknownHostException {
+        // AWS refuses dualstack and ipv6 endpoints on a subnet with no IPv6 CIDR, so give it one.
+        Response vpc = ec2("CreateVpc", "test", "us-east-1").formParam("CidrBlock", "10.82.0.0/16")
+                .formParam("AmazonProvidedIpv6CidrBlock", "true").post("/").then().statusCode(200).extract().response();
+        String vpcId = vpc.path("CreateVpcResponse.vpc.vpcId");
+        String vpcCidr = vpc.path("CreateVpcResponse.vpc.ipv6CidrBlockAssociationSet.item.ipv6CidrBlock");
+        String subnetCidr = subnetPrefix(vpcCidr) + "::/64";
+        String subnetId = ec2("CreateSubnet", "test", "us-east-1").formParam("VpcId", vpcId)
+                .formParam("CidrBlock", "10.82.1.0/24").formParam("Ipv6CidrBlock", subnetCidr)
+                .post("/").then().statusCode(200).extract().path("CreateSubnetResponse.subnet.subnetId");
+        try {
+            for (String type : new String[] {"dualstack", "ipv6"}) {
+                String id = ec2("CreateInstanceConnectEndpoint", "test", "us-east-1")
+                        .formParam("SubnetId", subnetId).formParam("IpAddressType", type)
+                        .post("/").then().statusCode(200)
+                        .extract().path(CREATED + ".instanceConnectEndpointId");
+                try {
+                    ec2("DescribeInstanceConnectEndpoints", "test", "us-east-1")
+                            .formParam("InstanceConnectEndpointId.1", id)
+                            .post("/").then().statusCode(200)
+                            .body(ITEM + ".ipAddressType", equalTo(type))
+                            .body(ITEM + ".publicDnsNames.ipv4.dnsName", equalTo(id + ".localhost.floci.io"))
+                            .body(ITEM + ".publicDnsNames.dualstack.dnsName",
+                                    equalTo(id + "-dualstack.localhost.floci.io"))
+                            .body(ITEM + ".publicDnsNames.dualstack.fipsDnsName",
+                                    equalTo(id + "-fips-dualstack.localhost.floci.io"));
+                } finally {
+                    ec2("DeleteInstanceConnectEndpoint", "test", "us-east-1")
+                            .formParam("InstanceConnectEndpointId", id).post("/").then().statusCode(200);
+                }
+            }
+        } finally {
+            deleteAll(List.of(), subnetId, vpcId);
+        }
     }
 
     @Test

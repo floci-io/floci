@@ -150,18 +150,18 @@ class BedrockAgentCoreEndpointIntegrationTest {
                 .when().put("/runtimes/" + id + "/runtime-endpoints/")
                 .then().statusCode(202).extract().path("agentRuntimeEndpointArn");
         try {
-            given().when().get("/tags/" + endpointArn)
+            given().when().get("/tags/{arn}", endpointArn)
                     .then().statusCode(200).body("tags.env", equalTo("prod"));
 
             given().contentType("application/json").body("{\"tags\":{\"team\":\"ml\"}}")
-                    .when().post("/tags/" + endpointArn).then().statusCode(204);
-            given().when().delete("/tags/" + endpointArn + "?tagKeys=env").then().statusCode(204);
-            given().when().get("/tags/" + endpointArn)
+                    .when().post("/tags/{arn}", endpointArn).then().statusCode(204);
+            given().queryParam("tagKeys", "env").when().delete("/tags/{arn}", endpointArn).then().statusCode(204);
+            given().when().get("/tags/{arn}", endpointArn)
                     .then().statusCode(200)
                     .body("tags.team", equalTo("ml"))
                     .body("tags.env", nullValue());
 
-            given().when().get("/tags/" + runtimeArn)
+            given().when().get("/tags/{arn}", runtimeArn)
                     .then().statusCode(200).body("tags.team", nullValue());
         } finally {
             given().when().delete("/runtimes/" + id + "/").then().statusCode(202);
@@ -180,23 +180,23 @@ class BedrockAgentCoreEndpointIntegrationTest {
             for (String foreign : new String[] {endpointArn.replace(":000000000000:", ":222222222222:"),
                     endpointArn.replace(":us-east-1:", ":eu-west-1:"),
                     endpointArn.replace("arn:aws:", "arn:aws-cn:")}) {
-                given().when().get("/tags/" + foreign)
+                given().when().get("/tags/{arn}", foreign)
                         .then().statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
                 given().contentType("application/json").body("{\"tags\":{\"env\":\"stolen\"}}")
-                        .when().post("/tags/" + foreign).then().statusCode(404)
+                        .when().post("/tags/{arn}", foreign).then().statusCode(404)
                         .body("__type", equalTo("ResourceNotFoundException"));
-                given().when().delete("/tags/" + foreign + "?tagKeys=env")
+                given().queryParam("tagKeys", "env").when().delete("/tags/{arn}", foreign)
                         .then().statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
             }
-            given().when().get("/tags/" + endpointArn).then().statusCode(200).body("tags.env", equalTo("prod"));
+            given().when().get("/tags/{arn}", endpointArn).then().statusCode(200).body("tags.env", equalTo("prod"));
 
             given().when().delete("/runtimes/" + id + "/runtime-endpoints/gone/").then().statusCode(202);
-            given().when().get("/tags/" + endpointArn)
+            given().when().get("/tags/{arn}", endpointArn)
                     .then().statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
             given().contentType("application/json").body("{\"tags\":{\"a\":\"b\"}}")
-                    .when().post("/tags/" + endpointArn).then().statusCode(404)
+                    .when().post("/tags/{arn}", endpointArn).then().statusCode(404)
                     .body("__type", equalTo("ResourceNotFoundException"));
-            given().when().delete("/tags/" + endpointArn + "?tagKeys=a")
+            given().queryParam("tagKeys", "a").when().delete("/tags/{arn}", endpointArn)
                     .then().statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
 
             String missingRuntimeArn = endpointArn.replaceAll("runtime/.*", "runtime/missing0000-AbCdEfGhIj");
@@ -205,12 +205,12 @@ class BedrockAgentCoreEndpointIntegrationTest {
                     existingRuntimeArn.replace(":000000000000:", ":222222222222:"),
                     existingRuntimeArn.replace(":us-east-1:", ":eu-west-1:"),
                     existingRuntimeArn.replace("arn:aws:", "arn:aws-cn:")}) {
-                given().when().get("/tags/" + runtimeTarget)
+                given().when().get("/tags/{arn}", runtimeTarget)
                         .then().statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
                 given().contentType("application/json").body("{\"tags\":{\"a\":\"b\"}}")
-                        .when().post("/tags/" + runtimeTarget).then().statusCode(404)
+                        .when().post("/tags/{arn}", runtimeTarget).then().statusCode(404)
                         .body("__type", equalTo("ResourceNotFoundException"));
-                given().when().delete("/tags/" + runtimeTarget + "?tagKeys=a")
+                given().queryParam("tagKeys", "a").when().delete("/tags/{arn}", runtimeTarget)
                         .then().statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
             }
         } finally {

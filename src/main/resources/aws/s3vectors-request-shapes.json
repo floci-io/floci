@@ -1,0 +1,385 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_s3vectors_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateIndex": "CreateIndexInput",
+    "CreateVectorBucket": "CreateVectorBucketInput",
+    "PutVectorBucketDefaultIndexMode": "PutVectorBucketDefaultIndexModeInput",
+    "PutVectorBucketLogging": "PutVectorBucketLoggingInput",
+    "QueryVectors": "QueryVectorsInput",
+    "UpdateIndexMode": "UpdateIndexModeInput",
+    "UpdateMetadataConfiguration": "UpdateMetadataConfigurationInput"
+  },
+  "shapes": {
+    "AnalyzerStatus": {
+      "type": "string",
+      "enum": [
+        "ACTIVE",
+        "BUILDING"
+      ]
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "CreateIndexInput": {
+      "type": "structure",
+      "required": [
+        "indexName",
+        "dataType",
+        "dimension",
+        "distanceMetric"
+      ],
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "vectorBucketArn": "VectorBucketArn",
+        "indexName": "IndexName",
+        "dataType": "DataType",
+        "dimension": "Dimension",
+        "distanceMetric": "DistanceMetric",
+        "metadataConfiguration": "MetadataConfiguration",
+        "encryptionConfiguration": "EncryptionConfiguration",
+        "tags": "TagsMap"
+      }
+    },
+    "CreateVectorBucketInput": {
+      "type": "structure",
+      "required": [
+        "vectorBucketName"
+      ],
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "encryptionConfiguration": "EncryptionConfiguration",
+        "tags": "TagsMap"
+      }
+    },
+    "DataType": {
+      "type": "string",
+      "enum": [
+        "float32"
+      ]
+    },
+    "Dimension": {
+      "type": "integer",
+      "min": 1,
+      "max": 4096
+    },
+    "DistanceMetric": {
+      "type": "string",
+      "enum": [
+        "euclidean",
+        "cosine"
+      ]
+    },
+    "Document": {
+      "type": "structure",
+      "members": {}
+    },
+    "EncryptionConfiguration": {
+      "type": "structure",
+      "members": {
+        "sseType": "SseType",
+        "kmsKeyArn": "KmsKeyArn"
+      }
+    },
+    "Float": {
+      "type": "float"
+    },
+    "Float32VectorData": {
+      "type": "list",
+      "member": "Float"
+    },
+    "IndexArn": {
+      "type": "string",
+      "pattern": "arn:aws[-a-z0-9]*:s3vectors:[a-z0-9-]+:[0-9]{12}:bucket/[a-z0-9][a-z0-9-.]{1,61}[a-z0-9]/index/[a-z0-9][a-z0-9-.]{1,61}[a-z0-9]"
+    },
+    "IndexMode": {
+      "type": "string",
+      "enum": [
+        "CLASSIC",
+        "ENHANCED"
+      ]
+    },
+    "IndexName": {
+      "type": "string",
+      "min": 3,
+      "max": 63
+    },
+    "KmsKeyArn": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "(arn:aws[-a-z0-9]*:kms:[-a-z0-9]*:[0-9]{12}:key/.+)"
+    },
+    "LanguageCode": {
+      "type": "string",
+      "enum": [
+        "en",
+        "fr",
+        "es",
+        "pt",
+        "it",
+        "de",
+        "nl",
+        "zh",
+        "ja",
+        "ko"
+      ]
+    },
+    "LoggingEnabled": {
+      "type": "structure",
+      "required": [
+        "targetBucket",
+        "targetPrefix",
+        "targetObjectKeyFormat"
+      ],
+      "members": {
+        "targetBucket": "LoggingTargetBucket",
+        "targetPrefix": "LoggingTargetPrefix",
+        "targetObjectKeyFormat": "TargetObjectKeyFormat"
+      }
+    },
+    "LoggingTargetBucket": {
+      "type": "string",
+      "min": 3,
+      "max": 63
+    },
+    "LoggingTargetPrefix": {
+      "type": "string"
+    },
+    "MetadataConfiguration": {
+      "type": "structure",
+      "members": {
+        "nonFilterableMetadataKeys": "NonFilterableMetadataKeys",
+        "textSearchConfigurations": "MetadataConfigurationTextSearchConfigurationsList"
+      }
+    },
+    "MetadataConfigurationAdd": {
+      "type": "structure",
+      "members": {
+        "textSearchConfigurations": "MetadataConfigurationAddTextSearchConfigurationsList"
+      }
+    },
+    "MetadataConfigurationAddTextSearchConfigurationsList": {
+      "type": "list",
+      "min": 0,
+      "max": 10,
+      "member": "TextSearchConfiguration"
+    },
+    "MetadataConfigurationDelete": {
+      "type": "structure",
+      "members": {
+        "textSearchConfigurations": "TextSearchConfigurationKeys"
+      }
+    },
+    "MetadataConfigurationTextSearchConfigurationsList": {
+      "type": "list",
+      "min": 0,
+      "max": 10,
+      "member": "TextSearchConfiguration"
+    },
+    "MetadataKey": {
+      "type": "string",
+      "min": 1,
+      "max": 63
+    },
+    "NonFilterableMetadataKeys": {
+      "type": "list",
+      "min": 0,
+      "max": 10,
+      "member": "MetadataKey"
+    },
+    "PartitionDateSource": {
+      "type": "string",
+      "enum": [
+        "EventTime",
+        "DeliveryTime"
+      ]
+    },
+    "PartitionedPrefix": {
+      "type": "structure",
+      "required": [
+        "partitionDateSource"
+      ],
+      "members": {
+        "partitionDateSource": "PartitionDateSource"
+      }
+    },
+    "PutVectorBucketDefaultIndexModeInput": {
+      "type": "structure",
+      "required": [
+        "defaultIndexMode"
+      ],
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "vectorBucketArn": "VectorBucketArn",
+        "defaultIndexMode": "IndexMode"
+      }
+    },
+    "PutVectorBucketLoggingInput": {
+      "type": "structure",
+      "required": [
+        "vectorBucketLoggingStatus"
+      ],
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "vectorBucketArn": "VectorBucketArn",
+        "vectorBucketLoggingStatus": "VectorBucketLoggingStatus"
+      }
+    },
+    "QueryText": {
+      "type": "structure",
+      "required": [
+        "text",
+        "metadataKey"
+      ],
+      "members": {
+        "text": "QueryTextString",
+        "metadataKey": "MetadataKey"
+      }
+    },
+    "QueryTextList": {
+      "type": "list",
+      "min": 1,
+      "max": 10,
+      "member": "QueryText"
+    },
+    "QueryTextString": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    },
+    "QueryVectorsInput": {
+      "type": "structure",
+      "required": [
+        "topK"
+      ],
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "indexName": "IndexName",
+        "indexArn": "IndexArn",
+        "topK": "TopK",
+        "queryVector": "VectorData",
+        "filter": "Document",
+        "queryMode": "IndexMode",
+        "returnMetadata": "Boolean",
+        "returnDistance": "Boolean",
+        "queryTexts": "QueryTextList",
+        "returnScores": "Boolean",
+        "nextToken": "QueryVectorsNextToken"
+      }
+    },
+    "QueryVectorsNextToken": {
+      "type": "string",
+      "min": 1,
+      "max": 4096
+    },
+    "SseType": {
+      "type": "string",
+      "enum": [
+        "AES256",
+        "aws:kms"
+      ]
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "TagsMap": {
+      "type": "map",
+      "key": "TagKey",
+      "value": "TagValue"
+    },
+    "TargetObjectKeyFormat": {
+      "type": "structure",
+      "required": [
+        "partitionedPrefix"
+      ],
+      "members": {
+        "partitionedPrefix": "PartitionedPrefix"
+      }
+    },
+    "TextSearchConfiguration": {
+      "type": "structure",
+      "required": [
+        "metadataKey"
+      ],
+      "members": {
+        "metadataKey": "MetadataKey",
+        "language": "LanguageCode",
+        "status": "AnalyzerStatus"
+      }
+    },
+    "TextSearchConfigurationKey": {
+      "type": "structure",
+      "required": [
+        "metadataKey"
+      ],
+      "members": {
+        "metadataKey": "MetadataKey"
+      }
+    },
+    "TextSearchConfigurationKeys": {
+      "type": "list",
+      "min": 1,
+      "max": 10,
+      "member": "TextSearchConfigurationKey"
+    },
+    "TopK": {
+      "type": "integer",
+      "min": 1
+    },
+    "UpdateIndexModeInput": {
+      "type": "structure",
+      "required": [
+        "indexMode"
+      ],
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "indexName": "IndexName",
+        "indexArn": "IndexArn",
+        "indexMode": "IndexMode"
+      }
+    },
+    "UpdateMetadataConfigurationInput": {
+      "type": "structure",
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "indexName": "IndexName",
+        "indexArn": "IndexArn",
+        "add": "MetadataConfigurationAdd",
+        "delete": "MetadataConfigurationDelete"
+      }
+    },
+    "VectorBucketArn": {
+      "type": "string",
+      "pattern": "arn:aws[-a-z0-9]*:s3vectors:[a-z0-9-]+:[0-9]{12}:bucket/[a-z0-9][a-z0-9-.]{1,61}[a-z0-9]"
+    },
+    "VectorBucketLoggingStatus": {
+      "type": "structure",
+      "members": {
+        "loggingEnabled": "LoggingEnabled"
+      }
+    },
+    "VectorBucketName": {
+      "type": "string",
+      "min": 3,
+      "max": 63
+    },
+    "VectorData": {
+      "type": "structure",
+      "members": {
+        "float32": "Float32VectorData"
+      }
+    }
+  }
+}

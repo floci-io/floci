@@ -29,6 +29,11 @@ final class DynamoDbKeyValueErrors {
                 + " Expected: " + expectedType + " Actual: " + actualType + " IndexName: " + indexName);
     }
 
+    static KeySchemaMismatchException indexKeyUnsupportedType() {
+        return new KeySchemaMismatchException(
+                "The update expression attempted to update the secondary index key to unsupported type");
+    }
+
     static String emptyValueKind(String type) {
         return "B".equals(type) ? "empty binary value" : "empty string value";
     }

@@ -3,7 +3,8 @@ package io.floci.aws.services.globalaccelerator;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.services.globalaccelerator.model.Accelerator;
+import io.floci.aws.services.globalaccelerator.model.AttachmentResource;
+import io.floci.aws.services.globalaccelerator.model.CrossAccountAttachment;
 import io.floci.aws.services.globalaccelerator.model.EndpointGroup;
 import io.floci.aws.services.globalaccelerator.model.PortOverride;
 import io.floci.aws.services.globalaccelerator.model.PortRange;
@@ -61,23 +62,9 @@ public class GlobalAcceleratorJsonHandler {
                 yield Response.ok(Map.of()).build();
             }
             case "ListAccelerators" -> {
-                JsonNode maxResults = request.get("MaxResults");
-                if (maxResults != null && !maxResults.isNull()
-                        && (!maxResults.isIntegralNumber() || !JsonNodes.canConvertToInt(maxResults))) {
-                    throw new AwsException("InvalidArgumentException", "MaxResults must be between 1 and 100", 400);
-                }
-                JsonNode nextToken = request.get("NextToken");
-                if (nextToken != null && !nextToken.isNull() && !nextToken.isString()) {
-                    throw new AwsException("InvalidNextTokenException", "Invalid NextToken", 400);
-                }
-                PaginatedResult<Accelerator> page = service.listAccelerators(
-                        integer(request, "MaxResults"), text(request, "NextToken"));
-                Map<String, Object> result = new LinkedHashMap<>();
-                result.put("Accelerators", page.items());
-                if (page.nextToken() != null) {
-                    result.put("NextToken", page.nextToken());
-                }
-                yield Response.ok(result).build();
+                checkPageFields(request);
+                yield paged("Accelerators", service.listAccelerators(
+                        integer(request, "MaxResults"), text(request, "NextToken")));
             }
             case "DescribeAcceleratorAttributes" -> Response.ok(Map.of("AcceleratorAttributes",
                     service.describeAcceleratorAttributes(text(request, "AcceleratorArn")))).build();
@@ -104,8 +91,11 @@ public class GlobalAcceleratorJsonHandler {
                 service.deleteListener(text(request, "ListenerArn"));
                 yield Response.ok(Map.of()).build();
             }
-            case "ListListeners" -> Response.ok(Map.of("Listeners",
-                    service.listListeners(text(request, "AcceleratorArn")))).build();
+            case "ListListeners" -> {
+                checkPageFields(request);
+                yield paged("Listeners", service.listListeners(text(request, "AcceleratorArn"),
+                        integer(request, "MaxResults"), text(request, "NextToken")));
+            }
 
             case "CreateEndpointGroup" -> Response.ok(Map.of("EndpointGroup", service.createEndpointGroup(
                     text(request, "ListenerArn"),
@@ -134,8 +124,11 @@ public class GlobalAcceleratorJsonHandler {
                 service.deleteEndpointGroup(text(request, "EndpointGroupArn"));
                 yield Response.ok(Map.of()).build();
             }
-            case "ListEndpointGroups" -> Response.ok(Map.of("EndpointGroups",
-                    service.listEndpointGroups(text(request, "ListenerArn")))).build();
+            case "ListEndpointGroups" -> {
+                checkPageFields(request);
+                yield paged("EndpointGroups", service.listEndpointGroups(text(request, "ListenerArn"),
+                        integer(request, "MaxResults"), text(request, "NextToken")));
+            }
             case "AddEndpoints" -> {
                 String endpointGroupArn = text(request, "EndpointGroupArn");
                 EndpointGroup group = service.addEndpoints(endpointGroupArn,
@@ -149,6 +142,10 @@ public class GlobalAcceleratorJsonHandler {
                         endpointIdentifiers(request.path("EndpointIdentifiers")));
                 yield Response.ok(Map.of()).build();
             }
+
+            case "CreateCrossAccountAttachment", "DescribeCrossAccountAttachment", "UpdateCrossAccountAttachment",
+                 "DeleteCrossAccountAttachment", "ListCrossAccountAttachments", "ListCrossAccountResources",
+                 "ListCrossAccountResourceAccounts" -> crossAccount(action, request);
 
             case "TagResource" -> {
                 service.tagResource(text(request, "ResourceArn"), tagMap(request.path("Tags")));
@@ -164,6 +161,95 @@ public class GlobalAcceleratorJsonHandler {
             default -> throw new AwsException("UnknownOperationException",
                     "Operation " + action + " is not supported by floci", 400);
         };
+    }
+
+    private Response crossAccount(String action, JsonNode request) {
+        GlobalAcceleratorRequestShapes.check(action, request);
+        String attachmentArn = text(request, "AttachmentArn");
+        Integer maxResults = integer(request, "MaxResults");
+        String nextToken = text(request, "NextToken");
+        return switch (action) {
+            case "CreateCrossAccountAttachment" -> attachment(service.createCrossAccountAttachment(
+                    text(request, "IdempotencyToken"),
+                    text(request, "Name"),
+                    JsonNodes.asTexts(request.path("Principals")),
+                    resources(request.path("Resources")),
+                    tagMap(request.path("Tags"))));
+            case "DescribeCrossAccountAttachment" -> attachment(service.describeCrossAccountAttachment(attachmentArn));
+            case "UpdateCrossAccountAttachment" -> attachment(service.updateCrossAccountAttachment(
+                    attachmentArn,
+                    text(request, "Name"),
+                    JsonNodes.asTexts(request.path("AddPrincipals")),
+                    JsonNodes.asTexts(request.path("RemovePrincipals")),
+                    resources(request.path("AddResources")),
+                    resources(request.path("RemoveResources"))));
+            case "DeleteCrossAccountAttachment" -> {
+                service.deleteCrossAccountAttachment(attachmentArn);
+                yield Response.ok(Map.of()).build();
+            }
+            case "ListCrossAccountAttachments" ->
+                    paged("CrossAccountAttachments", service.listCrossAccountAttachments(maxResults, nextToken));
+            case "ListCrossAccountResources" -> {
+                PaginatedResult<CrossAccountAttachments.SharedResource> page = service.listCrossAccountResources(
+                        text(request, "ResourceOwnerAwsAccountId"), text(request, "AcceleratorArn"),
+                        maxResults, nextToken);
+                yield paged("CrossAccountResources", new PaginatedResult<>(
+                        page.items().stream().map(this::crossAccountResource).toList(), page.nextToken()));
+            }
+            case "ListCrossAccountResourceAccounts" -> Response.ok(Map.of("ResourceOwnerAwsAccountIds",
+                    service.listCrossAccountResourceAccounts())).build();
+            default -> throw new IllegalStateException("No cross-account operation " + action);
+        };
+    }
+
+    private static Response attachment(CrossAccountAttachment attachment) {
+        return Response.ok(Map.of("CrossAccountAttachment", attachment)).build();
+    }
+
+    private ObjectNode crossAccountResource(CrossAccountAttachments.SharedResource shared) {
+        ObjectNode resource = mapper.createObjectNode().put("AttachmentArn", shared.attachmentArn());
+        if (shared.resource().endpointId() != null) {
+            resource.put("EndpointId", shared.resource().endpointId());
+        } else {
+            resource.put("Cidr", shared.resource().cidr());
+        }
+        return resource;
+    }
+
+    private static List<AttachmentResource> resources(JsonNode node) {
+        List<AttachmentResource> resources = new ArrayList<>();
+        for (JsonNode resource : node) {
+            resources.add(new AttachmentResource(text(resource, "EndpointId"), text(resource, "Cidr"),
+                    text(resource, "Region")));
+        }
+        return resources;
+    }
+
+    /**
+     * Rejects a page size that is not an integer and a token that is not a string, so the JSON is
+     * answered with the operation's own exception instead of a range error or a cast failure deeper in
+     * the pager. The bounds themselves belong to the service, which also knows the parent resource.
+     */
+    private static void checkPageFields(JsonNode request) {
+        JsonNode maxResults = request.get("MaxResults");
+        if (maxResults != null && !maxResults.isNull()
+                && (!maxResults.isIntegralNumber() || !JsonNodes.canConvertToInt(maxResults))) {
+            throw new AwsException("InvalidArgumentException", "MaxResults must be between 1 and 100", 400);
+        }
+        JsonNode nextToken = request.get("NextToken");
+        if (nextToken != null && !nextToken.isNull() && !nextToken.isString()) {
+            throw new AwsException("InvalidNextTokenException", "Invalid NextToken", 400);
+        }
+    }
+
+    /** Renders a page, omitting {@code NextToken} on the last one the way the API does. */
+    private static Response paged(String member, PaginatedResult<?> page) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put(member, page.items());
+        if (page.nextToken() != null) {
+            result.put("NextToken", page.nextToken());
+        }
+        return Response.ok(result).build();
     }
 
     private static String text(JsonNode request, String field) {

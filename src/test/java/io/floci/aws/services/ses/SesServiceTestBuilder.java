@@ -2,7 +2,6 @@ package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.ses.model.AccountSuppressionAttributes;
@@ -18,6 +17,7 @@ import io.floci.aws.services.ses.model.SentEmail;
 import io.floci.aws.services.ses.model.SuppressedDestination;
 import io.floci.aws.services.ses.model.Tenant;
 import io.floci.aws.services.ses.model.TenantResourceAssociation;
+import io.floci.core.storage.InMemoryStorage;
 import tools.jackson.databind.ObjectMapper;
 
 import java.security.SecureRandom;
@@ -182,11 +182,11 @@ final class SesServiceTestBuilder {
     }
 
     SesService build() {
-        contactService = new SesContactService(contactListStore, contactStore, clock);
-        suppressionService = new SesSuppressionService(suppressionStore, accountSuppressionStore,
-                new InMemoryStorage<>());
         configSetService = new SesConfigurationSetService(configSetStore, mock(SesEventPublisher.class),
                 new RegionResolver("us-east-1", "000000000000"));
+        contactService = new SesContactService(contactListStore, contactStore, configSetService, clock);
+        suppressionService = new SesSuppressionService(suppressionStore, accountSuppressionStore,
+                new InMemoryStorage<>());
         identityService = new SesIdentityService(identityStore, route53Service, clock);
         sentEmailService = new SesSentEmailService(emailStore);
         cvetService = new SesCvetService(cvetStore);
@@ -203,6 +203,7 @@ final class SesServiceTestBuilder {
                 new SesPolicyService(policyStore, objectMapper),
                 cvetService,
                 new SesTenantService(tenantStore, tenantAssociationStore, clock, new SecureRandom()),
+                new SesMultiRegionEndpointService(new InMemoryStorage<>(), clock, new SecureRandom()),
                 certificateService,
                 accountService,
                 smtpRelay);

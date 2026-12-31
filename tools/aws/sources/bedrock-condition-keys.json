@@ -1,0 +1,95 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/trusted-access-programs.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_PutAccountDataRetention.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_CreateProject.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_UpdateProject.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_ProjectDataRetention.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_PutTrustedAccessProgramAccountEnrollment.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_PutTrustedAccessProgramOrganizationEnrollment.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_PutTrustedAccessProgramProjectEnrollment.html"
+    ],
+    "fetcher": "tools/aws/fetch_bedrock_conditions.py",
+    "retrieved": "2026-12-17",
+    "note": "Each Bedrock key the user guide gives as the value a control plane request sets, by operation: for a key the data retention page says controls which mode can be set, each operation of its example policy naming the key, and the path of the request member whose sentence names what the Service Authorization Reference's row says the key holds; for a key the trusted access page says contains the requested value, each operation its table gives the key, and the path of the request member whose valid values are the ones the page names. Each path is copied with the row, sentence and member sentences it answers, as they stand."
+  },
+  "keys": [
+    {
+      "key": "bedrock:DataRetentionMode",
+      "operation": "CreateProject",
+      "path": "dataRetention.mode",
+      "row": "Filters access by the specified Data Retention Mode",
+      "sentence": "The bedrock-mantle:DataRetentionMode and bedrock:DataRetentionMode condition keys control which mode can be set, not where Amazon Bedrock stores retained inputs and outputs.",
+      "memberSentences": [
+        "The project's data-retention mode. If you omit this field, Amazon Bedrock sets the mode to inherit. The project then uses the account setting or the model default.",
+        "The project's data retention mode. Use inherit to defer to the account setting or model default."
+      ]
+    },
+    {
+      "key": "bedrock:DataRetentionMode",
+      "operation": "PutAccountDataRetention",
+      "path": "mode",
+      "row": "Filters access by the specified Data Retention Mode",
+      "sentence": "The bedrock-mantle:DataRetentionMode and bedrock:DataRetentionMode condition keys control which mode can be set, not where Amazon Bedrock stores retained inputs and outputs.",
+      "memberSentences": [
+        "The data retention mode to set for the account."
+      ]
+    },
+    {
+      "key": "bedrock:DataRetentionMode",
+      "operation": "UpdateProject",
+      "path": "dataRetention.mode",
+      "row": "Filters access by the specified Data Retention Mode",
+      "sentence": "The bedrock-mantle:DataRetentionMode and bedrock:DataRetentionMode condition keys control which mode can be set, not where Amazon Bedrock stores retained inputs and outputs.",
+      "memberSentences": [
+        "The project's new data-retention mode. Must be set on its own.",
+        "The project's data retention mode. Use inherit to defer to the account setting or model default."
+      ]
+    },
+    {
+      "key": "bedrock:TrustedAccessProgramOptIn",
+      "operation": "PutTrustedAccessProgramAccountEnrollment",
+      "path": "optIn",
+      "sentence": "The bedrock:TrustedAccessProgramOptIn condition key contains the requested value, which is enabled, disabled, or inherit.",
+      "values": [
+        "enabled",
+        "disabled",
+        "inherit"
+      ],
+      "memberSentences": [
+        "The enrollment preference to store. A transition to enabled accepts the program's terms. Changing the preference records a new updatedAt. Repeating the same stored preference preserves updatedAt."
+      ]
+    },
+    {
+      "key": "bedrock:TrustedAccessProgramOptIn",
+      "operation": "PutTrustedAccessProgramOrganizationEnrollment",
+      "path": "optIn",
+      "sentence": "The bedrock:TrustedAccessProgramOptIn condition key contains the requested value, which is enabled, disabled, or inherit.",
+      "values": [
+        "enabled",
+        "disabled",
+        "inherit"
+      ],
+      "memberSentences": [
+        "The enrollment preference to store for the organization. A transition to enabled accepts the program's terms. Changing the preference records a new updatedAt. Repeating the same stored preference preserves updatedAt."
+      ]
+    },
+    {
+      "key": "bedrock:TrustedAccessProgramOptIn",
+      "operation": "PutTrustedAccessProgramProjectEnrollment",
+      "path": "optIn",
+      "sentence": "The bedrock:TrustedAccessProgramOptIn condition key contains the requested value, which is enabled, disabled, or inherit.",
+      "values": [
+        "enabled",
+        "disabled",
+        "inherit"
+      ],
+      "memberSentences": [
+        "The enrollment preference to store. A transition to enabled accepts the program's terms. Changing the preference records a new updatedAt. Repeating the same stored preference preserves updatedAt."
+      ]
+    }
+  ]
+}

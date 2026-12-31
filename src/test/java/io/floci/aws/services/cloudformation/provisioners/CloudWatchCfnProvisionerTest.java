@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -38,6 +39,7 @@ class CloudWatchCfnProvisionerTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
+    private static final String ARN = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:cpu";
 
     private CloudWatchMetricsService metrics;
     private CloudWatchCfnProvisioner provisioner;
@@ -95,6 +97,18 @@ class CloudWatchCfnProvisionerTest {
         assertEquals("CPUUtilization", alarm.getValue().getMetricName());
         assertEquals("AWS/EC2", alarm.getValue().getNamespace());
         assertEquals(80.5, alarm.getValue().getThreshold());
+    }
+
+    @Test
+    void aPercentileAlarmKeepsItsExtendedStatisticAndLowSampleRule() {
+        MetricAlarm alarm = provisionAndCapture("""
+                {"AlarmName": "latency-p99", "MetricName": "Latency", "Namespace": "App",
+                 "ExtendedStatistic": "p99", "EvaluateLowSampleCountPercentile": "ignore"}
+                """);
+
+        assertEquals("p99", alarm.getExtendedStatistic());
+        assertNull(alarm.getStatistic());
+        assertEquals("ignore", alarm.getEvaluateLowSampleCountPercentile());
     }
 
     @Test
@@ -261,5 +275,62 @@ class CloudWatchCfnProvisionerTest {
     void deleteReachesTheService() {
         provisioner.delete("AWS::CloudWatch::Alarm", "cpu-high", REGION);
         verify(metrics).deleteAlarms(List.of("cpu-high"), REGION);
+    }
+
+    @Test
+    void anUpdateRemovesOnlyTheTagKeysTheStackOwns() {
+        StackResource r = alarm(Map.of(CloudWatchCfnProvisioner.TAG_KEYS_ATTR, "[\"team\",\"stage\"]"));
+
+        provisioner.provision(r,
+                props("{\"AlarmName\": \"cpu\", \"Tags\": [{\"Key\": \"team\", \"Value\": \"data\"}]}"),
+                updating(null));
+
+        verify(metrics).untagResource(ARN, List.of("stage"), REGION);
+        verify(metrics).tagResource(ARN, Map.of("team", "data"), REGION);
+        assertEquals("[\"team\"]", r.getAttributes().get(CloudWatchCfnProvisioner.TAG_KEYS_ATTR));
+    }
+
+    /** A rollback starts from the attributes of before the update, whose record lacks the keys that update added. */
+    @Test
+    void aRollbackRemovesTheTagsTheFailedUpdateAdded() {
+        StackResource r = alarm(Map.of(CloudWatchCfnProvisioner.TAG_KEYS_ATTR, "[\"team\"]"));
+
+        provisioner.provision(r,
+                props("{\"AlarmName\": \"cpu\", \"Tags\": [{\"Key\": \"team\", \"Value\": \"core\"}]}"),
+                updating("{\"Tags\": [{\"Key\": \"team\", \"Value\": \"data\"}, "
+                        + "{\"Key\": \"added\", \"Value\": \"yes\"}]}"));
+
+        verify(metrics).untagResource(ARN, List.of("added"), REGION);
+        verify(metrics).tagResource(ARN, Map.of("team", "core"), REGION);
+    }
+
+    @Test
+    void tagsThatDoNotResolveLeaveTheAlarmUntouched() {
+        JsonNode props = props("{\"AlarmName\": \"cpu\", \"Tags\": [{\"Key\": \"team\", \"Value\": \"data\"}]}");
+        when(ctx.engine().resolveNode(props.get("Tags")))
+                .thenThrow(new AwsException("ValidationError", "refused", 400));
+
+        assertThrows(AwsException.class, () -> provisioner.provision(alarm(Map.of()), props, updating(null)));
+
+        verify(metrics, never())
+                .putMetricAlarm(any(), anyString(), any(CloudWatchMetricsService.AlarmEvaluation.class));
+    }
+
+    private StackResource alarm(Map<String, String> attributes) {
+        doAnswer(i -> {
+            i.getArgument(0, MetricAlarm.class).setAlarmArn(ARN);
+            return null;
+        }).when(metrics).putMetricAlarm(any(), eq(REGION), any(CloudWatchMetricsService.AlarmEvaluation.class));
+        StackResource r = new StackResource();
+        r.setLogicalId("Alarm");
+        r.setResourceType("AWS::CloudWatch::Alarm");
+        r.setPhysicalId("cpu");
+        r.setAttributes(new HashMap<>(attributes));
+        return r;
+    }
+
+    private ProvisionContext updating(String priorProperties) {
+        return new ProvisionContext(ctx.engine(), REGION, "000000000000", "my-stack", "cpu", event -> {},
+                priorProperties == null ? null : props(priorProperties));
     }
 }

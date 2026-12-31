@@ -2,6 +2,7 @@ package io.floci.aws.services.networkfirewall;
 
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -54,16 +55,46 @@ public class NetworkFirewallJsonHandler {
             case "DescribeLoggingConfiguration" -> ok(service.describeLoggingConfiguration(
                     textOrNull(request, "FirewallArn"), textOrNull(request, "FirewallName"), region));
             case "AssociateFirewallPolicy" -> ok(service.associateFirewallPolicy(request, region, accountId));
+            case "UpdateFirewallEncryptionConfiguration", "DescribeFirewallMetadata", "DescribeRuleGroupMetadata",
+                 "DescribeRuleGroupSummary", "PutResourcePolicy", "DescribeResourcePolicy", "DeleteResourcePolicy"
+                    -> ok(checked(action, request, region, accountId));
             case "TagResource" -> ok(service.tagResource(
                     textOrNull(request, "ResourceArn"), request.get("Tags"), region));
             case "UntagResource" -> ok(service.untagResource(
                     textOrNull(request, "ResourceArn"), request.get("TagKeys"), region));
-            case "ListTagsForResource" -> ok(service.listTagsForResource(textOrNull(request, "ResourceArn"), region));
+            case "ListTagsForResource" -> ok(listTags(request, region));
             default -> Response.status(400)
                     .entity(new AwsErrorResponse("UnknownOperationException",
                             "Unknown operation: NetworkFirewall_20201112." + action))
                     .build();
         };
+    }
+
+    /** The operations whose requests are checked against the vendored model first. */
+    private JsonNode checked(String action, JsonNode request, String region, String accountId) {
+        NetworkFirewallRequestShapes.check(action, request);
+        String resourceArn = textOrNull(request, "ResourceArn");
+        String ruleGroupArn = textOrNull(request, "RuleGroupArn");
+        String ruleGroupName = textOrNull(request, "RuleGroupName");
+        return switch (action) {
+            case "UpdateFirewallEncryptionConfiguration" -> service.updateFirewall(action, request, region, accountId);
+            case "DescribeFirewallMetadata" -> service.describeFirewallMetadata(
+                    textOrNull(request, "FirewallArn"), region);
+            case "DescribeRuleGroupMetadata" -> service.describeRuleGroupMetadata(ruleGroupArn, ruleGroupName, region);
+            case "DescribeRuleGroupSummary" -> service.describeRuleGroupSummary(
+                    ruleGroupArn, ruleGroupName, textOrNull(request, "Type"), region);
+            case "PutResourcePolicy" -> service.putResourcePolicy(resourceArn, textOrNull(request, "Policy"), region);
+            case "DescribeResourcePolicy" -> service.describeResourcePolicy(resourceArn, region);
+            case "DeleteResourcePolicy" -> service.deleteResourcePolicy(resourceArn, region);
+            default -> throw new IllegalStateException("No checked operation " + action);
+        };
+    }
+
+    private JsonNode listTags(JsonNode request, String region) {
+        NetworkFirewallRequestShapes.checkListTagsForResource(request);
+        return service.listTagsForResource(textOrNull(request, "ResourceArn"),
+                Pagination.parseMaxResults(request, "MaxResults", "InvalidRequestException"),
+                Pagination.parseNextToken(request, "NextToken", "InvalidRequestException"), region);
     }
 
     private static Response ok(JsonNode entity) {

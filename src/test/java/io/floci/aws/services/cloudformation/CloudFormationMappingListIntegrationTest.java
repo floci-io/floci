@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationMappingListIntegrationTest {
     private final String name = "mapping-lists-" + UUID.randomUUID();
+    private String stackId;
     private CloudFormationClient cfn;
     private Ec2Client ec2;
 
@@ -53,7 +54,7 @@ class CloudFormationMappingListIntegrationTest {
                     .filter(resource -> "AWS::EC2::Subnet".equals(resource.resourceType()))
                     .map(StackResource::physicalResourceId).toList();
             cfn.deleteStack(request -> request.stackName(name));
-            assertEquals(3, subnetIds.size(), "Capture every created subnet before deleting the stack");
+            assertEquals(3, subnetIds.size(), "Expected all three subnet IDs from the stack");
             await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
                 CloudFormationException absent = assertThrows(CloudFormationException.class,
                         () -> cfn.describeStacks(request -> request.stackName(name)));
@@ -64,6 +65,7 @@ class CloudFormationMappingListIntegrationTest {
                     assertFalse(remaining.contains(subnetId), "Subnet remains after stack deletion: " + subnetId);
                 }
             });
+            CfnStackWaits.awaitStatus(cfn, stackId, "DELETE_COMPLETE");
         } finally {
             ec2.close();
             cfn.close();
@@ -73,16 +75,16 @@ class CloudFormationMappingListIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"Discover", "Mapped"})
     void conditionalMappedListsPlaceEachSubnetInTheSelectedZone(String mode) {
-        cfn.createStack(request -> request.stackName(name).templateBody(template())
-                .parameters(mode(mode)));
+        stackId = cfn.createStack(request -> request.stackName(name).templateBody(template())
+                .parameters(mode(mode))).stackId();
         CfnStackWaits.awaitStatus(cfn, name, "CREATE_COMPLETE");
         assertPlacement(mode);
     }
 
     @Test
     void changingTheSelectedMappingReplacesSubnetsInTheNewZones() {
-        cfn.createStack(request -> request.stackName(name).templateBody(template())
-                .parameters(mode("Discover")));
+        stackId = cfn.createStack(request -> request.stackName(name).templateBody(template())
+                .parameters(mode("Discover"))).stackId();
         CfnStackWaits.awaitStatus(cfn, name, "CREATE_COMPLETE");
         assertPlacement("Discover");
         Map<String, String> previous = outputs();

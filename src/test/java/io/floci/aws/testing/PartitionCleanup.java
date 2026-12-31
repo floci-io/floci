@@ -21,12 +21,25 @@ import java.util.Deque;
  * cleanup.register(() -> deleteTable(region, name));
  * }</pre>
  *
- * A failing cleanup never fails the test: it is reported on stderr so the leak is visible and
- * the assertion that actually failed stays the headline.
+ * By default, a failing cleanup is reported on stderr so the assertion that actually failed
+ * stays the headline. Tests that need to fail on a leaked resource can use {@link #strict()}.
  */
 public final class PartitionCleanup implements AfterEachCallback {
 
     private final Deque<Runnable> actions = new ArrayDeque<>();
+    private final boolean strict;
+
+    public PartitionCleanup() {
+        this(false);
+    }
+
+    private PartitionCleanup(boolean strict) {
+        this.strict = strict;
+    }
+
+    public static PartitionCleanup strict() {
+        return new PartitionCleanup(true);
+    }
 
     public void register(Runnable action) {
         actions.push(action);
@@ -34,13 +47,30 @@ public final class PartitionCleanup implements AfterEachCallback {
 
     @Override
     public void afterEach(ExtensionContext context) {
+        AssertionError cleanupFailure = null;
         while (!actions.isEmpty()) {
             Runnable action = actions.pop();
             try {
                 action.run();
             } catch (RuntimeException | AssertionError e) {
-                System.err.println("PartitionCleanup: cleanup step failed after "
-                        + context.getDisplayName() + ": " + e);
+                if (strict) {
+                    if (cleanupFailure == null) {
+                        cleanupFailure = new AssertionError("PartitionCleanup: cleanup step failed after "
+                                + context.getDisplayName(), e);
+                    } else {
+                        cleanupFailure.addSuppressed(e);
+                    }
+                } else {
+                    System.err.println("PartitionCleanup: cleanup step failed after "
+                            + context.getDisplayName() + ": " + e);
+                }
+            }
+        }
+        if (cleanupFailure != null) {
+            if (context.getExecutionException().isPresent()) {
+                context.getExecutionException().get().addSuppressed(cleanupFailure);
+            } else {
+                throw cleanupFailure;
             }
         }
     }

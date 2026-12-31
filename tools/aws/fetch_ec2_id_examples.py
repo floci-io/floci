@@ -11,10 +11,11 @@ import html
 import json
 import re
 import sys
-import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/ec2-id-examples.json"
@@ -46,12 +47,6 @@ def read_examples(operation: str, page: str) -> list[dict]:
     if not responses or not found:
         raise ValueError(f"{operation} has no response identifier examples: the page layout changed")
     return found
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def build(pages: dict[str, str]) -> dict:

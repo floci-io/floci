@@ -9,8 +9,10 @@ import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
+import io.floci.aws.services.ecs.model.CapacityProviderStrategyItem;
 import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.LaunchType;
+import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.eventbridge.model.AwsVpcConfiguration;
 import io.floci.aws.services.eventbridge.model.BatchParameters;
 import io.floci.aws.services.eventbridge.model.EcsParameters;
@@ -158,7 +160,7 @@ class EventBridgeInvokerTest {
 
         invoker.invokeTarget(target, event, "eu-west-1");
 
-        verify(sqsService).sendMessage(anyString(), eq(event), anyInt(), isNull(), isNull(), eq("eu-west-1"));
+        verify(sqsService).sendMessage(anyString(), eq(event), isNull(), isNull(), isNull(), eq("eu-west-1"));
     }
 
     @Test
@@ -254,25 +256,58 @@ class EventBridgeInvokerTest {
 
         invoker.invokeTarget(target, "{\"detail\":{}}", "us-east-1");
 
-        // Clash with eventbridge.model.NetworkConfiguration
-        ArgumentCaptor<io.floci.aws.services.ecs.model.NetworkConfiguration> networkCaptor =
-                ArgumentCaptor.forClass(io.floci.aws.services.ecs.model.NetworkConfiguration.class);
-        verify(ecsService).runTask(
-                eq("arn:aws:ecs:us-west-2:000000000000:cluster/my-cluster"),
-                eq("arn:aws:ecs:us-west-2:000000000000:task-definition/my-task:3"),
-                eq(2),
-                eq(LaunchType.FARGATE),
-                isNull(),
-                eq("my-group"),
-                eq(List.of()),
-                networkCaptor.capture(),
-                eq("us-west-2")
-        );
+        RunTaskRequest request = runTaskRequest();
+        assertEquals("arn:aws:ecs:us-west-2:000000000000:cluster/my-cluster", request.getCluster());
+        assertEquals("arn:aws:ecs:us-west-2:000000000000:task-definition/my-task:3", request.getTaskDefinition());
+        assertEquals(2, request.getCount());
+        assertEquals(LaunchType.FARGATE, request.getLaunchType());
+        assertEquals("my-group", request.getGroup());
+        assertEquals("eventbridge", request.getStartedBy());
+        assertNull(request.getOverrides());
         assertEquals(List.of("subnet-1", "subnet-2"),
-                networkCaptor.getValue().getAwsvpcConfiguration().getSubnets());
-        assertEquals(List.of("sg-1"),
-                networkCaptor.getValue().getAwsvpcConfiguration().getSecurityGroups());
-        assertEquals("ENABLED", networkCaptor.getValue().getAwsvpcConfiguration().getAssignPublicIp());
+                request.getNetworkConfiguration().getAwsvpcConfiguration().getSubnets());
+        assertEquals(List.of("sg-1"), request.getNetworkConfiguration().getAwsvpcConfiguration().getSecurityGroups());
+        assertEquals("ENABLED", request.getNetworkConfiguration().getAwsvpcConfiguration().getAssignPublicIp());
+    }
+
+    @Test
+    void invokeTarget_ecsClusterTarget_passesTheTaskSettings() throws Exception {
+        Target target = new Target("id1",
+                "arn:aws:ecs:us-west-2:000000000000:cluster/my-cluster", null, null);
+        target.setEcsParameters(JacksonConfig.jsonMapper().readValue("""
+                {
+                  "TaskDefinitionArn": "arn:aws:ecs:us-west-2:000000000000:task-definition/my-task:3",
+                  "CapacityProviderStrategy": [{"capacityProvider": "FARGATE_SPOT", "weight": 2, "base": 1}],
+                  "PlatformVersion": "1.4.0",
+                  "ReferenceId": "ref-1",
+                  "EnableExecuteCommand": true,
+                  "EnableECSManagedTags": true,
+                  "PropagateTags": "TASK_DEFINITION",
+                  "Tags": [{"Key": "team", "Value": "core"}, {"Key": "empty"}]
+                }
+                """, EcsParameters.class));
+
+        invoker.invokeTarget(target, "{\"detail\":{}}", "us-east-1");
+
+        RunTaskRequest request = runTaskRequest();
+        assertEquals(1, request.getCapacityProviderStrategy().size());
+        CapacityProviderStrategyItem item = request.getCapacityProviderStrategy().getFirst();
+        assertEquals("FARGATE_SPOT", item.capacityProvider());
+        assertEquals(2, item.weight());
+        assertEquals(1, item.base());
+        assertEquals("1.4.0", request.getPlatformVersion());
+        assertEquals("ref-1", request.getReferenceId());
+        assertTrue(request.isEnableExecuteCommand());
+        assertTrue(request.isEnableECSManagedTags());
+        assertEquals("TASK_DEFINITION", request.getPropagateTags());
+        assertEquals(Map.of("team", "core", "empty", ""), request.getTags());
+    }
+
+    /** The request the ECS target sent, in the Region of its cluster. */
+    private RunTaskRequest runTaskRequest() {
+        ArgumentCaptor<RunTaskRequest> request = ArgumentCaptor.forClass(RunTaskRequest.class);
+        verify(ecsService).runTask(request.capture(), eq("us-west-2"));
+        return request.getValue();
     }
 
     @Test
@@ -285,17 +320,17 @@ class EventBridgeInvokerTest {
 
         invoker.invokeTarget(target, "{\"detail\":{}}", "us-east-1");
 
-        verify(ecsService).runTask(
-                eq("arn:aws:ecs:us-west-2:000000000000:cluster/my-cluster"),
-                eq("arn:aws:ecs:us-west-2:000000000000:task-definition/my-task:1"),
-                eq(1),
-                isNull(),
-                isNull(),
-                eq("eventbridge"),
-                eq(List.of()),
-                isNull(),
-                eq("us-west-2")
-        );
+        RunTaskRequest request = runTaskRequest();
+        assertEquals("arn:aws:ecs:us-west-2:000000000000:cluster/my-cluster", request.getCluster());
+        assertEquals("arn:aws:ecs:us-west-2:000000000000:task-definition/my-task:1", request.getTaskDefinition());
+        assertEquals(1, request.getCount());
+        assertNull(request.getLaunchType());
+        assertNull(request.getGroup());
+        assertEquals("eventbridge", request.getStartedBy());
+        assertNull(request.getOverrides());
+        assertNull(request.getNetworkConfiguration());
+        assertNull(request.getCapacityProviderStrategy());
+        assertEquals(Map.of(), request.getTags());
     }
 
     @Test
@@ -312,21 +347,7 @@ class EventBridgeInvokerTest {
 
         invoker.invokeTarget(target, "{\"detail\":{\"orderId\":\"o-42\"}}", "us-east-1");
 
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<List<ContainerOverride>> overridesCaptor =
-                ArgumentCaptor.forClass(List.class);
-        verify(ecsService).runTask(
-                eq("arn:aws:ecs:us-west-2:000000000000:cluster/my-cluster"),
-                eq("arn:aws:ecs:us-west-2:000000000000:task-definition/my-task:1"),
-                eq(1),
-                isNull(),
-                isNull(),
-                eq("eventbridge"),
-                overridesCaptor.capture(),
-                isNull(),
-                eq("us-west-2")
-        );
-        ContainerOverride override = overridesCaptor.getValue().get(0);
+        ContainerOverride override = runTaskRequest().getContainerOverrides().getFirst();
         assertEquals("app", override.getName());
         assertEquals(List.of("process", "o-42"), override.getCommand());
         assertEquals("ORDER_ID", override.getEnvironment().get(0).name());
@@ -344,17 +365,7 @@ class EventBridgeInvokerTest {
 
         assertDoesNotThrow(() -> invoker.invokeTarget(target, "{\"detail\":{}}", "us-east-1"));
 
-        verify(ecsService).runTask(
-                eq("arn:aws:ecs:us-west-2:000000000000:cluster/my-cluster"),
-                eq("arn:aws:ecs:us-west-2:000000000000:task-definition/my-task:1"),
-                eq(1),
-                isNull(),
-                isNull(),
-                eq("eventbridge"),
-                eq(List.of()),
-                isNull(),
-                eq("us-west-2")
-        );
+        assertNull(runTaskRequest().getOverrides());
     }
 
     @Test
@@ -364,7 +375,7 @@ class EventBridgeInvokerTest {
 
         assertDoesNotThrow(() -> invoker.invokeTarget(target, "{\"detail\":{}}", "us-east-1"));
 
-        verify(ecsService, never()).runTask(any(), any(), anyInt(), any(), any(), any(), anyList(), any(), any());
+        verify(ecsService, never()).runTask(any(), any());
     }
 
     @Test
@@ -679,6 +690,22 @@ class EventBridgeInvokerTest {
                 null, null);
 
         assertDoesNotThrow(() -> bare.invokeTarget(target, "{\"detail\":{}}", "eu-west-1"));
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void invokeTarget_eventBusTarget_keepsTheReplayName() {
+        Target target = new Target("id1",
+                "arn:aws:events:eu-west-1:000000000000:event-bus/my-target-bus",
+                null, null);
+
+        invoker.invokeTarget(target,
+                "{\"source\":\"my.app\",\"detail-type\":\"T\",\"replay-name\":\"r1\",\"detail\":{}}", "eu-west-1");
+
+        ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
+        verify(eventBridgeService).putEvents(captor.capture(), eq("eu-west-1"), isNull());
+        assertEquals("{\"replay-name\":\"r1\"}",
+                captor.getValue().get(0).get(EventBridgeService.OTHER_FIELDS).toString());
     }
 
     @SuppressWarnings("unchecked")

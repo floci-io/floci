@@ -101,6 +101,7 @@ class CloudFormationServiceRestoreIntegrationTest {
             Stack restored = service.describeStacks(targetStack, REGION).getFirst();
             assertEquals("REVIEW_IN_PROGRESS", restored.getStatus());
             assertNull(restored.getStackPolicyBody());
+            assertNull(restored.getTemplateBody());
             ChangeSet restoredChangeSet = service.describeChangeSet(targetStack, "initial", REGION);
             assertEquals("CREATE_COMPLETE", restoredChangeSet.getStatus());
             assertEquals("AVAILABLE", restoredChangeSet.getExecutionStatus());
@@ -212,7 +213,7 @@ class CloudFormationServiceRestoreIntegrationTest {
     void rejectedCreateCleanupDoesNotUnprotectAnExecutingStack() throws Exception {
         String targetStack = uniqueStackName("executing");
         ChangeSet initial = service.createChangeSetForCreateStack(targetStack, "initial-create",
-                TEMPLATE, null, Map.of(), List.of(), Map.of(), REGION, true, null);
+                TEMPLATE, null, Map.of(), List.of(), List.of(), Map.of(), REGION, true, null);
         Future<?> execution = service.executeChangeSet(targetStack, "initial-create", REGION);
         try {
             service.clearProtectionAfterRejectedCreate(targetStack, initial, REGION);

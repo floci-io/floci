@@ -10,8 +10,9 @@ import org.mockito.invocation.Invocation;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Arrays;
-import java.util.Collection;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -19,6 +20,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
 
 class CognitoClientMetadataTest {
+
+    /** What a handler asks of the service before the operation itself: neither takes the request's metadata. */
+    private static final Set<String> CHECKS_BEFORE = Set.of("refuseBlockedUserContext", "requireSecretHash");
 
     @ParameterizedTest
     @MethodSource("metadataRequests")
@@ -35,15 +39,18 @@ class CognitoClientMetadataTest {
 
         handler.handle(action, mapper.readTree(body), "us-east-1");
 
-        Collection<Invocation> invocations = mockingDetails(service).getInvocations();
+        List<Invocation> invocations = mockingDetails(service).getInvocations().stream()
+                .filter(invocation -> !CHECKS_BEFORE.contains(invocation.getMethod().getName()))
+                .toList();
         assertEquals(1, invocations.size());
-        Object[] arguments = invocations.iterator().next().getArguments();
+        Object[] arguments = invocations.getFirst().getArguments();
         assertEquals(expected, arguments[arguments.length - 1]);
     }
 
     private static Stream<Arguments> metadataRequests() {
         String[] actions = {"AdminCreateUser", "InitiateAuth", "AdminInitiateAuth", "RespondToAuthChallenge",
-                "AdminRespondToAuthChallenge", "GetTokensFromRefreshToken", "ConfirmSignUp", "AdminConfirmSignUp", "ConfirmForgotPassword"};
+                "AdminRespondToAuthChallenge", "GetTokensFromRefreshToken", "ConfirmSignUp", "AdminConfirmSignUp", "ConfirmForgotPassword",
+                "AdminResetUserPassword"};
         return Arrays.stream(actions).flatMap(action -> Stream.of(
                 Arguments.of(action, "{}", Map.of()),
                 Arguments.of(action, "{\"ClientMetadata\":null}", Map.of()),

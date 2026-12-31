@@ -125,7 +125,7 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
         if (this.requestContext != null) {
             if (decision.owner() != null) {
                 this.requestContext.setAccountId(decision.owner().accountId());
-                this.requestContext.setRegion(decision.owner().region());
+                this.requestContext.applyRegion(decision.owner().region(), regionResolver);
             }
         }
 
@@ -245,13 +245,16 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
         }
         String callerAccount = requestContext.getAccountId();
         String callerRegion = requestContext.getRegion();
+        String callerPartition = requestContext.getPartition();
         requestContext.setAccountId(owner.accountId());
-        requestContext.setRegion(owner.region());
+        requestContext.applyRegion(owner.region(), regionResolver);
         try {
             return action.get();
         } finally {
+            // The caller's own pair goes back as it was, unset included, so it is not derived again.
             requestContext.setAccountId(callerAccount);
             requestContext.setRegion(callerRegion);
+            requestContext.setPartition(callerPartition);
         }
     }
 
@@ -360,7 +363,7 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
             return null;
         }
 
-        Matcher matcher = EXECUTE_API_PREFIX.matcher(stripPort(host));
+        Matcher matcher = EXECUTE_API_PREFIX.matcher(RequestHost.withoutPort(host));
         if (!matcher.matches()) {
             return null;
         }
@@ -400,17 +403,6 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
      */
     private static boolean isConnectionsManagementPath(String path) {
         return path != null && (path.contains("/@connections") || path.contains("/%40connections"));
-    }
-
-    private static String stripPort(String host) {
-        int colonIndex = host.lastIndexOf(':');
-        if (colonIndex > 0) {
-            String port = host.substring(colonIndex + 1);
-            if (!port.isEmpty() && port.chars().allMatch(Character::isDigit)) {
-                return host.substring(0, colonIndex);
-            }
-        }
-        return host;
     }
 
     private static String stripLeadingSlash(String path) {

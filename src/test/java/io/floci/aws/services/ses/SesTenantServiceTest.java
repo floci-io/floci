@@ -2,12 +2,12 @@ package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ses.model.Tag;
 import io.floci.aws.services.ses.model.Tenant;
 import io.floci.aws.services.ses.model.TenantResourceAssociation;
 import io.floci.aws.services.ses.model.TenantSuppressionAttributes;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 

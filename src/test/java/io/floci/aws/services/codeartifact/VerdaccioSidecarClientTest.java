@@ -472,6 +472,22 @@ class VerdaccioSidecarClientTest {
         assertEquals(Optional.of("1.0.0"), version);
     }
 
+    /**
+     * The download route's filename arrives decoded, and a client requests a version's {@code dist.tarball} as
+     * written, so an escaped basename is decoded before the two are compared.
+     */
+    @Test
+    void versionForTarballFilenameDecodesTheBasenameItComparesAgainst() throws Exception {
+        VerdaccioSidecarManager manager = manager();
+        seedPooledContainer(manager, "npm-repo-1", "tracked-verdaccio-1", backendUrl);
+        respondWithMetadata("/demo-pkg", "1.0.0+build.1", "/demo-pkg/-/demo-pkg-1.0.0%2Bbuild.1.tgz");
+
+        Optional<String> version = client(manager).versionForTarballFilename("npm-repo-1", "dom", "repo", null,
+                "demo-pkg", "demo-pkg-1.0.0+build.1.tgz");
+
+        assertEquals(Optional.of("1.0.0+build.1"), version);
+    }
+
     @Test
     void versionForTarballFilenameIsEmptyWhenNoVersionsTarballMatches() throws Exception {
         VerdaccioSidecarManager manager = manager();

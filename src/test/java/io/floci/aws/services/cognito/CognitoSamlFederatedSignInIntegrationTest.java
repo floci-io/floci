@@ -16,6 +16,7 @@ import java.net.URI;
 import java.util.List;
 
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.customDomain;
+import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.jwtPayload;
 import static io.floci.aws.services.cognito.CognitoCustomDomainFixtures.requestCertificate;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static io.floci.aws.services.cognito.SamlTestIdentityProvider.queryParameter;
@@ -94,6 +95,7 @@ class CognitoSamlFederatedSignInIntegrationTest {
                 {"UserPoolId":"%s","CustomAttributes":[{"Name":"groups","AttributeDataType":"String","Mutable":true}]}
                 """.formatted(pool.poolId()));
 
+        String idToken = null;
         for (int attempt = 0; attempt < 2; attempt++) {
             String location = authorize(pool, null, "/cognito-idp/oauth2/authorize");
             assertEquals(SamlTestIdentityProvider.SSO_URL, location.substring(0, location.indexOf('?')));
@@ -111,10 +113,10 @@ class CognitoSamlFederatedSignInIntegrationTest {
             assertEquals(CALLBACK, callback.substring(0, callback.indexOf('?')));
             assertEquals("client-state", queryParameter(callback, "state"));
 
-            given().formParam("grant_type", "authorization_code").formParam("client_id", pool.clientId())
+            idToken = given().formParam("grant_type", "authorization_code").formParam("client_id", pool.clientId())
                     .formParam("code", queryParameter(callback, "code")).formParam("redirect_uri", CALLBACK)
                     .when().post("/cognito-idp/oauth2/token")
-                    .then().statusCode(200).body("token_type", equalTo("Bearer"));
+                    .then().statusCode(200).body("token_type", equalTo("Bearer")).extract().path("id_token");
 
             // The RelayState names a transaction that the response consumed.
             postResponse(null, "/cognito-idp/saml2/idpresponse", IDP.response(spec), relayState)
@@ -136,6 +138,11 @@ class CognitoSamlFederatedSignInIntegrationTest {
         assertEquals("SAML", identity.path("providerType").asString());
         assertEquals("SamlUser@Example.com", identity.path("userId").asString());
         assertEquals(SamlTestIdentityProvider.ENTITY_ID, identity.path("issuer").asString());
+        assertEquals(OBJECT_MAPPER.readTree("""
+                [{"userId":"SamlUser@Example.com","providerName":"samlidp","providerType":"SAML",
+                  "issuer":"%s","primary":"true","dateCreated":"%s"}]
+                """.formatted(SamlTestIdentityProvider.ENTITY_ID, identity.path("dateCreated").stringValue())),
+                jwtPayload(idToken).path("identities"));
     }
 
     @Test

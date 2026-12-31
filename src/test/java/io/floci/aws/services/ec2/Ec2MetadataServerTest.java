@@ -6,8 +6,12 @@ import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
+import io.floci.aws.testing.ParallelLocks;
+import io.vertx.core.json.JsonObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -71,7 +75,7 @@ class Ec2MetadataServerTest {
     @Test
     void dnsOriginDoesNotInferMissingIdentityOrTrustAMetadataRelay() {
         Ec2MetadataServer server = new Ec2MetadataServer(null, null, null, (InstanceConnectKeys) null);
-        server.trustForwarder("192.0.2.1");
+        server.trustForwarder("192.0.2.1", caller -> true);
         assertTrue(server.vpcForClient("192.0.2.1").isEmpty());
         assertTrue(server.vpcForClient(null).isEmpty());
         assertTrue(server.vpcForClient("").isEmpty());
@@ -130,6 +134,42 @@ class Ec2MetadataServerTest {
     }
 
     @Test
+    @ResourceLock(ParallelLocks.PORTS)
+    void identityDocumentIncludesLaunchTimeAndNullableFields() throws Exception {
+        Instance instance = Ec2MetadataTestFixture.instance("i-0123456789abcdef0");
+        instance.setOwnerId("111122223333");
+        instance.setRegion("us-west-2");
+        instance.setPlacement(new Placement("us-west-2b"));
+        instance.setLaunchTime(Instant.parse("2026-01-02T03:04:05.678Z"));
+        instance.setArchitecture("arm64");
+        instance.setImageId("ami-0123456789abcdef0");
+        instance.setInstanceType("t4g.micro");
+        instance.setPrivateIpAddress("10.0.0.10");
+
+        JsonObject document = Ec2MetadataTestFixture.readIdentityDocument(instance);
+
+        assertEquals(new JsonObject("""
+                {
+                  "accountId": "111122223333",
+                  "architecture": "arm64",
+                  "availabilityZone": "us-west-2b",
+                  "billingProducts": null,
+                  "devpayProductCodes": null,
+                  "imageId": "ami-0123456789abcdef0",
+                  "instanceId": "i-0123456789abcdef0",
+                  "instanceType": "t4g.micro",
+                  "kernelId": null,
+                  "marketplaceProductCodes": null,
+                  "pendingTime": "2026-01-02T03:04:05Z",
+                  "privateIp": "10.0.0.10",
+                  "ramdiskId": null,
+                  "region": "us-west-2",
+                  "version": "2017-09-30"
+                }
+                """), document);
+    }
+
+    @Test
     void identityDocumentUsesInstanceArchitectureWithX8664Fallback() {
         Instance instance = new Instance();
         instance.setInstanceId("i-arm");
@@ -176,12 +216,10 @@ class Ec2MetadataServerTest {
     }
 
     @Test
-    void ipv6KeysAnswerTheInterfaceByMacAndNothingForAnIpv4OnlyInterface() {
+    void primaryIpv6IsAbsentForAnIpv4OnlyInterface() {
         InstanceNetworkInterface primary = new InstanceNetworkInterface();
         primary.setMacAddress("02:aa:bb:cc:dd:ee");
         primary.setIpv6Addresses(List.of("2600:1f18:abcd:ef01::1234"));
-        primary.setSubnetIpv6CidrBlocks(List.of("2600:1f18:abcd:ef01::/64"));
-        primary.setVpcIpv6CidrBlocks(List.of("2600:1f18:abcd:ef00::/56"));
         InstanceNetworkInterface ipv4Only = new InstanceNetworkInterface();
         ipv4Only.setMacAddress("02:11:22:33:44:55");
         ipv4Only.setDeviceIndex(1);
@@ -189,17 +227,6 @@ class Ec2MetadataServerTest {
         instance.setNetworkInterfaces(new ArrayList<>(List.of(primary, ipv4Only)));
 
         assertEquals("2600:1f18:abcd:ef01::1234", Ec2MetadataServer.primaryIpv6(instance));
-        assertEquals("02:aa:bb:cc:dd:ee/\n02:11:22:33:44:55/", Ec2MetadataServer.macListing(instance));
-        assertEquals("2600:1f18:abcd:ef01::1234", Ec2MetadataServer.interfaceValues(
-                instance, "02:AA:BB:CC:DD:EE", InstanceNetworkInterface::getIpv6Addresses).orElseThrow());
-        assertEquals("2600:1f18:abcd:ef01::/64", Ec2MetadataServer.interfaceValues(
-                instance, "02:aa:bb:cc:dd:ee", InstanceNetworkInterface::getSubnetIpv6CidrBlocks).orElseThrow());
-        assertEquals("2600:1f18:abcd:ef00::/56", Ec2MetadataServer.interfaceValues(
-                instance, "02:aa:bb:cc:dd:ee", InstanceNetworkInterface::getVpcIpv6CidrBlocks).orElseThrow());
-        assertTrue(Ec2MetadataServer.interfaceValues(
-                instance, "02:11:22:33:44:55", InstanceNetworkInterface::getIpv6Addresses).isEmpty());
-        assertTrue(Ec2MetadataServer.interfaceValues(
-                instance, "02:00:00:00:00:00", InstanceNetworkInterface::getIpv6Addresses).isEmpty());
 
         Instance noIpv6 = new Instance();
         noIpv6.setNetworkInterfaces(new ArrayList<>(List.of(ipv4Only)));

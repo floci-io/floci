@@ -191,7 +191,7 @@ class ApiGatewayGatewayResponseIntegrationTest {
                 .body("{\"statusCode\":\"abc\"}")
                 .when().put("/restapis/" + apiId + "/gatewayresponses/DEFAULT_5XX")
                 .then().statusCode(400)
-                .body("__type", equalTo("BadRequestException"));
+                .body("__type", equalTo("ValidationException"));
 
         given()
                 .contentType(ContentType.JSON)
@@ -381,7 +381,7 @@ class ApiGatewayGatewayResponseIntegrationTest {
                 .header("Access-Control-Allow-Origin", equalTo("*"))
                 .header("x-amzn-ErrorType", equalTo("BadRequestException"))
                 .body("type", equalTo("BAD_REQUEST_PARAMETERS"))
-                .body("message", equalTo("Missing required request parameter in QUERY_STRING: 'q'"));
+                .body("message", equalTo("Missing required request parameters: [q]"));
 
         given()
                 .queryParam("q", "x")

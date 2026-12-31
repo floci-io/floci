@@ -19,10 +19,11 @@ public record DocDbClusterSettings(String dbSubnetGroupName,
                                    Integer backupRetentionPeriod,
                                    String preferredBackupWindow,
                                    String preferredMaintenanceWindow,
-                                   Boolean deletionProtection) {
+                                   Boolean deletionProtection,
+                                   List<String> availabilityZones) {
 
     public static DocDbClusterSettings defaults() {
-        return new DocDbClusterSettings(null, null, null, null, null, null, null, null, null);
+        return new DocDbClusterSettings(null, null, null, null, null, null, null, null, null, null);
     }
 
     public static DocDbClusterSettings unchanged() {
@@ -50,7 +51,7 @@ public record DocDbClusterSettings(String dbSubnetGroupName,
     public DocDbClusterSettings with(String resolvedKmsKeyId, String backupWindow, String maintenanceWindow) {
         return new DocDbClusterSettings(dbSubnetGroupName, dbClusterParameterGroupName, vpcSecurityGroupIds,
                 storageEncrypted, resolvedKmsKeyId, backupRetentionPeriod, backupWindow, maintenanceWindow,
-                deletionProtection);
+                deletionProtection, availabilityZones);
     }
 
     public void applyTo(DocDbCluster cluster) {
@@ -80,6 +81,9 @@ public record DocDbClusterSettings(String dbSubnetGroupName,
         }
         if (deletionProtection != null) {
             cluster.setDeletionProtection(deletionProtection);
+        }
+        if (availabilityZones != null && !availabilityZones.isEmpty()) {
+            cluster.setAvailabilityZones(availabilityZones);
         }
     }
 }

@@ -9,6 +9,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.InlineZipPackager;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.lambda.HotReloadPathPolicy;
 import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
@@ -87,6 +88,11 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean createsInParallel(String resourceType) {
+        return FUNCTION.equals(resourceType);
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         switch (r.getResourceType()) {
             case FUNCTION -> provisionLambda(r, props, ctx);
@@ -114,23 +120,17 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         boolean replacement = lambdaRequiresReplacement(r, desired, existing);
 
         LambdaFunction func;
-        boolean adopted = false;
         if (existing == null || replacement) {
             if (replacement && desired.functionName().equals(r.getPhysicalId())) {
                 throw new AwsException("ValidationError",
                         "Cannot replace Lambda function " + r.getPhysicalId()
                                 + " without a new FunctionName", 400);
             }
-            try {
-                func = lambdaService.createFunction(region, desired.createRequest());
-            } catch (AwsException e) {
-                if (!replacement && ("ResourceConflictException".equals(e.getErrorCode())
-                        || (e.getMessage() != null && e.getMessage().contains("Function already exist")))) {
-                    func = lambdaService.getFunction(region, desired.functionName());
-                    adopted = true;
-                } else {
-                    throw e;
-                }
+            func = lambdaService.createFunction(region, desired.createRequest());
+            if (!ctx.isUpdate()) {
+                // A failed reservation or configuration still owes rollback the function we created.
+                r.setPhysicalId(desired.functionName());
+                r.getAttributes().put(CfnRollback.ROLLBACK_OWNED_ATTR, "true");
             }
             if (replacement && r.getPhysicalId() != null) {
                 deleteReplacedLambda(region, r.getPhysicalId());
@@ -151,13 +151,10 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put(LAMBDA_NAME_MODE_ATTR,
                 desired.explicitFunctionName() ? NAME_MODE_EXPLICIT : NAME_MODE_GENERATED);
         r.getAttributes().put(LAMBDA_PACKAGE_TYPE_ATTR, desired.packageType());
-        if (adopted) {
-            r.getAttributes().remove(LAMBDA_TEMPLATE_TAG_KEYS_ATTR);
-        } else {
-            // Tag keys cannot contain a comma, so the sorted keys join losslessly.
-            r.getAttributes().put(LAMBDA_TEMPLATE_TAG_KEYS_ATTR,
-                    String.join(",", new TreeSet<>(desired.tags().keySet())));
-        }
+        r.getAttributes().remove(CfnRollback.ROLLBACK_OWNED_ATTR);
+        // Tag keys cannot contain a comma, so the sorted keys join losslessly.
+        r.getAttributes().put(LAMBDA_TEMPLATE_TAG_KEYS_ATTR,
+                String.join(",", new TreeSet<>(desired.tags().keySet())));
     }
 
     private LambdaDesiredState buildLambdaDesiredState(StackResource r, JsonNode props, ProvisionContext ctx,
@@ -504,7 +501,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
     /**
      * The form LambdaService stores a hot-reload host path in: normalized, so {@code /a/../b/}
      * and {@code /b} are the same mount, and rendered as the POSIX path Docker receives
-     * ({@link LambdaService#toDockerHostPath}), so the identity agrees with
+     * ({@link HotReloadPathPolicy#toDockerHostPath}), so the identity agrees with
      * {@code getHotReloadHostPath()} on every host separator. Identities and change detection use
      * it so a redeploy that only rewrites the path spelling, or a function adopted from a direct
      * CreateFunction, is not mistaken for a code change. The raw key still goes to Lambda, which
@@ -512,7 +509,7 @@ public class LambdaCfnProvisioner implements CfnResourceProvisioner {
      */
     private static String canonicalHotReloadPath(String s3Key) {
         try {
-            return LambdaService.toDockerHostPath(Path.of(s3Key).normalize());
+            return HotReloadPathPolicy.toDockerHostPath(Path.of(s3Key).normalize());
         } catch (InvalidPathException e) {
             return s3Key;
         }

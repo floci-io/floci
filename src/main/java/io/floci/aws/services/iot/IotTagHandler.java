@@ -14,13 +14,15 @@ public class IotTagHandler implements TagHandler {
     private final IotService iotService;
     private final IotDomainConfigurationService domainConfigurationService;
     private final IotAuthorizerService authorizerService;
+    private final IotPackageService packageService;
 
     @Inject
     public IotTagHandler(IotService iotService, IotDomainConfigurationService domainConfigurationService,
-                         IotAuthorizerService authorizerService) {
+                         IotAuthorizerService authorizerService, IotPackageService packageService) {
         this.iotService = iotService;
         this.domainConfigurationService = domainConfigurationService;
         this.authorizerService = authorizerService;
+        this.packageService = packageService;
     }
 
     @Override
@@ -38,6 +40,9 @@ public class IotTagHandler implements TagHandler {
         if (isAuthorizer(arn)) {
             return authorizerService.listTagsForResource(arn);
         }
+        if (IotPackageService.isPackageArn(arn)) {
+            return packageService.listTagsForResource(arn);
+        }
         return isDomainConfiguration(arn)
                 ? domainConfigurationService.listTagsForResource(arn)
                 : iotService.listTagsForResource(arn);
@@ -47,6 +52,8 @@ public class IotTagHandler implements TagHandler {
     public void tagResource(String region, String arn, Map<String, String> tags) {
         if (isAuthorizer(arn)) {
             authorizerService.tagResource(arn, tags);
+        } else if (IotPackageService.isPackageArn(arn)) {
+            packageService.tagResource(arn, tags);
         } else if (isDomainConfiguration(arn)) {
             domainConfigurationService.tagResource(arn, tags);
         } else {
@@ -58,6 +65,8 @@ public class IotTagHandler implements TagHandler {
     public void untagResource(String region, String arn, List<String> tagKeys) {
         if (isAuthorizer(arn)) {
             authorizerService.untagResource(arn, tagKeys);
+        } else if (IotPackageService.isPackageArn(arn)) {
+            packageService.untagResource(arn, tagKeys);
         } else if (isDomainConfiguration(arn)) {
             domainConfigurationService.untagResource(arn, tagKeys);
         } else {
@@ -65,7 +74,7 @@ public class IotTagHandler implements TagHandler {
         }
     }
 
-    /** Domain configurations and authorizers have their own services; every other IoT resource is tagged through IotService. */
+    /** Domain configurations, authorizers and packages have their own services; every other IoT resource is tagged through IotService. */
     private static boolean isDomainConfiguration(String arn) {
         return arn != null && arn.contains(":domainconfiguration/");
     }

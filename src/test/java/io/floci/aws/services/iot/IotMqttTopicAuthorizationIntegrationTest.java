@@ -71,6 +71,26 @@ class IotMqttTopicAuthorizationIntegrationTest {
     }
 
     @Test
+    void mqtt3DeviceCanSetAWillOnItsOwnThingTopicButNotOnAnotherThingsTopic() throws Exception {
+        String thing = "a" + System.nanoTime();
+        IotDeviceIdentity device = thingDevice(thing);
+        byte[] payload = "offline".getBytes(StandardCharsets.UTF_8);
+        MqttConnectOptions options = mqtt3Options(device.sslContext(TLS_DIR).getSocketFactory(), true);
+        MqttClient client = new MqttClient("ssl://127.0.0.1:" + IotMqttTlsProfile.TLS_PORT, thing, null);
+        try {
+            options.setWill("things/b" + thing + "/status", payload, 0, false);
+            MqttException refused = assertThrows(MqttException.class, () -> client.connect(options));
+            assertEquals(MqttException.REASON_CODE_CONNECTION_LOST, refused.getReasonCode());
+
+            options.setWill("things/" + thing + "/status", payload, 0, false);
+            client.connect(options);
+            assertTrue(client.isConnected());
+        } finally {
+            closeV3(client);
+        }
+    }
+
+    @Test
     void mqtt3SubscribeToAnotherThingsTopicClosesTheConnection() throws Exception {
         String thing = "a" + System.nanoTime();
         MqttClient client = connectTls(thingDevice(thing), thing);
@@ -224,6 +244,36 @@ class IotMqttTopicAuthorizationIntegrationTest {
                 closeV3(subscriber);
             }
             closeV3(publisher);
+        }
+    }
+
+    @Test
+    void aRetainedPublishNeedsRetainPublishOnItsTopicBesidePublish() throws Exception {
+        String topic = "retaining/" + System.nanoTime();
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":"iot:Connect","Resource":"*"},
+                {"Effect":"Allow","Action":[%s],"Resource":"arn:aws:iot:*:*:topic/%s"}]}""";
+        IotDeviceIdentity publishes = IotDeviceIdentity.provision(true, cleanup);
+        publishes.attachNewPolicy(policy.formatted("\"iot:Publish\"", topic), cleanup);
+        IotDeviceIdentity retains = IotDeviceIdentity.provision(true, cleanup);
+        retains.attachNewPolicy(policy.formatted("\"iot:Publish\",\"iot:RetainPublish\"", topic), cleanup);
+        byte[] payload = "x".getBytes(StandardCharsets.UTF_8);
+
+        MqttClient refused = connectTls(publishes, "pub-" + System.nanoTime());
+        try {
+            refused.publish(topic, payload, 1, false);
+            assertThrows(MqttException.class, () -> refused.publish(topic, payload, 1, true));
+            assertFalse(refused.isConnected());
+        } finally {
+            closeV3(refused);
+        }
+        MqttClient allowed = connectTls(retains, "pub-" + System.nanoTime());
+        try {
+            allowed.publish(topic, payload, 1, true);
+            assertTrue(allowed.isConnected());
+        } finally {
+            closeV3(allowed);
         }
     }
 

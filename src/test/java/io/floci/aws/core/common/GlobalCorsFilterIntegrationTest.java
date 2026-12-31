@@ -1,7 +1,12 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.lambda.model.InvocationType;
+import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.ScopedServiceSettingsProfile;
+import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.BeforeAll;
@@ -9,15 +14,23 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.nio.charset.StandardCharsets;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @QuarkusTest
 @TestProfile(ScopedServiceSettingsProfile.class)
 class GlobalCorsFilterIntegrationTest {
+
+    @InjectMock
+    LambdaService lambdaService;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -40,6 +53,30 @@ class GlobalCorsFilterIntegrationTest {
             .header("Access-Control-Allow-Headers", containsString("x-added-header"))
             .header("Access-Control-Expose-Headers", containsString("x-visible-header"))
             .header("Vary", containsString("Origin"));
+    }
+
+    @Test
+    void lambdaUrlPreflightBypassesGlobalCorsFilter() {
+        String functionArn = "arn:aws:lambda:us-east-1:000000000000:function:cors-route";
+        LambdaFunction function = new LambdaFunction();
+        function.setFunctionName("cors-route");
+        function.setFunctionArn(functionArn);
+        function.setAccountId("000000000000");
+        when(lambdaService.getTargetByUrlId("cors-route-url")).thenReturn(function);
+        byte[] payload = "{\"statusCode\":200,\"body\":\"invoked\"}".getBytes(StandardCharsets.UTF_8);
+        when(lambdaService.invokeArn(eq(functionArn), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(new InvokeResult(200, null, payload, null, "cors-route-request"));
+
+        given()
+            .header("Origin", "http://localhost:3000")
+            .header("Access-Control-Request-Method", "POST")
+        .when()
+            .options("/lambda-url/cors-route-url/chats")
+        .then()
+            .statusCode(200)
+            .body(equalTo("invoked"))
+            .header("Access-Control-Allow-Origin", nullValue());
+        verify(lambdaService).invokeArn(eq(functionArn), any(byte[].class), eq(InvocationType.RequestResponse));
     }
 
     @Test

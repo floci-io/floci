@@ -6,9 +6,12 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.exec.EcsExecSessionRegistry;
+import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.testing.InMemoryStorageFactory;
 
 import java.time.Clock;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
 
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -33,6 +36,22 @@ final class EcsServiceFixtures {
         return builder().build();
     }
 
+    /** The tasks of that desired status in every cluster of the Region, as the clusters' own listings name them. */
+    static List<EcsTask> tasksOfEveryCluster(EcsService service, String desiredStatus, String region) {
+        return service.listClusters(region).stream()
+                .flatMap(cluster -> service.describeTasks(cluster,
+                        service.listTasks(cluster, null, desiredStatus, null, region), region).stream())
+                .toList();
+    }
+
+    /** Runs the emulator's state reset sequence against a service and its test storage. */
+    static void reset(EcsService service, StorageFactory storage) {
+        service.stopManagedContainers();
+        storage.clearAll();
+        service.clear();
+        service.afterReset();
+    }
+
     static Builder builder() {
         return new Builder();
     }
@@ -47,6 +66,9 @@ final class EcsServiceFixtures {
         private EcsServiceDiscoveryRegistrar discoveryRegistrar;
         private Clock clock = Clock.systemUTC();
         private boolean dockerMode;
+        private ExecutorService taskLauncher;
+        private ExecutorService taskStopper;
+        private RegionResolver resolver;
 
         private Builder() {
         }
@@ -94,14 +116,32 @@ final class EcsServiceFixtures {
             return this;
         }
 
+        /** What runs task launches and background stops, in place of the service's own threads. */
+        Builder taskExecutors(ExecutorService taskLauncher, ExecutorService taskStopper) {
+            this.taskLauncher = taskLauncher;
+            this.taskStopper = taskStopper;
+            return this;
+        }
+
+        /** The account and Region of the request, in place of the fixture's own. */
+        Builder regionResolver(RegionResolver resolver) {
+            this.resolver = resolver;
+            return this;
+        }
+
         EcsService build() {
             EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
             when(config.services().ecs().mock()).thenReturn(!dockerMode);
             when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
-            EcsService service = new EcsService(new RegionResolver(REGION, ACCOUNT), containerManager, config,
-                    loadBalancerRegistrar,
-                    storageFactory != null ? storageFactory : new InMemoryStorageFactory(ACCOUNT), eventPublisher,
-                    new EcsExecSessionRegistry(), discoveryRegistrar, cloudWatchMetricsService, clock);
+            RegionResolver regionResolver = resolver != null ? resolver : new RegionResolver(REGION, ACCOUNT);
+            StorageFactory storage = storageFactory != null ? storageFactory : new InMemoryStorageFactory(ACCOUNT);
+            EcsExecSessionRegistry execSessions = new EcsExecSessionRegistry();
+            EcsService service = taskLauncher == null
+                    ? new EcsService(regionResolver, containerManager, config, loadBalancerRegistrar, storage,
+                            eventPublisher, execSessions, discoveryRegistrar, cloudWatchMetricsService, clock)
+                    : new EcsService(regionResolver, containerManager, config, loadBalancerRegistrar, storage,
+                            eventPublisher, execSessions, discoveryRegistrar, cloudWatchMetricsService, clock,
+                            taskLauncher, taskStopper);
             service.initializeStorage();
             return service;
         }

@@ -27,8 +27,13 @@ public final class ServicePrincipals {
      * {@code of("s3.amazonaws.com.cn")} both give {@code s3.amazonaws.com}. A name with no known
      * suffix is taken as a bare service name, so {@code rds.application-autoscaling} keeps its
      * dotted form.
+     *
+     * @throws IllegalArgumentException when {@code service} is null: there is no principal to name
      */
     public static String of(String service) {
+        if (service == null) {
+            throw new IllegalArgumentException("A service principal needs a service name");
+        }
         String canonical = canonical(service);
         return canonical.endsWith(UNIVERSAL_SUFFIX) ? canonical : canonical + UNIVERSAL_SUFFIX;
     }
@@ -56,6 +61,25 @@ public final class ServicePrincipals {
             labels = labels.substring(0, lastDot);
         }
         return labels + UNIVERSAL_SUFFIX;
+    }
+
+    /** The Region a service principal names: {@code cn-north-1} for {@code logs.cn-north-1.amazonaws.com.cn}. */
+    public static Optional<String> region(String principal) {
+        return AwsPartitions.stripKnownDnsSuffix(principal.trim())
+                .map(AwsPartitions.DnsSuffixMatch::prefix)
+                .filter(labels -> labels.indexOf('.') > 0)
+                .map(labels -> labels.substring(labels.lastIndexOf('.') + 1))
+                .filter(AwsRegions::isRegionId);
+    }
+
+    /**
+     * Whether {@code principal} is written as a service principal, a name ending in a DNS suffix a partition publishes
+     * ({@code aps.us-east-1.amazonaws.com}), rather than an ARN, an account or {@code *}: a KMS grant names its grantee
+     * either way, and AMP's names {@code aps.region.amazonaws.com}.
+     */
+    public static boolean isServicePrincipal(String principal) {
+        return principal != null && !AwsArnUtils.isArn(principal.trim())
+                && AwsPartitions.stripKnownDnsSuffix(principal.trim()).isPresent();
     }
 
     /** The service part of a principal in any form: {@code es} for {@code es.amazonaws.com.cn}. */

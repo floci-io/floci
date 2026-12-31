@@ -11,10 +11,10 @@ public class MskSchemaRegistry extends SchemaBindingRegistry<MskSchemaBinding> {
     @Inject
     public MskSchemaRegistry(StorageFactory storageFactory) {
         super(storageFactory.<MskSchemaBinding>create("redshift", "redshift-msk-schemas.json",
-                new TypeReference<>() { }));
+                new TypeReference<>() { }), MskSchemaBinding::withDatabaseName);
     }
 
     MskSchemaRegistry(AccountAwareStorageBackend<MskSchemaBinding> bindings) {
-        super(bindings);
+        super(bindings, MskSchemaBinding::withDatabaseName);
     }
 }

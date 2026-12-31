@@ -2,6 +2,7 @@ package io.floci.aws.config;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.tls.CertificateMetadata;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import tools.jackson.databind.ObjectMapper;

@@ -5,7 +5,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.StreamReadConstraints;
-import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.exc.StreamConstraintsException;
 import tools.jackson.core.json.JsonFactory;
 
@@ -23,8 +22,13 @@ import java.util.Map;
  * Reads an npm publish envelope as a stream and keeps only what the republish check, plus
  * {@code GetPackageVersionReadme}'s own capture-at-publish-time accounting, needs. Jackson
  * decodes each attachment's base64 {@code data} straight into a SHA-512 digest, so the tarball is
- * never held in memory. Any structure this scanner does not expect throws, and callers treat a
- * throw as not confirmable and forward the request unchanged.
+ * never held in memory. JSON of a structure this scanner does not expect throws {@link
+ * UnreadableShape}, which callers refuse; a body that is not JSON at all throws a plain {@link
+ * IOException}, which callers forward unchanged for Verdaccio to refuse.
+ *
+ * <p>A key that appears twice in one object is read as the pinned Verdaccio reads it, through
+ * Express's {@code express.json}, that is {@code JSON.parse}: the last occurrence replaces the
+ * whole value, so what this scanner checks is what Verdaccio stores.
  */
 final class NpmPublishEnvelopeScanner {
 
@@ -48,7 +52,6 @@ final class NpmPublishEnvelopeScanner {
             Map<String, Attachment> attachments) {}
 
     private static final JsonFactory FACTORY = JsonFactory.builder()
-            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .streamReadConstraints(StreamReadConstraints.builder()
                     .maxNestingDepth(32)
                     .maxNumberLength(1_000_000)
@@ -71,7 +74,6 @@ final class NpmPublishEnvelopeScanner {
      * than silently forwarded with no guard having run at all.
      */
     private static final JsonFactory LENIENT_FACTORY = JsonFactory.builder()
-            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .streamReadConstraints(StreamReadConstraints.builder()
                     .maxNestingDepth(32)
                     .maxNumberLength(1_000_000)
@@ -137,6 +139,22 @@ final class NpmPublishEnvelopeScanner {
     }
 
     /**
+     * A document that is JSON but of a shape this scanner cannot read: a tracked field of another type, even in an
+     * occurrence of a duplicated key that a later one replaces, or attachment data that is not base64. Verdaccio may
+     * still store a version from it, since {@code JSON.parse} keeps the last occurrence and its publish reads only
+     * some fields, so a caller must not forward it unchecked. A document that is not JSON at all is no such case:
+     * Verdaccio refuses it itself.
+     */
+    static final class UnreadableShape extends IOException {
+
+        private static final long serialVersionUID = 1L;
+
+        UnreadableShape(String reason) {
+            super("Not a publish envelope this check can read: " + reason);
+        }
+    }
+
+    /**
      * An envelope past one of the parser's limits (a string or nesting the strict scan refuses), as opposed to
      * one that is not JSON; Jackson 2 reported both as IOExceptions of their own types.
      */
@@ -157,16 +175,27 @@ final class NpmPublishEnvelopeScanner {
             parser.nextToken();
             switch (key) {
                 case "name" -> name = stringValue();
-                case "dist-tags" -> forEachField(tag -> distTags.put(tag, stringValue()));
-                case "versions" -> forEachField(this::readVersion);
-                case "_attachments" -> forEachField(filename ->
+                case "dist-tags" -> {
+                    distTags.clear();
+                    forEachField(tag -> distTags.put(tag, stringValue()));
+                }
+                case "versions" -> {
+                    versionFields.clear();
+                    forEachField(this::readVersion);
+                }
+                case "_attachments" -> {
+                    attachments.clear();
+                    forEachField(filename -> {
+                        attachments.remove(filename);
                         forEachField(attachmentField -> {
                             if (attachmentField.equals("data")) {
                                 attachments.put(filename, hashBase64());
                             } else {
                                 parser.skipChildren();
                             }
-                        }));
+                        });
+                    });
+                }
                 default -> parser.skipChildren();
             }
         }
@@ -180,6 +209,8 @@ final class NpmPublishEnvelopeScanner {
         Map<String, String> fields = new HashMap<>();
         forEachField(field -> {
             if (field.equals("dist")) {
+                fields.remove("tarball");
+                fields.remove("integrity");
                 forEachField(distField -> {
                     if (distField.equals("tarball") || distField.equals("integrity")) {
                         fields.put(distField, stringValue());
@@ -197,6 +228,7 @@ final class NpmPublishEnvelopeScanner {
                 if (parser.currentToken() == JsonToken.VALUE_STRING) {
                     fields.put("readme", parser.getString());
                 } else {
+                    fields.remove("readme");
                     parser.skipChildren();
                 }
             } else {
@@ -237,8 +269,10 @@ final class NpmPublishEnvelopeScanner {
         CountingOutputStream counted = new CountingOutputStream();
         try (OutputStream sink = new DigestOutputStream(counted, digest)) {
             parser.readBinaryValue(sink);
-        } catch (IllegalArgumentException e) {
-            throw invalid("attachment data is not plain base64");
+        } catch (StreamConstraintsException e) {
+            throw e;
+        } catch (IllegalArgumentException | JacksonException e) {
+            throw new UnreadableShape("attachment data is not plain base64");
         }
         return new Attachment("sha512-" + Base64.getEncoder().encodeToString(digest.digest()), counted.count());
     }
@@ -264,7 +298,7 @@ final class NpmPublishEnvelopeScanner {
 
     private void requireToken(JsonToken expected) throws IOException {
         if (parser.currentToken() != expected) {
-            throw invalid("expected " + expected + " but found " + parser.currentToken());
+            throw new UnreadableShape("expected " + expected + " but found " + parser.currentToken());
         }
     }
 

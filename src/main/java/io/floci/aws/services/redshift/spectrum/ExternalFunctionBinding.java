@@ -48,4 +48,10 @@ public record ExternalFunctionBinding(String accountId, String clusterKey, Strin
     private static String part(String value) {
         return value.length() + ":" + value + ";";
     }
+
+    public ExternalFunctionBinding withDatabaseName(String newDatabaseName) {
+        return new ExternalFunctionBinding(accountId, clusterKey, newDatabaseName, schemaName, functionName,
+                argumentTypes, returnType, volatility, lambdaFunction, iamRoleArn, retryTimeoutMillis, maxBatchRows,
+                maxBatchSizeBytes);
+    }
 }

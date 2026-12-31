@@ -4,12 +4,12 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.redshift.RedshiftService.TableRestoreSource;
 import io.floci.aws.services.redshift.RedshiftTableRestorer.TableNames;
 import io.floci.aws.services.redshift.model.TableRestoreStatus;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -28,10 +28,8 @@ import java.util.Map;
 @ApplicationScoped
 public class RedshiftTableRestoreService implements Resettable {
 
-    private static final int MIN_MAX_RECORDS = 20;
-    private static final int MAX_MAX_RECORDS = 100;
-
     private final AccountAwareStorageBackend<TableRestoreStatus> restores;
+    private final ClusterOwnedRecords<TableRestoreStatus> owned;
     private final RedshiftService redshift;
     private final RedshiftTableRestorer restorer;
     private final RegionResolver regionResolver;
@@ -46,6 +44,9 @@ public class RedshiftTableRestoreService implements Resettable {
         this.restorer = restorer;
         this.regionResolver = regionResolver;
         this.clock = clock;
+        this.owned = new ClusterOwnedRecords<>(restores, TableRestoreStatus::getTableRestoreRequestId,
+                TableRestoreStatus::getClusterIdentifier,
+                restore -> redshift.hasCluster(restore.getClusterIdentifier()));
     }
 
     /** The members a {@code RestoreTableFromClusterSnapshot} request carries. */
@@ -79,15 +80,11 @@ public class RedshiftTableRestoreService implements Resettable {
      */
     public PaginatedResult<TableRestoreStatus> describeTableRestoreStatus(
             String clusterIdentifier, String tableRestoreRequestId, Integer maxRecords, String marker) {
-        int limit = maxRecords == null ? MAX_MAX_RECORDS : maxRecords;
-        if (limit < MIN_MAX_RECORDS || limit > MAX_MAX_RECORDS) {
-            throw new AwsException("InvalidParameterValue",
-                    "MaxRecords must be between " + MIN_MAX_RECORDS + " and " + MAX_MAX_RECORDS + ".", 400);
-        }
+        int limit = RedshiftPaging.maxRecords(maxRecords);
         if (clusterIdentifier != null) {
             redshift.describeClusters(clusterIdentifier);
         }
-        List<TableRestoreStatus> matching = liveRestores().stream()
+        List<TableRestoreStatus> matching = owned.live().stream()
                 .filter(restore -> clusterIdentifier == null || clusterIdentifier.equals(restore.getClusterIdentifier()))
                 .filter(restore -> tableRestoreRequestId == null
                         || tableRestoreRequestId.equals(restore.getTableRestoreRequestId()))
@@ -101,19 +98,6 @@ public class RedshiftTableRestoreService implements Resettable {
         }
         return Pagination.paginate(matching, TableRestoreStatus::getTableRestoreRequestId, limit, marker,
                 "redshift-table-restore", token -> new AwsException("InvalidParameterValue", "Invalid Marker.", 400));
-    }
-
-    /** The account's restore requests whose cluster is still there; those of a deleted one are dropped as found. */
-    private List<TableRestoreStatus> liveRestores() {
-        return restores.scan(key -> true).stream()
-                .filter(restore -> {
-                    if (redshift.hasCluster(restore.getClusterIdentifier())) {
-                        return true;
-                    }
-                    restores.delete(restore.getTableRestoreRequestId());
-                    return false;
-                })
-                .toList();
     }
 
     @Override

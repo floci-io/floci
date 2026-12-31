@@ -3,9 +3,6 @@ package io.floci.aws.services.sqs;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
-import io.floci.aws.core.storage.WalStorage;
 import io.floci.aws.services.sqs.GuardedMessageQueue.ClaimResult;
 import io.floci.aws.services.sqs.GuardedMessageQueue.HandleResult;
 import io.floci.aws.services.sqs.GuardedMessageQueue.MessageCounts;
@@ -13,6 +10,10 @@ import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -685,7 +686,7 @@ class GuardedMessageQueueTest {
 
             CompactingStore() {
                 super(snapshot, directory.resolve("messages.wal"), new TypeReference<Map<String, List<Message>>>() {},
-                        Long.MAX_VALUE);
+                        Long.MAX_VALUE, WalDialect.AWS_CBOR);
             }
 
             @Override
@@ -740,12 +741,14 @@ class GuardedMessageQueueTest {
         message.setSentTimestamp(sent);
         message.setFirstReceiveTimestamp(sent.plusSeconds(30));
         message.setReceiveCount(7);
+        message.setReceiveCountOnArrival(3);
         message.setMd5OfBody("00000000000000000000000000000000");
         message.setMd5OfMessageAttributes("11111111111111111111111111111111");
         message.setMessageGroupId("synthetic-group");
         message.setMessageDeduplicationId("synthetic-deduplication");
         message.setSequenceNumber(42);
         message.setOriginalSourceQueueUrl("http://localhost:4566/111111111111/source");
+        message.setDeadLetterQueueSourceArn("arn:aws:sqs:us-east-1:111111111111:source");
         message.setAwsTraceHeader("Root=1-00000000-000000000000000000000000");
         message.setSenderId("synthetic-sender");
         message.setRetentionStartTimestamp(sent.plusSeconds(10));
@@ -762,12 +765,14 @@ class GuardedMessageQueueTest {
         assertEquals(message.getSentTimestamp(), copy.getSentTimestamp());
         assertEquals(message.getFirstReceiveTimestamp(), copy.getFirstReceiveTimestamp());
         assertEquals(message.getReceiveCount(), copy.getReceiveCount());
+        assertEquals(message.getReceiveCountOnArrival(), copy.getReceiveCountOnArrival());
         assertEquals(message.getMd5OfBody(), copy.getMd5OfBody());
         assertEquals(message.getMd5OfMessageAttributes(), copy.getMd5OfMessageAttributes());
         assertEquals(message.getMessageGroupId(), copy.getMessageGroupId());
         assertEquals(message.getMessageDeduplicationId(), copy.getMessageDeduplicationId());
         assertEquals(message.getSequenceNumber(), copy.getSequenceNumber());
         assertEquals(message.getOriginalSourceQueueUrl(), copy.getOriginalSourceQueueUrl());
+        assertEquals(message.getDeadLetterQueueSourceArn(), copy.getDeadLetterQueueSourceArn());
         assertEquals(message.getAwsTraceHeader(), copy.getAwsTraceHeader());
         assertEquals(message.getSenderId(), copy.getSenderId());
         assertEquals(message.getRetentionStartTimestamp(), copy.getRetentionStartTimestamp());
@@ -796,9 +801,11 @@ class GuardedMessageQueueTest {
         source.setAwsTraceHeader("synthetic-trace");
         source.setSenderId("synthetic-sender");
         source.setOriginalSourceQueueUrl("http://localhost:4566/111111111111/source");
+        source.setDeadLetterQueueSourceArn("arn:aws:sqs:us-east-1:111111111111:source");
         source.setRetentionStartTimestamp(Instant.EPOCH);
         source.setFirstReceiveTimestamp(Instant.EPOCH.plusSeconds(1));
         source.setReceiveCount(7);
+        source.setReceiveCountOnArrival(3);
         source.setReceiptHandle("old-receipt");
         source.setVisibleAt(Instant.EPOCH.plusSeconds(60));
         byte[] binary = {1, 2, 3};
@@ -816,9 +823,11 @@ class GuardedMessageQueueTest {
         assertEquals(source.getMessageDeduplicationId(), copy.getMessageDeduplicationId());
         assertEquals(source.getSequenceNumber(), copy.getSequenceNumber());
         assertEquals(source.getOriginalSourceQueueUrl(), copy.getOriginalSourceQueueUrl());
+        assertNull(copy.getDeadLetterQueueSourceArn());
         assertEquals(source.getAwsTraceHeader(), copy.getAwsTraceHeader());
         assertEquals(source.getSenderId(), copy.getSenderId());
         assertEquals(0, copy.getReceiveCount());
+        assertEquals(0, copy.getReceiveCountOnArrival());
         assertNull(copy.getFirstReceiveTimestamp());
         assertNull(copy.getReceiptHandle());
         assertNull(copy.getVisibleAt());

@@ -12,8 +12,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.apigateway.ApiGatewayMethodParameters.methodDeclaring;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -993,7 +995,8 @@ class ApiGatewayAwsIntegrationTest {
 
         given()
                 .contentType(ContentType.JSON)
-                .body("{\"authorizationType\":\"NONE\"}")
+                .body(methodDeclaring("NONE",
+                        List.of("method.request.querystring.itemId", "method.request.header.X-Source")))
                 .when().put("/restapis/" + apiId + "/resources/" + resId + "/methods/POST")
                 .then().statusCode(201);
 

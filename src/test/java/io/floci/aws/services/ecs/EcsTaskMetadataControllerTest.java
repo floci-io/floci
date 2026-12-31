@@ -27,6 +27,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -35,6 +36,8 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -405,5 +408,41 @@ class EcsTaskMetadataControllerTest {
         Response response = controller.container("not-a-metadata-id");
         assertEquals(404, response.getStatus());
         assertTrue(body(response).path("error").asString().contains("Unable to get metadata"));
+    }
+
+    @Test
+    void aContainerOfATaskStillLaunchingWaitsForItsMetadata() {
+        String launchingId = "launchingid";
+        EcsService.MetadataTarget target = new EcsService.MetadataTarget(task, task.getContainers().getFirst(), taskDefinition());
+        AtomicInteger lookups = new AtomicInteger();
+        when(containerManager.isLaunching(launchingId)).thenReturn(true);
+        // the launch hands the task its containers a few lookups after the container asked
+        when(service.findByMetadataId(launchingId)).thenAnswer(inv ->
+                lookups.incrementAndGet() > 3 ? Optional.of(target) : Optional.empty());
+
+        Response response = controller.container(launchingId);
+
+        assertEquals(200, response.getStatus());
+    }
+
+    @Test
+    void anIdThatIsNotLaunchingIsNotWaitedFor() {
+        when(containerManager.isLaunching("not-a-metadata-id")).thenReturn(false);
+
+        Response response = controller.container("not-a-metadata-id");
+
+        assertEquals(404, response.getStatus());
+        // one lookup, and the one that follows a check of whether the launch has ended: nothing was waited for
+        verify(service, times(2)).findByMetadataId("not-a-metadata-id");
+    }
+
+    @Test
+    void aLaunchThatEndsBetweenTheLookupAndTheCheckIsStillAnswered() {
+        String id = "justlaunched";
+        EcsService.MetadataTarget target = new EcsService.MetadataTarget(task, task.getContainers().getFirst(), taskDefinition());
+        when(containerManager.isLaunching(id)).thenReturn(false);
+        when(service.findByMetadataId(id)).thenReturn(Optional.empty(), Optional.of(target));
+
+        assertEquals(200, controller.container(id).getStatus());
     }
 }

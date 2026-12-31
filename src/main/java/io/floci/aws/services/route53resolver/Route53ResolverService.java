@@ -8,12 +8,12 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Vpc;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -36,6 +36,8 @@ import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * Route 53 Resolver: DNS Firewall (managed + custom domain lists), resolver
@@ -48,10 +50,12 @@ import java.util.function.Predicate;
  * without needing storage — this predates the rest of this class and is left
  * untouched; only custom (created) resources use the stores below.</p>
  *
- * <p>All create/update operations complete synchronously: real AWS transitions
+ * <p>Create/update operations complete synchronously: real AWS transitions
  * resources through CREATING/UPDATING before a terminal state; this emulator
  * returns the terminal state immediately (same convention as
- * {@code ServiceCatalogService.copyProduct} and others — see CS-021).</p>
+ * {@code ServiceCatalogService.copyProduct} and others, see CS-021). The
+ * exception is {@code UpdateFirewallDomains}, which answers {@code UPDATING}
+ * though the change has already landed and a read sees {@code COMPLETE}.</p>
  */
 @ApplicationScoped
 public class Route53ResolverService {
@@ -73,6 +77,19 @@ public class Route53ResolverService {
     /** The DNS Firewall family's parameter-rejection error. See {@link #INVALID_PARAMETER}. */
     private static final String VALIDATION = "ValidationException";
 
+    private static final int MAX_DOMAINS_PER_UPDATE = 1000;
+
+    /** The modelled {@code ResourceType} member the DNS Firewall errors carry for a domain list. */
+    private static final Map<String, Object> DOMAIN_LIST_TYPE = Map.of("ResourceType", "FirewallDomainList");
+
+    /**
+     * A domain specification: an optional leading asterisk (which may be followed by a dot), then dot-separated labels
+     * of letters, digits and hyphens, optionally rooted with a trailing dot; or a bare asterisk, which
+     * matches every domain.
+     */
+    private static final Pattern FIREWALL_DOMAIN = Pattern.compile(
+            "\\*|(\\*\\.?)?[A-Za-z0-9-]{1,63}(\\.[A-Za-z0-9-]{1,63})*\\.?");
+
     /** The ListResolverRules filter names, lower-cased without underscores, and the rule field each one reads. */
     private static final Map<String, String> RULE_FILTER_FIELDS = Map.of(
             "creatorrequestid", "CreatorRequestId",
@@ -88,6 +105,23 @@ public class Route53ResolverService {
             "ownerid", "OwnerId",
             "resourceid", "ResourceId",
             "validationstatus", "ValidationStatus");
+
+    /** The endpoint fields the endpoint listing filters on, keyed as the normalized filter name. */
+    private static final Map<String, String> ENDPOINT_FILTER_FIELDS = Map.of(
+            "creatorrequestid", "CreatorRequestId",
+            "direction", "Direction",
+            "hostvpcid", "HostVPCId",
+            "ipaddresscount", "IpAddressCount",
+            "name", "Name",
+            "securitygroupids", "SecurityGroupIds",
+            "status", "Status");
+
+    /** The association fields the association listing filters on, keyed as the normalized filter name. */
+    private static final Map<String, String> ASSOCIATION_FILTER_FIELDS = Map.of(
+            "name", "Name",
+            "resolverruleid", "ResolverRuleId",
+            "status", "Status",
+            "vpcid", "VPCId");
 
     /** The AWS-managed domain lists available in commercial regions. */
     static final List<String> AWS_MANAGED_DOMAIN_LIST_NAMES = List.of(
@@ -208,7 +242,7 @@ public class Route53ResolverService {
         JsonNode tags = validatedTags(request.get("Tags"), VALIDATION);
         Optional<ObjectNode> replay = replayOf(domainListStore, request, region);
         if (replay.isPresent()) {
-            return replay.get();
+            return publicView(replay.get());
         }
         String id = id("rslvr-fdl");
         ObjectNode list = objectMapper.createObjectNode();
@@ -223,24 +257,166 @@ public class Route53ResolverService {
         list.put("ModificationTime", Instant.now().toString());
         domainListStore.put(id, list);
         putTags(list, tags);
-        return list.deepCopy();
+        return publicView(list);
     }
 
-    public ObjectNode deleteFirewallDomainList(String id, String region) {
-        ObjectNode list = require(domainListStore, id, "firewall domain list", region);
+    public synchronized ObjectNode deleteFirewallDomainList(String id, String region) {
+        ObjectNode list = customDomainList(id, region);
         domainListStore.delete(id);
         tagStore.delete(text(list, "Arn"));
-        ObjectNode result = list.deepCopy();
+        ObjectNode result = publicView(list);
         result.put("Status", "DELETING");
         return result;
     }
 
     public List<ObjectNode> listCustomFirewallDomainLists(String region) {
-        return recordsIn(domainListStore, region);
+        return recordsIn(domainListStore, region).stream().map(Route53ResolverService::publicView).toList();
     }
 
     public Optional<ObjectNode> getCustomFirewallDomainList(String id, String region) {
-        return domainListStore.get(id).filter(list -> inRegion(list, region)).map(ObjectNode::deepCopy);
+        return domainListStore.get(id).filter(list -> inRegion(list, region)).map(Route53ResolverService::publicView);
+    }
+
+    /** The stored {@code Domains} are read through {@link #listFirewallDomains}, so a list's own views omit them. */
+    private static ObjectNode publicView(ObjectNode list) {
+        ObjectNode view = list.deepCopy();
+        view.remove("Domains");
+        return view;
+    }
+
+    /** A domain as AWS lists it: one trailing root dot, except the bare asterisk, which has no root to hang one on. */
+    private static String storedForm(String domain) {
+        String key = domainKey(domain);
+        return "*".equals(key) ? key : key + ".";
+    }
+
+    private static String domainKey(String domain) {
+        String lower = domain.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".") ? lower.substring(0, lower.length() - 1) : lower;
+    }
+
+    /**
+     * Adds, removes or replaces the domains of a custom list. A domain is stored lowercased with exactly one trailing
+     * root dot, as AWS lists it, and two spellings of one name ({@code Example.COM.} and {@code example.com}) are one
+     * domain. The change lands at once where AWS applies it asynchronously, so the response reports {@code UPDATING}
+     * and a read already sees {@code COMPLETE}; there is therefore no window in which a second update can conflict.
+     * The per-request limit is checked first, then each domain's form, then the operation.
+     *
+     * @see <a href="https://docs.aws.amazon.com/Route53/latest/APIReference/API_UpdateFirewallDomains.html">UpdateFirewallDomains</a>
+     */
+    public synchronized ObjectNode updateFirewallDomains(JsonNode request, String region) {
+        String id = requireText(request, "FirewallDomainListId", VALIDATION);
+        String operation = requireText(request, "Operation", VALIDATION);
+        JsonNode domains = request.get("Domains");
+        if (domains == null || !domains.isArray()) {
+            throw new AwsException(VALIDATION, "Domains is required", 400);
+        }
+        if (domains.size() > MAX_DOMAINS_PER_UPDATE) {
+            throw new AwsException("LimitExceededException",
+                    "Domains carries at most " + MAX_DOMAINS_PER_UPDATE + " domains per request", 400, DOMAIN_LIST_TYPE);
+        }
+        Map<String, String> requested = new LinkedHashMap<>();
+        for (JsonNode node : domains) {
+            String domain = node.isString() ? JsonNodes.asText(node) : null;
+            if (domain == null || domain.isEmpty() || domain.length() > 255 || !FIREWALL_DOMAIN.matcher(domain).matches()) {
+                throw new AwsException(VALIDATION, "Domains carries \"" + domain
+                        + "\", which is not a domain specification", 400);
+            }
+            requested.putIfAbsent(domainKey(domain), storedForm(domain));
+        }
+        if (!List.of("ADD", "REMOVE", "REPLACE").contains(operation)) {
+            throw new AwsException(VALIDATION, "Operation must be one of ADD, REMOVE, REPLACE", 400);
+        }
+        ObjectNode list = customDomainList(id, region).deepCopy();
+        Map<String, String> stored = new LinkedHashMap<>();
+        for (JsonNode domain : list.path("Domains")) {
+            stored.put(domainKey(JsonNodes.asText(domain)), JsonNodes.asText(domain));
+        }
+        switch (operation) {
+            case "ADD" -> requested.forEach(stored::putIfAbsent);
+            case "REMOVE" -> stored.keySet().removeAll(requested.keySet());
+            default -> {
+                stored.clear();
+                stored.putAll(requested);
+            }
+        }
+        ArrayNode updated = list.putArray("Domains");
+        stored.values().forEach(updated::add);
+        list.put("DomainCount", stored.size());
+        list.put("ModificationTime", Instant.now().toString());
+        domainListStore.put(id, list);
+        ObjectNode result = objectMapper.createObjectNode();
+        result.put("Id", id);
+        result.put("Name", text(list, "Name"));
+        result.put("Status", "UPDATING");
+        return result;
+    }
+
+    /**
+     * One page of a custom list's domains. {@link Pagination} orders a listing by its cursor, so the domains come back
+     * alphabetically, not in the order they were added. The domains of an AWS-managed list are not the caller's to
+     * read, which is {@code AccessDeniedException}; a token the listing did not mint is {@code ValidationException},
+     * the only token error this operation models.
+     */
+    public synchronized ObjectNode listFirewallDomains(JsonNode request, String region) {
+        String id = requireText(request, "FirewallDomainListId", VALIDATION);
+        int pageSize = Pagination.checkPageSize(Pagination.parseMaxResults(request, "MaxResults", VALIDATION),
+                100, 5000, VALIDATION);
+        if (listFirewallDomainLists(region).stream().anyMatch(managed -> managed.id().equals(id))) {
+            throw new AwsException("AccessDeniedException", "You don't have a permission to list the domains inside a "
+                    + "Route 53 Resolver DNS Firewall managed list.", 400);
+        }
+        String nextToken = text(request, "NextToken");
+        if (nextToken != null && nextToken.isEmpty()) {
+            throw foreignDomainToken();
+        }
+        ObjectNode list = customDomainList(id, region);
+        List<String> domains = new ArrayList<>();
+        list.path("Domains").forEach(domain -> domains.add(JsonNodes.asText(domain)));
+        return page(domains, domain -> domain, pageSize,
+                nextToken, "firewall-domains/" + id, "Domains", ArrayNode::add, token -> foreignDomainToken());
+    }
+
+    private static AwsException foreignDomainToken() {
+        return new AwsException(VALIDATION, "The NextToken you provided was not issued by this service "
+                + "for this firewall domain list", 400);
+    }
+
+    /** The stored custom list; AWS words its absence with the RSLVR-02025 text the default {@code require} lacks. */
+    private ObjectNode customDomainList(String id, String region) {
+        return require(domainListStore, id, region, () -> new AwsException("ResourceNotFoundException",
+                "[RSLVR-02025] Can\u2019t find the resource with ID \"" + id + "\".", 400, DOMAIN_LIST_TYPE));
+    }
+
+    // ---------- DNS Firewall configuration ----------
+
+    /**
+     * The DNS Firewall configuration of the VPC {@code resourceId}. AWS answers this for any VPC the
+     * caller can see whether or not anyone has configured it: the model has no create, and
+     * {@code FirewallFailOpen} reads as its documented default, {@code DISABLED}, until
+     * {@code UpdateFirewallConfig} changes it. That operation is not modelled here, so nothing can
+     * move the value away from the default and the configuration is derived instead of stored. Its
+     * id comes from region plus VPC, so repeated reads of an untouched VPC answer with the same one,
+     * as the AWS-managed domain lists derive theirs from region plus name.
+     *
+     * <p>A missing {@code ResourceId} is refused with {@link #VALIDATION}, which is what the DNS
+     * Firewall family models. A VPC EC2 does not know is refused as not found rather than with the
+     * {@code AccessDeniedException} the DNSSEC configuration reads answer there: AWS records this
+     * read naming the VPC it cannot find, so the two families do not share a refusal.</p>
+     *
+     * @see <a href="https://docs.aws.amazon.com/Route53/latest/APIReference/API_GetFirewallConfig.html">GetFirewallConfig</a>
+     */
+    public ObjectNode getFirewallConfig(String resourceId, String region, String accountId) {
+        if (resourceId == null || resourceId.isBlank()) {
+            throw new AwsException(VALIDATION, "ResourceId is required", 400);
+        }
+        Vpc vpc = requireFirewallVpc(resourceId, region);
+        ObjectNode config = objectMapper.createObjectNode();
+        config.put("Id", "rslvr-fc-" + deterministicHex(region + "|" + resourceId, 16));
+        config.put("ResourceId", resourceId);
+        config.put("OwnerId", vpc != null ? vpc.getOwnerId() : accountId);
+        config.put("FirewallFailOpen", "DISABLED");
+        return config;
     }
 
     // ---------- Resolver endpoints ----------
@@ -442,8 +618,17 @@ public class Route53ResolverService {
         return require(endpointStore, id, "resolver endpoint", region).deepCopy();
     }
 
-    public List<ObjectNode> listResolverEndpoints(String region) {
-        return recordsIn(endpointStore, region);
+    /**
+     * A page of {@code region}'s resolver endpoints matching every filter of {@code filters}, resuming
+     * after the endpoint {@code nextToken} names. A filter name may also be given in the legacy
+     * upper-case form ({@code HOST_VPC_ID}), and a name the operation does not list filters nothing.
+     */
+    public ObjectNode listResolverEndpoints(JsonNode filters, JsonNode maxResults, String nextToken,
+                                            String region) {
+        List<ObjectNode> matching = filtered(recordsIn(endpointStore, region), filters, ENDPOINT_FILTER_FIELDS,
+                field -> false);
+        return page(matching, endpoint -> text(endpoint, "Id"), pageSize(maxResults), nextToken,
+                "resolver-endpoints", "ResolverEndpoints", ArrayNode::add);
     }
 
     /**
@@ -569,12 +754,16 @@ public class Route53ResolverService {
     }
 
     /**
-     * The rules of {@code region} matching every filter of {@code filters}, a rule matching a filter when its field
-     * equals any of the filter's values. A filter name may also be given in the legacy upper-case form
-     * ({@code CREATOR_REQUEST_ID}); a name the operation does not list filters nothing.
+     * A page of {@code region}'s rules matching every filter of {@code filters}, a rule matching a filter when its field
+     * equals any of the filter's values, resuming after the rule {@code nextToken} names. A filter name may also be
+     * given in the legacy upper-case form ({@code CREATOR_REQUEST_ID}); a name the operation does not list filters
+     * nothing.
      */
-    public List<ObjectNode> listResolverRules(JsonNode filters, String region) {
-        return filtered(recordsIn(ruleStore, region), filters, RULE_FILTER_FIELDS, "DomainName"::equals);
+    public ObjectNode listResolverRules(JsonNode filters, JsonNode maxResults, String nextToken, String region) {
+        List<ObjectNode> matching = filtered(recordsIn(ruleStore, region), filters, RULE_FILTER_FIELDS,
+                "DomainName"::equals);
+        return page(matching, rule -> text(rule, "Id"), pageSize(maxResults), nextToken,
+                "resolver-rules", "ResolverRules", ArrayNode::add);
     }
 
     public ObjectNode updateResolverRule(String id, JsonNode config, String region) {
@@ -621,8 +810,18 @@ public class Route53ResolverService {
         return require(ruleAssociationStore, id, "resolver rule association", region).deepCopy();
     }
 
-    public List<ObjectNode> listResolverRuleAssociations(String region) {
-        return recordsIn(ruleAssociationStore, region);
+    /**
+     * A page of {@code region}'s rule associations matching every filter of {@code filters}, resuming
+     * after the association {@code nextToken} names. As in {@link #listResolverEndpoints}, a filter
+     * name may be given in the legacy upper-case form ({@code VPC_ID}) and a name the operation does
+     * not list filters nothing.
+     */
+    public ObjectNode listResolverRuleAssociations(JsonNode filters, JsonNode maxResults, String nextToken,
+                                                   String region) {
+        List<ObjectNode> matching = filtered(recordsIn(ruleAssociationStore, region), filters,
+                ASSOCIATION_FILTER_FIELDS, field -> false);
+        return page(matching, association -> text(association, "Id"), pageSize(maxResults), nextToken,
+                "resolver-rule-associations", "ResolverRuleAssociations", ArrayNode::add);
     }
 
     // ---------- VPC DNSSEC validation ----------
@@ -682,12 +881,27 @@ public class Route53ResolverService {
     }
 
     private Vpc requireDnssecVpc(String resourceId, String region) {
+        return findVisibleVpc(resourceId, region, () -> new AwsException("AccessDeniedException",
+                "Unable to access VPC: " + resourceId, 400));
+    }
+
+    private Vpc requireFirewallVpc(String resourceId, String region) {
+        return findVisibleVpc(resourceId, region, () -> new AwsException("ResourceNotFoundException",
+                "Firewall configuration not found for VPC: " + resourceId, 400));
+    }
+
+    /**
+     * The VPC {@code resourceId}, as the caller's region can see it; a VPC EC2 does not know is
+     * refused with {@code notVisible}, which each family names with the error AWS answers there.
+     * The {@code null} this returns when no EC2 service is wired is the fallback the VPC-scoped
+     * reads use for the owner id, not a missing VPC.
+     */
+    private Vpc findVisibleVpc(String resourceId, String region, Supplier<AwsException> notVisible) {
         if (ec2Service == null) {
             return null;
         }
         return ec2Service.describeVpcs(region, List.of(resourceId), Map.of()).stream()
-                .findFirst().orElseThrow(() -> new AwsException("AccessDeniedException",
-                        "Unable to access VPC: " + resourceId, 400));
+                .findFirst().orElseThrow(notVisible);
     }
 
     private ObjectNode newDnssecConfig(String resourceId, String accountId) {
@@ -744,8 +958,8 @@ public class Route53ResolverService {
      * <p>Route 53 Resolver is regional: a rule created in one region governs nothing in another. The
      * stores carry no region in their keys, so the rule's own region comes from the ARN this service
      * minted for it, the same place {@link #replayOf} reads it from. A stored rule with no parseable
-     * ARN has no region to claim and is treated as belonging to the region asking, which no create
-     * path can produce and which cannot leak another region's rule.
+     * ARN, which no create path can produce, has no region to claim and belongs to none, rather than
+     * to every region that asks.
      */
     public Optional<ObjectNode> resolverRuleIn(String accountId, String region, String ruleId) {
         if (accountId == null || accountId.isBlank() || region == null || region.isBlank()
@@ -753,7 +967,7 @@ public class Route53ResolverService {
             return Optional.empty();
         }
         return storedRule(accountId, ruleId)
-                .filter(rule -> region.equals(AwsArnUtils.regionOrDefault(text(rule, "Arn"), region)))
+                .filter(rule -> arnNamesRegion(rule, region))
                 .map(ObjectNode::deepCopy);
     }
 
@@ -1117,8 +1331,13 @@ public class Route53ResolverService {
 
     /** The record {@code id} names in {@code region}; one of another Region is not found, as Resolver is Regional. */
     private ObjectNode require(StorageBackend<String, ObjectNode> store, String id, String type, String region) {
-        return store.get(id).filter(record -> inRegion(record, region))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Unknown " + type + ": " + id, 400));
+        return require(store, id, region,
+                () -> new AwsException("ResourceNotFoundException", "Unknown " + type + ": " + id, 400));
+    }
+
+    private ObjectNode require(StorageBackend<String, ObjectNode> store, String id, String region,
+                               Supplier<AwsException> notFound) {
+        return store.get(id).filter(record -> inRegion(record, region)).orElseThrow(notFound);
     }
 
     /** {@code store}'s records of {@code region}, copied. */
@@ -1129,9 +1348,10 @@ public class Route53ResolverService {
 
     /**
      * The records matching every filter of {@code filters}, a record matching a filter when its field equals any of
-     * the filter's values. A filter name is read case-insensitively and without underscores, so the legacy
-     * upper-case form ({@code CREATOR_REQUEST_ID}) works too, and a name {@code fields} does not list filters
-     * nothing. A field {@code domainField} accepts compares as a domain name.
+     * the filter's values, or, for a field holding a list, when one of its members does. A filter name is read
+     * case-insensitively and without underscores, so the legacy upper-case form ({@code CREATOR_REQUEST_ID}) works
+     * too, and a name {@code fields} does not list filters nothing. A field {@code domainField} accepts compares as a
+     * domain name.
      */
     private List<ObjectNode> filtered(List<ObjectNode> records, JsonNode filters, Map<String, String> fields,
                                       Predicate<String> domainField) {
@@ -1169,14 +1389,28 @@ public class Route53ResolverService {
                 continue;
             }
             boolean domain = domainField.test(field);
-            matching = matching.stream()
-                    .filter(record -> values.stream().anyMatch(value -> domain
-                            ? DnsLookupHelper.normalizeTarget(value)
-                                    .equalsIgnoreCase(DnsLookupHelper.normalizeTarget(text(record, field)))
-                            : value.equals(text(record, field))))
-                    .toList();
+            matching = matching.stream().filter(record -> matches(record, field, values, domain)).toList();
         }
         return matching;
+    }
+
+    /**
+     * Whether {@code record}'s {@code field} answers {@code values}. A list field, such as an endpoint's
+     * {@code SecurityGroupIds}, answers when one of its members equals a value, which is how AWS reads that filter:
+     * the value names an endpoint having the group. Any other field answers when its text equals a value, and a
+     * domain field is compared after both sides are normalized.
+     */
+    private boolean matches(ObjectNode record, String field, List<String> values, boolean domain) {
+        JsonNode stored = record.path(field);
+        if (stored.isArray()) {
+            List<String> members = new ArrayList<>();
+            stored.forEach(member -> members.add(JsonNodes.asText(member)));
+            return values.stream().anyMatch(members::contains);
+        }
+        String held = text(record, field);
+        return values.stream().anyMatch(value -> domain
+                ? DnsLookupHelper.normalizeTarget(value).equalsIgnoreCase(DnsLookupHelper.normalizeTarget(held))
+                : value.equals(held));
     }
 
     /**
@@ -1197,13 +1431,20 @@ public class Route53ResolverService {
 
     /**
      * One page of {@code items} under {@code member}, cursored by {@code cursor} through {@link Pagination#paginate},
-     * with a {@code NextToken} only when another page remains. An invalid token is the modeled
-     * {@code InvalidNextTokenException}.
+     * with a {@code NextToken} only when another page remains. A token the listing did not mint is the modeled
+     * {@code InvalidNextTokenException}, and AWS says which token it could not read and why: an invalid version.
      */
     private <T> ObjectNode page(List<T> items, Function<T, String> cursor, int pageSize, String nextToken,
                                 String namespace, String member, BiConsumer<ArrayNode, T> write) {
-        PaginatedResult<T> paged = Pagination.paginate(items, cursor, pageSize, nextToken, namespace,
-                token -> new AwsException("InvalidNextTokenException", "Invalid NextToken: " + token, 400));
+        return page(items, cursor, pageSize, nextToken, namespace, member, write,
+                token -> new AwsException("InvalidNextTokenException", "[RSLVR-00302] Invalid next token: \""
+                        + token + "\", invalid version.", 400));
+    }
+
+    private <T> ObjectNode page(List<T> items, Function<T, String> cursor, int pageSize, String nextToken,
+                                String namespace, String member, BiConsumer<ArrayNode, T> write,
+                                Function<String, AwsException> invalidToken) {
+        PaginatedResult<T> paged = Pagination.paginate(items, cursor, pageSize, nextToken, namespace, invalidToken);
         ObjectNode result = objectMapper.createObjectNode();
         ArrayNode page = result.putArray(member);
         for (T item : paged.items()) {
@@ -1220,13 +1461,18 @@ public class Route53ResolverService {
      * ARN this service minted for the record, read as {@link #resolverRuleIn} reads a rule's on the DNS path, and for a
      * rule association, which has no ARN, from its rule. An association whose rule is gone, which only a rule deleted
      * before such deletes were refused leaves, has no Region to claim and belongs to none, rather than to every Region.
+     * So does a record whose ARN is missing or does not parse, which no create path can produce.
      */
     private boolean inRegion(ObjectNode record, String region) {
         String ruleId = text(record, "ResolverRuleId");
         if (!record.has("Arn") && ruleId != null) {
             return ruleStore.get(ruleId).map(rule -> inRegion(rule, region)).orElse(false);
         }
-        return region.equals(AwsArnUtils.regionOrDefault(text(record, "Arn"), region));
+        return arnNamesRegion(record, region);
+    }
+
+    private boolean arnNamesRegion(ObjectNode record, String region) {
+        return AwsArnUtils.regionIfArn(text(record, "Arn")).filter(region::equals).isPresent();
     }
 
     /**

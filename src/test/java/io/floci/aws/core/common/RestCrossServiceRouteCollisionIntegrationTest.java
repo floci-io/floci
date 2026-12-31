@@ -53,19 +53,10 @@ class RestCrossServiceRouteCollisionIntegrationTest {
             "appsync, GET, /v2/apis",
             "appsync, GET, /v2/apis/api-123",
             "appsync, DELETE, /v2/apis/api-123",
-            "app-integrations, POST, /applications",
-            "app-integrations, GET, /applications",
-            "app-integrations, GET, /applications/app-123",
-            "app-integrations, DELETE, /applications/app-123",
             "servicecatalog, POST, /applications",
             "servicecatalog, GET, /applications",
             "servicecatalog, GET, /applications/app-123",
             "servicecatalog, DELETE, /applications/app-123",
-            "mq, POST, /v1/configurations",
-            "mq, GET, /v1/configurations",
-            "mq, GET, /v1/configurations/c-123",
-            "mq, PUT, /v1/configurations/c-123",
-            "mq, DELETE, /v1/configurations/c-123",
             "securityhub, GET, /associations",
             "securityhub, POST, /associations",
             "macie2, GET, /jobs/job-123",
@@ -92,6 +83,20 @@ class RestCrossServiceRouteCollisionIntegrationTest {
             .header("x-amzn-query-error", "UnknownOperationException;Sender")
             .body("__type", equalTo("UnknownOperationException"))
             .body("message", equalTo("Unknown operation: " + method + " " + path));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"mq, true", "kafka, false"})
+    void configurationsAreListedByTheServiceTheRequestIsSignedFor(String service, boolean pageSizeInTheAnswer) {
+        // Only Amazon MQ's answer repeats the page size.
+        given()
+            .header("Authorization", PartitionMatrix.sigV4Auth("us-east-1", service))
+        .when()
+            .get("/v1/configurations")
+        .then()
+            .statusCode(200)
+            .body("containsKey('configurations')", equalTo(true))
+            .body("containsKey('maxResults')", equalTo(pageSizeInTheAnswer));
     }
 
     @Test

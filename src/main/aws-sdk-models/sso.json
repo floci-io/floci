@@ -1,0 +1,15 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "portal.sso", "signingName": "awsssoportal"},
+ "operations": {
+  "getRoleCredentials": {"method": "GET", "uri": "/federation/credentials", "input": "GetRoleCredentialsRequest"},
+  "listAccountRoles": {"method": "GET", "uri": "/assignment/roles", "input": "ListAccountRolesRequest"},
+  "listAccounts": {"method": "GET", "uri": "/assignment/accounts", "input": "ListAccountsRequest"},
+  "logout": {"method": "POST", "uri": "/logout", "input": "LogoutRequest"}
+ },
+ "shapes": {
+  "GetRoleCredentialsRequest": {"type": "structure", "members": {"roleName": {"shape": "string", "location": "querystring", "locationName": "role_name", "sdkName": "RoleName"}, "accountId": {"shape": "string", "location": "querystring", "locationName": "account_id", "sdkName": "AccountId"}, "accessToken": {"shape": "string", "location": "header", "locationName": "x-amz-sso_bearer_token", "sdkName": "AccessToken"}}},
+  "ListAccountRolesRequest": {"type": "structure", "members": {"nextToken": {"shape": "string", "location": "querystring", "locationName": "next_token", "sdkName": "NextToken"}, "maxResults": {"shape": "integer", "location": "querystring", "locationName": "max_result", "sdkName": "MaxResults"}, "accessToken": {"shape": "string", "location": "header", "locationName": "x-amz-sso_bearer_token", "sdkName": "AccessToken"}, "accountId": {"shape": "string", "location": "querystring", "locationName": "account_id", "sdkName": "AccountId"}}},
+  "ListAccountsRequest": {"type": "structure", "members": {"nextToken": {"shape": "string", "location": "querystring", "locationName": "next_token", "sdkName": "NextToken"}, "maxResults": {"shape": "integer", "location": "querystring", "locationName": "max_result", "sdkName": "MaxResults"}, "accessToken": {"shape": "string", "location": "header", "locationName": "x-amz-sso_bearer_token", "sdkName": "AccessToken"}}},
+  "LogoutRequest": {"type": "structure", "members": {"accessToken": {"shape": "string", "location": "header", "locationName": "x-amz-sso_bearer_token", "sdkName": "AccessToken"}}}
+ }
+}

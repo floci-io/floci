@@ -4,13 +4,14 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.controltower.model.EnabledBaseline;
 import io.floci.aws.services.controltower.model.LandingZone;
 import io.floci.aws.services.organizations.OrganizationsService;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -18,18 +19,16 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -50,13 +49,13 @@ public class ControlTowerService {
     static final String STATUS_ACTIVE = "ACTIVE";
     static final String DRIFT_IN_SYNC = "IN_SYNC";
     static final String OP_SUCCEEDED = "SUCCEEDED";
-    /** Per account+region ledger cap. LZA polls only recent operations, so older ones are evicted. */
-    private static final int MAX_OPERATIONS_PER_SCOPE = 250;
+    static final String OP_FAILED = "FAILED";
     private static final String OP_TYPE_UPDATE = "UPDATE";
     private static final String OP_TYPE_CREATE = "CREATE";
     private static final String OP_TYPE_DELETE = "DELETE";
     private static final String OP_TYPE_RESET = "RESET";
     private static final String OP_TYPE_BASELINE_ENABLED = "ENABLE_BASELINE";
+    private static final String OP_TYPE_BASELINE_DISABLED = "DISABLE_BASELINE";
     private static final String OP_TYPE_BASELINE_UPDATE = "UPDATE_ENABLED_BASELINE";
     private static final String OP_TYPE_BASELINE_RESET = "RESET_ENABLED_BASELINE";
     private static final String IDENTITY_CENTER_BASELINE_NAME = "IdentityCenterBaseline";
@@ -85,16 +84,14 @@ public class ControlTowerService {
     private final StorageBackend<String, LandingZone> landingZoneStore;
     private final StorageBackend<String, EnabledBaseline> enabledBaselineStore;
     private final OrganizationsService organizationsService;
+    private final ControlTowerControlService controlService;
     private final boolean seedLandingZone;
-    // Operation ledgers keyed by "accountId::region": opId -> operationType. In-memory on purpose:
-    // pollers within one pipeline run are the only consumers, and unknown ids still answer
-    // SUCCEEDED (restart-safe for LZA). Scoped so one account cannot enumerate another's
-    // operations, and capped so a long-lived emulator cannot grow the ledger without bound.
-    private final Map<String, OperationLedger> operationLedgers = new ConcurrentHashMap<>();
+    // In memory on purpose: pollers within one pipeline run are the only consumers.
+    private final OperationLedgers<Operation> operations = new OperationLedgers<>();
 
     @Inject
     public ControlTowerService(StorageFactory storageFactory, OrganizationsService organizationsService,
-                               EmulatorConfig config) {
+                               ControlTowerControlService controlService, EmulatorConfig config) {
         this(
                 storageFactory.create(
                         "controltower",
@@ -107,30 +104,27 @@ public class ControlTowerService {
                         new TypeReference<Map<String, EnabledBaseline>>() {
                         }),
                 organizationsService,
+                controlService,
                 config.services().controltower().seedLandingZone());
     }
 
     ControlTowerService(
             StorageBackend<String, LandingZone> landingZoneStore,
-            StorageBackend<String, EnabledBaseline> enabledBaselineStore) {
-        this(landingZoneStore, enabledBaselineStore, null, true);
-    }
-
-    ControlTowerService(
-            StorageBackend<String, LandingZone> landingZoneStore,
             StorageBackend<String, EnabledBaseline> enabledBaselineStore,
-            OrganizationsService organizationsService) {
-        this(landingZoneStore, enabledBaselineStore, organizationsService, true);
+            ControlTowerControlService controlService) {
+        this(landingZoneStore, enabledBaselineStore, null, controlService, true);
     }
 
     ControlTowerService(
             StorageBackend<String, LandingZone> landingZoneStore,
             StorageBackend<String, EnabledBaseline> enabledBaselineStore,
             OrganizationsService organizationsService,
+            ControlTowerControlService controlService,
             boolean seedLandingZone) {
         this.landingZoneStore = landingZoneStore;
         this.enabledBaselineStore = enabledBaselineStore;
         this.organizationsService = organizationsService;
+        this.controlService = controlService;
         this.seedLandingZone = seedLandingZone;
     }
 
@@ -303,10 +297,11 @@ public class ControlTowerService {
         return opId;
     }
 
-    public String getOperationType(String accountId, String region, String operationIdentifier) {
+    public Operation landingZoneOperation(String accountId, String region, String operationIdentifier) {
         validateOperationIdentifier(operationIdentifier);
-        String recorded = recordedOperationType(accountId, region, operationIdentifier);
-        if (recorded == null || !Set.of(OP_TYPE_CREATE, OP_TYPE_UPDATE, OP_TYPE_DELETE, OP_TYPE_RESET).contains(recorded)) {
+        Operation recorded = operations.find(accountId, region, operationIdentifier);
+        if (recorded == null || !Set.of(OP_TYPE_CREATE, OP_TYPE_UPDATE, OP_TYPE_DELETE, OP_TYPE_RESET)
+                .contains(recorded.type())) {
             throw new AwsException("ResourceNotFoundException",
                     "The landing zone operation does not exist or is no longer available.", 404);
         }
@@ -329,11 +324,9 @@ public class ControlTowerService {
                     Set.of("SUCCEEDED", "FAILED", "IN_PROGRESS"));
         }
 
-        OperationLedger ledger = operationLedgers.get(ledgerKey(accountId, region));
         List<LandingZoneOperationSummary> matching = new ArrayList<>();
-        for (Map.Entry<String, String> operation : ledger == null ? List.<Map.Entry<String, String>>of()
-                : ledger.newestFirst()) {
-            String operationType = operation.getValue();
+        for (Operation operation : operations.newestFirst(accountId, region)) {
+            String operationType = operation.type();
             if (!Set.of("DELETE", "CREATE", "UPDATE", "RESET").contains(operationType)
                     || (!types.isEmpty() && !types.contains(operationType))) {
                 continue;
@@ -341,7 +334,7 @@ public class ControlTowerService {
             if (!statuses.isEmpty() && !statuses.contains(OP_SUCCEEDED)) {
                 continue;
             }
-            matching.add(new LandingZoneOperationSummary(operation.getKey(), operationType, OP_SUCCEEDED));
+            matching.add(new LandingZoneOperationSummary(operation.identifier(), operationType, OP_SUCCEEDED));
         }
         if (start > matching.size()) {
             throw validation("nextToken is invalid.");
@@ -354,13 +347,16 @@ public class ControlTowerService {
     public List<ObjectNode> listBaselines(String region) {
         List<ObjectNode> baselines = new ArrayList<>(BASELINE_CATALOG.size());
         for (BaselineCatalogEntry entry : BASELINE_CATALOG) {
-            ObjectNode node = JsonNodeFactory.instance.objectNode();
-            node.put("arn", entry.arn(region));
-            node.put("name", entry.name());
-            node.put("description", entry.description());
-            baselines.add(node);
+            baselines.add(entry.toNode(region));
         }
         return baselines;
+    }
+
+    public ObjectNode getBaseline(String region, String baselineIdentifier) {
+        if (!isArn(baselineIdentifier)) {
+            throw validation("baselineIdentifier must be a valid ARN.");
+        }
+        return requireBaseline(region, baselineIdentifier).toNode(region);
     }
 
     public synchronized List<EnabledBaseline> listEnabledBaselines(String accountId, String region) {
@@ -426,12 +422,12 @@ public class ControlTowerService {
                         "The request references a resource that does not exist.", 404));
     }
 
-    private void requireBaselineExists(String region, String baselineIdentifier) {
-        boolean exists = BASELINE_CATALOG.stream().anyMatch(entry -> entry.arn(region).equals(baselineIdentifier));
-        if (!exists) {
-            throw new AwsException("ResourceNotFoundException",
-                    "The request references a baseline that does not exist.", 404);
-        }
+    private static BaselineCatalogEntry requireBaseline(String region, String baselineIdentifier) {
+        return BASELINE_CATALOG.stream()
+                .filter(entry -> entry.arn(region).equals(baselineIdentifier))
+                .findFirst()
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        "The request references a baseline that does not exist.", 404));
     }
 
     private void requireSupportedBaselineVersion(String region, String baselineIdentifier, String version) {
@@ -490,8 +486,8 @@ public class ControlTowerService {
         }
     }
 
-    private boolean isIdentityCenterBaseline(String arn) {
-        return arn != null && arn.endsWith(":enabledbaseline/" + IDENTITY_CENTER_ENABLED_BASELINE_ID);
+    private static boolean isIdentityCenterBaseline(String baselineIdentifier) {
+        return baselineIdentifier != null && baselineIdentifier.endsWith("/" + IDENTITY_CENTER_BASELINE_ID);
     }
 
     public synchronized EnableBaselineResult enableBaseline(String accountId, String region, JsonNode request) {
@@ -508,7 +504,7 @@ public class ControlTowerService {
         }
         JsonNode parameters = request.get("parameters");
         validateParameters(parameters);
-        requireBaselineExists(region, baselineIdentifier);
+        requireBaseline(region, baselineIdentifier);
         requireSupportedBaselineVersion(region, baselineIdentifier, baselineVersion);
         requireOrganizationalUnitTarget(accountId, targetIdentifier);
         migrateLegacyEnabledBaselines(region);
@@ -532,6 +528,81 @@ public class ControlTowerService {
 
         recordOperation(accountId, region, opId, OP_TYPE_BASELINE_ENABLED);
         return new EnableBaselineResult(opId, arn);
+    }
+
+    /**
+     * Disables an enabled baseline. Removing the Control Tower baseline deregisters its organizational unit, which
+     * takes the unit's controls away; the operation fails, and the baseline stays, while the unit still holds
+     * accounts or a registered unit.
+     */
+    public synchronized String disableBaseline(String accountId, String region, JsonNode request) {
+        requireObject(request, "Request body");
+        EnabledBaseline baseline = getEnabledBaseline(
+                accountId, region, requireText(request, "enabledBaselineIdentifier"));
+        String target = baseline.getTargetIdentifier();
+        String opId = UUID.randomUUID().toString();
+        String key = enabledBaselineKey(region, target, baseline.getBaselineIdentifier());
+        boolean deregisters = isControlTowerOuBaseline(baseline.getBaselineIdentifier());
+        String obstacle = deregisters ? deregistrationObstacle(accountId, region, target) : null;
+        if (obstacle != null) {
+            baseline.setLastOperationIdentifier(opId);
+            enabledBaselineStore.put(key, baseline);
+            recordOperation(accountId, region,
+                    new Operation(opId, OP_TYPE_BASELINE_DISABLED, OP_FAILED, obstacle, Instant.now()));
+            return opId;
+        }
+        enabledBaselineStore.delete(key);
+        if (deregisters) {
+            removeGovernance(accountId, region, target);
+        } else if (isIdentityCenterBaseline(baseline.getBaselineIdentifier())) {
+            disableAccessManagement(accountId, region);
+        }
+        recordOperation(accountId, region, opId, OP_TYPE_BASELINE_DISABLED);
+        return opId;
+    }
+
+    /** Turns off the landing zone integration that the Identity Center baseline stands for, where there is one. */
+    private void disableAccessManagement(String accountId, String region) {
+        LandingZone landingZone = seedLandingZone
+                ? getOrSeedLandingZone(accountId, region)
+                : landingZoneStore.get(region).orElse(null);
+        if (landingZone == null) {
+            return;
+        }
+        ObjectNode manifest = (ObjectNode) landingZone.getManifest().deepCopy();
+        if (manifest.path("accessManagement") instanceof ObjectNode accessManagement) {
+            accessManagement.put("enabled", false);
+            landingZone.setManifest(manifest);
+            landingZoneStore.put(region, landingZone);
+        }
+    }
+
+    private String deregistrationObstacle(String accountId, String region, String targetIdentifier) {
+        String ouId = organizationalUnitId(targetIdentifier).orElse(null);
+        if (organizationsService == null || ouId == null
+                || !organizationsService.organizationalUnitExists(accountId, ouId)) {
+            return null;
+        }
+        Set<String> registered = enabledBaselineStore.scan(key -> key.startsWith(region + "::")).stream()
+                .filter(baseline -> isControlTowerOuBaseline(baseline.getBaselineIdentifier()))
+                .map(baseline -> organizationalUnitId(baseline.getTargetIdentifier()))
+                .flatMap(Optional::stream)
+                .collect(Collectors.toSet());
+        if (organizationsService.hasDescendantOrganizationalUnit(accountId, ouId, registered)) {
+            return "Can't perform DisableBaseline on a parent target with governed child OUs";
+        }
+        if (!organizationsService.listAccountsForParent(accountId, ouId).isEmpty()) {
+            return "Can't perform DisableBaseline on an organizational unit that contains accounts";
+        }
+        return null;
+    }
+
+    private void removeGovernance(String accountId, String region, String targetIdentifier) {
+        controlService.removeFromTarget(region, targetIdentifier);
+        if (organizationsService != null) {
+            organizationalUnitId(targetIdentifier).ifPresent(ouId ->
+                    organizationsService.removeControlTowerGuardrail(accountId, ouId));
+        }
     }
 
     public synchronized String resetEnabledBaseline(String accountId, String region, String enabledBaselineIdentifier) {
@@ -574,10 +645,11 @@ public class ControlTowerService {
         return opId;
     }
 
-    public String getBaselineOperationType(String accountId, String region, String operationIdentifier) {
+    public Operation baselineOperation(String accountId, String region, String operationIdentifier) {
         validateOperationIdentifier(operationIdentifier);
-        String recorded = recordedOperationType(accountId, region, operationIdentifier);
-        if (recorded == null || !Set.of(OP_TYPE_BASELINE_ENABLED, OP_TYPE_BASELINE_UPDATE, OP_TYPE_BASELINE_RESET).contains(recorded)) {
+        Operation recorded = operations.find(accountId, region, operationIdentifier);
+        if (recorded == null || !Set.of(OP_TYPE_BASELINE_ENABLED, OP_TYPE_BASELINE_DISABLED, OP_TYPE_BASELINE_UPDATE,
+                OP_TYPE_BASELINE_RESET).contains(recorded.type())) {
             throw new AwsException("ResourceNotFoundException",
                     "The baseline operation does not exist or is no longer available.", 404);
         }
@@ -705,13 +777,15 @@ public class ControlTowerService {
 
     private static int readLandingZoneOperationsMaxResults(JsonNode request) {
         JsonNode value = request.get("maxResults");
-        if (value == null || value.isNull()) {
-            return 100;
+        Integer parsed = null;
+        if (value != null && !value.isNull()) {
+            if (!value.isIntegralNumber()) {
+                throw validation("maxResults must be between 1 and 100.");
+            }
+            parsed = JsonNodes.intValue(value);
         }
-        if (!value.isIntegralNumber() || JsonNodes.intValue(value) < 1 || JsonNodes.intValue(value) > 100) {
-            throw validation("maxResults must be between 1 and 100.");
-        }
-        return JsonNodes.intValue(value);
+        return Pagination.validatePageSize(parsed, 100, 100, "ValidationException",
+                "maxResults must be between 1 and 100.");
     }
 
     private static Set<String> readLandingZoneOperationFilter(
@@ -729,57 +803,17 @@ public class ControlTowerService {
 
     private void recordOperation(
             String accountId, String region, String operationIdentifier, String operationType) {
-        operationLedgers
-                .computeIfAbsent(ledgerKey(accountId, region), key -> new OperationLedger())
-                .record(operationIdentifier, operationType);
+        recordOperation(accountId, region,
+                new Operation(operationIdentifier, operationType, OP_SUCCEEDED, null, Instant.now()));
     }
 
-    /**
-     * Looks up an operation type without creating a ledger — read paths must never materialize a
-     * scope, or an unauthenticated caller could grow the map one bogus account at a time.
-     */
-    private String recordedOperationType(String accountId, String region, String operationIdentifier) {
-        OperationLedger ledger = operationLedgers.get(ledgerKey(accountId, region));
-        return ledger == null ? null : ledger.type(operationIdentifier);
-    }
-
-    private static String ledgerKey(String accountId, String region) {
-        return accountId + "::" + region;
+    private void recordOperation(String accountId, String region, Operation operation) {
+        operations.record(accountId, region, operation.identifier(), operation);
     }
 
     private static void validateOperationIdentifier(String operationIdentifier) {
         if (!UuidShapes.matchesLowerCase(operationIdentifier)) {
             throw validation("operationIdentifier must be a UUID.");
-        }
-    }
-
-    /**
-     * Insertion-ordered operation ledger for one account+region, holding at most
-     * {@value #MAX_OPERATIONS_PER_SCOPE} entries and evicting the oldest first.
-     */
-    private static final class OperationLedger {
-
-        private final LinkedHashMap<String, String> operations = new LinkedHashMap<>();
-
-        synchronized void record(String operationIdentifier, String operationType) {
-            operations.put(operationIdentifier, operationType);
-            Iterator<String> oldest = operations.keySet().iterator();
-            while (operations.size() > MAX_OPERATIONS_PER_SCOPE && oldest.hasNext()) {
-                oldest.next();
-                oldest.remove();
-            }
-        }
-
-        synchronized String type(String operationIdentifier) {
-            return operations.get(operationIdentifier);
-        }
-
-        /** Snapshot in newest-first order so callers iterate outside the lock. */
-        synchronized List<Map.Entry<String, String>> newestFirst() {
-            List<Map.Entry<String, String>> snapshot = new ArrayList<>(operations.size());
-            operations.forEach((identifier, type) -> snapshot.add(Map.entry(identifier, type)));
-            Collections.reverse(snapshot);
-            return snapshot;
         }
     }
 
@@ -891,9 +925,22 @@ public class ControlTowerService {
             String operationIdentifier, String operationType, String status) {
     }
 
+    /** A finished operation; {@code statusMessage} says why a failed one failed. */
+    public record Operation(
+            String identifier, String type, String status, String statusMessage, Instant time) {
+    }
+
     private record BaselineCatalogEntry(String name, String id, String description) {
         String arn(String region) {
             return baselineArn(region, id);
+        }
+
+        ObjectNode toNode(String region) {
+            ObjectNode node = JsonNodeFactory.instance.objectNode();
+            node.put("arn", arn(region));
+            node.put("name", name);
+            node.put("description", description);
+            return node;
         }
     }
 }

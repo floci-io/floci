@@ -3,8 +3,6 @@ package io.floci.aws.services.ecs;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.container.EcsTaskHandle;
@@ -13,11 +11,16 @@ import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
@@ -30,6 +33,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -246,6 +250,93 @@ class EcsServiceTeardownTest {
         service.stopManagedContainers();
     }
 
+    @ParameterizedTest
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    void resetRetriesNetworkReleaseWithoutExposingOldTask(boolean hasVolume, boolean finishesOnSecondReset) {
+        EcsContainerManager manager = mock(EcsContainerManager.class);
+        EcsTaskHandle handle = new EcsTaskHandle("task-arn", Map.of("app", "docker-id"), Map.of(),
+                null, "eni-retry", REGION, Map.of(), hasVolume ? Set.of("task-volume") : Set.of());
+        handle.recordNamespaceHelperPending(true);
+        when(manager.startTask(any(), any(), any(), anyString())).thenReturn(handle);
+        AtomicBoolean allowCleanup = new AtomicBoolean();
+        AtomicInteger retries = new AtomicInteger();
+        AtomicInteger releases = new AtomicInteger();
+        AtomicInteger releaseAttempts = new AtomicInteger();
+        Runnable cleanup = () -> {
+            handle.recordContainerRemoved("app");
+            if (allowCleanup.get()) {
+                handle.recordNamespaceHelperPending(false);
+                handle.recordTaskVolumeRemoved("task-volume");
+            }
+        };
+        doAnswer(ignored -> {
+            cleanup.run();
+            return null;
+        }).when(manager).stopTask(handle);
+        when(manager.stopTaskAndCollectExitCodes(handle)).thenAnswer(ignored -> {
+            retries.incrementAndGet();
+            cleanup.run();
+            return Map.of("app", 0);
+        });
+        doAnswer(invocation -> {
+            EcsTask task = invocation.getArgument(0);
+            releaseAttempts.incrementAndGet();
+            if (!handle.isNamespaceHelperPending() && !"DELETED".equals(task.getAttachmentStatus())) {
+                task.setAttachmentStatus("DELETED");
+                releases.incrementAndGet();
+            }
+            return null;
+        }).when(manager).releaseTaskNetwork(any(), anyString());
+        InMemoryStorageFactory storage = new InMemoryStorageFactory(EcsServiceFixtures.ACCOUNT);
+        EcsService service = EcsServiceFixtures.builder().dockerMode().containerManager(manager)
+                .storageFactory(storage).build();
+        try {
+            String cluster = "network-reset";
+            service.createCluster(cluster, REGION);
+            ContainerDefinition definition = new ContainerDefinition();
+            definition.setName("app");
+            definition.setImage("app:latest");
+            service.registerTaskDefinition("network-reset", List.of(definition), null, null, null,
+                    null, null, List.of(), REGION);
+            String taskArn = service.runTask(cluster, "network-reset", 1, LaunchType.FARGATE, null, null,
+                    List.of(), null, REGION).getFirst().getTaskArn();
+            EcsTask task = awaitLastStatus(() -> service.describeTasks(cluster, List.of(taskArn), REGION).getFirst(),
+                    EcsTask::getLastStatus, Duration.ofSeconds(5), "RUNNING");
+            task.setNetworkInterfaceId("eni-retry");
+            task.setAttachmentStatus("ATTACHED");
+
+            EcsServiceFixtures.reset(service, storage);
+            service.createCluster(cluster, REGION);
+            assertTrue(service.describeTasks(cluster, List.of(taskArn), REGION).isEmpty());
+            assertTrue(service.listTasks(cluster, null, "RUNNING", null, REGION).isEmpty());
+            assertTrue(service.listTasks(cluster, null, "STOPPED", null, REGION).isEmpty());
+            service.reconcile();
+            assertEquals(1, retries.get());
+            assertTrue(handle.isNamespaceHelperPending());
+            assertEquals("ATTACHED", task.getAttachmentStatus());
+
+            allowCleanup.set(finishesOnSecondReset);
+            EcsServiceFixtures.reset(service, storage);
+            service.createCluster(cluster, REGION);
+            assertTrue(service.describeTasks(cluster, List.of(taskArn), REGION).isEmpty());
+            allowCleanup.set(true);
+            service.reconcile();
+            assertFalse(handle.isNamespaceHelperPending());
+            assertFalse(handle.hasTaskVolumes());
+            assertEquals("DELETED", task.getAttachmentStatus());
+            assertEquals(1, releases.get());
+            int expectedRetries = finishesOnSecondReset ? 1 : 2;
+            service.reconcile();
+            assertEquals(expectedRetries, retries.get(), "completed cleanup must retire the handle");
+            assertEquals(1, releases.get());
+            int completedReleaseAttempts = releaseAttempts.get();
+            service.stopManagedContainers();
+            assertEquals(completedReleaseAttempts, releaseAttempts.get(), "completed cleanup must retire its task metadata");
+        } finally {
+            service.stopManagedContainers();
+        }
+    }
+
     @Test
     void startupTransitionWaitsForTheTaskLock() throws Exception {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
@@ -291,12 +382,8 @@ class EcsServiceTeardownTest {
             Thread starter = startingThread.get();
             synchronized (startingTask.get()) {
                 finishStart.countDown();
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                while (starter.getState() != Thread.State.BLOCKED) {
-                    assertTrue(starter.isAlive(), "startup finished without acquiring the task lock");
-                    assertTrue(System.nanoTime() < deadline, "startup did not wait for the task lock");
-                    Thread.onSpinWait();
-                }
+                Thread.State state = ThreadStates.awaitBlockedOrTerminated(starter, Duration.ofSeconds(5), "task startup");
+                assertEquals(Thread.State.BLOCKED, state, "startup finished without waiting for the task lock");
             }
             starter.join(5000);
             assertFalse(starter.isAlive());

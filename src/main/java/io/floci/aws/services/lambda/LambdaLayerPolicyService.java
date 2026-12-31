@@ -2,6 +2,8 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
@@ -208,7 +210,8 @@ public class LambdaLayerPolicyService {
         statement.put("Action", action);
         statement.put("Resource", version.getLayerVersionArn());
         if (organizationId != null) {
-            statement.put("Condition", Map.of("StringEquals", Map.of("aws:PrincipalOrgID", organizationId)));
+            statement.put("Condition", Map.of("StringEquals",
+                    Map.of(IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ORG_ID), organizationId)));
         }
         return statement;
     }

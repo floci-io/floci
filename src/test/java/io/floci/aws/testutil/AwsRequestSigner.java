@@ -73,6 +73,11 @@ public final class AwsRequestSigner implements Filter {
         return new AwsRequestSigner(accessKeyId, secretKey, sessionToken, service, signedAt, true, region);
     }
 
+    /** Signs as a session's temporary key does, sending {@code token} as {@code X-Amz-Security-Token}. */
+    public AwsRequestSigner withSessionToken(String token) {
+        return new AwsRequestSigner(accessKeyId, secretKey, token, service, signedAt, signContentType, region);
+    }
+
     public AwsRequestSigner inRegion(String signingRegion) {
         return new AwsRequestSigner(accessKeyId, secretKey, sessionToken, service, signedAt, signContentType,
                 signingRegion);

@@ -19,10 +19,10 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -73,15 +73,6 @@ class VerifiedPermissionsCfnProvisionerTest {
                 priorProperties);
     }
 
-    private static StackResource resource(String type, String priorPhysicalId, Map<String, String> attributes) {
-        StackResource r = new StackResource();
-        r.setLogicalId("Thing");
-        r.setResourceType(type);
-        r.setPhysicalId(priorPhysicalId);
-        r.setAttributes(new HashMap<>(attributes));
-        return r;
-    }
-
     private static PolicyStore store(String mode, String schema, String keyArn) {
         return new PolicyStore(STORE_ID, STORE_ARN, mode, "DISABLED", "authz", keyArn,
                 keyArn == null ? Map.of() : Map.of("tenant", "acme"), Map.of(), schema, null, null, NOW, NOW);
@@ -102,7 +93,7 @@ class VerifiedPermissionsCfnProvisionerTest {
 
     /** What the dispatcher left for this type in a stack from before it had a provisioner. */
     private static Map<String, String> stubAttributes() {
-        return Map.of("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "Thing");
+        return Map.of("Arn", CfnResourceDispatcher.stubArn("us-east-1", "Thing"));
     }
 
     private static Policy linkedPolicy(String storeId, String policyId, String principalId) {
@@ -459,7 +450,7 @@ class VerifiedPermissionsCfnProvisionerTest {
                 Map.of("PolicyTemplateId", "PT1"));
         ObjectNode prior = props.deepCopy().put("Description", "per-document grants");
 
-        provisioner.provision(same, props, ctx(STORE_ID + "|PT1", prior));
+        same = ProvisionContexts.provisionUpdate(provisioner, same, props, ctx(STORE_ID + "|PT1", prior));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).updatePolicyTemplate(request.capture(), eq(REGION));
@@ -479,7 +470,7 @@ class VerifiedPermissionsCfnProvisionerTest {
         StackResource moved = resource("AWS::VerifiedPermissions::PolicyTemplate", STORE_ID + "|PT1",
                 Map.of("PolicyTemplateId", "PT1"));
 
-        provisioner.provision(moved, props, ctx(STORE_ID + "|PT1", prior));
+        moved = ProvisionContexts.provisionUpdate(provisioner, moved, props, ctx(STORE_ID + "|PT1", prior));
 
         assertEquals("PS2|PT2", moved.getPhysicalId());
         assertEquals("PT2", moved.getAttributes().get("PolicyTemplateId"));
@@ -537,7 +528,7 @@ class VerifiedPermissionsCfnProvisionerTest {
         ObjectNode prior = props.deepCopy();
         ((ObjectNode) prior.path("Definition").path("Static")).put("Description", "everyone");
 
-        provisioner.provision(r, props, ctx("SP1", prior));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx("SP1", prior));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).updatePolicy(request.capture(), eq(REGION));
@@ -571,7 +562,7 @@ class VerifiedPermissionsCfnProvisionerTest {
                 Map.of("PolicyId", "SP1", "PolicyType", "STATIC"));
         ObjectNode prior = props.deepCopy().put("PolicyStoreId", STORE_ID);
 
-        provisioner.provision(r, props, ctx("SP1", prior));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx("SP1", prior));
 
         verify(service, never()).updatePolicy(any(), any());
         assertEquals("SP2", r.getPhysicalId());

@@ -2640,6 +2640,16 @@ class RuntimeApiServerTest {
     }
 
     @Test
+    void findFreePort_staysOutsideAutomaticAllocationRanges() throws IOException {
+        NEXT_PORT_OFFSET.set(32768 - TEST_PORT_BASE);
+
+        int selectedPort = findFreePort();
+
+        assertTrue(selectedPort >= 1024 && selectedPort < 32768,
+                "The listener must stay outside default automatic allocation ranges: " + selectedPort);
+    }
+
+    @Test
     void findFreePort_skipsOccupiedLoopbackPort() throws IOException {
         int occupiedPort = findFreePort();
         try (ServerSocket listener = new ServerSocket()) {
@@ -2652,9 +2662,9 @@ class RuntimeApiServerTest {
     }
 
     private static final int TEST_PORT_BASE = 20000;
-    private static final int TEST_PORT_RANGE = 25000;
+    private static final int TEST_PORT_RANGE = 10000;
 
-    // Rotate ports to avoid immediately reusing connections from the stress tests.
+    // Rotate below default automatic allocation ranges without immediately reusing stress-test connections.
     private static final AtomicInteger NEXT_PORT_OFFSET =
             new AtomicInteger(ThreadLocalRandom.current().nextInt(TEST_PORT_RANGE));
 

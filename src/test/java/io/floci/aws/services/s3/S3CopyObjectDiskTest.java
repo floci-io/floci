@@ -1,13 +1,13 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.s3.model.ChecksumAlgorithm;
 import io.floci.aws.services.s3.model.ChecksumType;
 import io.floci.aws.services.s3.model.CopyObjectOptions;
 import io.floci.aws.services.s3.model.MultipartUpload;
 import io.floci.aws.services.s3.model.S3Checksum;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -194,6 +194,22 @@ class S3CopyObjectDiskTest {
                 "oversized.bin", "dest-bucket", "copy.bin", new CopyObjectOptions()));
 
         assertEquals("InvalidRequest", error.getErrorCode());
+    }
+
+    @Test
+    void unrestoredArchiveSourceIsRejectedBeforeItsFileIsPinned() throws IOException {
+        s3Service.putObject("source-bucket", "archived.bin", "small".getBytes(StandardCharsets.UTF_8),
+                "application/octet-stream", Map.of(), "GLACIER", null, null, null);
+        // With the file gone, a copy that pinned it first would fail on the missing file (or, without
+        // hard links, copy it) instead of answering InvalidObjectState from the metadata.
+        for (Path file : objectFiles()) {
+            Files.delete(file);
+        }
+
+        AwsException error = assertThrows(AwsException.class, () -> s3Service.copyObject("source-bucket",
+                "archived.bin", "dest-bucket", "copy.bin", new CopyObjectOptions()));
+
+        assertEquals("InvalidObjectState", error.getErrorCode());
     }
 
     private List<Path> objectFiles() throws IOException {

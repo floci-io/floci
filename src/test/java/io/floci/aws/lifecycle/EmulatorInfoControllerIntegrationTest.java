@@ -3,8 +3,10 @@ package io.floci.aws.lifecycle;
 import io.floci.aws.config.FlociVersion;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.core.storage.StorageFactory;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -13,10 +15,14 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -27,6 +33,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class EmulatorInfoControllerIntegrationTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    @Inject StorageFactory storageFactory;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -89,6 +97,19 @@ class EmulatorInfoControllerIntegrationTest {
                 .body("ui.port", equalTo(4500))
                 .body("version", equalTo(FlociVersion.current()))
                 .body("dynamodb_backend", notNullValue());
+    }
+
+    // Catches: the contributed fields (dynamodb_backend, ui) landing elsewhere in the manifest once real CDI
+    // wiring, rather than a test's hand-built list, supplies the contributors.
+    @Test
+    void info_keepsItsFieldOrderWithTheRealContributors() throws Exception {
+        String body = given().when().get("/_floci/info").then().statusCode(200).extract().body().asString();
+
+        List<String> fields = MAPPER.readTree(body).properties().stream().map(Map.Entry::getKey).toList();
+
+        assertEquals(List.of("manifest_version", "console_contract", "cloud", "emulator", "version", "edition",
+                "original_edition", "dynamodb_backend", "endpoint", "health_url", "tls", "services", "defaults",
+                "ui"), fields);
     }
 
     @ParameterizedTest
@@ -264,5 +285,19 @@ class EmulatorInfoControllerIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("ParameterNotFound"));
+    }
+
+    @Test
+    void stateReset_clearsUnopenedStoreFilesAndPreservesCa() throws IOException {
+        String ca = given().when().get("/_floci/ca.pem").then().statusCode(200).extract().body().asString();
+        Path probe = storageFactory.dataPath().resolve("unopened-reset-probe.json");
+        Files.createDirectories(probe.getParent());
+        Files.writeString(probe, "{\"old\":\"state\"}");
+
+        given().when().post("/_floci/state/reset").then()
+                .statusCode(200).body("status", equalTo("OK"));
+
+        assertFalse(Files.exists(probe));
+        assertEquals(ca, given().when().get("/_floci/ca.pem").then().statusCode(200).extract().body().asString());
     }
 }

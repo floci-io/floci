@@ -2,6 +2,7 @@ package io.floci.aws.services.bedrockruntime;
 
 import com.sun.net.httpserver.Headers;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -12,6 +13,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeAsyncClient;
+import software.amazon.awssdk.services.bedrockruntime.model.ContentBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ConverseStreamResponseHandler;
+import software.amazon.awssdk.services.bedrockruntime.model.Message;
+import software.amazon.awssdk.services.bedrockruntime.model.SystemContentBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ValidationException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -21,6 +30,8 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.SidecarContainersProfile.BEDROCK_PROXY_MAPPED_MODEL_ID;
@@ -31,8 +42,10 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -307,6 +320,106 @@ class BedrockProxyIntegrationTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void guardedTextReachesProxyWithoutGuardrailConfig(boolean stream) {
+        sendPrompt(stream, ContentBlock.builder().guardContent(guard -> guard.text(t -> t.text("the tide"))).build());
+
+        JsonNode sent = objectMapper.readTree(received.get().body());
+        assertEquals(stream, sent.path("stream").asBoolean());
+        assertEquals(objectMapper.readTree("""
+                [{"role":"system","content":"Use short sentences."},
+                 {"role":"user","content":"Explain\\nthe tide"}]
+                """), sent.path("messages"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void cachePointsLeaveSystemAndMessageTextIntact(boolean stream) {
+        List<SystemContentBlock> system = List.of(SystemContentBlock.fromText("Keep it brief."),
+                SystemContentBlock.fromCachePoint(cache -> cache.type("default")));
+        Message message = Message.builder().role("user").content(ContentBlock.fromText("Compare"),
+                ContentBlock.fromCachePoint(cache -> cache.type("default")),
+                ContentBlock.fromGuardContent(guard -> guard.text(t -> t.text("the two forecasts")))).build();
+
+        sendPrompt(stream, system, message);
+
+        JsonNode sent = objectMapper.readTree(received.get().body());
+        assertEquals(stream, sent.path("stream").asBoolean());
+        assertEquals(objectMapper.readTree("""
+                [{"role":"system","content":"Keep it brief."},
+                 {"role":"user","content":"Compare\\nthe two forecasts"}]
+                """), sent.path("messages"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void documentsFailBeforeCallingProxy(boolean stream) {
+        ContentBlock document = ContentBlock.builder().document(d -> d.name("Brief").format("txt")
+                .source(source -> source.bytes(SdkBytes.fromUtf8String("Tide tables")))).build();
+
+        CompletionException failure = assertThrows(CompletionException.class, () -> sendPrompt(stream, document));
+        ValidationException error = assertInstanceOf(ValidationException.class, failure.getCause());
+        assertEquals(400, error.statusCode());
+        assertEquals("ValidationException", error.awsErrorDetails().errorCode());
+        assertEquals("The proxy does not support this content block.", error.awsErrorDetails().errorMessage());
+        assertNull(received.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{\"guardContent\":{\"image\":{\"format\":\"png\",\"source\":{\"bytes\":\"AQID\"}}}}",
+        "{\"guardContent\":{\"text\":{\"text\":42}}}",
+        "{\"guardContent\":{\"text\":{\"text\":\"keep\"},\"image\":{}}}",
+        "{\"cachePoint\":{\"type\":\"default\"},\"document\":{}}",
+        "{\"text\":\"keep\",\"document\":{}}"
+    })
+    void unsupportedOrAmbiguousBlocksNeverReachProxy(String block) {
+        nextResponseBody.set("{}");
+        for (String operation : new String[]{"converse", "converse-stream"}) {
+            given()
+                .contentType("application/json")
+                .header("Authorization", AUTH_HEADER)
+                .body("""
+                    {"messages":[{"role":"user","content":[{"text":"Read"},%s]}]}
+                    """.formatted(block))
+            .when()
+                .post("/model/" + BEDROCK_PROXY_MAPPED_MODEL_ID + "/" + operation)
+            .then()
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("The proxy does not support this content block."));
+            assertNull(received.get());
+        }
+    }
+
+    private void sendPrompt(boolean stream, ContentBlock block) {
+        SystemContentBlock system = SystemContentBlock.builder()
+                .guardContent(guard -> guard.text(t -> t.text("Use short sentences."))).build();
+        Message message = Message.builder().role("user").content(ContentBlock.fromText("Explain"), block).build();
+        sendPrompt(stream, List.of(system), message);
+    }
+
+    private void sendPrompt(boolean stream, List<SystemContentBlock> system, Message message) {
+        nextResponseBody.set(stream ? """
+                data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}
+
+                data: [DONE]
+
+                """ : """
+                {"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"OK"}}]}
+                """);
+        try (BedrockRuntimeAsyncClient client = AwsTestClients.createAsync(BedrockRuntimeAsyncClient.builder(),
+                "test", Region.US_EAST_1)) {
+            if (stream) {
+                client.converseStream(r -> r.modelId(BEDROCK_PROXY_MAPPED_MODEL_ID).system(system).messages(message),
+                        ConverseStreamResponseHandler.builder().subscriber(event -> {}).build()).join();
+            } else {
+                client.converse(r -> r.modelId(BEDROCK_PROXY_MAPPED_MODEL_ID).system(system).messages(message)).join();
+            }
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"converse", "converse-stream"})
     void imagesAndTextReachProxyInOriginalOrder(String operation) throws IOException {
         nextResponseBody.set(operation.equals("converse")
@@ -470,7 +583,8 @@ class BedrockProxyIntegrationTest {
                 .contentType("application/json")
                 .header("Authorization", AUTH_HEADER)
                 .body("""
-                    {"messages":[
+                    {"toolConfig":{"tools":[{"toolSpec":{"name":"get_image","inputSchema":{"json":{"type":"object"}}}}]},
+                     "messages":[
                         {"role":"assistant","content":[{"toolUse":{"toolUseId":"call_1","name":"get_image","input":{}}}]},
                         {"role":"user","content":[{"toolResult":{"toolUseId":"call_1","content":%s}}]}
                     ]}
@@ -501,7 +615,8 @@ class BedrockProxyIntegrationTest {
             .contentType("application/json")
             .header("Authorization", AUTH_HEADER)
             .body("""
-                {"messages":[
+                {"toolConfig":{"tools":[{"toolSpec":{"name":"get_result","inputSchema":{"json":{"type":"object"}}}}]},
+                "messages":[
                     {"role":"assistant","content":[{"toolUse":{"toolUseId":"call_1","name":"get_result","input":{}}}]},
                     {"role":"user","content":[{"toolResult":{"toolUseId":"call_1","content":[
                         {"text":"result"},{"json":{"ok":true}},{"text":"done"}
@@ -697,6 +812,7 @@ class BedrockProxyIntegrationTest {
             .header("Authorization", AUTH_HEADER)
             .body("""
                 {
+                  "toolConfig": {"tools": [{"toolSpec": {"name": "get_weather", "inputSchema": {"json": {"type": "object"}}}}]},
                   "messages": [
                     {"role": "user", "content": [{"text": "weather in Berlin?"}]},
                     {"role": "assistant", "content": [{"toolUse": {"toolUseId": "call_1", "name": "get_weather", "input": {"city": "Berlin"}}}]},
@@ -743,6 +859,7 @@ class BedrockProxyIntegrationTest {
             .header("Authorization", AUTH_HEADER)
             .body("""
                 {
+                  "toolConfig": {"tools": [{"toolSpec": {"name": "get_weather", "inputSchema": {"json": {"type": "object"}}}}]},
                   "messages": [
                     {"role": "user", "content": [{"text": "weather in Berlin?"}]},
                     {"role": "assistant", "content": [{"toolUse": {"toolUseId": "call_1", "name": "get_weather", "input": {"city": "Berlin"}}}]}
@@ -1080,15 +1197,9 @@ class BedrockProxyIntegrationTest {
     }
 
     @Test
-    void converse_nullOrMissingToolChoiceNameIsIgnored() throws IOException {
+    void converse_toolChoiceToolWithoutNameIsRefused() {
         nextResponseBody.set("""
-            {
-              "choices": [{
-                "finish_reason": "stop",
-                "message": {"role": "assistant", "content": "ok"}
-              }],
-              "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
-            }
+            {"choices":[{"finish_reason":"stop","message":{"content":"unexpected"}}]}
             """);
 
         given()
@@ -1111,10 +1222,10 @@ class BedrockProxyIntegrationTest {
         .when()
             .post("/model/" + BEDROCK_PROXY_MAPPED_MODEL_ID + "/converse")
         .then()
-            .statusCode(200);
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"));
 
-        JsonNode sentRequest = objectMapper.readTree(received.get().body());
-        assertFalse(sentRequest.has("tool_choice"));
+        assertNull(received.get());
     }
 
     @Test
@@ -1187,6 +1298,32 @@ class BedrockProxyIntegrationTest {
         assertThat(body, containsString("call_abc123"));
         assertThat(body, containsString("get_weather"));
         assertThat(body, containsString("Berlin"));
+        assertThat(body, containsString("tool_use"));
+    }
+
+    @Test
+    void converseStream_toolCallWithEmptyArguments_emitsToolUse() {
+        nextResponseBody.set("""
+            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"now","arguments":""}}]},"finish_reason":"tool_calls"}]}
+
+            data: [DONE]
+            """);
+
+        String body = given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {"messages": [{"role": "user", "content": [{"text": "what time is it?"}]}]}
+                """)
+        .when()
+            .post("/model/" + BEDROCK_PROXY_MAPPED_MODEL_ID + "/converse-stream")
+        .then()
+            .statusCode(200)
+            .extract().body().asString();
+
+        assertThat(body, containsString("call_1"));
+        assertThat(body, containsString("toolUse"));
+        assertThat(body, containsString("\"input\":\"{}\""));
         assertThat(body, containsString("tool_use"));
     }
 
@@ -1327,5 +1464,21 @@ class BedrockProxyIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("ValidationException"));
+    }
+
+    @Test
+    void invokeModelWithResponseStream_notSupportedByProxyBackend_returns501() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
+                 "messages": [{"role": "user", "content": "hi"}]}
+                """)
+        .when()
+            .post("/model/" + BEDROCK_PROXY_MAPPED_MODEL_ID + "/invoke-with-response-stream")
+        .then()
+            .statusCode(501)
+            .body("__type", equalTo("UnsupportedOperationException"));
     }
 }

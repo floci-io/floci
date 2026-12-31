@@ -1,6 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CidrCanonicalizer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -14,10 +16,16 @@ import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -35,6 +43,8 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
 
     private static final String INGRESS = "AWS::EC2::SecurityGroupIngress";
     private static final String EGRESS = "AWS::EC2::SecurityGroupEgress";
+    /** The description an in-place update replaced, for {@link #rollbackUpdate} to put back. */
+    static final String DESCRIPTION_SNAPSHOT_ATTR = "__FlociSgRuleDescription";
 
     private final Ec2Service ec2Service;
 
@@ -71,21 +81,212 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         // its permission, so the stack settles as UPDATE_ROLLBACK_COMPLETE minus a valid rule.
         String previousRuleId = r.getPhysicalId();
 
-        List<SecurityGroupRule> rules = ingress
-                ? ec2Service.authorizeSecurityGroupIngress(ctx.region(), groupId, List.of(perm))
-                : ec2Service.authorizeSecurityGroupEgress(ctx.region(), groupId, List.of(perm));
-
-        if (previousRuleId != null && previousRuleId.startsWith("sgr-")) {
-            ec2Service.deleteSecurityGroupRule(ctx.region(), previousRuleId);
+        boolean hadPrevious = previousRuleId != null && previousRuleId.startsWith("sgr-");
+        List<SecurityGroupRule> rules;
+        SecurityGroupRule takenOver = null;
+        try {
+            rules = authorize(ingress, ctx.region(), groupId, perm);
+        } catch (AwsException e) {
+            if (!"InvalidPermission.Duplicate".equals(e.getErrorCode())) {
+                throw e;
+            }
+            // A change to the description alone names the very rule the previous run created, which EC2
+            // rejects as a duplicate. That rule already stands, so only its description is updated;
+            // a duplicate of any other rule is a real failure, except of the group's default egress.
+            Optional<SecurityGroupRule> same = hadPrevious
+                    ? findSameCidrRule(ctx.region(), groupId, previousRuleId, perm) : Optional.empty();
+            if (same.isPresent()) {
+                ObjectNode prior = JacksonConfig.jsonMapper().createObjectNode()
+                        .put("region", ctx.region()).put("groupId", groupId).put("ruleId", previousRuleId);
+                prior.put("description", same.get().getDescription());
+                r.getAttributes().put(DESCRIPTION_SNAPSHOT_ATTR, prior.toString());
+                describe(ctx.region(), groupId, same.get(), perm);
+                r.getAttributes().put("Id", previousRuleId);
+                return;
+            }
+            takenOver = ingress ? null : findDefaultEgressRule(groupId, perm, ctx).orElse(null);
+            if (takenOver == null) {
+                throw e;
+            }
+            rules = List.of(takenOver);
         }
+
+        Map<String, String> priorAttributes = new HashMap<>(r.getAttributes());
         // Ref and Fn::GetAtt Id both return the rule id, as they do in CloudFormation. The logical
         // id is only a fallback for the (unreachable in practice) case of no rule being recorded —
         // a null physical id would make the stack skip this resource on delete.
         String ruleId = !rules.isEmpty() && rules.get(0).getSecurityGroupRuleId() != null
                 ? rules.get(0).getSecurityGroupRuleId()
                 : r.getLogicalId();
+        if (takenOver != null) {
+            // Before the resource names the rule, so a failure here leaves the default to the group.
+            revokeDefaultEgress(groupId, ruleId, ctx);
+            describe(ctx.region(), groupId, takenOver, perm);
+        }
         r.setPhysicalId(ruleId);
         r.getAttributes().put("Id", ruleId);
+        if (!ingress && takenOver == null) {
+            CfnRollback.guarded(r, ctx, true, () -> ec2Service.deleteSecurityGroupRule(ctx.region(), ruleId),
+                    () -> { }, () -> revokeDefaultEgress(groupId, ruleId, ctx));
+        }
+        if (hadPrevious && rules.stream().anyMatch(Ec2SecurityGroupRuleCfnProvisioner::isAllTrafficEgress)) {
+            // An update that replaces a rule with one equal to the default can still fail, so the
+            // previous rule stands until it commits.
+            ReplacementCleanup.record(r, ctx, priorAttributes);
+        } else if (hadPrevious) {
+            ec2Service.deleteSecurityGroupRule(ctx.region(), previousRuleId);
+        }
+    }
+
+    /** A description-only update records no replacement, so the default would leave the snapshot behind. */
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(DESCRIPTION_SNAPSHOT_ATTR);
+        return CfnResourceProvisioner.super.completeUpdate(resource);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(DESCRIPTION_SNAPSHOT_ATTR);
+        CfnResourceProvisioner.super.clearUpdate(resource);
+    }
+
+    /**
+     * Puts back the description an update changed in place. Any other update replaced the rule, which
+     * the default rollback handles only when it recorded the replacement.
+     */
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        JsonNode prior = CfnRollback.updateSnapshot(resource, DESCRIPTION_SNAPSHOT_ATTR);
+        if (prior == null) {
+            return CfnResourceProvisioner.super.rollbackUpdate(resource);
+        }
+        String description = JsonNodes.asText(prior.path("description"), "");
+        ec2Service.modifySecurityGroupRules(JsonNodes.asText(prior.path("region")), JsonNodes.asText(prior.path("groupId")),
+                List.of(Map.of("SecurityGroupRuleId", JsonNodes.asText(prior.path("ruleId")), "Description", description)));
+        resource.getAttributes().remove(DESCRIPTION_SNAPSHOT_ATTR);
+        return true;
+    }
+
+    private List<SecurityGroupRule> authorize(boolean ingress, String region, String groupId, IpPermission perm) {
+        return ingress
+                ? ec2Service.authorizeSecurityGroupIngress(region, groupId, List.of(perm))
+                : ec2Service.authorizeSecurityGroupEgress(region, groupId, List.of(perm));
+    }
+
+    /**
+     * The recorded rule, if it is the CIDR rule {@code perm} declares, protocol and ports as the
+     * template spells them; an all-traffic rule has no ports, whatever the template names. shortcut: a
+     * template that respells the protocol (tcp to 6) in the same update is not recognised, and fails as
+     * the duplicate it is.
+     */
+    private Optional<SecurityGroupRule> findSameCidrRule(String region, String groupId, String ruleId, IpPermission perm) {
+        return ec2Service.describeSecurityGroupRules(region, List.of(groupId), List.of(ruleId)).stream()
+                .filter(rule -> Objects.equals(rule.getIpProtocol(), perm.getIpProtocol())
+                        && ("-1".equals(rule.getIpProtocol())
+                                || Objects.equals(rule.getFromPort(), perm.getFromPort())
+                                && Objects.equals(rule.getToPort(), perm.getToPort()))
+                        && sameCidr(rule, perm))
+                .findFirst();
+    }
+
+    private static boolean sameCidr(SecurityGroupRule rule, IpPermission perm) {
+        String cidr4 = perm.getIpRanges().isEmpty() ? null : perm.getIpRanges().getFirst().getCidrIp();
+        String cidr6 = perm.getIpv6Ranges().isEmpty() ? null : perm.getIpv6Ranges().getFirst().getCidrIpv6();
+        return (cidr4 == null ? rule.getCidrIpv4() == null : CidrCanonicalizer.sameBlock(rule.getCidrIpv4(), cidr4))
+                && (cidr6 == null ? rule.getCidrIpv6() == null : CidrCanonicalizer.sameBlock(rule.getCidrIpv6(), cidr6));
+    }
+
+    /** Gives a CIDR rule that stands already the description {@code perm} declares for it. */
+    private void describe(String region, String groupId, SecurityGroupRule rule, IpPermission perm) {
+        String description = perm.getIpRanges().isEmpty()
+                ? perm.getIpv6Ranges().getFirst().getDescription() : perm.getIpRanges().getFirst().getDescription();
+        if (!Objects.equals(rule.getDescription(), description)) {
+            ec2Service.modifySecurityGroupRules(region, groupId, List.of(Map.of(
+                    "SecurityGroupRuleId", rule.getSecurityGroupRuleId(),
+                    "Description", description == null ? "" : description)));
+        }
+    }
+
+    /**
+     * The rule EC2 gave the stack's group when it was created, if that is what {@code perm} declares.
+     * The declared rule takes its place rather than failing as a duplicate: CDK writes one for every
+     * group with {@code disableInlineRules} and {@code allowAllOutbound}.
+     */
+    private Optional<SecurityGroupRule> findDefaultEgressRule(String groupId, IpPermission perm, ProvisionContext ctx) {
+        return defaultEgressRules(groupId, ctx).stream()
+                .filter(rule -> "-1".equals(perm.getIpProtocol()) && sameCidr(rule, perm))
+                .findFirst();
+    }
+
+    /**
+     * Revokes the default egress rules of the stack's group, IPv4 and IPv6, once a separate egress rule
+     * stands on it, as CloudFormation does. Nothing puts them back later.
+     */
+    private void revokeDefaultEgress(String groupId, String separateRuleId, ProvisionContext ctx) {
+        for (SecurityGroupRule rule : defaultEgressRules(groupId, ctx)) {
+            if (!separateRuleId.equals(rule.getSecurityGroupRuleId())) {
+                ec2Service.deleteSecurityGroupRule(ctx.region(), rule.getSecurityGroupRuleId());
+            }
+        }
+    }
+
+    /**
+     * The default egress rules of a group of this stack. A group outside the stack has none here: another
+     * stack may declare the rule, which this one cannot see.
+     */
+    private List<SecurityGroupRule> defaultEgressRules(String groupId, ProvisionContext ctx) {
+        return ctx.engine().attributesOf("AWS::EC2::SecurityGroup", groupId)
+                .map(group -> defaultEgressRules(ec2Service, groupId,
+                        rule -> Ec2SecurityGroupCfnProvisioner.declaresInline(group, rule), ctx))
+                .orElse(List.of());
+    }
+
+    /**
+     * The rules EC2 gave the group by itself. A rule that a resource of the stack already declares, on
+     * its own or inline, is not a default any more, nor is one that this update replaced and a rollback
+     * puts back.
+     */
+    static List<SecurityGroupRule> defaultEgressRules(Ec2Service ec2Service, String groupId,
+                                                      Predicate<SecurityGroupRule> declaredInline,
+                                                      ProvisionContext ctx) {
+        return ec2Service.describeSecurityGroupRules(ctx.region(), List.of(groupId), List.of()).stream()
+                .filter(rule -> isAllTrafficEgress(rule) && rule.getDescription() == null)
+                .filter(rule -> !ctx.engine().hasPhysicalId(rule.getSecurityGroupRuleId())
+                        && ctx.engine().resourceAttributes().stream().noneMatch(attributes ->
+                                ReplacementCleanup.owesDelete(attributes, rule.getSecurityGroupRuleId()))
+                        && !declaredInline.test(rule))
+                .toList();
+    }
+
+    private static boolean isAllTrafficEgress(SecurityGroupRule rule) {
+        return rule.isEgress() && "-1".equals(rule.getIpProtocol())
+                && ("0.0.0.0/0".equals(rule.getCidrIpv4()) || "::/0".equals(rule.getCidrIpv6()));
+    }
+
+    /**
+     * True when the group declares the rule inline too and has no other record of it, as after an
+     * update that moved the rule into the group: the group did not authorize again what it had.
+     */
+    @Override
+    public boolean isDeclaredElsewhere(StackResource resource, String region,
+                                       Collection<StackResource> stackResources) {
+        String ruleId = resource.getPhysicalId();
+        if (ruleId == null || !ruleId.startsWith("sgr-")) {
+            return false;
+        }
+        SecurityGroupRule rule = ec2Service.describeSecurityGroupRules(region, List.of(), List.of(ruleId)).stream()
+                .findFirst().orElse(null);
+        if (rule == null || rule.getGroupId() == null || stackResources.stream()
+                .filter(group -> rule.getGroupId().equals(group.getPhysicalId()))
+                .noneMatch(group -> Ec2SecurityGroupCfnProvisioner.declaresInline(group.getAttributes(), rule))) {
+            return false;
+        }
+        String key = Ec2SecurityGroupCfnProvisioner.ruleKey(rule);
+        return ec2Service.describeSecurityGroupRules(region, List.of(rule.getGroupId()), List.of()).stream()
+                .noneMatch(other -> other.isEgress() == rule.isEgress()
+                        && !ruleId.equals(other.getSecurityGroupRuleId())
+                        && key.equals(Ec2SecurityGroupCfnProvisioner.ruleKey(other)));
     }
 
     @Override
@@ -109,12 +310,8 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         IpPermission perm = new IpPermission();
         String protocol = resolve(rule, "IpProtocol", engine);
         perm.setIpProtocol(protocol != null ? protocol : "-1");
-        if (rule != null && rule.hasNonNull("FromPort")) {
-            perm.setFromPort(JsonNodes.asInt(rule.get("FromPort"), 0));
-        }
-        if (rule != null && rule.hasNonNull("ToPort")) {
-            perm.setToPort(JsonNodes.asInt(rule.get("ToPort"), 0));
-        }
+        perm.setFromPort(ProvisionContext.resolveOptionalInt(rule, "FromPort", engine));
+        perm.setToPort(ProvisionContext.resolveOptionalInt(rule, "ToPort", engine));
         // One Description property covers whichever peer the rule names, matching CloudFormation.
         String description = resolve(rule, "Description", engine);
         String cidr = resolve(rule, "CidrIp", engine);

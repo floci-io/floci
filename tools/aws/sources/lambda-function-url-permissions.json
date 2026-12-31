@@ -1,0 +1,99 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+    "fetcher": "tools/aws/fetch_lambda_function_url_permissions.py",
+    "retrieved": "2026-12-10",
+    "note": "For each auth type a function URL takes, the guide's paragraph naming the actions an invocation needs and its example resource-based policy's statements, and each key the governance section says describes what a URL has, with the operations setting the member its words name, copied as they stand."
+  },
+  "authTypes": [
+    {
+      "authType": "AWS_IAM",
+      "required": {
+        "paragraph": "If you choose the AWS_IAM auth type, users who need to invoke your Lambda function URL must have the lambda:InvokeFunctionUrl and lambda:InvokeFunction permissions. Depending on who makes the invocation request, you might have to grant this permission using a resource-based policy.",
+        "actions": [
+          "lambda:InvokeFunctionUrl",
+          "lambda:InvokeFunction"
+        ]
+      },
+      "example": [
+        {
+          "Effect": "Allow",
+          "Principal": {
+            "AWS": "arn:aws:iam::444455556666:role/example"
+          },
+          "Action": "lambda:InvokeFunctionUrl",
+          "Resource": "arn:aws:lambda:us-east-1:123456789012:function:my-function",
+          "Condition": {
+            "StringEquals": {
+              "lambda:FunctionUrlAuthType": "AWS_IAM"
+            }
+          }
+        },
+        {
+          "Effect": "Allow",
+          "Principal": {
+            "AWS": "arn:aws:iam::444455556666:role/example"
+          },
+          "Action": "lambda:InvokeFunction",
+          "Resource": "arn:aws:lambda:us-east-1:123456789012:function:my-function",
+          "Condition": {
+            "Bool": {
+              "lambda:InvokedViaFunctionUrl": "true"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "authType": "NONE",
+      "required": {
+        "paragraph": "If you choose the NONE auth type, Lambda doesn't use IAM to authenticate requests to your function URL. However, your function must have a resource-based policy that allows lambda:InvokeFunctionUrl and lambda:InvokeFunction. When you create a function URL with auth type NONE using the console or AWS Serverless Application Model (AWS SAM), Lambda automatically creates the resource-based policy for you. If you're using the AWS CLI, AWS CloudFormation, or the Lambda API directly, you must add the policy yourself.",
+        "actions": [
+          "lambda:InvokeFunctionUrl",
+          "lambda:InvokeFunction"
+        ]
+      },
+      "example": [
+        {
+          "Sid": "FunctionURLAllowPublicAccess",
+          "Effect": "Allow",
+          "Principal": "*",
+          "Action": "lambda:InvokeFunctionUrl",
+          "Resource": "arn:aws:lambda:us-east-2:123456789012:function:my-function",
+          "Condition": {
+            "StringEquals": {
+              "lambda:FunctionUrlAuthType": "NONE"
+            }
+          }
+        },
+        {
+          "Sid": "FunctionURLInvokeAllowPublicAccess",
+          "Effect": "Allow",
+          "Principal": "*",
+          "Action": "lambda:InvokeFunction",
+          "Resource": "arn:aws:lambda:us-east-2:123456789012:function:my-function",
+          "Condition": {
+            "Bool": {
+              "lambda:InvokedViaFunctionUrl": "true"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "keys": [
+    {
+      "key": "lambda:FunctionUrlAuthType",
+      "operations": [
+        "CreateFunctionUrlConfig",
+        "UpdateFunctionUrlConfig"
+      ],
+      "member": "AuthType",
+      "row": "lambda:FunctionUrlAuthType \u2013 Defines an enum value describing the auth type that your function URL uses. The value can be either AWS_IAM or NONE.",
+      "says": [
+        "lambda:CreateFunctionUrlConfig \u2013 Create a function URL and set its AuthType.",
+        "lambda:UpdateFunctionUrlConfig \u2013 Update a function URL configuration and its AuthType."
+      ]
+    }
+  ]
+}

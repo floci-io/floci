@@ -124,7 +124,7 @@ class AppSyncTest {
     @Test
     @Order(20)
     void createApiKey() throws Exception {
-        long expiresEpoch = Instant.parse("2027-01-01T00:00:00Z").getEpochSecond();
+        long expiresEpoch = Instant.now().plus(Duration.ofDays(30)).getEpochSecond();
         CreateApiKeyResponse resp = client.createApiKey(CreateApiKeyRequest.builder()
                 .apiId(apiId)
                 .description("sdk-test-key")
@@ -1123,8 +1123,10 @@ class AppSyncTest {
                         .apiId(apiId)
                         .typeName("NonExistentType")
                         .build()))
-                .isInstanceOf(NotFoundException.class)
-                .hasMessageContaining("Type not found:");
+                .isInstanceOfSatisfying(NotFoundException.class, error -> {
+                    assertThat(error.statusCode()).isEqualTo(404);
+                    assertThat(error.awsErrorDetails().errorMessage()).isEqualTo("Type not found.");
+                });
     }
 
     @Test
@@ -1323,6 +1325,27 @@ class AppSyncTest {
                         .build()))
                 .isInstanceOf(NotFoundException.class)
                 .hasMessageContaining("Data source not found:");
+    }
+
+    @Test
+    @Order(138)
+    void listCallsOnAMissingApiThrowNotFoundException() {
+        String missing = "nonexistent00000000000";
+        assertThatThrownBy(() -> client.listDataSources(r -> r.apiId(missing)))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessageContaining("GraphQL API not found: " + missing);
+        assertThatThrownBy(() -> client.listFunctions(r -> r.apiId(missing)))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessageContaining("GraphQL API not found: " + missing);
+        assertThatThrownBy(() -> client.listTypes(r -> r.apiId(missing).format(TypeDefinitionFormat.SDL)))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessageContaining("GraphQL API not found: " + missing);
+        assertThatThrownBy(() -> client.listApiKeys(r -> r.apiId(missing)))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessageContaining("GraphQL API not found: " + missing);
+        assertThatThrownBy(() -> client.listResolvers(r -> r.apiId(missing).typeName("Query")))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessageContaining("GraphQL API not found: " + missing);
     }
 
     @Test

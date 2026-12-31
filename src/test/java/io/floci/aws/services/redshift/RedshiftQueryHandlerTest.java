@@ -123,13 +123,107 @@ class RedshiftQueryHandlerTest {
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("c1");
         cluster.setDefaultIamRoleArn(role);
-        when(service.createCluster("c1", "dc2.large", "admin", "pw", null, List.of(), List.of(role), role))
-                .thenReturn(cluster);
+        when(service.createCluster("c1", "dc2.large", "admin", "pw", null, List.of(), List.of(role), role,
+                null, Map.of())).thenReturn(cluster);
 
         Response response = handler.handle("CreateCluster", params);
 
         assertTrue(response.getEntity().toString().contains("<DefaultIamRoleArn>" + role + "</DefaultIamRoleArn>"));
-        verify(service).createCluster("c1", "dc2.large", "admin", "pw", null, List.of(), List.of(role), role);
+        verify(service).createCluster("c1", "dc2.large", "admin", "pw", null, List.of(), List.of(role), role,
+                null, Map.of());
+    }
+
+    @Test
+    void createClusterParsesTagsAndReturnsThemInResponse() {
+        Map<String, String> expectedTags = new LinkedHashMap<>();
+        expectedTags.put("env", "dev");
+        expectedTags.put("team", "platform");
+
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("Tags.member.1.Key", "env");
+        params.putSingle("Tags.member.1.Value", "dev");
+        params.putSingle("Tags.Tag.1.Key", "team");
+        params.putSingle("Tags.Tag.1.Value", "platform");
+
+        Cluster cluster = new Cluster();
+        cluster.setClusterIdentifier("c1");
+        cluster.setTags(expectedTags);
+        when(service.createCluster("c1", "dc2.large", "admin", "pw", null, List.of(), List.of(), null,
+                null, expectedTags)).thenReturn(cluster);
+
+        Response response = handler.handle("CreateCluster", params);
+
+        String xml = response.getEntity().toString();
+        assertTrue(xml.contains("<Tags>"), xml);
+        assertTrue(xml.contains("<Key>env</Key><Value>dev</Value>"), xml);
+        assertTrue(xml.contains("<Key>team</Key><Value>platform</Value>"), xml);
+        verify(service).createCluster("c1", "dc2.large", "admin", "pw", null, List.of(), List.of(), null,
+                null, expectedTags);
+    }
+
+    @Test
+    void createClusterWithManagedMasterPasswordPassesTagsToService() {
+        Map<String, String> expectedTags = Map.of("env", "prod");
+
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("ManageMasterPassword", "true");
+        params.putSingle("Tags.member.1.Key", "env");
+        params.putSingle("Tags.member.1.Value", "prod");
+
+        Cluster cluster = new Cluster();
+        cluster.setClusterIdentifier("c1");
+        cluster.setTags(new LinkedHashMap<>(expectedTags));
+        when(service.createClusterWithManagedMasterPassword("c1", "dc2.large", "admin", null,
+                List.of(), List.of(), null, "us-east-1", null, null, expectedTags)).thenReturn(cluster);
+
+        Response response = handler.handle("CreateCluster", params,
+                "AWS4-HMAC-SHA256 Credential=test/20260101/us-east-1/redshift/aws4_request");
+
+        String xml = response.getEntity().toString();
+        assertTrue(xml.contains("<Key>env</Key><Value>prod</Value>"), xml);
+        verify(service).createClusterWithManagedMasterPassword("c1", "dc2.large", "admin", null,
+                List.of(), List.of(), null, "us-east-1", null, null, expectedTags);
+    }
+
+    @Test
+    void createClusterParsesSparseTagIndexes() {
+        Map<String, String> expectedTags = new LinkedHashMap<>();
+        expectedTags.put("second", "two");
+        expectedTags.put("first", "one");
+        expectedTags.put("third", "three");
+
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("Tags.member.2.Key", "second");
+        params.putSingle("Tags.member.2.Value", "two");
+        params.putSingle("Tags.Tag.1.Key", "first");
+        params.putSingle("Tags.Tag.1.Value", "one");
+        params.putSingle("Tags.Tag.3.Key", "third");
+        params.putSingle("Tags.Tag.3.Value", "three");
+
+        Cluster cluster = new Cluster();
+        cluster.setClusterIdentifier("c1");
+        cluster.setTags(expectedTags);
+        when(service.createCluster("c1", "dc2.large", "admin", "pw", null, List.of(), List.of(), null,
+                null, expectedTags)).thenReturn(cluster);
+
+        Response response = handler.handle("CreateCluster", params);
+
+        assertEquals(200, response.getStatus());
+        ArgumentCaptor<Map<String, String>> tags = ArgumentCaptor.captor();
+        verify(service).createCluster(eq("c1"), eq("dc2.large"), eq("admin"), eq("pw"), isNull(), eq(List.of()),
+                eq(List.of()), isNull(), isNull(), tags.capture());
+        assertEquals(List.of("first", "second", "third"), List.copyOf(tags.getValue().keySet()));
     }
 
     private RedshiftQueryHandler handler;
@@ -138,6 +232,7 @@ class RedshiftQueryHandlerTest {
     private EmulatorConfig config;
     private RedshiftIamDbUserResolver iamDbUserResolver;
     private RegionResolver regionResolver;
+    private RedshiftDynamoDbZeroEtlConsumer zeroEtlConsumer;
 
     @Test
     void resetClusterParameterGroupReturnsAwsQueryResponse() {
@@ -366,7 +461,38 @@ class RedshiftQueryHandlerTest {
         when(regionResolver.getAccountId()).thenReturn("acc");
         when(regionResolver.resolveRegionFromAuth(anyString())).thenReturn("us-east-1");
         when(regionResolver.partitionForRegion(anyString())).thenReturn("aws");
-        handler = new RedshiftQueryHandler(service, credentialBroker, config, iamDbUserResolver, regionResolver);
+        zeroEtlConsumer = mock(RedshiftDynamoDbZeroEtlConsumer.class);
+        handler = new RedshiftQueryHandlerBuilder().service(service).credentialBroker(credentialBroker)
+                .config(config).iamDbUserResolver(iamDbUserResolver).regionResolver(regionResolver)
+                .zeroEtlConsumer(zeroEtlConsumer).build();
+    }
+
+    @Test
+    void createIntegrationStartsPollingOnlyForAnIntegrationThatPolls() {
+        Integration polling = new Integration();
+        polling.setPollingEnabled(true);
+        Integration idle = new Integration();
+        when(service.createIntegration(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(polling).thenReturn(idle);
+
+        handler.handle("CreateIntegration", new MultivaluedHashMap<>());
+        handler.handle("CreateIntegration", new MultivaluedHashMap<>());
+
+        verify(zeroEtlConsumer).startPolling(polling);
+        verify(zeroEtlConsumer, never()).startPolling(idle);
+    }
+
+    @Test
+    void deleteIntegrationStopsPollingItsSource() {
+        Integration integration = new Integration();
+        integration.setIntegrationArn("integration-arn");
+        when(service.deleteIntegration(integration.getIntegrationArn())).thenReturn(integration);
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("IntegrationArn", integration.getIntegrationArn());
+
+        handler.handle("DeleteIntegration", params);
+
+        verify(zeroEtlConsumer).stopPolling(integration.getIntegrationArn());
     }
 
     private Cluster availableCluster(String id) {
@@ -389,7 +515,8 @@ class RedshiftQueryHandlerTest {
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("test-cluster");
         cluster.setClusterStatus("available");
-        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(cluster);
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(cluster);
 
         Response response = handler.handle("CreateCluster", params);
 
@@ -415,7 +542,7 @@ class RedshiftQueryHandlerTest {
         AwsException refused = assertThrows(AwsException.class, () -> handler.handle("CreateCluster", params));
 
         assertEquals("ClusterParameterGroupNotFound", refused.getErrorCode());
-        verify(service, never()).createCluster(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -426,7 +553,8 @@ class RedshiftQueryHandlerTest {
         params.putSingle("MasterUsername", "admin");
         params.putSingle("MasterUserPassword", "pw");
         params.putSingle("ClusterParameterGroupName", "custom-pg");
-        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(new Cluster());
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new Cluster());
         when(service.modifyCluster("c1", null, null, null, "custom-pg", null, null)).thenThrow(
                 new AwsException("ClusterParameterGroupNotFound", "Cluster parameter group custom-pg not found", 404));
 
@@ -450,8 +578,8 @@ class RedshiftQueryHandlerTest {
         cluster.setClusterStatus("available");
         cluster.setMasterPasswordSecretArn("arn:aws:secretsmanager:us-east-1:acc:secret:redshift-managed");
         cluster.setMasterPasswordSecretKmsKeyId("arn:aws:kms:us-east-1:acc:key/key-1");
-        when(service.createClusterWithManagedMasterPassword(any(), any(), any(), any(), any(), any(), any(), any(), any()))
-                .thenReturn(cluster);
+        when(service.createClusterWithManagedMasterPassword(any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any())).thenReturn(cluster);
 
         Response response = handler.handle("CreateCluster", params,
                 "AWS4-HMAC-SHA256 Credential=test/20260918/us-east-1/redshift/aws4_request");
@@ -463,7 +591,7 @@ class RedshiftQueryHandlerTest {
         assertFalse(xml.contains("<MasterUserSecret>"));
         verify(service).createClusterWithManagedMasterPassword(eq("managed-cluster"), eq("dc2.large"),
                 eq("admin"), isNull(), eq(List.of()), eq(List.of()),
-                eq("arn:aws:kms:us-east-1:acc:key/key-1"), eq("us-east-1"), isNull());
+                eq("arn:aws:kms:us-east-1:acc:key/key-1"), eq("us-east-1"), isNull(), isNull(), eq(Map.of()));
     }
 
     @Test
@@ -479,13 +607,14 @@ class RedshiftQueryHandlerTest {
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("test-cluster");
         cluster.setClusterStatus("available");
-        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(cluster);
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(cluster);
 
         handler.handle("CreateCluster", params);
 
         verify(service).createCluster(eq("test-cluster"), eq("dc2.large"), eq("admin"), eq("password123"),
                 isNull(), eq(List.of()), eq(List.of("arn:aws:iam::000000000000:role/first",
-                        "arn:aws:iam::000000000000:role/second")), isNull());
+                        "arn:aws:iam::000000000000:role/second")), isNull(), isNull(), eq(Map.of()));
     }
     
     @Test
@@ -528,7 +657,8 @@ class RedshiftQueryHandlerTest {
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("test-cluster");
         cluster.setClusterStatus("creating");
-        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(cluster);
+        when(service.createCluster(any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(cluster);
 
         Response response = handler.handle("CreateCluster", params);
         String xml = (String) response.getEntity();
@@ -981,14 +1111,14 @@ class RedshiftQueryHandlerTest {
         params.putSingle("ScheduleIdentifier", "sched");
         params.putSingle("ScheduleDefinitions.ScheduleDefinition.10", "cron(0 1 * * ? *)");
         params.putSingle("ScheduleDefinitions.ScheduleDefinition.2", "rate(12 hours)");
-        when(service.createSnapshotSchedule(any(), any(), any(), any()))
+        when(service.createSnapshotSchedule(any(), any(), any(), any(), anyBoolean()))
                 .thenAnswer(inv -> new SnapshotSchedule(inv.getArgument(0), null, inv.getArgument(2)));
 
         Response response = handler.handle("CreateSnapshotSchedule", params);
 
         assertEquals(200, response.getStatus());
         verify(service).createSnapshotSchedule(eq("sched"), isNull(),
-                eq(List.of("rate(12 hours)", "cron(0 1 * * ? *)")), eq(Map.of()));
+                eq(List.of("rate(12 hours)", "cron(0 1 * * ? *)")), eq(Map.of()), eq(false));
         String xml = (String) response.getEntity();
         assertTrue(xml.contains("<CreateSnapshotScheduleResult><ScheduleDefinitions>"
                 + "<ScheduleDefinition>rate(12 hours)</ScheduleDefinition>"), xml);

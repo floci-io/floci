@@ -15,7 +15,9 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -235,7 +237,8 @@ class CognitoOAuthControllerTest {
         when(cognitoService.describeIdentityProvider(POOL_ID, "ExampleOidc")).thenReturn(provider);
         when(cognitoService.getIdentityProviderCallbackEndpoint(POOL_ID))
                 .thenReturn("http://localhost:4566/cognito-idp/oauth2/idpresponse");
-        when(cognitoService.provisionFederatedUser(eq(POOL_ID), eq(provider), eq("provider-subject"), any(), any()))
+        when(cognitoService.provisionFederatedUser(eq(POOL_ID), eq(CLIENT_ID), eq(provider), eq("provider-subject"),
+                any(), any()))
                 .thenReturn(user());
         CognitoOidcClient oidcClient = mock(CognitoOidcClient.class);
         when(oidcClient.exchangeCode(eq(provider), eq("provider-code"), any()))
@@ -361,6 +364,42 @@ class CognitoOAuthControllerTest {
 
         assertEquals(302, response.getStatus());
         assertEquals(CALLBACK_URI + "?code=authorization-code&state=relying-party-state", response.getHeaderString("Location"));
+    }
+
+    /**
+     * A refused first federated sign-in goes back to the app's callback URL, as "Errors that Amazon Cognito appends
+     * to request parameters" lays out ({@code error_description}, then {@code error}).
+     */
+    @Test
+    void idpResponseRedirectsARejectedPreSignUpToApplication() {
+        String state = putTransaction("relying-party-state");
+        when(federationService.completeAuthorization(any(CognitoAuthorizationTransaction.class), eq("provider-code")))
+                .thenThrow(rejectedPreSignUp());
+
+        Response response = controller.idpResponse(requestContext(null), state, "provider-code", null, null);
+
+        assertEquals(302, response.getStatus());
+        assertEquals(CALLBACK_URI + "?error_description=PreSignUp+failed+with+error+Not+on+the+list."
+                + "&state=relying-party-state&error=invalid_request", response.getHeaderString("Location"));
+    }
+
+    @Test
+    void samlIdpResponseRedirectsARejectedPreSignUpToApplication() {
+        String state = putTransaction("relying-party-state");
+        when(federationService.completeSamlAuthorization(any(CognitoAuthorizationTransaction.class), eq(state),
+                eq("saml-response"))).thenThrow(rejectedPreSignUp());
+
+        Response response = controller.samlIdpResponse(requestContext(null),
+                form("SAMLResponse", "saml-response", "RelayState", state));
+
+        assertEquals(302, response.getStatus());
+        assertEquals(CALLBACK_URI + "?error_description=PreSignUp+failed+with+error+Not+on+the+list."
+                + "&state=relying-party-state&error=invalid_request", response.getHeaderString("Location"));
+    }
+
+    private static CognitoService.PreSignUpRejected rejectedPreSignUp() {
+        return new CognitoService.PreSignUpRejected(new AwsException("UserLambdaValidationException",
+                "PreSignUp failed with error Not on the list.", 400));
     }
 
     @Test
@@ -565,7 +604,7 @@ class CognitoOAuthControllerTest {
         assertEquals(200, response.getStatus());
         assertEquals(Map.of("nonce", "request-nonce"), override.getValue().idClaimsToAddOrOverride());
         assertNull(override.getValue().accessClaimsToAddOrOverride());
-        assertNull(override.getValue().groupsToOverride());
+        assertNull(override.getValue().groupOverride());
     }
 
     /**
@@ -991,11 +1030,21 @@ class CognitoOAuthControllerTest {
     }
 
     private static ContainerRequestContext requestContext(String poolId) {
-        ContainerRequestContext result = mock(ContainerRequestContext.class);
-        when(result.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY)).thenReturn(poolId);
-        return result;
+        return requestContext(poolId, new MultivaluedHashMap<>());
     }
 
+    /** A request context whose query string carries the given parameters, as a GET-shaped OAuth call would. */
+    private static ContainerRequestContext requestContext(String poolId, MultivaluedMap<String, String> query) {
+        ContainerRequestContext result = mock(ContainerRequestContext.class);
+        when(result.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY)).thenReturn(poolId);
+
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getQueryParameters()).thenReturn(query);
+        when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost:4566/"));
+        when(result.getUriInfo()).thenReturn(uriInfo);
+
+        return result;
+    }
     static Stream<String> tokensThatAreNotJwts() {
         return Stream.of("not-a-token", "a.b.c",
                 jwtShape("{\"kid\":\"x\"}", "signature"),
@@ -1056,6 +1105,18 @@ class CognitoOAuthControllerTest {
         assertOAuthError(response, 400, error);
     }
 
+    @Test
+    void tokenPrefersABodyParameterToTheSameOneInTheQueryString() {
+        MultivaluedHashMap<String, String> query = new MultivaluedHashMap<>();
+        query.add("client_id", "missing-client");
+
+        Response response = controller.token(null, requestContext(null, query), form("grant_type", "authorization_code",
+                "client_id", CLIENT_ID, "code", "not-a-code", "redirect_uri", CALLBACK_URI));
+
+        // The body names the known client, so the call gets as far as the unknown code: had the
+        // query won, the answer would have been invalid_client instead.
+        assertOAuthError(response, "invalid_grant");
+    }
     private void assertOAuthError(Response response, String error, String description) {
         assertOAuthError(response, 400, error);
         assertEquals(description, ((JsonNode) response.getEntity()).path("error_description").asString());

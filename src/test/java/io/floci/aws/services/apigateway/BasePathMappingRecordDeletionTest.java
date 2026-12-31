@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.testing.ApiGatewayRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -29,8 +30,8 @@ class BasePathMappingRecordDeletionTest {
 
     private String domainWithRootMapping(String domainName) {
         service.createDomainName(REGION, Map.of("domainName", domainName));
-        service.createBasePathMapping(REGION, domainName,
-                Map.of("restApiId", "api123", "stage", "prod"));
+        String apiId = ApiGatewayRequests.createRestApi("record-deletion", "prod");
+        service.createBasePathMapping(REGION, domainName, Map.of("restApiId", apiId, "stage", "prod"));
         return domainName;
     }
 

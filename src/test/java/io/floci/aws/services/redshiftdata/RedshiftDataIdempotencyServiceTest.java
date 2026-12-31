@@ -6,9 +6,9 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.testing.ManualClock;
+import io.floci.core.storage.PersistentStorage;
 import org.h2.Driver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -254,7 +254,8 @@ class RedshiftDataIdempotencyServiceTest {
         try (Fixture fixture = new Fixture()) {
             ObjectNode request = fixture.single("access", "INSERT INTO mutations VALUES (1)");
             fixture.service.executeStatement(request, "us-east-1");
-            when(fixture.resolver.resolve(any(), any())).thenThrow(new AwsException("ValidationException", "Access revoked", 400));
+            when(fixture.resolver.resolve(any(), any(), any()))
+                    .thenThrow(new AwsException("ValidationException", "Access revoked", 400));
             assertThrows(AwsException.class, () -> fixture.service.executeStatement(request, "us-east-1"));
             verify(fixture.factory, times(1)).open(any());
         }
@@ -553,7 +554,7 @@ class RedshiftDataIdempotencyServiceTest {
             try (Connection connection = JdbcConnections.open(jdbcUrl); Statement statement = connection.createStatement()) {
                 statement.execute("CREATE TABLE mutations (id INT)");
             }
-            when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+            when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                     "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "localhost", 5439, "dev", "admin", "password"));
             when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(jdbcUrl));
             service = service(statements, receipts);

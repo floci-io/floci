@@ -401,6 +401,13 @@ class WebSocketLambdaAuthorizerTest {
             JsonNode requestContext = event.get("requestContext");
             assertNotNull(requestContext, "Event should have requestContext");
 
+            // A message event carries what the $connect authorizer returned, each context value as a string
+            JsonNode authorizer = requestContext.path("authorizer");
+            assertEquals("user456", authorizer.path("principalId").asString());
+            assertEquals("admin", authorizer.path("role").asString());
+            assertEquals("42", authorizer.path("score").asString());
+            assertFalse(authorizer.has("integrationLatency"));
+
             ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
             Thread.sleep(500);
         } finally {

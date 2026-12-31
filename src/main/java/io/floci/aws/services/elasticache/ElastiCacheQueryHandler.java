@@ -11,6 +11,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.elasticache.model.AuthMode;
+import io.floci.aws.services.elasticache.model.AuthTokenUpdate;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.CacheParameterGroup;
 import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
@@ -103,6 +104,7 @@ public class ElastiCacheQueryHandler {
             case "AddTagsToResource" -> handleAddTagsToResource(params, region);
             case "RemoveTagsFromResource" -> handleRemoveTagsFromResource(params, region);
             case "ListTagsForResource" -> handleListTagsForResource(params);
+            case "DescribeCacheEngineVersions" -> handleDescribeCacheEngineVersions(params);
             case "CreateSnapshot" -> handleCreateSnapshot(params);
             case "DescribeSnapshots" -> handleDescribeSnapshots(params);
             case "DeleteSnapshot" -> handleDeleteSnapshot(params);
@@ -254,7 +256,7 @@ public class ElastiCacheQueryHandler {
             for (ReplicationGroup g : groups) {
                 xml.raw(replicationGroupXml(g));
             }
-            xml.end("ReplicationGroups").start("Marker").end("Marker");
+            xml.end("ReplicationGroups");
             return Response.ok(AwsQueryResponse.envelope("DescribeReplicationGroups", AwsNamespaces.EC, xml.build())).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
@@ -292,12 +294,11 @@ public class ElastiCacheQueryHandler {
                     params.getFirst("TransitEncryptionMode"),
                     params.containsKey("TransitEncryptionEnabled")
                             ? Boolean.parseBoolean(params.getFirst("TransitEncryptionEnabled")) : null);
-            // AuthToken with ROTATE or SET is not modelled yet; DELETE moves the cache to user groups
             ReplicationGroup group = service.modifyReplicationGroup(groupId,
                     userGroupIdsToAdd.isEmpty() ? null : userGroupIdsToAdd,
                     userGroupIdsToRemove.isEmpty() ? null : userGroupIdsToRemove,
                     Boolean.parseBoolean(params.getFirst("RemoveUserGroups")),
-                    "DELETE".equals(params.getFirst("AuthTokenUpdateStrategy")),
+                    AuthTokenUpdate.of(params.getFirst("AuthToken"), params.getFirst("AuthTokenUpdateStrategy")),
                     settings,
                     optionalSecurityGroupIds(params));
             String result = replicationGroupXml(group);
@@ -370,7 +371,7 @@ public class ElastiCacheQueryHandler {
             for (ElastiCacheUser u : users) {
                 xml.start("member").raw(userXml(u)).end("member");
             }
-            xml.end("Users").start("Marker").end("Marker");
+            xml.end("Users");
             return Response.ok(AwsQueryResponse.envelope("DescribeUsers", AwsNamespaces.EC, xml.build())).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
@@ -491,6 +492,36 @@ public class ElastiCacheQueryHandler {
         return xml.build();
     }
 
+    // ── Engine Versions ───────────────────────────────────────────────────────
+
+    private Response handleDescribeCacheEngineVersions(MultivaluedMap<String, String> params) {
+        PaginatedResult<ElastiCacheService.CacheEngineVersion> page;
+        try {
+            page = service.describeCacheEngineVersions(
+                    params.getFirst("Engine"), params.getFirst("EngineVersion"),
+                    params.getFirst("CacheParameterGroupFamily"), Boolean.TRUE.equals(ElastiCacheServerlessQueryHandler.bool(params, "DefaultOnly")),
+                    intParam(params, "MaxRecords"), params.getFirst("Marker"));
+        } catch (AwsException e) {
+            return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
+        }
+        XmlBuilder xml = new XmlBuilder().start("CacheEngineVersions");
+        for (ElastiCacheService.CacheEngineVersion v : page.items()) {
+            xml.start("CacheEngineVersion")
+                    .elem("Engine", v.engine())
+                    .elem("EngineVersion", v.engineVersion())
+                    .elem("CacheParameterGroupFamily", v.family())
+                    .elem("CacheEngineDescription", v.engine())
+                    .elem("CacheEngineVersionDescription", v.engine() + " version " + v.engineVersion())
+                    .end("CacheEngineVersion");
+        }
+        xml.end("CacheEngineVersions");
+        if (page.nextToken() != null) {
+            xml.elem("Marker", page.nextToken());
+        }
+        return Response.ok(AwsQueryResponse.envelope("DescribeCacheEngineVersions", AwsNamespaces.EC,
+                xml.build())).build();
+    }
+
     // ── Cache Clusters (Memcached, and single-node Redis/Valkey) ──────────────
 
     private Response handleCreateCacheCluster(MultivaluedMap<String, String> params, String region) {
@@ -577,7 +608,7 @@ public class ElastiCacheQueryHandler {
             for (ElastiCacheService.MemberCacheCluster member : members) {
                 xml.raw(memberCacheClusterXml(member, showNodeInfo));
             }
-            xml.end("CacheClusters").start("Marker").end("Marker");
+            xml.end("CacheClusters");
             return Response.ok(AwsQueryResponse.envelope("DescribeCacheClusters", AwsNamespaces.EC, xml.build())).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
@@ -597,6 +628,7 @@ public class ElastiCacheQueryHandler {
                   .elem("AuthTokenEnabled", authTokenEnabled)
                   .elem("TransitEncryptionEnabled", transitEncryptionEnabled(g))
                   .elem("AtRestEncryptionEnabled", g.isAtRestEncryptionEnabled());
+        appendPendingAuthToken(xml, g);
         if (g.getTransitEncryptionMode() != null) {
             xml.elem("TransitEncryptionMode", g.getTransitEncryptionMode());
         }
@@ -1170,9 +1202,9 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                     .build();
             return Response.ok(AwsQueryResponse.envelope("ValidateIamAuthToken", AwsNamespaces.EC, result)).build();
         } catch (Exception e) {
-            LOG.warnv("ElastiCache token validation error: {0}", e.getMessage());
-            return AwsQueryResponse.error("InvalidToken",
-                    "Failed to validate token: " + e.getMessage(), AwsNamespaces.EC, 400);
+            // No message: it can quote the token, with its security token and signature.
+            LOG.warnv("ElastiCache token validation error: {0}", e.getClass().getSimpleName());
+            return AwsQueryResponse.error("InvalidToken", "Failed to validate token.", AwsNamespaces.EC, 400);
         }
     }
 
@@ -1306,7 +1338,14 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
 
     // a cache uses either AUTH or user groups (RBAC), so attaching a user group turns the token off
     private static boolean authTokenEnabled(ReplicationGroup g) {
-        return g.getAuthMode() == AuthMode.PASSWORD && g.getUserGroupIds().isEmpty();
+        return (g.getAuthMode() == AuthMode.PASSWORD || g.getAuthToken() != null) && g.getUserGroupIds().isEmpty();
+    }
+
+    /** The group and each of its member clusters say that a ROTATE waits for its SET. */
+    private static void appendPendingAuthToken(XmlBuilder xml, ReplicationGroup g) {
+        if (authTokenEnabled(g) && g.rotatesAuthToken()) {
+            xml.start("PendingModifiedValues").elem("AuthTokenStatus", "ROTATING").end("PendingModifiedValues");
+        }
     }
 
     private static String logDeliveryConfigurationsXml(List<LogDeliveryConfiguration> configurations) {
@@ -1349,6 +1388,7 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                   .elem("MultiAZ", g.isMultiAzEnabled() ? "enabled" : "disabled")
                   .elem("AutomaticFailover", g.isAutomaticFailoverEnabled() ? "enabled" : "disabled")
                   .elem("SnapshotRetentionLimit", (long) g.getSnapshotRetentionLimit());
+        appendPendingAuthToken(xml, g);
         if (g.getTransitEncryptionMode() != null) {
             xml.elem("TransitEncryptionMode", g.getTransitEncryptionMode());
         }
@@ -1467,20 +1507,8 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                 // MinimumEngineVersion: the only value AWS documents; no valkey-specific one is published.
                 .elem("MinimumEngineVersion", "6.0")
                 .raw(memberListXml("UserGroupIds", service.userGroupIdsContaining(u.getUserId())))
-                .elem("ARN", userArn(u))
+                .elem("ARN", service.userArn(regionResolver.getAccountId(), u))
                 .build();
-    }
-
-    /**
-     * The ARN stored at CreateUser. Users persisted before it was stored keep the default-region ARN
-     * they were always reported with, so their identity stays stable.
-     */
-    private String userArn(ElastiCacheUser u) {
-        if (u.getArn() != null) {
-            return u.getArn();
-        }
-        return AwsArnUtils.Arn.of("elasticache", regionResolver.getDefaultRegion(),
-                regionResolver.getAccountId(), "user:" + u.getUserId()).toString();
     }
 
     private static UserAuthentication resolveUserAuthentication(MultivaluedMap<String, String> params) {

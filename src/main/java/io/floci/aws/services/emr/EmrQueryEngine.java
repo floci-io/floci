@@ -1,8 +1,9 @@
 package io.floci.aws.services.emr;
 
-import java.net.URI;
+import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -25,6 +26,15 @@ interface EmrQueryEngine {
      */
     int PORT = 8889;
     /**
+     * The port the coordinator and workers serve HTTPS on with in-transit encryption, unless the cluster's
+     * {@code <engine>-config} names another: "Presto on Amazon EMR uses port 8446 for internal HTTPS by default. The
+     * port used for internal communication must be the same port used for client HTTPS access to the Presto
+     * coordinator" (Release Guide, "Using SSL/TLS and configuring LDAPS with Presto"), {@code http-server.https.port}
+     * 8446 for Trino's coordinator and workers from emr-6.1.0 (Management Guide, "Understanding in-transit
+     * encryption").
+     */
+    int HTTPS_PORT = 8446;
+    /**
      * A catalog's name as Floci takes it: the engine's own, letters, digits and underscores, which the entrypoint
      * passes as the name of a shell variable.
      */
@@ -40,6 +50,11 @@ interface EmrQueryEngine {
     String PASSWORD_AUTHENTICATOR_VARIABLE = "FLOCI_ENGINE_PASSWORD_AUTHENTICATOR";
     /** The prefix of the variables it writes its catalogs from, one each, the rest of whose name names it. */
     String CATALOG_PREFIX = "FLOCI_ENGINE_CATALOG_";
+    /**
+     * The variable it writes the certificate chain of the cluster's certificates from, which its catalogs trust in the
+     * cluster's metastore where that serves TLS ({@link ClusterStorage.QueryEngine#metastoreTls}).
+     */
+    String METASTORE_CA_VARIABLE = "FLOCI_ENGINE_METASTORE_CA";
     /** The folder of the cluster's image that holds EMR's command for the engine's CLI ({@link #commandName}). */
     String COMMAND_FOLDER = "/usr/bin";
 
@@ -106,9 +121,11 @@ interface EmrQueryEngine {
 
     /**
      * A worker's {@code config.properties}: no coordinator, finding it on the primary node named {@code primaryHost} at
-     * the cluster's {@link #port}, the cluster's {@code secret}, and the cluster's {@code <engine>-config} after these.
+     * {@code coordinatorPort}, the port the coordinator's {@code <engine>-config} gives it ({@link #port}), the
+     * cluster's {@code secret}, and its node's {@code <engine>-config} after these.
      */
-    Map<String, String> workerConfig(Map<String, String> classification, String primaryHost, String secret);
+    Map<String, String> workerConfig(Map<String, String> classification, String primaryHost, int coordinatorPort,
+                                     String secret);
 
     /**
      * A worker's {@code node.properties} additions: the address the other nodes reach it at, its node's {@code host},
@@ -118,11 +135,12 @@ interface EmrQueryEngine {
 
     /**
      * The engine's catalogs, by name, for {@code connectors}, the cluster's {@code <engine>-connector-<catalog>}
-     * classifications' properties by catalog: their metastore on the primary node, at {@code metastoreHost}, and
-     * Floci's S3 and Glue at {@code endpoint} in {@code region}.
+     * classifications' properties by catalog: their metastore on the primary node, at {@code metastoreHost}, over TLS
+     * where it serves it ({@code metastoreTls}) and the engine reaches it so, and Floci's S3 and Glue at
+     * {@code endpoint} in {@code region}.
      */
     Map<String, Map<String, String>> catalogs(Map<String, Map<String, String>> connectors, String metastoreHost,
-                                              String endpoint, String region);
+                                              boolean metastoreTls, String endpoint, String region);
 
     /**
      * Why the engine does not run with {@code config}, the cluster's {@code <engine>-config} properties, as it would
@@ -150,10 +168,8 @@ interface EmrQueryEngine {
         if (!template.contains("%s")) {
             return template;
         }
-        return EmrReleaseCatalog.release(releaseLabel)
-                .flatMap(release -> release.applications().stream()
-                        .filter(application -> application().equals(application.name())).findFirst())
-                .map(application -> template.formatted(application.version()))
+        return EmrReleaseCatalog.applicationVersion(releaseLabel, application())
+                .map(version -> template.formatted(version))
                 .orElse(null);
     }
 
@@ -162,10 +178,14 @@ interface EmrQueryEngine {
      * cluster's own under {@link #hostLabel}, as EMR's clients reach the primary node's.
      */
     default String address(String baseUrl, String clusterId) {
-        URI base = URI.create(baseUrl);
-        return base.getScheme() + "://" + clusterId.toLowerCase(Locale.ROOT) + "." + hostLabel() + "."
-                + base.getRawAuthority();
+        return EmrClusterHostRoutes.address(hostLabel(), baseUrl, clusterId);
     }
+
+    /**
+     * The engine's {@code config.properties} settings with in-transit encryption, on {@code port}, with the primary
+     * node's {@code stores}, the primary node named {@code primaryHost} ({@link #httpsSettings}).
+     */
+    Map<String, String> tls(String primaryHost, int port, EmrTlsCertificates.Stores stores);
 
     /** Every engine Floci runs. */
     static List<EmrQueryEngine> all() {
@@ -174,23 +194,106 @@ interface EmrQueryEngine {
 
     /**
      * The port the engine listens on: the {@code http-server.http.port} of the cluster's {@code <engine>-config}, or
-     * EMR's.
+     * EMR's, as for one that names no port, which the engine refuses as it starts, saying so in its log.
      */
     static int port(Map<String, String> config) {
-        String port = config.get("http-server.http.port");
-        if (port != null) {
-            try {
-                return Integer.parseInt(port.trim());
-            } catch (NumberFormatException ignored) {
-                // The engine refuses it as it starts, and says so in its log.
-            }
-        }
-        return PORT;
+        return EmrSparkSteps.port(config.get("http-server.http.port"), PORT);
+    }
+
+    /**
+     * The port the engine serves clients on: where it serves HTTPS ({@code tls}), the {@code http-server.https.port} of
+     * the cluster's {@code <engine>-config}, or {@link #HTTPS_PORT}; else its {@link #port(Map)}.
+     */
+    static int port(Map<String, String> config, boolean tls) {
+        return tls ? EmrSparkSteps.port(config.get("http-server.https.port"), HTTPS_PORT) : port(config);
     }
 
     /** The address a step's CLI reaches the coordinator at, on the primary node named {@code host}. */
     static String server(String host, int port) {
-        return "http://" + host + ":" + port;
+        return server(host, port, false);
+    }
+
+    /** The same, over HTTPS where the engine serves it ({@code tls}). */
+    static String server(String host, int port, boolean tls) {
+        return (tls ? "https://" : "http://") + host + ":" + port;
+    }
+
+    /**
+     * An engine's {@code config.properties} settings with in-transit encryption, as EMR "Sets http-server.http.enabled
+     * to false on all nodes, which disables HTTP in favor of HTTPS" and "Sets http-server.https.* values" (Release
+     * Guide, "Using SSL/TLS and configuring LDAPS with Presto"), and its "internal communication between the ...
+     * coordinator and workers uses TLS" (Management Guide, "Understanding in-transit encryption"): HTTPS alone on
+     * {@code port}, with the node's key store, and the nodes reaching each other over it with that key store and the
+     * node's trust store, in the engine's {@code trustStorePath} and {@code trustStorePassword}, where the cluster's
+     * certificates give one, else Java's own authorities, as the node's Hadoop trusts; the coordinator found at the
+     * primary node's name, which the cluster's certificates are for.
+     */
+    static Map<String, String> httpsSettings(String primaryHost, int port, EmrTlsCertificates.Stores stores,
+                                             String trustStorePath, String trustStorePassword) {
+        Map<String, String> tls = new LinkedHashMap<>();
+        tls.put("http-server.http.enabled", "false");
+        tls.put("http-server.https.enabled", "true");
+        tls.put("http-server.https.port", String.valueOf(port));
+        tls.put("http-server.https.keystore.path", EmrTlsCertificates.KEY_STORE);
+        tls.put("http-server.https.keystore.key", stores.keyPassword());
+        tls.put("internal-communication.https.required", "true");
+        tls.put("internal-communication.https.keystore.path", EmrTlsCertificates.KEY_STORE);
+        tls.put("internal-communication.https.keystore.key", stores.keyPassword());
+        if (stores.trustStore() != null) {
+            tls.put(trustStorePath, EmrTlsCertificates.TRUST_STORE);
+            tls.put(trustStorePassword, stores.trustPassword());
+        }
+        tls.put("discovery.uri", server(primaryHost, port, true));
+        return tls;
+    }
+
+    /**
+     * A node's {@code node.properties}: the address the other nodes, and the node itself, reach it at, its node's
+     * {@code host}, which the engine would otherwise pick from the node's addresses, link-local ones and those of
+     * other networks among them, and IP addresses, which the cluster's certificates are not for; then the cluster's
+     * {@code <engine>-node}. A worker's ({@link #workerNode}), and the coordinator's with in-transit encryption.
+     */
+    static Map<String, String> addressedNode(Map<String, String> classification, String host) {
+        Map<String, String> node = new LinkedHashMap<>();
+        node.put("node.internal-address", host);
+        node.putAll(classification);
+        return node;
+    }
+
+    /**
+     * EMR's command for the engine's CLI, the executable jar {@code cli}: on the image's Java 17, which a release whose
+     * default is Java 8 has besides, to the cluster's coordinator, whose address {@code serverVariable} holds, unless
+     * the step names a server of its own. Over HTTPS it trusts the node's trust store, its path and password read from
+     * the Hadoop configuration's ssl-server.xml ({@link EmrTlsCertificates#SSL_SERVER_READER}), as the Management
+     * Guide's examples run {@code trino-cli} on a cluster with in-transit encryption naming no server or trust store
+     * ("Using LDAP authentication with Trino"), and its self-signed certificate goes in trustedCertificates.pem for the
+     * cluster's clients to trust ("Using PEM certificates"); where the cluster's certificates give no trust store, it
+     * trusts Java's own authorities, and where the step names a trust store of its own, that one, as the CLI takes each
+     * option once. "PrestoDB and Trino both use the same command line executable, presto-cli", PrestoDB's with the same
+     * trust store options (PrestoDB 0.287's ClientOptions).
+     */
+    static String cliCommand(String cli, String serverVariable) {
+        return """
+                #!/bin/bash
+                java=/usr/lib/jvm/jre-17/bin/java
+                [ -x "$java" ] || java=java
+                own=
+                for argument in "$@"; do
+                  case "$argument" in
+                    --server|--server=*) exec "$java" -jar %1$s "$@" ;;
+                    --truststore-*) own=1 ;;
+                  esac
+                done
+                server="${%2$s:-localhost:%3$d}"
+                trust=()
+                %4$s
+                if [ -z "$own" ] && [ "${server#https://}" != "$server" ]; then
+                  store=$(ssl_server truststore.location)
+                  password=$(ssl_server truststore.password)
+                  [ ! -f "$store" ] || trust=(--truststore-path "$store" --truststore-password "$password")
+                fi
+                exec "$java" -jar %1$s --server "$server" "${trust[@]}" "$@"
+                """.formatted(cli, serverVariable, PORT, EmrTlsCertificates.SSL_SERVER_READER);
     }
 
     /** {@code properties} as the lines of a Java properties file, in their order. */

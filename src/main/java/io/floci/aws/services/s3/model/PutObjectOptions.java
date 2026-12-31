@@ -11,8 +11,13 @@ public class PutObjectOptions {
     private String legalHoldStatus;
     private String contentDisposition;
     private String cacheControl;
+    private String websiteRedirectLocation;
     private String serverSideEncryption;
     private String sseKmsKeyId;
+    // The write's x-amz-server-side-encryption-bucket-key-enabled choice, null where it makes none, and the
+    // encryption context pairs its x-amz-server-side-encryption-context provides, null where it sends none.
+    private Boolean bucketKeyEnabled;
+    private Map<String, String> sseKmsEncryptionContext;
     private String sseCustomerAlgorithm;
     private String sseCustomerKey;
     private String sseCustomerKeyMd5;
@@ -25,6 +30,9 @@ public class PutObjectOptions {
     private String checksumAlgorithm;
     private String ifMatch;
     private String ifNoneMatch;
+    // The operation storing the object, as botocore names it, which a Block Public Access setting may refuse a public
+    // ACL; null for a write no setting refuses one, as a completed multipart upload.
+    private String storingOperation;
     private Map<String, String> tagging;
 
     public String getStorageClass() { return storageClass; }
@@ -48,11 +56,26 @@ public class PutObjectOptions {
     public String getCacheControl() { return cacheControl; }
     public PutObjectOptions withCacheControl(String cacheControl) { this.cacheControl = cacheControl; return this; }
 
+    public String getWebsiteRedirectLocation() { return websiteRedirectLocation; }
+    public PutObjectOptions withWebsiteRedirectLocation(String websiteRedirectLocation) { this.websiteRedirectLocation = websiteRedirectLocation; return this; }
+
     public String getServerSideEncryption() { return serverSideEncryption; }
     public PutObjectOptions withServerSideEncryption(String serverSideEncryption) { this.serverSideEncryption = serverSideEncryption; return this; }
 
     public String getSseKmsKeyId() { return sseKmsKeyId; }
     public PutObjectOptions withSseKmsKeyId(String sseKmsKeyId) { this.sseKmsKeyId = sseKmsKeyId; return this; }
+
+    public Boolean getBucketKeyEnabled() { return bucketKeyEnabled; }
+    public PutObjectOptions withBucketKeyEnabled(Boolean bucketKeyEnabled) {
+        this.bucketKeyEnabled = bucketKeyEnabled;
+        return this;
+    }
+
+    public Map<String, String> getSseKmsEncryptionContext() { return sseKmsEncryptionContext; }
+    public PutObjectOptions withSseKmsEncryptionContext(Map<String, String> sseKmsEncryptionContext) {
+        this.sseKmsEncryptionContext = sseKmsEncryptionContext;
+        return this;
+    }
 
     public String getSseCustomerAlgorithm() { return sseCustomerAlgorithm; }
     public PutObjectOptions withSseCustomerAlgorithm(String sseCustomerAlgorithm) { this.sseCustomerAlgorithm = sseCustomerAlgorithm; return this; }
@@ -89,6 +112,12 @@ public class PutObjectOptions {
 
     public String getIfNoneMatch() { return ifNoneMatch; }
     public PutObjectOptions withIfNoneMatch(String ifNoneMatch) { this.ifNoneMatch = ifNoneMatch; return this; }
+
+    public String getStoringOperation() { return storingOperation; }
+    public PutObjectOptions withStoringOperation(String storingOperation) {
+        this.storingOperation = storingOperation;
+        return this;
+    }
 
     public Map<String, String> getTagging() { return tagging; }
     public PutObjectOptions withTagging(Map<String, String> tagging) { this.tagging = tagging; return this; }

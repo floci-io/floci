@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.TagFixtures.numberedTags;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -27,9 +28,7 @@ class BedrockAgentCoreTagValidationTest {
         ObjectNode tags = MAPPER.createObjectNode();
         tags.put(" ", "");
         tags.put("k".repeat(128), "v".repeat(256));
-        for (int i = 0; i < 48; i++) {
-            tags.put("key-" + i, "value-" + i);
-        }
+        numberedTags(0, 48, "key-", "value-%s").forEach(tags::put);
 
         BedrockAgentCoreTagValidation.validateTags(tags);
         tags.put("extra", "value");
@@ -66,9 +65,7 @@ class BedrockAgentCoreTagValidationTest {
         assertDoesNotThrow(() -> BedrockAgentCoreTagValidation.validateTagMap(tags));
         tags.put(" ", "");
         tags.put("k".repeat(128), "v".repeat(256));
-        for (int i = 0; i < 48; i++) {
-            tags.put("key-" + i, "value-" + i);
-        }
+        tags.putAll(numberedTags(0, 48, "key-", "value-%s"));
         assertDoesNotThrow(() -> BedrockAgentCoreTagValidation.validateTags(MAPPER.valueToTree(tags)));
         assertDoesNotThrow(() -> BedrockAgentCoreTagValidation.validateTagMap(tags));
         assertDoesNotThrow(() -> BedrockAgentCoreTagValidation.validateTags(null));
@@ -111,10 +108,7 @@ class BedrockAgentCoreTagValidationTest {
                 + "Member must have length less than or equal to 256, "
                 + "Member must satisfy regular expression pattern: "
                 + BedrockAgentCoreTagFixtures.EXPECTED_TAG_PATTERN + "]";
-        Map<String, String> tooMany = new LinkedHashMap<>();
-        for (int i = 0; i < 51; i++) {
-            tooMany.put("key-" + i, "value");
-        }
+        Map<String, String> tooMany = numberedTags(0, 51, "key-", "value");
         return Stream.of(
                 Arguments.of(Map.of("", "value"), prefix + keyRules),
                 Arguments.of(Map.of("k".repeat(129), "value"), prefix + keyRules),

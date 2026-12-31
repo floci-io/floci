@@ -1,5 +1,6 @@
 package io.floci.aws.services.ce;
 
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -9,7 +10,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.testing.CostExplorerRequests.costExplorer;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
@@ -22,7 +23,6 @@ import static org.hamcrest.Matchers.startsWith;
 @QuarkusTest
 class CostAnomalyIntegrationTest {
 
-    private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String REGION = "us-east-1";
     private static final Map<String, Object> THRESHOLD_EXPRESSION = Map.of("Dimensions", Map.of(
             "Key", "ANOMALY_TOTAL_IMPACT_ABSOLUTE", "Values", List.of("100"),
@@ -238,13 +238,6 @@ class CostAnomalyIntegrationTest {
     }
 
     private ValidatableResponse request(String account, String region, String action, Map<String, Object> body) {
-        return given()
-                .contentType(CONTENT_TYPE)
-                .header("X-Amz-Target", "AWSInsightsIndexService." + action)
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account
-                        + "/20260101/" + region + "/ce/aws4_request")
-                .body(body)
-                .when().post("/")
-                .then();
+        return costExplorer(EnforcementFixtures.auth(account, region, "ce"), action, body);
     }
 }

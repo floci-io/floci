@@ -5,8 +5,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.UserPool;
@@ -21,6 +21,7 @@ import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.ses.SesService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -748,6 +749,13 @@ class CognitoCustomEmailSenderTest {
         @Override
         public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
                                                      TypeReference<Map<String, V>> typeReference) {
+            return AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
+        }
+
+        @Override
+        public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
+                                                     TypeReference<Map<String, V>> typeReference,
+                                                     WriteProfile profile) {
             return AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
         }
     }

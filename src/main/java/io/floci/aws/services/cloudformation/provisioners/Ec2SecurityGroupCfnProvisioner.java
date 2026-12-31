@@ -1,16 +1,19 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.IpRange;
 import io.floci.aws.services.ec2.model.Ipv6Range;
 import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.model.SecurityGroupRule;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -40,7 +43,8 @@ import java.util.stream.Collectors;
  *
  * <p>The inline {@code SecurityGroupIngress}/{@code SecurityGroupEgress} properties share their
  * rule-object mapping with the standalone rule resources, through
- * {@link Ec2SecurityGroupRuleCfnProvisioner#toIpPermission}.
+ * {@link Ec2SecurityGroupRuleCfnProvisioner#toIpPermission}. The first inline egress rules replace the
+ * egress EC2 gives every new group; an omitted or empty list keeps it.
  *
  * <p>An update that keeps the group records what it is about to change (the rules it authorizes
  * and revokes, the tag keys it touches, and the ownership records it replaces) in
@@ -80,7 +84,9 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, String> desiredTags = ctx.resolveTags(props, "Tags");
         Ec2Tags.validatedTags(desiredTags);
-        CloudFormationTemplateEngine engine = ctx.engine();
+        // Read before the group is created, so a rule that is refused leaves no group behind.
+        List<IpPermission> ingressRules = declaredRules(props, "SecurityGroupIngress", ctx.engine());
+        List<IpPermission> egressRules = declaredRules(props, "SecurityGroupEgress", ctx.engine());
         String region = ctx.region();
         String groupName = ctx.resolveOptional(props, "GroupName");
         if (groupName == null || groupName.isBlank()) {
@@ -118,15 +124,17 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         // that the template no longer declares. Ownership is scoped by the keys recorded in the
         // internal attributes, so a rule owned by a standalone resource is never revoked here.
         UnaryOperator<String> peerGroupId = peerGroupIdResolver(region, sg.getVpcId());
-        RulePlan ingress = planRules(props, "SecurityGroupIngress", sg.getIpPermissions(), engine, peerGroupId,
+        RulePlan ingress = planRules(ingressRules, sg.getIpPermissions(), peerGroupId,
                 r.getAttributes().get(INGRESS_RULES_ATTR));
-        RulePlan egress = planRules(props, "SecurityGroupEgress", sg.getIpPermissionsEgress(), engine, peerGroupId,
+        RulePlan egress = planRules(egressRules, sg.getIpPermissionsEgress(), peerGroupId,
                 r.getAttributes().get(EGRESS_RULES_ATTR));
         // AWS updates Tags in place and keeps a tag added outside the stack, so a reused group has
         // only the keys the last deployment wrote removed; a new group carries no tags yet.
         boolean reused = reconciled != null;
         Set<String> ownedTags = reused ? Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx) : Set.of();
         String groupId = sg.getGroupId();
+        boolean firstEgressRules = !egress.declaredKeys().isEmpty()
+                && (!reused || parseRuleKeys(r.getAttributes().get(EGRESS_RULES_ATTR)).isEmpty());
         CfnRollback.guarded(r, ctx, !reused, () -> delete(SECURITY_GROUP, groupId, region), () -> undoInPlace(r), () -> {
             if (reused && ctx.isUpdate()) {
                 snapshotInPlace(r, region, groupId, ingress, egress, ownedTags, desiredTags);
@@ -141,6 +149,9 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             for (IpPermission perm : egress.revoke()) {
                 ec2Service.revokeSecurityGroupEgress(region, groupId, List.of(perm));
             }
+            if (firstEgressRules) {
+                revokeDefaultEgress(groupId, egress.declaredKeys(), ctx);
+            }
             for (IpPermission perm : egress.authorize()) {
                 ec2Service.authorizeSecurityGroupEgress(region, groupId, List.of(perm));
             }
@@ -154,12 +165,13 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(UPDATE_SNAPSHOT_ATTR);
-        return UpdateCleanupResult.notApplicable();
+        return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(UPDATE_SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
     }
 
     /**
@@ -183,6 +195,21 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
                 "InvalidGroup.NotFound");
     }
 
+    /**
+     * Revokes the egress rules EC2 gave the group by itself, IPv4 and IPv6, except one its template
+     * declares. The update snapshot leaves them out on purpose: CloudFormation does not add them again,
+     * whether the declared rules are removed later or the update rolls back.
+     */
+    private void revokeDefaultEgress(String groupId, Set<String> declaredKeys, ProvisionContext ctx) {
+        for (SecurityGroupRule rule : Ec2SecurityGroupRuleCfnProvisioner.defaultEgressRules(ec2Service, groupId,
+                candidate -> declaredKeys.contains(ruleKey(candidate)), ctx)) {
+            CfnDeletes.safeDelete("default egress rule", rule.getSecurityGroupRuleId(),
+                    () -> ec2Service.revokeSecurityGroupRulesByIds(ctx.region(), groupId,
+                            List.of(rule.getSecurityGroupRuleId()), true),
+                    "InvalidSecurityGroupRuleId.NotFound");
+        }
+    }
+
     /** The VPC a security group would land in for this template value: the default when omitted. */
     private String effectiveVpcId(String vpcId, String region) {
         return vpcId != null && !vpcId.isEmpty() ? vpcId : String.valueOf(ec2Service.resolveDefaultVpcId(region));
@@ -192,6 +219,18 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
     private record RulePlan(List<IpPermission> authorize, List<IpPermission> revoke, Set<String> declaredKeys) {
     }
 
+    /** One direction's inline rules as the template declares them. */
+    private static List<IpPermission> declaredRules(JsonNode props, String property,
+                                                    CloudFormationTemplateEngine engine) {
+        List<IpPermission> declared = new ArrayList<>();
+        if (props != null && props.has(property)) {
+            for (JsonNode rule : props.get(property)) {
+                declared.add(Ec2SecurityGroupRuleCfnProvisioner.toIpPermission(rule, engine));
+            }
+        }
+        return declared;
+    }
+
     /**
      * Plans one direction's inline rules: authorizes each declared rule whose source the group does
      * not already carry (one call per rule so a reject cannot take its siblings down), and revokes a rule this
@@ -199,15 +238,8 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
      * resource declared were recorded in {@code storedKeys}, so only its own rules are revoked; a
      * rule a standalone SecurityGroupIngress/Egress resource added is never in that set.
      */
-    private static RulePlan planRules(JsonNode props, String property, List<IpPermission> existing,
-                                      CloudFormationTemplateEngine engine, UnaryOperator<String> peerGroupId,
-                                      String storedKeys) {
-        List<IpPermission> declared = new ArrayList<>();
-        if (props != null && props.has(property)) {
-            for (JsonNode rule : props.get(property)) {
-                declared.add(Ec2SecurityGroupRuleCfnProvisioner.toIpPermission(rule, engine));
-            }
-        }
+    private static RulePlan planRules(List<IpPermission> declared, List<IpPermission> existing,
+                                      UnaryOperator<String> peerGroupId, String storedKeys) {
         Set<String> declaredKeys = new LinkedHashSet<>();
         for (IpPermission perm : declared) {
             declaredKeys.add(permissionKey(perm, peerGroupId));
@@ -227,11 +259,45 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         List<IpPermission> revoke = new ArrayList<>();
         for (IpPermission existingPermission : existing) {
             String key = permissionKey(existingPermission, peerGroupId);
-            if (priorKeys.contains(key) && !declaredKeys.contains(key)) {
+            // Ownership recorded before CIDRs were canonicalised keys the spelling the template used.
+            boolean owned = priorKeys.contains(key)
+                    || priorKeys.contains(permissionKey(existingPermission, peerGroupId, UnaryOperator.identity(), true));
+            if (owned && !declaredKeys.contains(key)) {
                 revoke.add(existingPermission);
             }
         }
         return new RulePlan(authorize, revoke, declaredKeys);
+    }
+
+    /** Whether the group with these attributes declares {@code rule} in its inline rules. */
+    static boolean declaresInline(Map<String, String> groupAttributes, SecurityGroupRule rule) {
+        return parseRuleKeys(groupAttributes.get(rule.isEgress() ? EGRESS_RULES_ATTR : INGRESS_RULES_ATTR))
+                .contains(ruleKey(rule));
+    }
+
+    /** The {@link #permissionKey} of a recorded rule, which names its one source. */
+    static String ruleKey(SecurityGroupRule rule) {
+        IpPermission permission = new IpPermission();
+        permission.setIpProtocol(rule.getIpProtocol());
+        permission.setFromPort(rule.getFromPort());
+        permission.setToPort(rule.getToPort());
+        if (rule.getCidrIpv4() != null) {
+            permission.setIpRanges(List.of(new IpRange(rule.getCidrIpv4())));
+        }
+        if (rule.getCidrIpv6() != null) {
+            permission.setIpv6Ranges(List.of(new Ipv6Range(rule.getCidrIpv6())));
+        }
+        if (rule.getReferencedGroupInfo() != null) {
+            UserIdGroupPair peer = new UserIdGroupPair();
+            peer.setGroupId(rule.getReferencedGroupInfo().getGroupId());
+            permission.setUserIdGroupPairs(List.of(peer));
+        }
+        if (rule.getPrefixListId() != null) {
+            PrefixListId prefixList = new PrefixListId();
+            prefixList.setPrefixListId(rule.getPrefixListId());
+            permission.setPrefixListIds(List.of(prefixList));
+        }
+        return permissionKey(permission, UnaryOperator.identity());
     }
 
     private static void putRuleKeys(StackResource r, String attrKey, Set<String> keys) {
@@ -402,13 +468,27 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
      * are left out: AWS treats a rule differing only by description as the same rule.
      */
     private static String permissionKey(IpPermission p, UnaryOperator<String> peerGroupId) {
+        return permissionKey(p, peerGroupId, CidrCanonicalizer::canonicalOrSelf, false);
+    }
+
+    /**
+     * EC2 stores rule CIDRs canonicalised, so a template's "10.0.0.5/8" has to key the same as the
+     * stored "10.0.0.0/8" or every update re-authorizes it into InvalidPermission.Duplicate.
+     * {@code cidr} maps each CIDR to its keyed spelling; identity reproduces the keys an earlier
+     * Floci recorded, before CIDRs were canonicalised. {@code rawShape} keys the protocol and ports
+     * as the permission spells them, as that Floci did; otherwise they key as EC2 compares them, so
+     * an explicit all-traffic rule with ports 0/0 matches the stored default that has none.
+     */
+    private static String permissionKey(IpPermission p, UnaryOperator<String> peerGroupId,
+                                        UnaryOperator<String> cidr, boolean rawShape) {
         return String.join("|",
-                String.valueOf(p.getIpProtocol()),
-                String.valueOf(p.getFromPort()),
-                String.valueOf(p.getToPort()),
-                p.getIpRanges().stream().map(IpRange::getCidrIp).filter(Objects::nonNull).sorted()
+                rawShape ? p.getIpProtocol() + "|" + p.getFromPort() + "|" + p.getToPort()
+                        : SecurityGroupPolicy.ruleShape(p),
+                p.getIpRanges().stream().map(IpRange::getCidrIp).filter(Objects::nonNull)
+                        .map(cidr).sorted()
                         .collect(Collectors.joining(",")),
-                p.getIpv6Ranges().stream().map(Ipv6Range::getCidrIpv6).filter(Objects::nonNull).sorted()
+                p.getIpv6Ranges().stream().map(Ipv6Range::getCidrIpv6).filter(Objects::nonNull)
+                        .map(cidr).sorted()
                         .collect(Collectors.joining(",")),
                 p.getUserIdGroupPairs().stream()
                         .map(g -> peerIdentity(g, peerGroupId))

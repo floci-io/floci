@@ -1,12 +1,12 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
@@ -15,16 +15,26 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
+import software.amazon.awssdk.services.cloudwatchlogs.model.DescribeDestinationsResponse;
+import software.amazon.awssdk.services.cloudwatchlogs.model.Destination;
+import software.amazon.awssdk.services.cloudwatchlogs.model.PolicyType;
+import software.amazon.awssdk.services.cloudwatchlogs.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.cloudwatchlogs.model.Scope;
 import tools.jackson.core.type.TypeReference;
 
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 class CloudWatchLogsCrossAccountIntegrationTest {
@@ -144,6 +154,101 @@ class CloudWatchLogsCrossAccountIntegrationTest {
             assertEquals(Map.of(),
                     client.listTagsForResource(request -> request.resourceArn(arn)).tags());
         }
+    }
+
+    @Test
+    void destinationsAreDescribedByPrefixAndDeletedThroughAwsSdk() {
+        String prefix = "sdk-listed-" + UUID.randomUUID().toString().substring(0, 8) + "-";
+        try (CloudWatchLogsClient client = AwsTestClients.create(
+                CloudWatchLogsClient.builder(), "AKID", Region.US_EAST_1)) {
+            for (String suffix : List.of("b", "a", "c")) {
+                registerDestinationCleanup(prefix + suffix);
+                client.putDestination(request -> request.destinationName(prefix + suffix)
+                        .targetArn("arn:aws:kinesis:us-east-1:000000000000:stream/logs")
+                        .roleArn("arn:aws:iam::000000000000:role/logs"));
+            }
+            client.putDestinationPolicy(request -> request.destinationName(prefix + "a").accessPolicy("{}"));
+
+            DescribeDestinationsResponse firstPage = client.describeDestinations(request -> request
+                    .destinationNamePrefix(prefix).limit(2));
+            assertEquals(List.of(prefix + "a", prefix + "b"),
+                    firstPage.destinations().stream().map(Destination::destinationName).toList());
+            assertEquals("{}", firstPage.destinations().getFirst().accessPolicy());
+            assertEquals("arn:aws:kinesis:us-east-1:000000000000:stream/logs",
+                    firstPage.destinations().getFirst().targetArn());
+            assertNotNull(firstPage.nextToken());
+
+            DescribeDestinationsResponse secondPage = client.describeDestinations(request -> request
+                    .destinationNamePrefix(prefix).limit(2).nextToken(firstPage.nextToken()));
+            assertEquals(List.of(prefix + "c"),
+                    secondPage.destinations().stream().map(Destination::destinationName).toList());
+            assertNull(secondPage.nextToken());
+
+            client.deleteDestination(request -> request.destinationName(prefix + "b"));
+            assertEquals(List.of(prefix + "a", prefix + "c"),
+                    client.describeDestinations(request -> request.destinationNamePrefix(prefix))
+                            .destinations().stream().map(Destination::destinationName).toList());
+
+            ResourceNotFoundException missing = assertThrows(ResourceNotFoundException.class,
+                    () -> client.deleteDestination(request -> request.destinationName(prefix + "b")));
+            assertEquals("ResourceNotFoundException", missing.awsErrorDetails().errorCode());
+        }
+    }
+
+    @Test
+    void accountPolicyIsDeletedThroughAwsSdk() {
+        String name = "sdk-deleted-" + UUID.randomUUID().toString().substring(0, 8);
+        try (CloudWatchLogsClient client = AwsTestClients.create(
+                CloudWatchLogsClient.builder(), "AKID", Region.AP_SOUTHEAST_2)) {
+            client.putAccountPolicy(request -> request.policyName(name).policyDocument("{}")
+                    .policyType(PolicyType.DATA_PROTECTION_POLICY).scope(Scope.ALL));
+
+            client.deleteAccountPolicy(request -> request.policyName(name)
+                    .policyType(PolicyType.DATA_PROTECTION_POLICY));
+
+            assertEquals(List.of(), client.describeAccountPolicies(request -> request
+                    .policyType(PolicyType.DATA_PROTECTION_POLICY)).accountPolicies());
+            ResourceNotFoundException missing = assertThrows(ResourceNotFoundException.class,
+                    () -> client.deleteAccountPolicy(request -> request.policyName(name)
+                            .policyType(PolicyType.DATA_PROTECTION_POLICY)));
+            assertEquals("ResourceNotFoundException", missing.awsErrorDetails().errorCode());
+            assertEquals("Specified resource does not exists!", missing.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void deleteAccountPolicyRequiresAKnownPolicyType() {
+        json("Logs_20140328.DeleteAccountPolicy", "{\"policyName\":\"any\",\"policyType\":\"UNKNOWN_POLICY\"}")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
+    void describeDestinationsRejectsAnOutOfRangeLimit() {
+        json("Logs_20140328.DescribeDestinations", "{\"limit\":51}")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
+    void deleteDestinationRequiresAName() {
+        json("Logs_20140328.DeleteDestination", "{}")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
+    void destinationNamesMustBeStrings() {
+        String name = "12345";
+        registerDestinationCleanup(name);
+        json("Logs_20140328.PutDestination", """
+                {"destinationName":"%s","targetArn":"arn:aws:kinesis:us-east-1:000000000000:stream/logs",
+                 "roleArn":"arn:aws:iam::000000000000:role/logs"}
+                """.formatted(name)).then().statusCode(200);
+
+        json("Logs_20140328.DeleteDestination", "{\"destinationName\":12345}")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        json("Logs_20140328.DescribeDestinations", "{\"DestinationNamePrefix\":12345}")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        json("Logs_20140328.DescribeDestinations", "{\"DestinationNamePrefix\":\"12345\"}")
+                .then().statusCode(200).body("destinations.destinationName", hasItem(name));
     }
 
     private String putTaggedDestination(String name) {

@@ -1,11 +1,11 @@
 package io.floci.aws.services.rds.proxy;
 
-import io.floci.aws.config.CertificateMetadata;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.FlociVersion;
 import io.floci.aws.config.ServerCertificateRenewal;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.acm.CertificateGenerator;
+import io.floci.core.tls.CertificateMetadata;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;

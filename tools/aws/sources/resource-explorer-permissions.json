@@ -1,0 +1,270 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_Operations.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_AssociateDefaultView.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_BatchGetView.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_CreateIndex.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_CreateView.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_DeleteIndex.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_DeleteView.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_DisassociateDefaultView.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_GetAccountLevelServiceConfiguration.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_GetDefaultView.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_GetIndex.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_GetManagedView.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_GetView.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_ListIndexes.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_ListIndexesForMembers.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_ListManagedViews.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_ListResources.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_ListStreamingAccessForServices.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_ListSupportedResourceTypes.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_ListTagsForResource.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_ListViews.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_Search.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_TagResource.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_UntagResource.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_UpdateIndexType.html",
+      "https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_UpdateView.html"
+    ],
+    "fetcher": "tools/aws/fetch_resource_explorer_permissions.py",
+    "retrieved": "2026-12-20",
+    "note": "Each operation's minimum permissions, as its page of the API reference lists them: each action, with the words the page gives its resource, copied as they stand."
+  },
+  "minimumPermissions": [
+    {
+      "operation": "AssociateDefaultView",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:AssociateDefaultView",
+          "resource": "No specific resource (*). However, an index must be present in the AWS Region in which you call the operation."
+        }
+      ]
+    },
+    {
+      "operation": "BatchGetView",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:BatchGetView",
+          "resource": "No specific resource (*)."
+        },
+        {
+          "action": "resource-explorer-2:GetView",
+          "resource": "the ARN of each view you want to retrieve."
+        }
+      ]
+    },
+    {
+      "operation": "CreateIndex",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:CreateIndex",
+          "resource": "The ARN of the index (as it will exist after the operation completes) in the AWS Region and account in which you're trying to create the index. Use the wildcard character ( * ) at the end of the string to match the eventual UUID. For example, the following Resource element restricts the role or user to creating an index in only the us-east-2 Region of the specified account."
+        },
+        {
+          "action": "iam:CreateServiceLinkedRole",
+          "resource": "No specific resource (*)."
+        }
+      ]
+    },
+    {
+      "operation": "CreateView",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:CreateView",
+          "resource": "This can be * to allow creation of a view in any AWS Region in the account. The ARN of the view as it exists after the view is created. This can be * to allow creating a view in any AWS Region in the account with any name. It can also be similar to the following example that restricts a role's or user's ability to create a view in only the specified AWS Region and with only the specified name prefix. arn:aws:resource-explorer-2: <region> : <AccountId> :view/NamePrefix*"
+        }
+      ]
+    },
+    {
+      "operation": "DeleteIndex",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:DeleteIndex",
+          "resource": "The ARN of the index in the AWS Region in which you call this operation."
+        }
+      ]
+    },
+    {
+      "operation": "DeleteView",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:DeleteView",
+          "resource": "The ARN of the view to delete."
+        }
+      ]
+    },
+    {
+      "operation": "DisassociateDefaultView",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:DisassociateDefaultView",
+          "resource": "No specific resource (*). However, an index must be present in the AWS Region in which you call the operation."
+        }
+      ]
+    },
+    {
+      "operation": "GetAccountLevelServiceConfiguration",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:GetAccountLevelServiceConfiguration",
+          "resource": "No specific resource (*)."
+        }
+      ]
+    },
+    {
+      "operation": "GetDefaultView",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:GetDefaultView",
+          "resource": "No specific resource (*). However, an index must be present in the AWS Region in which you call the operation."
+        }
+      ]
+    },
+    {
+      "operation": "GetIndex",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:GetIndex",
+          "resource": "The ARN of the index in the AWS Region in which you call this operation."
+        }
+      ]
+    },
+    {
+      "operation": "GetManagedView",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:GetManagedViews",
+          "resource": "The ARN of the specified view."
+        }
+      ]
+    },
+    {
+      "operation": "GetView",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:GetView",
+          "resource": "The ARN of the specified view."
+        }
+      ]
+    },
+    {
+      "operation": "ListIndexes",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:ListIndexes",
+          "resource": "No specific resource (*)."
+        }
+      ]
+    },
+    {
+      "operation": "ListIndexesForMembers",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:ListIndexesForMembers",
+          "resource": "No specific resource (*)."
+        }
+      ]
+    },
+    {
+      "operation": "ListManagedViews",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:ListManagedViews",
+          "resource": "The ARN of the specified view."
+        }
+      ]
+    },
+    {
+      "operation": "ListResources",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:Search",
+          "resource": "No specific resource (*)."
+        }
+      ]
+    },
+    {
+      "operation": "ListStreamingAccessForServices",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:ListStreamingAccessForServices",
+          "resource": "No specific resource (*)."
+        }
+      ]
+    },
+    {
+      "operation": "ListSupportedResourceTypes",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:ListSupportedResourceTypes",
+          "resource": "No specific resource (*)."
+        }
+      ]
+    },
+    {
+      "operation": "ListTagsForResource",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:ListTagsForResource",
+          "resource": "The ARN of the resource whose tags you want to view."
+        }
+      ]
+    },
+    {
+      "operation": "ListViews",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:ListViews",
+          "resource": "No specific resource (*)."
+        }
+      ]
+    },
+    {
+      "operation": "Search",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:Search",
+          "resource": "The ARN of the specified view, or if a view isn't specified, the default view for the AWS Region in which you call this operation."
+        }
+      ]
+    },
+    {
+      "operation": "TagResource",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:TagResource",
+          "resource": "The ARN of the specified view or index that you want to tag."
+        }
+      ]
+    },
+    {
+      "operation": "UntagResource",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:UntagResource",
+          "resource": "The ARN of the specified view or index from which you want to remove a tag."
+        }
+      ]
+    },
+    {
+      "operation": "UpdateIndexType",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:UpdateIndexType",
+          "resource": "The ARN of the index in the AWS Region in which you call this operation."
+        }
+      ]
+    },
+    {
+      "operation": "UpdateView",
+      "permissions": [
+        {
+          "action": "resource-explorer-2:UpdateView",
+          "resource": "The ARN of the specified view."
+        }
+      ]
+    }
+  ]
+}

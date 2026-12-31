@@ -814,7 +814,9 @@ public class PypiserverSidecarClient implements RepositorySidecarManager {
      * ({@code 1.0-1} means {@code 1.0.post1}) <em>unless</em> {@link #isWheelBuildTag} says the
      * digits are actually a PEP 427 wheel build tag instead, which looks identical but does end
      * the version right there. All of those start right after the matched text the same way, so
-     * both separators are checked for and rejected as real continuations.
+     * both separators are checked for and rejected as real continuations. The keywords and aliases are matched
+     * without regard to case: PEP 440 says "All ascii letters should be interpreted case insensitively within a
+     * version", so {@code 1.0.RC1} continues {@code 1.0} as {@code 1.0.rc1} does.
      */
     private static boolean versionBoundaryEndsAt(String assetName, int after) {
         if (after == assetName.length()) {
@@ -824,7 +826,7 @@ public class PypiserverSidecarClient implements RepositorySidecarManager {
         if (next == '+' || (next != '-' && next != '.')) {
             return false;
         }
-        String remainder = assetName.substring(after + 1);
+        String remainder = assetName.substring(after + 1).toLowerCase(Locale.ROOT);
         if (remainder.isEmpty()) {
             return true;
         }

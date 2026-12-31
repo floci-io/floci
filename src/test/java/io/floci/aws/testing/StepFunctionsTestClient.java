@@ -105,6 +105,27 @@ public final class StepFunctionsTestClient {
                 .contentType(contentType).body(MAPPER.valueToTree(body).toString()).post("/");
     }
 
+    /** A KMS request that must succeed. */
+    public Response kms(String account, String operation, Map<String, ?> body) {
+        Response response = json(account, "kms", "TrentService." + operation, "application/x-amz-json-1.1", body);
+        response.then().statusCode(200);
+        return response;
+    }
+
+    /** Creates a customer managed key, whose deletion the end of the test schedules, and returns its ARN. */
+    public String customerManagedKey(String account) {
+        String key = kms(account, "CreateKey", Map.of()).jsonPath().getString("KeyMetadata.Arn");
+        cleanup.register(() -> kms(account, "ScheduleKeyDeletion", Map.of("KeyId", key, "PendingWindowInDays", 7)));
+        return key;
+    }
+
+    /** Encrypts {@code machine}, whose definition stays {@code definition}, with the KMS key {@code key}. */
+    public void encrypt(String account, String machine, String definition, String key) {
+        request(account, "UpdateStateMachine", Map.of("stateMachineArn", machine, "definition", definition,
+                "encryptionConfiguration", Map.of("type", "CUSTOMER_MANAGED_KMS_KEY", "kmsKeyId", key)))
+                .then().statusCode(200);
+    }
+
     /** Creates a state machine in us-east-1, which the end of the test stops and deletes. */
     public String createMachine(String account, String namePrefix, String definition, String type, String role) {
         return createMachineNamed(account, namePrefix + UUID.randomUUID(), definition, type, role);

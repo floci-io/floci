@@ -14,12 +14,30 @@ public class CapacityProvider {
     /**
      * {@code CREATE_COMPLETE}, {@code DELETE_IN_PROGRESS} and the rest. Separate from
      * {@link #status}, whose only values are PROVISIONING, ACTIVE, DEPROVISIONING and INACTIVE:
-     * a delete leaves the provider ACTIVE and reports its progress here.
+     * the delete response reports progress before a describe reports completion.
      */
     private String updateStatus;
     private String type;
     private Map<String, Object> autoScalingGroupProvider;
     private volatile Map<String, String> tags = new HashMap<>();
+
+    /** Deleted records remain available for explicit descriptions by name or ARN. */
+    public boolean deleted() {
+        return "INACTIVE".equals(status);
+    }
+
+    /** Returns a snapshot so the delete response and the stored terminal state stay distinct. */
+    public CapacityProvider withStatus(String newStatus, String newUpdateStatus) {
+        CapacityProvider copy = new CapacityProvider();
+        copy.capacityProviderArn = capacityProviderArn;
+        copy.name = name;
+        copy.status = newStatus;
+        copy.updateStatus = newUpdateStatus;
+        copy.type = type;
+        copy.autoScalingGroupProvider = autoScalingGroupProvider;
+        copy.tags = tags;
+        return copy;
+    }
 
     public String getCapacityProviderArn() { return capacityProviderArn; }
     public void setCapacityProviderArn(String capacityProviderArn) { this.capacityProviderArn = capacityProviderArn; }

@@ -1,7 +1,7 @@
 # Amazon AppIntegrations
 
 **Protocol:** REST-JSON
-**Endpoint:** `http://localhost:4566/eventIntegrations`, `/dataIntegrations`
+**Endpoint:** `http://localhost:4566/eventIntegrations`, `/dataIntegrations`, `/applications`
 (SigV4 service `app-integrations`)
 
 ## Supported Actions
@@ -20,8 +20,17 @@
 | `UpdateDataIntegration` | Change a data integration's name or description |
 | `DeleteDataIntegration` | Delete a data integration |
 | `ListDataIntegrations` | List data integration summaries |
-| `ListTagsForResource` | List tags on either integration type (`GET /tags/{resourceArn}`) |
-| `TagResource` | Tag either integration type (`POST /tags/{resourceArn}`) |
+| `CreateDataIntegrationAssociation` | Associate a client with a data integration |
+| `ListDataIntegrationAssociations` | List a data integration's associations |
+| `UpdateDataIntegrationAssociation` | Change an association's execution configuration |
+| `CreateApplication` | Create an application; returns its ARN and id |
+| `ListApplications` | List applications, optionally of one type |
+| `GetApplication` | Get an application by id or ARN, including tags |
+| `UpdateApplication` | Change the members of an application present in the request |
+| `DeleteApplication` | Delete an application |
+| `ListApplicationAssociations` | List an application's associations |
+| `ListTagsForResource` | List tags on an integration or application (`GET /tags/{resourceArn}`) |
+| `TagResource` | Tag an integration or application (`POST /tags/{resourceArn}`) |
 | `UntagResource` | Remove tags (`DELETE /tags/{resourceArn}?tagKeys=`) |
 <!-- floci:actions:end -->
 
@@ -45,16 +54,28 @@ consuming service (Amazon Connect and friends) when it binds a client to the
 integration. Floci has no path that creates one, so an empty list is the true state
 rather than a placeholder.
 
-## Not implemented
+## Applications
 
-These return a clean `UnknownOperationException` rather than a stub success:
+Applications get a generated id and the ARN
+`arn:aws:app-integrations:<region>:<account>:application/<id>`, and are addressed by either.
+AppConfig serves `/applications` too, so Floci tells the two apart by the service the request is
+signed for (`app-integrations`).
 
-- `CreateDataIntegrationAssociation`, `UpdateDataIntegrationAssociation` and
-  `ListDataIntegrationAssociations`. An association binds a data integration to a live
-  client execution, which the emulator has no way to model.
-- `CreateApplication`, `GetApplication`, `UpdateApplication`, `DeleteApplication`,
-  `ListApplications` and `ListApplicationAssociations`. The third-party application
-  surface is not yet modelled.
+- `ApplicationType` defaults to `STANDARD`, or to `SERVICE` when the deprecated `IsService` is `true`.
+- `UpdateApplication` changes only the members in the request. The access URL of an `MCP_SERVER`
+  application is fixed at creation, and changing it returns `UnsupportedOperationException`.
+- `AuthConfig` follows the rules of its `AuthType`. Floci stores it and calls no external application.
+- Repeating a `CreateApplication` with the same `ClientToken` returns the first application. The same token
+  with other parameters fails with `InvalidRequestException`.
+- `ListApplicationAssociations` is always empty. Amazon Connect creates those with
+  `CreateIntegrationAssociation`, which Floci does not serve.
+
+## Data integration associations
+
+A data integration takes one association. A second one, or deleting a data integration that has one,
+fails with `InvalidRequestException`. AWS has no operation that deletes an association, so an
+associated data integration stays. Floci stores the execution configuration but moves no data, so
+`ListDataIntegrationAssociations` returns no `LastExecutionStatus`.
 
 ## Configuration
 

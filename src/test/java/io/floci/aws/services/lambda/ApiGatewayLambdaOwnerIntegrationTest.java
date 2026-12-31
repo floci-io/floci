@@ -173,7 +173,8 @@ class ApiGatewayLambdaOwnerIntegrationTest {
         management(API_OWNER, REGION, "apigateway").body(Map.of(
                 "domainName", domain, "endpointConfiguration", Map.of("types", List.of("REGIONAL"))))
                 .post("/domainnames").then().statusCode(201);
-        cleanup.add(() -> management(API_OWNER, REGION, "apigateway")
+        // First: AWS refuses to delete a REST API while a domain's mapping names it.
+        cleanup.add(0, () -> management(API_OWNER, REGION, "apigateway")
                 .delete("/domainnames/" + domain).then().statusCode(202));
         management(API_OWNER, REGION, "apigateway").body(Map.of("restApiId", apiId, "stage", "prod"))
                 .post("/domainnames/" + domain + "/basepathmappings").then().statusCode(201);

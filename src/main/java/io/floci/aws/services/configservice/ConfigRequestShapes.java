@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import tools.jackson.databind.JsonNode;
 
-import java.util.List;
 import java.util.Set;
 
 /**
@@ -18,38 +17,19 @@ public final class ConfigRequestShapes {
     private static final Set<String> MODELED_LIMITS = Set.of(
             "DescribeAggregationAuthorizations.Limit", "DescribeConfigurationAggregators.Limit",
             "DescribeConformancePacks.Limit",
-            "DescribeConformancePackStatus.Limit", "ListTagsForResource.Limit");
-    private static final RequestConstraintCheck.Messages VALIDATION =
-            RequestConstraintCheck.standardMessages("ValidationException");
+            "DescribeConformancePackStatus.Limit", "DescribeOrganizationConfigRules.Limit",
+            "DescribeOrganizationConfigRuleStatuses.Limit", "ListTagsForResource.Limit");
     private static final RequestConstraintCheck.Messages INVALID_LIMIT =
             RequestConstraintCheck.standardMessages("InvalidLimitException");
 
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.load(
             "aws/config-request-shapes.json", "AWS Config request shapes",
-            new RequestConstraintCheck.Messages() {
-                @Override
-                public AwsException type(String path, String type) {
-                    return VALIDATION.type(path, type);
-                }
-
+            new RequestConstraintCheck.StandardMessages("ValidationException") {
                 @Override
                 public AwsException bounds(String path, String type, Long min, Long max, Number size) {
-                    return (MODELED_LIMITS.contains(path) ? INVALID_LIMIT : VALIDATION).bounds(path, type, min, max, size);
-                }
-
-                @Override
-                public AwsException pattern(String path, String pattern) {
-                    return VALIDATION.pattern(path, pattern);
-                }
-
-                @Override
-                public AwsException enumValue(String path, List<String> values) {
-                    return VALIDATION.enumValue(path, values);
-                }
-
-                @Override
-                public AwsException required(String path) {
-                    return VALIDATION.required(path);
+                    return MODELED_LIMITS.contains(path)
+                            ? INVALID_LIMIT.bounds(path, type, min, max, size)
+                            : super.bounds(path, type, min, max, size);
                 }
             });
 

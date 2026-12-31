@@ -1,13 +1,22 @@
 package io.floci.aws.services.codedeploy;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.*;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
+import software.amazon.awssdk.services.codedeploy.model.InvalidNextTokenException;
 
+import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 
+import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -92,9 +101,10 @@ class CodeDeployServerIntegrationTest {
         given()
                 .contentType(CT)
                 .header("X-Amz-Target", "CodeDeploy_20141006.BatchGetOnPremisesInstances")
-                .body("{\"instanceNames\":[\"on-prem-test-1\"]}")
+                .body("{\"instanceNames\":[\"on-prem-test-1\",\"gone\"]}")
                 .when().post("/")
                 .then().statusCode(200)
+                .body("keySet()", contains("instanceInfos"))
                 .body("instanceInfos", hasSize(1))
                 .body("instanceInfos[0].instanceName", equalTo("on-prem-test-1"))
                 .body("instanceInfos[0].registrationStatus", equalTo("Registered"));
@@ -184,20 +194,9 @@ class CodeDeployServerIntegrationTest {
 
     @Test
     @Order(10)
-    void getServerDeploymentCompletesSuccessfully() throws InterruptedException {
-        // Poll until final state (max 5s)
-        String status = "Queued";
-        for (int i = 0; i < 50 && !"Succeeded".equals(status) && !"Failed".equals(status); i++) {
-            Thread.sleep(100);
-            status = given()
-                    .contentType(CT)
-                    .header("X-Amz-Target", "CodeDeploy_20141006.GetDeployment")
-                    .body("{\"deploymentId\":\"" + deploymentId + "\"}")
-                    .when().post("/")
-                    .then().statusCode(200)
-                    .extract().jsonPath().getString("deploymentInfo.status");
-        }
-        Assertions.assertEquals("Succeeded", status, "Server deployment did not reach Succeeded state");
+    void getServerDeploymentCompletesSuccessfully() {
+        CodeDeployTestWaits.awaitTerminal(deploymentId, Duration.ofSeconds(5))
+                .then().body("deploymentInfo.status", equalTo("Succeeded"));
     }
 
     @Test
@@ -210,6 +209,13 @@ class CodeDeployServerIntegrationTest {
                 .when().post("/")
                 .then().statusCode(200)
                 .body("targetIds", hasItem("on-prem-test-1"));
+
+        try (CodeDeployClient client = AwsTestClients.create(CodeDeployClient.builder(), "test", Region.US_EAST_1)) {
+            assertEquals(List.of(), client.listDeploymentTargets(request -> request.deploymentId(deploymentId)
+                    .targetFiltersWithStrings(Map.of("TargetStatus", List.of("Failed")))).targetIds());
+            assertThrows(InvalidNextTokenException.class, () -> client.listDeploymentTargets(request ->
+                    request.deploymentId(deploymentId).nextToken("broken")));
+        }
     }
 
     @Test
@@ -230,6 +236,14 @@ class CodeDeployServerIntegrationTest {
                 .body("deploymentTargets[0].deploymentTargetType", equalTo("InstanceTarget"))
                 .body("deploymentTargets[0].instanceTarget.targetId", equalTo("on-prem-test-1"))
                 .body("deploymentTargets[0].instanceTarget.status", equalTo("Succeeded"));
+
+        awsAction("CodeDeploy_20141006", "GetDeploymentTarget",
+                "{\"deploymentId\":\"" + deploymentId + "\",\"targetId\":\"on-prem-test-1\"}")
+                .then().statusCode(200)
+                .body("deploymentTarget.deploymentTargetType", equalTo("InstanceTarget"))
+                .body("deploymentTarget.instanceTarget.deploymentId", equalTo(deploymentId))
+                .body("deploymentTarget.instanceTarget.targetId", equalTo("on-prem-test-1"))
+                .body("deploymentTarget.instanceTarget.status", equalTo("Succeeded"));
     }
 
     @Test
@@ -287,30 +301,9 @@ class CodeDeployServerIntegrationTest {
                 .body("deploymentId", notNullValue())
                 .extract().jsonPath().getString("deploymentId");
 
-        String status = "Queued";
-        for (int i = 0; i < 50 && !"Succeeded".equals(status) && !"Failed".equals(status); i++) {
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(e);
-            }
-            status = given()
-                    .contentType(CT)
-                    .header("X-Amz-Target", "CodeDeploy_20141006.GetDeployment")
-                    .body("{\"deploymentId\":\"" + hookDeploymentId + "\"}")
-                    .when().post("/")
-                    .then().statusCode(200)
-                    .extract().jsonPath().getString("deploymentInfo.status");
-        }
-        Assertions.assertEquals("Failed", status, "Deployment with an unreachable hook script must fail closed");
-
-        given()
-                .contentType(CT)
-                .header("X-Amz-Target", "CodeDeploy_20141006.GetDeployment")
-                .body("{\"deploymentId\":\"" + hookDeploymentId + "\"}")
-                .when().post("/")
-                .then().statusCode(200)
+        CodeDeployTestWaits.awaitTerminal(hookDeploymentId, Duration.ofSeconds(5))
+                .then()
+                .body("deploymentInfo.status", equalTo("Failed"))
                 .body("deploymentInfo.errorInformation.code", equalTo("HEALTH_CONSTRAINTS"));
 
         given()
@@ -346,8 +339,9 @@ class CodeDeployServerIntegrationTest {
                 .header("X-Amz-Target", "CodeDeploy_20141006.GetOnPremisesInstance")
                 .body("{\"instanceName\":\"on-prem-test-1\"}")
                 .when().post("/")
-                .then().statusCode(200)
-                .body("instanceInfo.registrationStatus", equalTo("Deregistered"));
+                .then().statusCode(400)
+                .body("__type", containsString("InstanceNotRegisteredException"))
+                .body("message", equalTo("The requested host does not exist. Host: on-prem-test-1"));
     }
 
     @Test
@@ -359,7 +353,7 @@ class CodeDeployServerIntegrationTest {
                 .body("{\"registrationStatus\":\"Deregistered\"}")
                 .when().post("/")
                 .then().statusCode(200)
-                .body("instanceNames", hasItem("on-prem-test-1"));
+                .body("instanceNames", not(hasItem("on-prem-test-1")));
     }
 
     @Test

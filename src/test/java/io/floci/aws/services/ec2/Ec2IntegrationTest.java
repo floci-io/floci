@@ -675,7 +675,8 @@ class Ec2IntegrationTest {
         assertSynthesizedOwnership("self", "000000000000", null);
         assertSynthesizedOwnership("amazon", "137112412989", "amazon");
         assertSynthesizedOwnership("aws-marketplace", "679593333241", "aws-marketplace");
-        assertSynthesizedOwnership("099720109477", "099720109477", null);
+        assertSynthesizedOwnership("099720109477", "099720109477", "amazon");
+        assertSynthesizedOwnership("123456789012", "123456789012", null);
     }
 
     @Test
@@ -739,6 +740,25 @@ class Ec2IntegrationTest {
             .statusCode(200)
             .body(containsString("amzn2-ami-hvm"))
             .body(containsString("al2023-ami"));
+    }
+
+    @Test
+    @Order(9)
+    void amazonOwnerScopeFindsCanonicalsUbuntuImages() {
+        // Canonical publishes Ubuntu from its own account as a verified partner, under the amazon alias.
+        given()
+            .formParam("Action", "DescribeImages")
+            .formParam("Owner.1", "amazon")
+            .formParam("Filter.1.Name", "name")
+            .formParam("Filter.1.Value.1", "ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("DescribeImagesResponse.imagesSet.item.imageId", equalTo("ami-ubuntu2204"))
+            .body("DescribeImagesResponse.imagesSet.item.imageOwnerId", equalTo("099720109477"))
+            .body("DescribeImagesResponse.imagesSet.item.imageOwnerAlias", equalTo("amazon"));
     }
 
     @Test
@@ -1620,7 +1640,7 @@ class Ec2IntegrationTest {
                 .body(not(containsString("<nextToken>")));
         }
 
-        for (String maxResults : List.of("4", Integer.toString(maximum + 1), "not-a-number")) {
+        for (String maxResults : List.of("4", Integer.toString(maximum + 1))) {
             given()
                 .formParam("Action", action)
                 .formParam("MaxResults", maxResults)
@@ -1631,6 +1651,16 @@ class Ec2IntegrationTest {
                 .statusCode(400)
                 .body("Response.Errors.Error.Code", equalTo("InvalidMaxResults"));
         }
+        given()
+            .formParam("Action", action)
+            .formParam("MaxResults", "not-a-number")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"))
+            .body("Response.Errors.Error.Message", equalTo("Invalid integer value not-a-number"));
 
         given()
             .formParam("Action", action)
@@ -1646,6 +1676,19 @@ class Ec2IntegrationTest {
     @Test
     @Order(12)
     void modifyVpcAttribute() {
+        // The DNS resolution and DNS hostnames attributes cannot be changed in the same request.
+        given()
+            .formParam("Action", "ModifyVpcAttribute")
+            .formParam("VpcId", vpcId)
+            .formParam("EnableDnsSupport.Value", "false")
+            .formParam("EnableDnsHostnames.Value", "true")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"));
+
         given()
             .formParam("Action", "ModifyVpcAttribute")
             .formParam("VpcId", vpcId)
@@ -4354,7 +4397,8 @@ class Ec2IntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("Response.Errors.Error.Code", equalTo("InvalidMaxResults"));
+            .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"))
+            .body("Response.Errors.Error.Message", equalTo("Invalid integer value abc"));
     }
 
     @Test
@@ -4436,7 +4480,7 @@ class Ec2IntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("Response.Errors.Error.Code", equalTo("InvalidNetworkInterfaceID.Malformed"));
+            .body("Response.Errors.Error.Code", equalTo("InvalidNetworkInterfaceId.Malformed"));
     }
 
     // =========================================================================
@@ -6776,7 +6820,8 @@ class Ec2IntegrationTest {
         assertEquals("io1", rootVolumeType(launch(Map.of(
             "LaunchTemplate.LaunchTemplateId", templateId,
             "BlockDeviceMapping.1.DeviceName", "/dev/xvda",
-            "BlockDeviceMapping.1.Ebs.VolumeType", "io1"))));
+            "BlockDeviceMapping.1.Ebs.VolumeType", "io1",
+            "BlockDeviceMapping.1.Ebs.Iops", "100"))));
     }
 
     @Test
@@ -6795,8 +6840,8 @@ class Ec2IntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body(containsString("<Code>InvalidParameterValue</Code>"))
-            .body(containsString("Value (gp9) for parameter volumeType is invalid. Unknown volume type."));
+            .body("Response.Errors.Error.Code", equalTo("UnknownVolumeType"))
+            .body("Response.Errors.Error.Message", equalTo("Unsupported volume type 'gp9' for volume creation."));
     }
 
     @Test
@@ -6819,7 +6864,8 @@ class Ec2IntegrationTest {
             "LaunchTemplate.LaunchTemplateId", templateId,
             "BlockDeviceMapping.1.DeviceName", "/dev/xvdb",
             "BlockDeviceMapping.1.Ebs.VolumeSize", "10",
-            "BlockDeviceMapping.1.Ebs.VolumeType", "io1"))));
+            "BlockDeviceMapping.1.Ebs.VolumeType", "io1",
+            "BlockDeviceMapping.1.Ebs.Iops", "100"))));
     }
 
     @Test
@@ -6871,8 +6917,8 @@ class Ec2IntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body(containsString("<Code>InvalidParameterValue</Code>"))
-            .body(containsString("Value (gp9) for parameter volumeType is invalid. Unknown volume type."));
+            .body("Response.Errors.Error.Code", equalTo("UnknownVolumeType"))
+            .body("Response.Errors.Error.Message", equalTo("Unsupported volume type 'gp9' for volume creation."));
     }
 
     @Test

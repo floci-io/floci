@@ -35,9 +35,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 KEYS_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html"
 OPERATION_PAGE = "https://docs.aws.amazon.com/IAM/latest/APIReference/API_PutAccountProperties.html"
@@ -53,7 +54,7 @@ OPERATION_RE = re.compile(r'<h1 class="topictitle" id="API_(?P<operation>[A-Za-z
 REQUEST_PARAMETERS_RE = re.compile(r'<h2 id="API_[A-Za-z]+_RequestParameters">(?P<section>.*?)(?:<h2|$)', re.S)
 # A parameter of the section: its name in bold in the first term, its other terms naming its wire form, then its
 # description.
-PARAMETER_RE = re.compile(r'<dt><span class="term">\s*<b>(?P<member>[A-Za-z0-9]+)</b>\s*</span></dt>'
+PARAMETER_RE = re.compile(r'<dt><span class="term">\s*<b>\s*(?P<member>[A-Za-z0-9]+)\s*</b>\s*</span></dt>'
                           r'(?:\s*<dt>(?:(?!<dd>).)*?</dt>)*\s*<dd>(?P<description>.*?)</dd>', re.S)
 FORMAT_RE = re.compile(r"\bEach key uses the format (?P<format>(?P<namespace>[A-Za-z]+)(?P<separator>\S)[A-Za-z]+)\. "
                        r"The key must contain exactly one (?P=separator) separating the namespace from the property "
@@ -110,12 +111,6 @@ def build(fetch) -> dict:
                 "sentence": named.group(0)},
         "keys": keys,
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def stale(vendored: dict, fetch) -> bool:

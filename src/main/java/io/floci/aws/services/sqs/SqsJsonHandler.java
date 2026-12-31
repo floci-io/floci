@@ -121,6 +121,9 @@ public class SqsJsonHandler {
         if (msg.getAwsTraceHeader() != null && (all || requested.contains("AWSTraceHeader"))) {
             attrs.put("AWSTraceHeader", msg.getAwsTraceHeader());
         }
+        if (msg.getDeadLetterQueueSourceArn() != null && (all || requested.contains("DeadLetterQueueSourceArn"))) {
+            attrs.put("DeadLetterQueueSourceArn", msg.getDeadLetterQueueSourceArn());
+        }
         if (!attrs.isEmpty()) {
             msgNode.set("Attributes", attrs);
         }
@@ -169,8 +172,20 @@ public class SqsJsonHandler {
     }
 
     private Response handleGetQueueUrl(JsonNode request, String region) {
+        try {
+            SqsRequestShapes.check("GetQueueUrl", request);
+        } catch (AwsException failure) {
+            if (!"com.amazon.coral.service#SerializationException".equals(failure.getErrorCode())) {
+                throw failure;
+            }
+            ObjectNode error = objectMapper.createObjectNode();
+            error.put("__type", failure.getErrorCode());
+            error.put("Message", failure.getMessage());
+            return Response.status(failure.getHttpStatus()).entity(error).build();
+        }
         String queueName = JsonNodes.asText(request.path("QueueName"), null);
-        String queueUrl = sqsService.getQueueUrl(queueName, region);
+        String owner = JsonNodes.asText(request.path("QueueOwnerAWSAccountId"), null);
+        String queueUrl = sqsService.getQueueUrl(queueName, region, owner);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("QueueUrl", queueUrl);
         return Response.ok(response).build();
@@ -219,9 +234,50 @@ public class SqsJsonHandler {
         return size;
     }
 
+    private static boolean hasListValues(JsonNode request) {
+        return hasListValuesIn(request.path("MessageAttributes"))
+                || hasListValuesIn(request.path("MessageSystemAttributes"));
+    }
+
+    private static boolean hasListValuesIn(JsonNode attributes) {
+        if (!attributes.isObject()) {
+            return false;
+        }
+        for (JsonNode value : attributes) {
+            if (isSet(value.path("StringListValues")) || isSet(value.path("BinaryListValues"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isSet(JsonNode member) {
+        return !member.isMissingNode() && !member.isNull();
+    }
+
+    private static List<SqsSystemAttributes.Attribute> systemAttributes(JsonNode request) {
+        List<SqsSystemAttributes.Attribute> attributes = new ArrayList<>();
+        JsonNode node = request.path("MessageSystemAttributes");
+        if (node.isObject()) {
+            for (Map.Entry<String, JsonNode> entry : node.properties()) {
+                JsonNode value = entry.getValue();
+                attributes.add(new SqsSystemAttributes.Attribute(entry.getKey(),
+                        JsonNodes.asText(value.path("DataType"), null),
+                        JsonNodes.asText(value.path("StringValue"), null),
+                        JsonNodes.asText(value.path("BinaryValue"), null)));
+            }
+        }
+        return attributes;
+    }
+
     private Response handleSendMessage(JsonNode request, String region) {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
+        sqsService.requireQueue(queueUrl, region);
+        if (hasListValues(request)) {
+            throw SqsSystemAttributes.listValuesUnsupported("SendMessage");
+        }
         String messageBody = JsonNodes.asText(request.path("MessageBody"), null);
+        SqsService.requireMessageBody(messageBody);
         JsonNode delayNode = request.path("DelaySeconds");
         Integer delaySeconds = parseOptionalInteger(delayNode, "DelaySeconds");
         String messageGroupId = JsonNodes.asText(request.path("MessageGroupId"), null);
@@ -234,13 +290,8 @@ public class SqsJsonHandler {
                     messageAttributes.put(entry.getKey(), messageAttribute(entry.getKey(), entry.getValue())));
         }
 
-        // The AWS SDK only allows AWSTraceHeader to be set via MessageSystemAttributes;
-        // capture it (if present) so ReceiveMessage can return it as a system attribute.
-        String awsTraceHeader = JsonNodes.asText(request.path("MessageSystemAttributes")
-                .path("AWSTraceHeader").path("StringValue"), null);
-
         Message msg = sqsService.sendMessage(queueUrl, messageBody, delaySeconds,
-                messageGroupId, messageDeduplicationId, messageAttributes, awsTraceHeader,
+                messageGroupId, messageDeduplicationId, messageAttributes, systemAttributes(request),
                 sqsService.resolveCallerSenderId(queueUrl), region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -345,6 +396,7 @@ public class SqsJsonHandler {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
         JsonNode entries = requireBatchEntries(request);
         sqsService.validateBatchEntryCount("DeleteMessageBatchRequestEntry", entries.size());
+        sqsService.validateBatchEntryIds(batchEntryIds(entries));
 
         ArrayNode successful = objectMapper.createArrayNode();
         ArrayNode failed = objectMapper.createArrayNode();
@@ -378,18 +430,30 @@ public class SqsJsonHandler {
     private Response handleSendMessageBatch(JsonNode request, String region) {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
         JsonNode entries = requireBatchEntries(request);
+        sqsService.requireQueue(queueUrl, region);
+        for (JsonNode entry : entries) {
+            if (hasListValues(entry)) {
+                throw SqsSystemAttributes.listValuesUnsupported("SendMessageBatch");
+            }
+        }
         sqsService.validateBatchEntryCount("SendMessageBatchRequestEntry", entries.size());
+        sqsService.validateBatchEntryIds(batchEntryIds(entries));
 
         ArrayNode successful = objectMapper.createArrayNode();
         ArrayNode failed = objectMapper.createArrayNode();
 
         record ParsedEntry(String id, String body, Integer delay, String groupId, String dedupId,
-                           Map<String, MessageAttributeValue> attributes, String awsTraceHeader) {}
+                           Map<String, MessageAttributeValue> attributes,
+                           List<SqsSystemAttributes.Attribute> systemAttributes) {}
 
         List<ParsedEntry> parsedEntries = new ArrayList<>();
         List<Integer> entryDelays = new ArrayList<>();
+        List<SqsService.FifoIds> entryIds = new ArrayList<>();
         int totalSize = 0;
+        int systemTotal = 0;
+        int position = 0;
         for (JsonNode entry : entries) {
+            position++;
             String id = JsonNodes.asText(entry.path("Id"));
             String messageBody = JsonNodes.asText(entry.path("MessageBody"), null);
             JsonNode entryDelayNode = entry.path("DelaySeconds");
@@ -397,9 +461,19 @@ public class SqsJsonHandler {
             entryDelays.add(delaySeconds);
             String messageGroupId = JsonNodes.asText(entry.path("MessageGroupId"), null);
             String messageDeduplicationId = JsonNodes.asText(entry.path("MessageDeduplicationId"), null);
+            entryIds.add(new SqsService.FifoIds(messageGroupId, messageDeduplicationId));
 
             JsonNode attrsNode = entry.path("MessageAttributes");
             totalSize += SqsService.computeMessageSize(messageBody, null) + messageAttributesSize(attrsNode);
+            List<SqsSystemAttributes.Attribute> entrySystemAttributes = systemAttributes(entry);
+            systemTotal += SqsSystemAttributes.size(entrySystemAttributes);
+
+            try {
+                SqsService.requireBatchEntryBody(messageBody, position);
+            } catch (AwsException e) {
+                failed.add(batchFailure(id, e));
+                continue;
+            }
 
             Map<String, MessageAttributeValue> messageAttributes = new HashMap<>();
             if (attrsNode.isObject()) {
@@ -412,16 +486,15 @@ public class SqsJsonHandler {
                 }
             }
 
-            String entryAwsTraceHeader = JsonNodes.asText(entry.path("MessageSystemAttributes")
-                    .path("AWSTraceHeader").path("StringValue"), null);
-
             parsedEntries.add(new ParsedEntry(id, messageBody, delaySeconds,
                     messageGroupId, messageDeduplicationId, messageAttributes,
-                    entryAwsTraceHeader));
+                    entrySystemAttributes));
         }
 
         sqsService.validateBatchPayloadSize(queueUrl, region, totalSize);
+        SqsSystemAttributes.checkBatchSize(systemTotal);
         sqsService.validateBatchDelaySeconds(queueUrl, region, entryDelays);
+        sqsService.validateBatchFifoIds(queueUrl, region, entryIds);
 
         String senderId = sqsService.resolveCallerSenderId(queueUrl);
         for (ParsedEntry parsed : parsedEntries) {
@@ -429,7 +502,7 @@ public class SqsJsonHandler {
             try {
                 Message msg = sqsService.sendMessage(queueUrl, parsed.body(), parsed.delay(),
                         parsed.groupId(), parsed.dedupId(), parsed.attributes(),
-                        parsed.awsTraceHeader(), senderId, region);
+                        parsed.systemAttributes(), senderId, region);
                 ObjectNode success = objectMapper.createObjectNode();
                 success.put("Id", id);
                 success.put("MessageId", msg.getMessageId());
@@ -458,18 +531,23 @@ public class SqsJsonHandler {
         ObjectNode fail = objectMapper.createObjectNode();
         fail.put("Id", id);
         fail.put("Code", e.getErrorCode());
-        fail.put("Message", e.getMessage());
+        fail.put("Message", SqsService.batchFailureMessage(e));
         fail.put("SenderFault", true);
         return fail;
     }
 
     private Response handleListDeadLetterSourceQueues(JsonNode request, String region) {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
-        List<String> queues = sqsService.listDeadLetterSourceQueues(queueUrl, region);
+        Integer maxResults = getOptionalIntField(request, "MaxResults");
+        String nextToken = JsonNodes.asText(request.path("NextToken"), null);
+        PaginatedResult<String> page = sqsService.listDeadLetterSourceQueues(queueUrl, maxResults, nextToken, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode urls = response.putArray("queueUrls");
-        for (String q : queues) {
+        for (String q : page.items()) {
             urls.add(q);
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
     }
@@ -530,6 +608,7 @@ public class SqsJsonHandler {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
         JsonNode entries = requireBatchEntries(request);
         sqsService.validateBatchEntryCount("ChangeMessageVisibilityBatchRequestEntry", entries.size());
+        sqsService.validateBatchEntryIds(batchEntryIds(entries));
 
         List<SqsService.ChangeVisibilityBatchEntry> batchEntries = new ArrayList<>();
         for (JsonNode entry : entries) {
@@ -630,6 +709,14 @@ public class SqsJsonHandler {
                     "Value for parameter " + paramName + " is invalid. Reason: Must be an integer.", 400);
         }
         return JsonNodes.asInt(node, 0);
+    }
+
+    private static List<String> batchEntryIds(JsonNode entries) {
+        List<String> ids = new ArrayList<>();
+        for (JsonNode entry : entries) {
+            ids.add(JsonNodes.asText(entry.path("Id"), null));
+        }
+        return ids;
     }
 
     private JsonNode requireBatchEntries(JsonNode request) {

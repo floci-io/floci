@@ -5,9 +5,14 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJson11Controller;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.SignedMarkers;
+import io.floci.aws.services.wafv2.model.ApiKey;
 import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.RegexPatternSet;
 import io.floci.aws.services.wafv2.model.RuleGroup;
+import io.floci.aws.services.wafv2.model.WafV2Resource;
 import io.floci.aws.services.wafv2.model.WebAcl;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -22,6 +27,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * WAF v2 JSON 1.1 handler. Dispatched from {@link AwsJson11Controller} under the
@@ -32,12 +38,19 @@ public class WafV2Handler {
 
     private static final Logger LOG = Logger.getLogger(WafV2Handler.class);
 
+    private static final String INVALID_PARAMETER = "WAFInvalidParameterException";
+    private static final int MAX_LIST_LIMIT = 100;
+    private static final int MAX_MARKER_LENGTH = 256;
+
+    private final SignedMarkers pageMarkers = new SignedMarkers(MAX_MARKER_LENGTH);
     private final WafV2Service service;
+    private final WafV2ApiKeyService apiKeyService;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public WafV2Handler(WafV2Service service, ObjectMapper objectMapper) {
+    public WafV2Handler(WafV2Service service, WafV2ApiKeyService apiKeyService, ObjectMapper objectMapper) {
         this.service = service;
+        this.apiKeyService = apiKeyService;
         this.objectMapper = objectMapper;
     }
 
@@ -49,6 +62,7 @@ public class WafV2Handler {
             if ("CLOUDFRONT".equals(text(request, "Scope"))) {
                 service.requireCloudFrontScope(region);
             }
+            WafV2RequestShapes.check(action, request);
             return switch (action) {
                 case "CreateWebACL" -> handleCreateWebAcl(request, region);
                 case "GetWebACL" -> handleGetWebAcl(request);
@@ -82,6 +96,10 @@ public class WafV2Handler {
                 case "PutPermissionPolicy" -> handlePutPermissionPolicy(request);
                 case "GetPermissionPolicy" -> handleGetPermissionPolicy(request);
                 case "DeletePermissionPolicy" -> handleDeletePermissionPolicy(request);
+                case "CreateAPIKey" -> handleCreateApiKey(request);
+                case "GetDecryptedAPIKey" -> handleGetDecryptedApiKey(request);
+                case "DeleteAPIKey" -> handleDeleteApiKey(request);
+                case "ListAPIKeys" -> handleListApiKeys(request);
                 case "TagResource" -> handleTagResource(request);
                 case "UntagResource" -> handleUntagResource(request);
                 case "ListTagsForResource" -> handleListTagsForResource(request);
@@ -100,6 +118,50 @@ public class WafV2Handler {
         }
     }
 
+    // ──────────────────────────── API key ────────────────────────────
+
+    private Response handleCreateApiKey(JsonNode request) {
+        WafV2ApiKeyRequestShapes.check("CreateAPIKey", request);
+        ApiKey created = apiKeyService.create(text(request, "Scope"), stringList(request.path("TokenDomains")));
+        return Response.ok(objectMapper.createObjectNode().put("APIKey", created.key())).build();
+    }
+
+    private Response handleGetDecryptedApiKey(JsonNode request) {
+        WafV2ApiKeyRequestShapes.check("GetDecryptedAPIKey", request);
+        return Response.ok(apiKeyNode(apiKeyService.get(text(request, "Scope"), text(request, "APIKey")))).build();
+    }
+
+    private Response handleDeleteApiKey(JsonNode request) {
+        WafV2ApiKeyRequestShapes.check("DeleteAPIKey", request);
+        apiKeyService.delete(text(request, "Scope"), text(request, "APIKey"));
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleListApiKeys(JsonNode request) {
+        WafV2ApiKeyRequestShapes.check("ListAPIKeys", request);
+        String scope = text(request, "Scope");
+        PaginatedResult<ApiKey> page = pageOf(request, "APIKeySummaries", apiKeyService.list(scope),
+                WafV2ApiKeyService::cursor, marker -> WafV2ApiKeyService.invalidFormat(null, marker));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode summaries = response.putArray("APIKeySummaries");
+        for (ApiKey apiKey : page.items()) {
+            summaries.add(apiKeyNode(apiKey).put("APIKey", apiKey.key()).put("Version", 1));
+        }
+        response.put("ApplicationIntegrationURL", apiKeyService.applicationIntegrationUrl(scope));
+        if (page.nextToken() != null) {
+            response.put("NextMarker", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    private ObjectNode apiKeyNode(ApiKey apiKey) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("CreationTimestamp", apiKey.createdAt().getEpochSecond());
+        ArrayNode domains = node.putArray("TokenDomains");
+        apiKey.tokenDomains().forEach(domains::add);
+        return node;
+    }
+
     // ──────────────────────────── Web ACL ────────────────────────────
 
     private Response handleCreateWebAcl(JsonNode request, String region) {
@@ -114,6 +176,10 @@ public class WafV2Handler {
         acl.setTokenDomains(stringList(request.path("TokenDomains")));
         acl.setAssociationConfig(rawObject(request.path("AssociationConfig")));
         acl.setDataProtectionConfig(rawObject(request.path("DataProtectionConfig")));
+        acl.setOnSourceDDoSProtectionConfig(rawObject(request.path("OnSourceDDoSProtectionConfig")));
+        acl.setApplicationConfig(rawObject(request.path("ApplicationConfig")));
+        acl.setMonetizationConfig(rawObject(request.path("MonetizationConfig")));
+        acl.setAnalyticsConfig(rawObject(request.path("AnalyticsConfig")));
         acl.setTags(parseTags(request));
         WebAcl created = service.createWebAcl(acl, text(request, "Scope"), text(request, "Name"), region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -123,7 +189,9 @@ public class WafV2Handler {
     }
 
     private Response handleGetWebAcl(JsonNode request) {
-        WebAcl acl = service.getWebAcl(text(request, "Scope"), text(request, "Id"), text(request, "Name"));
+        String arn = text(request, "ARN");
+        WebAcl acl = arn != null ? service.getWebAcl(arn)
+                : service.getWebAcl(text(request, "Scope"), text(request, "Id"), text(request, "Name"));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("WebACL", webAclNode(acl));
         response.put("LockToken", acl.getLockToken());
@@ -142,6 +210,10 @@ public class WafV2Handler {
         changes.setTokenDomains(stringList(request.path("TokenDomains")));
         changes.setAssociationConfig(rawObject(request.path("AssociationConfig")));
         changes.setDataProtectionConfig(rawObject(request.path("DataProtectionConfig")));
+        changes.setOnSourceDDoSProtectionConfig(rawObject(request.path("OnSourceDDoSProtectionConfig")));
+        changes.setApplicationConfig(rawObject(request.path("ApplicationConfig")));
+        changes.setMonetizationConfig(rawObject(request.path("MonetizationConfig")));
+        changes.setAnalyticsConfig(rawObject(request.path("AnalyticsConfig")));
         String next = service.updateWebAcl(changes, text(request, "Scope"),
                 text(request, "Id"), text(request, "Name"), text(request, "LockToken"));
         return Response.ok(objectMapper.createObjectNode().put("NextLockToken", next)).build();
@@ -154,11 +226,41 @@ public class WafV2Handler {
     }
 
     private Response handleListWebAcls(JsonNode request) {
+        return listPage(request, "WebACLs", service.listWebAcls(text(request, "Scope")), WebAcl::getDescription);
+    }
+
+    private <T> PaginatedResult<T> pageOf(JsonNode request, String key, List<T> all, Function<T, String> cursorOf) {
+        return pageOf(request, key, all, cursorOf,
+                marker -> new AwsException(INVALID_PARAMETER, "Invalid NextMarker.", 400));
+    }
+
+    private <T> PaginatedResult<T> pageOf(JsonNode request, String key, List<T> all, Function<T, String> cursorOf,
+                                          Function<String, AwsException> unknownMarker) {
+        Integer limit = Pagination.parseMaxResults(request, "Limit", INVALID_PARAMETER);
+        if (limit != null && (limit < 1 || limit > MAX_LIST_LIMIT)) {
+            throw new AwsException(INVALID_PARAMETER, "Limit must be between 1 and " + MAX_LIST_LIMIT + ".", 400);
+        }
+        String marker = Pagination.parseNextToken(request, "NextMarker", INVALID_PARAMETER);
+        if (marker != null && (marker.isEmpty() || marker.length() > MAX_MARKER_LENGTH)) {
+            throw new AwsException(INVALID_PARAMETER,
+                    "NextMarker must be between 1 and " + MAX_MARKER_LENGTH + " characters.", 400);
+        }
+        return Pagination.slice(all, cursorOf, limit == null ? MAX_LIST_LIMIT : limit, marker, pageMarkers,
+                key + ":" + service.pageScope(text(request, "Scope")),
+                unknownMarker);
+    }
+
+    private <T extends WafV2Resource> Response listPage(JsonNode request, String key, List<T> all,
+                                                        Function<T, String> descriptionOf) {
+        PaginatedResult<T> page = pageOf(request, key, all, resource -> resource.getName() + ":" + resource.getId());
         ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode arr = response.putArray("WebACLs");
-        for (WebAcl acl : service.listWebAcls(text(request, "Scope"))) {
-            arr.add(summaryNode(acl.getName(), acl.getId(), acl.getDescription(),
-                    acl.getLockToken(), acl.getArn()));
+        ArrayNode arr = response.putArray(key);
+        for (T resource : page.items()) {
+            arr.add(summaryNode(resource.getName(), resource.getId(), descriptionOf.apply(resource),
+                    resource.getLockToken(), resource.getArn()));
+        }
+        if (page.nextToken() != null) {
+            response.put("NextMarker", page.nextToken());
         }
         return Response.ok(response).build();
     }
@@ -200,13 +302,7 @@ public class WafV2Handler {
     }
 
     private Response handleListIpSets(JsonNode request) {
-        ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode arr = response.putArray("IPSets");
-        for (IpSet ipSet : service.listIpSets(text(request, "Scope"))) {
-            arr.add(summaryNode(ipSet.getName(), ipSet.getId(), ipSet.getDescription(),
-                    ipSet.getLockToken(), ipSet.getArn()));
-        }
-        return Response.ok(response).build();
+        return listPage(request, "IPSets", service.listIpSets(text(request, "Scope")), IpSet::getDescription);
     }
 
     // ──────────────────────────── Regex pattern set ────────────────────────────
@@ -247,13 +343,7 @@ public class WafV2Handler {
     }
 
     private Response handleListRegexPatternSets(JsonNode request) {
-        ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode arr = response.putArray("RegexPatternSets");
-        for (RegexPatternSet set : service.listRegexPatternSets(text(request, "Scope"))) {
-            arr.add(summaryNode(set.getName(), set.getId(), set.getDescription(),
-                    set.getLockToken(), set.getArn()));
-        }
-        return Response.ok(response).build();
+        return listPage(request, "RegexPatternSets", service.listRegexPatternSets(text(request, "Scope")), RegexPatternSet::getDescription);
     }
 
     // ──────────────────────────── Rule group ────────────────────────────
@@ -274,7 +364,12 @@ public class WafV2Handler {
     }
 
     private Response handleGetRuleGroup(JsonNode request) {
-        RuleGroup group = service.getRuleGroup(text(request, "Scope"), text(request, "Id"), text(request, "Name"));
+        String scope = text(request, "Scope");
+        String id = text(request, "Id");
+        String name = text(request, "Name");
+        String arn = text(request, "ARN");
+        RuleGroup group = arn != null && scope == null && id == null && name == null
+                ? service.getRuleGroup(arn) : service.getRuleGroup(scope, id, name);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("RuleGroup", ruleGroupNode(group));
         response.put("LockToken", group.getLockToken());
@@ -299,13 +394,7 @@ public class WafV2Handler {
     }
 
     private Response handleListRuleGroups(JsonNode request) {
-        ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode arr = response.putArray("RuleGroups");
-        for (RuleGroup group : service.listRuleGroups(text(request, "Scope"))) {
-            arr.add(summaryNode(group.getName(), group.getId(), group.getDescription(),
-                    group.getLockToken(), group.getArn()));
-        }
-        return Response.ok(response).build();
+        return listPage(request, "RuleGroups", service.listRuleGroups(text(request, "Scope")), RuleGroup::getDescription);
     }
 
     private Response handleCheckCapacity(JsonNode request) {
@@ -368,14 +457,21 @@ public class WafV2Handler {
     }
 
     private Response handleListLoggingConfigurations(JsonNode request) {
-        ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode arr = response.putArray("LoggingConfigurations");
+        List<JsonNode> configurations = new ArrayList<>();
         for (String stored : service.listLoggingConfigurations(text(request, "Scope"))) {
             try {
-                arr.add(objectMapper.readTree(stored));
+                configurations.add(objectMapper.readTree(stored));
             } catch (Exception ignored) {
                 // skip unparseable stored config
             }
+        }
+        PaginatedResult<JsonNode> page = pageOf(request, "LoggingConfigurations", configurations,
+                configuration -> configuration.path("ResourceArn").asString(""));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode arr = response.putArray("LoggingConfigurations");
+        page.items().forEach(arr::add);
+        if (page.nextToken() != null) {
+            response.put("NextMarker", page.nextToken());
         }
         return Response.ok(response).build();
     }
@@ -458,6 +554,11 @@ public class WafV2Handler {
         setRawJson(node, "CaptchaConfig", acl.getCaptchaConfig());
         setRawJson(node, "ChallengeConfig", acl.getChallengeConfig());
         setRawJson(node, "AssociationConfig", acl.getAssociationConfig());
+        setRawJson(node, "DataProtectionConfig", acl.getDataProtectionConfig());
+        setRawJson(node, "OnSourceDDoSProtectionConfig", acl.getOnSourceDDoSProtectionConfig());
+        setRawJson(node, "ApplicationConfig", acl.getApplicationConfig());
+        setRawJson(node, "MonetizationConfig", acl.getMonetizationConfig());
+        setRawJson(node, "AnalyticsConfig", acl.getAnalyticsConfig());
         if (acl.getLabelNamespace() != null) {
             node.put("LabelNamespace", acl.getLabelNamespace());
         }

@@ -1,11 +1,13 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.GsiThroughputUpdate;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.Throughput;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.ProvisionedThroughput;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 
@@ -19,12 +21,30 @@ final class DynamoDbCapacityQuotas {
     static final long ACCOUNT_MAX_CAPACITY_UNITS = 80_000;
     static final long TABLE_MAX_CAPACITY_UNITS = 40_000;
 
+    private static final long MAX_CAPACITY_UNITS = 1_000_000_000_000L;
     private static final String READ = "ReadCapacityUnits";
     private static final String WRITE = "WriteCapacityUnits";
     private static final String SEE_GUIDE =
             " Refer to the Amazon DynamoDB Developer Guide for current limits and how to request higher limits.";
 
     private DynamoDbCapacityQuotas() {
+    }
+
+    static long capacityUnits(JsonNode units, long defaultValue) {
+        if (units.isNumber() && !JsonNodes.canConvertToLong(units)) {
+            return JsonNodes.doubleValue(units) < 0 ? Long.MIN_VALUE : Long.MAX_VALUE;
+        }
+        return JsonNodes.asLong(units, defaultValue);
+    }
+
+    static void requireThroughputInBounds(JsonNode request) {
+        for (String member : List.of(READ, WRITE)) {
+            long units = capacityUnits(request.path("ProvisionedThroughput").path(member), 0);
+            if (units > MAX_CAPACITY_UNITS) {
+                throw new AwsException("ValidationException",
+                        "Given value " + units + " for " + member + " is out of bounds", 400);
+            }
+        }
     }
 
     /** Capacity units summed over a table and its global secondary indexes. */
@@ -36,16 +56,21 @@ final class DynamoDbCapacityQuotas {
             if ("PAY_PER_REQUEST".equals(table.getBillingMode())) {
                 return NONE;
             }
-            ProvisionedThroughput throughput = table.getProvisionedThroughput();
-            Capacity total = new Capacity(throughput.getReadCapacityUnits(), throughput.getWriteCapacityUnits());
+            Capacity total = of(table.getProvisionedThroughput());
             for (GlobalSecondaryIndex gsi : table.getGlobalSecondaryIndexes()) {
                 total = total.plus(of(gsi.getProvisionedThroughput()));
             }
             return total;
         }
 
+        // A change still UPDATING holds the larger of the old and the new capacity.
         private static Capacity of(ProvisionedThroughput throughput) {
-            return new Capacity(throughput.getReadCapacityUnits(), throughput.getWriteCapacityUnits());
+            return new Capacity(held(throughput.getReadCapacityUnits(), throughput.getPendingReadCapacityUnits()),
+                    held(throughput.getWriteCapacityUnits(), throughput.getPendingWriteCapacityUnits()));
+        }
+
+        private static long held(long current, Long pending) {
+            return pending != null ? Math.max(current, pending) : current;
         }
 
         Capacity plus(Capacity other) {
@@ -79,9 +104,9 @@ final class DynamoDbCapacityQuotas {
                                           List<GlobalSecondaryIndex> creates, List<String> deletes,
                                           List<GsiThroughputUpdate> updates, Capacity reserved, String region) {
         Capacity current = Capacity.of(table);
-        ProvisionedThroughput tableThroughput = table.getProvisionedThroughput();
-        Capacity requested = new Capacity(read != null ? read : tableThroughput.getReadCapacityUnits(),
-                write != null ? write : tableThroughput.getWriteCapacityUnits());
+        Capacity tableHeld = Capacity.of(table.getProvisionedThroughput());
+        Capacity requested = new Capacity(read != null ? read : tableHeld.read(),
+                write != null ? write : tableHeld.write());
         for (GlobalSecondaryIndex gsi : table.getGlobalSecondaryIndexes()) {
             if (!deletes.contains(gsi.getIndexName())) {
                 requested = requested.plus(updated(gsi, updates));

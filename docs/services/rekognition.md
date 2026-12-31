@@ -15,6 +15,14 @@
 | `IndexFaces` | Store configured face detections in a collection |
 | `ListFaces` | List indexed face metadata with pagination and face ID filtering |
 | `DeleteFaces` | Remove indexed face records |
+| `CreateUser` | Create a user in a collection |
+| `DeleteUser` | Delete a user and free its faces |
+| `ListUsers` | List the users of a collection with pagination |
+| `AssociateFaces` | Associate up to 100 indexed faces with a user |
+| `DisassociateFaces` | Free faces of a user |
+| `TagResource` | Add tags to a collection |
+| `UntagResource` | Remove tags from a collection |
+| `ListTagsForResource` | List the tags of a collection |
 | `SearchFaces` | Search a collection using an indexed face ID |
 | `SearchFacesByImage` | Search a collection using the largest configured face in an image |
 | `DetectLabels` | Detect objects, scenes, and concepts in an image |
@@ -160,9 +168,16 @@ Results are ordered by collection ID or face ID. `MaxResults: 0` returns an empt
 with a continuation token when results remain; resuming with a positive page size returns
 those results. Tokens are scoped to the account, region, operation, and filters, remain
 within the 255-character limit, and expire when the emulator restarts.
-`ListFaces` also supports `FaceIds` filtering. User association actions are not implemented,
-so `UserCount` is zero and a `UserId` filter returns no faces. Creation-time tags are
-retained; collection tagging APIs are not implemented.
+`ListFaces` also supports `FaceIds` filtering. A `UserId` filter returns the faces
+associated with that user.
+
+A user holds up to 100 faces of its collection, and a face has one user at most. Associations
+are complete when the call returns: a user is `CREATED` until it first gets a face, then
+`ACTIVE`. Faces are not compared, so `UserMatchThreshold` is accepted and every face meets it.
+A face with a user cannot be deleted; `DeleteUser` and `DisassociateFaces` free it. A repeated
+`ClientRequestToken` gets the same answer: Floci remembers the latest 1,000 until it restarts.
+`SearchUsers` and `SearchUsersByImage` are not implemented. Collections can be tagged; the
+other kinds of resources Rekognition tags do not exist in Floci.
 
 Search is deterministic and does no biometric analysis. A match requires the same image
 reference and bounding-box position, and returns similarity `100`. S3 references include

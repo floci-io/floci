@@ -1,0 +1,43 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/STS/latest/APIReference/API_GetFederationToken.html",
+      "https://docs.aws.amazon.com/STS/latest/APIReference/API_GetSessionToken.html"
+    ],
+    "fetcher": "tools/aws/fetch_sts_session_limits.py",
+    "retrieved": "2026-12-27",
+    "note": "By the operation creating the session, whether only long-term credentials call it, whether MFA information lets the session call IAM's operations and the STS operations it can call, with the sentences saying so, copied as written."
+  },
+  "limits": {
+    "GetFederationToken": {
+      "longTermCaller": true,
+      "iamWithMfa": false,
+      "stsOperations": [
+        "GetCallerIdentity",
+        "GetScopedCredentials",
+        "GetDelegatedAccessToken"
+      ],
+      "sentences": [
+        "You must call the GetFederationToken operation using the long-term security credentials of an IAM user.",
+        "You cannot call any IAM operations using the AWS CLI or the AWS API. This limitation does not apply to console sessions.",
+        "You cannot call any AWS STS operations except GetCallerIdentity, GetScopedCredentials, or GetDelegatedAccessToken."
+      ]
+    },
+    "GetSessionToken": {
+      "longTermCaller": true,
+      "iamWithMfa": true,
+      "stsOperations": [
+        "AssumeRole",
+        "GetCallerIdentity",
+        "GetScopedCredentials",
+        "GetWebIdentityToken",
+        "GetDelegatedAccessToken"
+      ],
+      "sentences": [
+        "The GetSessionToken operation must be called by using the long-term AWS security credentials of an IAM user.",
+        "You cannot call any IAM API operations unless MFA authentication information is included in the request.",
+        "You cannot call any AWS STS API except AssumeRole, GetCallerIdentity, GetScopedCredentials, GetWebIdentityToken, or GetDelegatedAccessToken."
+      ]
+    }
+  }
+}

@@ -1,0 +1,287 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_appconfig_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateConfigurationProfile": "CreateConfigurationProfileRequest",
+    "DeleteConfigurationProfile": "DeleteConfigurationProfileRequest",
+    "DeleteEnvironment": "DeleteEnvironmentRequest",
+    "UpdateAccountSettings": "UpdateAccountSettingsRequest",
+    "UpdateConfigurationProfile": "UpdateConfigurationProfileRequest",
+    "UpdateDeploymentStrategy": "UpdateDeploymentStrategyRequest",
+    "UpdateEnvironment": "UpdateEnvironmentRequest",
+    "ValidateConfiguration": "ValidateConfigurationRequest"
+  },
+  "shapes": {
+    "Boolean": {
+      "type": "boolean"
+    },
+    "ConfigurationProfileType": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9\\.\\-]+"
+    },
+    "CreateConfigurationProfileRequest": {
+      "type": "structure",
+      "required": [
+        "ApplicationId",
+        "Name",
+        "LocationUri"
+      ],
+      "members": {
+        "ApplicationId": "Name",
+        "Name": "LongName",
+        "Description": "Description",
+        "LocationUri": "Uri",
+        "RetrievalRoleArn": "RoleArn",
+        "Validators": "ValidatorList",
+        "Tags": "TagMap",
+        "Type": "ConfigurationProfileType",
+        "KmsKeyIdentifier": "KmsKeyIdentifier"
+      }
+    },
+    "DeleteConfigurationProfileRequest": {
+      "type": "structure",
+      "required": [
+        "ApplicationId",
+        "ConfigurationProfileId"
+      ],
+      "members": {
+        "ApplicationId": "Name",
+        "ConfigurationProfileId": "LongName",
+        "DeletionProtectionCheck": "DeletionProtectionCheck"
+      }
+    },
+    "DeleteEnvironmentRequest": {
+      "type": "structure",
+      "required": [
+        "EnvironmentId",
+        "ApplicationId"
+      ],
+      "members": {
+        "EnvironmentId": "Name",
+        "ApplicationId": "Name",
+        "DeletionProtectionCheck": "DeletionProtectionCheck"
+      }
+    },
+    "DeletionProtectionCheck": {
+      "type": "string",
+      "enum": [
+        "BYPASS",
+        "APPLY",
+        "ACCOUNT_DEFAULT"
+      ]
+    },
+    "DeletionProtectionDuration": {
+      "type": "integer",
+      "min": 15,
+      "max": 1440
+    },
+    "DeletionProtectionSettings": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean",
+        "ProtectionPeriodInMinutes": "DeletionProtectionDuration"
+      }
+    },
+    "DeploymentStrategyId": {
+      "type": "string",
+      "pattern": "(^[a-z0-9]{4,7}$|^AppConfig\\.[A-Za-z0-9]{9,40}$)"
+    },
+    "Description": {
+      "type": "string",
+      "min": 0,
+      "max": 1024
+    },
+    "GrowthFactor": {
+      "type": "float",
+      "min": 1.0,
+      "max": 100.0
+    },
+    "GrowthType": {
+      "type": "string",
+      "enum": [
+        "EXPONENTIAL",
+        "LINEAR"
+      ]
+    },
+    "KmsKeyIdentifier": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "KmsKeyIdentifierOrEmpty": {
+      "type": "string",
+      "min": 0,
+      "max": 2048
+    },
+    "LongName": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "MinutesBetween0And24Hours": {
+      "type": "integer",
+      "min": 0,
+      "max": 1440
+    },
+    "Monitor": {
+      "type": "structure",
+      "required": [
+        "AlarmArn"
+      ],
+      "members": {
+        "AlarmArn": "StringWithLengthBetween1And2048",
+        "AlarmRoleArn": "RoleArn"
+      }
+    },
+    "MonitorList": {
+      "type": "list",
+      "min": 0,
+      "max": 5,
+      "member": "Monitor"
+    },
+    "Name": {
+      "type": "string",
+      "min": 1,
+      "max": 64
+    },
+    "RoleArn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "^((arn):(aws|aws-cn|aws-iso|aws-iso-[a-z]{1}|aws-us-gov|aws-eusc):(iam)::\\d{12}:role[/].*)$"
+    },
+    "StringWithLengthBetween0And32768": {
+      "type": "string",
+      "min": 0,
+      "max": 32768,
+      "sensitive": true
+    },
+    "StringWithLengthBetween1And2048": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "TagMap": {
+      "type": "map",
+      "min": 0,
+      "max": 50,
+      "key": "TagKey",
+      "value": "TagValue"
+    },
+    "TagValue": {
+      "type": "string",
+      "max": 256
+    },
+    "UpdateAccountSettingsRequest": {
+      "type": "structure",
+      "members": {
+        "DeletionProtection": "DeletionProtectionSettings",
+        "VendedMetrics": "VendedMetricsSettings"
+      }
+    },
+    "UpdateConfigurationProfileRequest": {
+      "type": "structure",
+      "required": [
+        "ApplicationId",
+        "ConfigurationProfileId"
+      ],
+      "members": {
+        "ConfigurationProfileId": "LongName",
+        "ApplicationId": "Name",
+        "Name": "LongName",
+        "Description": "Description",
+        "RetrievalRoleArn": "RoleArn",
+        "Validators": "ValidatorList",
+        "KmsKeyIdentifier": "KmsKeyIdentifierOrEmpty"
+      }
+    },
+    "UpdateDeploymentStrategyRequest": {
+      "type": "structure",
+      "required": [
+        "DeploymentStrategyId"
+      ],
+      "members": {
+        "DeploymentStrategyId": "DeploymentStrategyId",
+        "Description": "Description",
+        "DeploymentDurationInMinutes": "MinutesBetween0And24Hours",
+        "FinalBakeTimeInMinutes": "MinutesBetween0And24Hours",
+        "GrowthFactor": "GrowthFactor",
+        "GrowthType": "GrowthType"
+      }
+    },
+    "UpdateEnvironmentRequest": {
+      "type": "structure",
+      "required": [
+        "ApplicationId",
+        "EnvironmentId"
+      ],
+      "members": {
+        "ApplicationId": "Name",
+        "EnvironmentId": "Name",
+        "Name": "Name",
+        "Description": "Description",
+        "Monitors": "MonitorList"
+      }
+    },
+    "Uri": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "ValidateConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "ApplicationId",
+        "ConfigurationProfileId",
+        "ConfigurationVersion"
+      ],
+      "members": {
+        "ApplicationId": "Name",
+        "ConfigurationProfileId": "LongName",
+        "ConfigurationVersion": "Version"
+      }
+    },
+    "Validator": {
+      "type": "structure",
+      "required": [
+        "Type",
+        "Content"
+      ],
+      "members": {
+        "Type": "ValidatorType",
+        "Content": "StringWithLengthBetween0And32768"
+      }
+    },
+    "ValidatorList": {
+      "type": "list",
+      "min": 0,
+      "max": 2,
+      "member": "Validator"
+    },
+    "ValidatorType": {
+      "type": "string",
+      "enum": [
+        "JSON_SCHEMA",
+        "LAMBDA"
+      ]
+    },
+    "VendedMetricsSettings": {
+      "type": "structure",
+      "members": {
+        "Enabled": "Boolean"
+      }
+    },
+    "Version": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    }
+  }
+}

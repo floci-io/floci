@@ -7,7 +7,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.eks.model.Addon;
 import io.floci.aws.services.eks.model.AddonInfo;
 import io.floci.aws.services.eks.model.AddonPodIdentityAssociation;
@@ -19,6 +18,7 @@ import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateAddonRequest;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
@@ -243,6 +243,50 @@ class EksAddonServiceTest {
         // Update non-existent addon fails
         assertThrows(AwsException.class, () ->
                 fixture.service.update(fixture.cluster, "kube-proxy", updateReq));
+    }
+
+    @Test
+    void anAddonStaysCreatingUntilItsWorkInTheNodeIsOverThenActive() {
+        Fixture fixture = fixture();
+        fixture.service.create(fixture.cluster, new CreateAddonRequest(
+                "vpc-cni", "v1.18.1-eksbuild.1", null, null, null, null, null, null));
+
+        Addon creating = fixture.service.transition(fixture.cluster, "vpc-cni", "ACTIVE", "CREATING").orElseThrow();
+        assertEquals("CREATING", creating.status());
+        assertEquals("CREATING", fixture.service.describe(fixture.cluster, "vpc-cni").status());
+        // not from a status the add-on is not in
+        assertTrue(fixture.service.transition(fixture.cluster, "vpc-cni", "ACTIVE", "CREATING").isEmpty());
+
+        Addon active = fixture.service.transition(fixture.cluster, "vpc-cni", "CREATING", "ACTIVE").orElseThrow();
+        assertEquals("ACTIVE", active.status());
+        assertEquals("ACTIVE", fixture.service.describe(fixture.cluster, "vpc-cni").status());
+    }
+
+    @Test
+    void anUpdateKeepsAnAddonCreatingUntilItsWorkInTheNodeIsOver() {
+        Fixture fixture = fixture();
+        fixture.service.create(fixture.cluster, new CreateAddonRequest(
+                "vpc-cni", "v1.18.1-eksbuild.1", null, null, null, null, null, null));
+        fixture.service.transition(fixture.cluster, "vpc-cni", "ACTIVE", "CREATING");
+        UpdateAddonRequest update = new UpdateAddonRequest(
+                "v1.18.5-eksbuild.1", ROLE, "OVERWRITE", "up-token", "{\"some\":\"config\"}", null);
+
+        fixture.service.update(fixture.cluster, "vpc-cni", update);
+        assertEquals("CREATING", fixture.service.describe(fixture.cluster, "vpc-cni").status());
+
+        fixture.service.transition(fixture.cluster, "vpc-cni", "CREATING", "ACTIVE");
+        fixture.service.update(fixture.cluster, "vpc-cni", update);
+        assertEquals("ACTIVE", fixture.service.describe(fixture.cluster, "vpc-cni").status());
+    }
+
+    @Test
+    void aTransitionOfADeletedAddonDoesNothing() {
+        Fixture fixture = fixture();
+        fixture.service.create(fixture.cluster, new CreateAddonRequest(
+                "vpc-cni", "v1.18.1-eksbuild.1", null, null, null, null, null, null));
+        fixture.service.delete(fixture.cluster, "vpc-cni", false);
+
+        assertTrue(fixture.service.transition(fixture.cluster, "vpc-cni", "ACTIVE", "CREATING").isEmpty());
     }
 
     @Test

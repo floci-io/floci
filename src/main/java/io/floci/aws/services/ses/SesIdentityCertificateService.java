@@ -8,12 +8,12 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.PublicKeys;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.CertificateStatus;
 import io.floci.aws.services.ses.model.IdentityCertificate;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -35,6 +35,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+
+import static io.floci.aws.services.ses.SesErrors.badRequest;
 
 /**
  * S/MIME certificate associations of email identities (Associate/Disassociate/ListEmailIdentityCertificates).
@@ -351,10 +353,6 @@ public class SesIdentityCertificateService {
             return;
         }
         throw SmithyValidationErrors.badRequest(violations);
-    }
-
-    private static AwsException badRequest(String message) {
-        return new AwsException("BadRequestException", message, 400);
     }
 
     private static String identityPrefix(String region, String emailIdentity) {

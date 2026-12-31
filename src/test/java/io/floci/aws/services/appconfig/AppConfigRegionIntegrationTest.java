@@ -35,7 +35,10 @@ class AppConfigRegionIntegrationTest {
                     new Scope("111111111111", regions.getDefaultRegion()),
                     new Scope("111111111111", "us-west-2"),
                     new Scope("222222222222", regions.getDefaultRegion()),
-                    new Scope("111111111111", "cn-north-1"))) {
+                    new Scope("111111111111", "cn-north-1"),
+                    new Scope("111111111111", "lab-cd-1"),
+                    new Scope("111111111111", "lab-cd-2"),
+                    new Scope("222222222222", "lab-cd-1"))) {
                 applications.put(scope, RequestScopes.callAs(scope.account(), scope.region(),
                         () -> service.createApplication(Map.of("Name", name)).getId()));
             }
@@ -67,12 +70,14 @@ class AppConfigRegionIntegrationTest {
                 String token = data.startConfigurationSession(Map.of(
                         "ApplicationIdentifier", app, "EnvironmentIdentifier", env,
                         "ConfigurationProfileIdentifier", profile));
-                RequestScopes.runAs(account, "us-west-2", () -> assertEquals("BadRequestException",
-                        assertThrows(AwsException.class, () -> data.getLatestConfiguration(token)).getErrorCode()));
+                for (String other : List.of("us-west-2", "lab-cd-1", "lab-cd-2")) {
+                    RequestScopes.runAs(account, other, () -> assertEquals("BadRequestException",
+                            assertThrows(AwsException.class, () -> data.getLatestConfiguration(token)).getErrorCode()));
+                }
                 assertEquals(0, data.getLatestConfiguration(token).content().length);
             } finally {
-                service.deleteEnvironment(app, env);
-                service.deleteConfigurationProfile(app, profile);
+                service.deleteEnvironment(app, env, null);
+                service.deleteConfigurationProfile(app, profile, null);
                 service.deleteApplication(app);
             }
         });

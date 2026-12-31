@@ -68,6 +68,11 @@ public final class DsqlClusterFixture {
         return dsql().get("/cluster/" + identifier).then().extract().path("status");
     }
 
+    /** The cluster's endpoint, as GetCluster reports it. */
+    public String clusterEndpoint() {
+        return dsql().get("/cluster/" + identifier).then().statusCode(200).extract().path("endpoint");
+    }
+
     /** Asks for the cluster's deletion without waiting for it to finish. */
     public void requestDelete() {
         if (identifier != null) {

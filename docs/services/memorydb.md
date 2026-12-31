@@ -39,7 +39,7 @@ refused inside `MULTI`/`EXEC`, with the same reply as ElastiCache (see
 | --- | --- |
 | `CreateCluster` | Start a new MemoryDB (Redis/Valkey) cluster |
 | `DescribeClusters` | List clusters and their connection info |
-| `UpdateCluster` | Update mutable cluster attributes (e.g. description) |
+| `UpdateCluster` | Update the description and parameter group of a cluster |
 | `DeleteCluster` | Stop and remove a cluster |
 | `CreateUser` | - |
 | `DescribeUsers` | - |
@@ -47,9 +47,19 @@ refused inside `MULTI`/`EXEC`, with the same reply as ElastiCache (see
 | `CreateACL` | - |
 | `DescribeACLs` | - |
 | `DeleteACL` | - |
-| `ListTags` | List tags for a cluster, user or ACL |
-| `TagResource` | Add tags to a cluster, user or ACL |
-| `UntagResource` | Remove tags from a cluster, user or ACL |
+| `CreateParameterGroup` | Create a parameter group with its family's default values |
+| `DescribeParameterGroups` | List parameter groups, the default ones included |
+| `UpdateParameterGroup` | Change up to 20 parameter values |
+| `ResetParameterGroup` | Give the named parameters, or all, their default values again |
+| `DeleteParameterGroup` | Delete a parameter group no cluster uses |
+| `DescribeParameters` | List the parameters of a group with their values |
+| `CreateSubnetGroup` | Create a subnet group from subnets of one VPC |
+| `DescribeSubnetGroups` | List subnet groups |
+| `UpdateSubnetGroup` | Replace the description or the subnets of a subnet group |
+| `DeleteSubnetGroup` | Delete a subnet group no cluster uses |
+| `ListTags` | List tags for a cluster, user, ACL, parameter group or subnet group |
+| `TagResource` | Add tags to a cluster, user, ACL, parameter group or subnet group |
+| `UntagResource` | Remove tags from a cluster, user, ACL, parameter group or subnet group |
 <!-- floci:actions:end -->
 
 With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
@@ -62,6 +72,54 @@ and snapshot. `DeleteCluster` is checked on the cluster its `ClusterName` names,
 snapshot and multi-Region cluster when it names them. The reference lists no ACL or user type for `CreateACL` and
 `CreateUser`, so a new ACL is checked on the users its `UserNames` lists, and a new user, or an ACL
 listing none, on `*`.
+
+`memorydb:TLSEnabled` holds a create's `TLSEnabled`, or `true` where it gives none, as the reference's
+row says it "defaults to true value if parameter is not present", and is `true` on an action on a
+multi-Region cluster, whose request has no such parameter. A cluster created giving no `TLSEnabled` has
+in-transit encryption, which the developer guide says "is enabled by default", so a policy allowing only
+TLS clusters allows no other. `memorydb:UserAuthenticationMode` holds the
+`Type` of the `AuthenticationMode` a `CreateUser` or `UpdateUser` gives, "the
+UserAuthenticationMode.Type parameter in the request", so the developer guide's policy allowing
+`CreateUser` where the key is `iam` refuses a password user (see
+[IAM](iam.md#condition-keys-floci-populates)).
+
+A user whose authentication mode is IAM signs in only when the credential that signed its token may
+connect, as the MemoryDB guide says: "The IAM identity needs an associated policy to grant the
+`memorydb:Connect` action to the MemoryDB cluster and MemoryDB user". The proxy checks
+`memorydb:Connect` on the cluster's ARN and on the user's, with each one's tags as
+`aws:ResourceTag/<key>`, and the token's long-term key has to belong to the cluster's account. The
+guide says only that "IAM authentication doesn't support all global condition context keys", naming
+none, so Floci gives the check no `aws:SourceIp`.
+
+## Request bodies
+
+Every management request body of an operation Floci serves is checked against botocore's MemoryDB
+request shapes, vendored by `tools/aws/regen_memorydb_shapes.py`, before it is read; an operation
+Floci does not serve is answered with `UnknownOperationException` whatever its body holds. A boolean
+member given anything but a JSON boolean or the text `true` or `false` in any case, such as
+`"TLSEnabled": 1`, is refused with `SerializationException`, so it cannot create a cluster as `true`
+while its condition key, `memorydb:TLSEnabled`, carries no value. A structure, list or map of the
+wrong kind is refused the same way. MemoryDB's own wording for this error has not been measured;
+Floci answers as KMS's JSON deserializer was measured to, `NUMBER_VALUE can not be converted to a
+Boolean` for a number.
+
+## Parameter groups and subnet groups
+
+Every account has MemoryDB's default parameter groups, which cannot be changed, tagged or deleted. A group of your own
+starts with its family's defaults (`memorydb_redis6`, `memorydb_redis7` or `memorydb_valkey7`), and
+`UpdateParameterGroup` checks each value against the parameter's allowed ones. The parameters of the version 7 families
+are the ones AWS recorded for `memorydb_valkey7`, and those of `memorydb_redis6` come from the developer guide. Both are
+vendored by `tools/aws/fetch_memorydb_parameters.py`.
+
+A cluster takes the parameter group its `ParameterGroupName` names, or the default one of its engine version, and
+`UpdateCluster` can give it another of the same family. The group is recorded only: its values are not set on the
+Valkey container. An engine version AWS does not offer gets no parameter group unless one is named.
+
+A subnet group holds up to 20 subnets of one VPC, which have to exist in Floci's EC2. A cluster records the one its
+`SubnetGroupName` names and reports none when it names none, where AWS makes a default one. A group a cluster uses
+cannot be deleted. Removing a subnet from a group in use is allowed, as Floci places no nodes in subnets.
+
+Not implemented: the `AWS::MemoryDB::*` CloudFormation types and the multi-Region parameter groups.
 
 ## Configuration
 
@@ -116,7 +174,7 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
-      FLOCI_SERVICES_DOCKER_NETWORK: my-project_default
+      FLOCI_DOCKER_NETWORK: my-project_default
 ```
 
 ## Examples

@@ -3,14 +3,19 @@ package io.floci.aws.services.appconfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.VersionedRegionKeys;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
 import io.floci.aws.services.appconfig.model.Deployment;
 import io.floci.aws.services.appconfig.model.DeploymentStrategy;
 import io.floci.aws.services.appconfig.model.DeploymentSummary;
 import io.floci.aws.services.appconfig.model.Environment;
+import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.services.appconfig.model.Monitor;
+import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
@@ -35,11 +40,15 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.endsWith;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AppConfigServiceTest {
@@ -51,6 +60,7 @@ class AppConfigServiceTest {
     private AccountAwareStorageBackend<Environment> environmentStore;
     private AccountAwareStorageBackend<Deployment> deploymentStore;
     private AccountAwareStorageBackend<String> activeConfigStore;
+    private AccountAwareStorageBackend<HostedConfigurationVersion> versionStore;
     private RegionResolver regions;
     private AppConfigService service;
 
@@ -60,38 +70,47 @@ class AppConfigServiceTest {
         environmentStore = mock(AccountAwareStorageBackend.class);
         AccountAwareStorageBackend<ConfigurationProfile> profileStore = mock(AccountAwareStorageBackend.class);
         deploymentStore = mock(AccountAwareStorageBackend.class);
+        versionStore = mock(AccountAwareStorageBackend.class);
         activeConfigStore = mock(AccountAwareStorageBackend.class);
         Map<String, Deployment> deployments = new HashMap<>();
         doAnswer(invocation -> {
-            deployments.put(invocation.getArgument(0, String.class), invocation.getArgument(1, Deployment.class));
+            deployments.put(fixtureKey(invocation.getArgument(0, String.class)), invocation.getArgument(1, Deployment.class));
             return null;
         }).when(deploymentStore).put(anyString(), any(Deployment.class));
         when(deploymentStore.get(anyString())).thenAnswer(invocation ->
-                Optional.ofNullable(deployments.get(invocation.getArgument(0, String.class))));
+                Optional.ofNullable(deployments.get(fixtureKey(invocation.getArgument(0, String.class)))));
         when(deploymentStore.keys()).thenAnswer(invocation -> Set.copyOf(deployments.keySet()));
-        doAnswer(invocation -> deployments.remove(invocation.getArgument(0, String.class)))
+        doAnswer(invocation -> deployments.remove(fixtureKey(invocation.getArgument(0, String.class))))
                 .when(deploymentStore).delete(anyString());
         AccountAwareStorageBackend<DeploymentStrategy> strategyStore = mock(AccountAwareStorageBackend.class);
         Map<String, DeploymentStrategy> strategies = new HashMap<>();
         doAnswer(invocation -> {
-            strategies.put(invocation.getArgument(0, String.class), invocation.getArgument(1, DeploymentStrategy.class));
+            strategies.put(fixtureKey(invocation.getArgument(0, String.class)), invocation.getArgument(1, DeploymentStrategy.class));
             return null;
         }).when(strategyStore).put(anyString(), any(DeploymentStrategy.class));
         when(strategyStore.get(anyString()))
-                .thenAnswer(invocation -> Optional.ofNullable(strategies.get(invocation.getArgument(0, String.class))));
-        doAnswer(invocation -> strategies.remove(invocation.getArgument(0, String.class)))
+                .thenAnswer(invocation -> Optional.ofNullable(strategies.get(fixtureKey(invocation.getArgument(0, String.class)))));
+        doAnswer(invocation -> strategies.remove(fixtureKey(invocation.getArgument(0, String.class))))
                 .when(strategyStore).delete(anyString());
+        for (AccountAwareStorageBackend<?> backing : List.of(applicationStore, environmentStore, profileStore, versionStore)) {
+            when(backing.get(anyString())).thenAnswer(invocation -> {
+                String key = invocation.getArgument(0);
+                String prefix = VersionedRegionKeys.INSTANCE.prefix("us-east-1");
+                return key.startsWith(prefix) ? backing.get(key.substring(prefix.length())) : Optional.empty();
+            });
+        }
         when(activeConfigStore.keys()).thenReturn(Set.of());
         StorageFactory storageFactory = mock(StorageFactory.class);
         doAnswer(invocation -> switch (invocation.getArgument(1, String.class)) {
             case "appconfig-applications.json" -> applicationStore;
             case "appconfig-environments.json" -> environmentStore;
             case "appconfig-profiles.json" -> profileStore;
+            case "appconfig-versions.json" -> versionStore;
             case "appconfig-strategies.json" -> strategyStore;
             case "appconfig-deployments.json" -> deploymentStore;
             case "appconfig-active-configs.json" -> activeConfigStore;
             default -> mock(AccountAwareStorageBackend.class);
-        }).when(storageFactory).create(anyString(), anyString(), any(TypeReference.class));
+        }).when(storageFactory).createRegional(anyString(), anyString(), any(TypeReference.class), any(), anyString());
 
         Application application = new Application();
         application.setId("app");
@@ -116,12 +135,52 @@ class AppConfigServiceTest {
     }
 
     @Test
+    void invalidHostedVersionLabelsFailBeforeReadingVersionHistory() {
+        AwsException createError = assertThrows(AwsException.class, () -> service.createHostedConfigurationVersion(
+                "app", "profile", new byte[0], "text/plain", null, null, "123"));
+        AwsException listError = assertThrows(AwsException.class, () -> service.listHostedConfigurationVersionsPage(
+                "app", "profile", null, null, "x".repeat(65)));
+
+        assertEquals("BadRequestException", createError.getErrorCode());
+        assertEquals("BadRequestException", listError.getErrorCode());
+        verifyNoInteractions(versionStore);
+    }
+
+    @Test
+    void anExistingProfilesLabelIndexIsBuiltOnceAndOnlyTheSelectedContentIsReadAfterward() {
+        InMemoryStorage<String, HostedConfigurationVersion> bodies = spy(new InMemoryStorage<String, HostedConfigurationVersion>());
+        StorageFactory storage = new InMemoryStorageFactory("000000000000").withStore("appconfig-versions.json", bodies);
+        RegionResolver region = new RegionResolver("us-east-1", "000000000000");
+        AppConfigService restored = new AppConfigService(storage, region);
+        String app = restored.createApplication(Map.of("Name", "indexed")).getId();
+        String env = restored.createEnvironment(app, Map.of("Name", "local")).getId();
+        String profile = restored.createConfigurationProfile(app, Map.of("Name", "settings", "LocationUri", "hosted")).getId();
+        RegionScopedStorage<HostedConfigurationVersion> oldVersions = new RegionScopedStorage<>(
+                storage, region, "appconfig", "appconfig-versions.json", new TypeReference<>() {});
+        for (int number = 1; number <= 2; number++) {
+            HostedConfigurationVersion version = new HostedConfigurationVersion();
+            version.setVersionNumber(number);
+            version.setVersionLabel("release-" + number);
+            oldVersions.put(app + "::" + profile + "::" + number, version);
+        }
+        Map<String, Object> request = Map.of("ConfigurationProfileId", profile, "ConfigurationVersion", "release-2",
+                "DeploymentStrategyId", "AppConfig.AllAtOnce");
+        assertEquals("2", restored.startDeployment(app, env, request).getConfigurationVersion());
+
+        clearInvocations(bodies);
+        assertEquals("release-2", restored.startDeployment(app, env, request).getVersionLabel());
+        verify(bodies, never()).keys();
+        verify(bodies, never()).get(endsWith(profile + "::1"));
+        verify(bodies, atLeastOnce()).get(endsWith(profile + "::2"));
+    }
+
+    @Test
     void updateApplicationPreservesOmittedFields() {
         Application updated = service.updateApplication("app", Map.of("Name", "orders-v2"));
 
         assertEquals("orders-v2", updated.getName());
         assertEquals("Order processing", updated.getDescription());
-        verify(applicationStore).put("us-east-1/app", updated);
+        verify(applicationStore).put("9:us-east-1/app", updated);
     }
 
     @Test
@@ -221,8 +280,8 @@ class AppConfigServiceTest {
         // The same resource IDs exist in both regions, so rejection must come from token scope.
         Application app = applicationStore.get("app").orElseThrow();
         Environment env = environmentStore.get("env").orElseThrow();
-        when(applicationStore.get("us-west-2/app")).thenReturn(Optional.of(app));
-        when(environmentStore.get("us-west-2/env")).thenReturn(Optional.of(env));
+        when(applicationStore.get("9:us-west-2/app")).thenReturn(Optional.of(app));
+        when(environmentStore.get("9:us-west-2/env")).thenReturn(Optional.of(env));
         when(regions.getRegion()).thenReturn("us-west-2");
         AwsException regionError = assertThrows(AwsException.class,
                 () -> service.listDeployments("app", "env", 1, token));
@@ -403,13 +462,13 @@ class AppConfigServiceTest {
     @Test
     void deleteEnvironmentRemovesRuntimeState() {
         deploymentStore.put("app::env::1", deployment("app", "env", 1));
-        when(activeConfigStore.keys()).thenReturn(Set.of("env::profile"));
+        when(activeConfigStore.keys()).thenReturn(Set.of(fixtureKey("env::profile")));
 
-        service.deleteEnvironment("app", "env");
+        service.deleteEnvironment("app", "env", null);
 
-        verify(deploymentStore).delete("app::env::1");
-        verify(activeConfigStore).delete("env::profile");
-        verify(environmentStore).delete("env");
+        verify(deploymentStore).delete(fixtureKey("app::env::1"));
+        verify(activeConfigStore).delete(fixtureKey("env::profile"));
+        verify(environmentStore).delete(fixtureKey("env"));
     }
 
     @Test
@@ -422,14 +481,14 @@ class AppConfigServiceTest {
         deploymentStore.put("app::other-env::2", deployment("app", "other-env", 2));
         deploymentStore.put("app::env::3", deployment("app", "env", 3));
 
-        service.deleteEnvironment("app", "other-env");
+        service.deleteEnvironment("app", "other-env", null);
         Deployment deployment = service.startDeployment("app", "env", Map.of(
                 "ConfigurationProfileId", "profile",
                 "ConfigurationVersion", "version",
                 "DeploymentStrategyId", "AppConfig.AllAtOnce"));
 
         assertEquals(4, deployment.getDeploymentNumber());
-        assertEquals(Set.of("app::env::1", "app::env::3", "us-east-1/app::env::4"), deploymentStore.keys());
+        assertEquals(Set.of(fixtureKey("app::env::1"), fixtureKey("app::env::3"), fixtureKey("app::env::4")), deploymentStore.keys());
     }
 
     @Test
@@ -445,7 +504,7 @@ class AppConfigServiceTest {
         doAnswer(invocation -> {
             stored.set(null);
             return null;
-        }).when(environmentStore).delete("env");
+        }).when(environmentStore).delete(fixtureKey("env"));
 
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
@@ -462,7 +521,7 @@ class AppConfigServiceTest {
 
     private boolean deleteEnvironment() {
         try {
-            service.deleteEnvironment("app", "env");
+            service.deleteEnvironment("app", "env", null);
             return true;
         } catch (AwsException e) {
             return false;
@@ -502,4 +561,9 @@ class AppConfigServiceTest {
         deployment.setState("COMPLETE");
         return deployment;
     }
+    private static String fixtureKey(String key) {
+        return VersionedRegionKeys.INSTANCE.scopeOf(key).isPresent() ? key
+                : VersionedRegionKeys.INSTANCE.prefix("us-east-1") + key;
+    }
+
 }

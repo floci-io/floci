@@ -44,13 +44,14 @@ class LambdaHotReloadTest {
 
         lambda = TestFixtures.lambdaClient();
 
-        // HOT_RELOAD_BASE_DIR is set in CI to a host-mounted volume so the Docker
-        // daemon (on the host) can see the path. Unset means the test runs locally
-        // where the system tmpdir is already on the Docker host.
+        // The code goes under HOT_RELOAD_BASE_DIR, /tmp/floci-hot-reload unless set, a
+        // directory the Docker daemon can see and Floci's hot-reload allow-list
+        // (FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS) lists: CI and the compose
+        // overlay docker/compose.hot-reload.yml list /tmp/floci-hot-reload. CI sets the
+        // variable to a volume shared with the test container.
         String baseDir = System.getenv("HOT_RELOAD_BASE_DIR");
-        codeDir = baseDir != null
-                ? Files.createTempDirectory(Path.of(baseDir), "floci-hot-reload-")
-                : Files.createTempDirectory("floci-hot-reload-");
+        Path base = Files.createDirectories(Path.of(baseDir != null ? baseDir : "/tmp/floci-hot-reload"));
+        codeDir = Files.createTempDirectory(base, "floci-hot-reload-");
 
         writeHandler(codeDir, "v1");
 

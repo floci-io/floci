@@ -1,7 +1,8 @@
 package io.floci.aws.lifecycle.inithook;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.lifecycle.InitLifecycleState;
+import io.floci.core.lifecycle.InitLifecycleState;
+import io.floci.core.lifecycle.InitializationHook;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -16,6 +17,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci/issues/12918">#12918</a>.
+ */
 @ApplicationScoped
 public class InitializationHooksRunner {
 
@@ -40,7 +45,7 @@ public class InitializationHooksRunner {
                               final String osName) {
         this.hookScriptExecutor = hookScriptExecutor;
         this.initLifecycleState = initLifecycleState;
-        this.hooksRoot = emulatorConfig.initHooks().dir();
+        this.hooksRoot = InitializationHook.root(emulatorConfig.initHooks());
         boolean windows = HookScripts.isWindows(osName);
         String shell = emulatorConfig.initHooks().shellExecutable();
         this.scriptFileFilter = (dir, name) -> runnable(dir, name, windows, shell);

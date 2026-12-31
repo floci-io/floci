@@ -13,6 +13,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -23,12 +25,14 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -38,6 +42,10 @@ class WebSocketIntegrationInvokerHttpTargetTest {
     private WebSocketIntegrationInvoker invoker;
     private HttpServer backend;
     private final AtomicReference<String> receivedHost = new AtomicReference<>();
+    private final AtomicReference<String> receivedQuery = new AtomicReference<>();
+    private final AtomicReference<String> receivedConnection = new AtomicReference<>();
+    private final AtomicReference<String> receivedContentType = new AtomicReference<>();
+    private final AtomicReference<String> receivedUpgrade = new AtomicReference<>();
 
     @BeforeEach
     void setUp() throws IOException {
@@ -49,6 +57,10 @@ class WebSocketIntegrationInvokerHttpTargetTest {
         backend = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         backend.createContext("/", exchange -> {
             receivedHost.set(exchange.getRequestHeaders().getFirst("Host"));
+            receivedQuery.set(exchange.getRequestURI().getRawQuery());
+            receivedConnection.set(exchange.getRequestHeaders().getFirst("X-Connection"));
+            receivedContentType.set(exchange.getRequestHeaders().getFirst("Content-Type"));
+            receivedUpgrade.set(exchange.getRequestHeaders().getFirst("Upgrade"));
             byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, body.length);
             exchange.getResponseBody().write(body);
@@ -93,6 +105,33 @@ class WebSocketIntegrationInvokerHttpTargetTest {
 
         assertEquals(200, result.statusCode());
         assertEquals("ok", result.body());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP", "HTTP_PROXY"})
+    void sendsItsHeaderAndQuerystringMappings(String integrationType) {
+        // AWS applies an HTTP integration's request parameters as it does an HTTP_PROXY or AWS integration's
+        Integration integration = new Integration();
+        integration.setIntegrationType(integrationType);
+        integration.setIntegrationUri("http://127.0.0.1:" + backend.getAddress().getPort() + "/events?fixed=1");
+        Map<String, String> parameters = new LinkedHashMap<>();
+        parameters.put("integration.request.header.X-Connection", "context.connectionId");
+        parameters.put("integration.request.header.Content-Type", "'text/plain'");
+        parameters.put("integration.request.querystring.item", "route.request.body.id");
+        parameters.put("integration.request.querystring.env", "stageVariables.env");
+        // A header the JDK client writes itself is dropped for an http backend as for an https one
+        parameters.put("integration.request.header.Upgrade", "'h2c'");
+        integration.setRequestParameters(parameters);
+        String event = "{\"requestContext\":{\"connectionId\":\"conn-1\"},\"body\":\"{\\\"id\\\":\\\"a b\\\"}\"}";
+
+        IntegrationResult result = invoker.invoke("us-east-1", integration, "$default", event, Map.of("env", "dev"),
+                Map.of(), Map.of());
+
+        assertEquals(200, result.statusCode());
+        assertEquals("fixed=1&item=a%20b&env=dev", receivedQuery.get());
+        assertEquals("conn-1", receivedConnection.get());
+        assertEquals("text/plain", receivedContentType.get());
+        assertNull(receivedUpgrade.get());
     }
 
     @Test

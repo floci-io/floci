@@ -5,22 +5,22 @@ import com.github.dockerjava.api.model.Image;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLaunches;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.ContainerTeardown;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 
@@ -65,13 +65,13 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown {
     private static final int NO_TIMEOUT = Integer.MAX_VALUE;
     private static final int NODE_INFO_TIMEOUT_SECONDS = 60;
     // What each action runs as root, with the sudo a step has too (see EmrServerlessSparkRunner.SUDO), whose options
-    // the action, already root, has no need of: $1 is its script, and the rest that script's arguments. The JVMs it
-    // starts trust Floci's CA once the container has its trust store.
+    // the action, already root, has no need of, and the aws a step has, which takes the image's AWS CLI to Floci (see
+    // EmrServerlessSparkRunner.AWS): $1 is its script, and the rest that script's arguments. The JVMs it starts trust
+    // Floci's CA once the container has its trust store.
     private static final String ACTION_COMMAND = String.join("\n",
             ContainerCaBundle.JAVA_TRUST_SHELL_LINE,
             "mkdir -p /tmp/floci-bin",
-            EmrServerlessSparkRunner.SUDO_FILE,
-            "chmod 755 /tmp/floci-bin/sudo",
+            EmrServerlessSparkRunner.WRAPPERS,
             "export PATH=\"/tmp/floci-bin:$PATH\" HOME=/home/hadoop",
             "cd /home/hadoop",
             "script=$1",
@@ -82,9 +82,10 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown {
             "chown -R hadoop:hadoop /home/hadoop",
             "exit $code");
     // Run once every action has: what only the actions needed goes before the image is kept, the trust store
-    // included, which each step's container gets afresh.
+    // included, which each step's container gets afresh, and the versions Floci's aws kept.
     // The primary node's files, which say which node it is, go too, so a node started from the image writes its own.
-    private static final String CLEANUP_COMMAND = "rm -f /tmp/floci-bin/sudo /tmp/floci-bootstrap-action-* "
+    private static final String CLEANUP_COMMAND = "rm -f /tmp/floci-bin/sudo /tmp/floci-bin/aws /tmp/"
+            + EmrServerlessSparkRunner.AWS_VERSIONS + "* /tmp/floci-bootstrap-action-* "
             + ContainerCaBundle.JAVA_TRUST_STORE_PATH + " " + EmrServerlessSparkRunner.INSTANCE_FILE + " "
             + EmrServerlessSparkRunner.EXTRA_INSTANCE_DATA_FILE + "; rmdir /tmp/floci-bin;"
             + " rmdir /mnt/var/lib/info /mnt/var/lib/instance-controller 2>/dev/null";
@@ -326,10 +327,9 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown {
      */
     private String commit(DockerClient docker, String containerId, Map<String, String> labels, Bootstrap bootstrap) {
         String released = docker.inspectContainerCmd(containerId).exec().getImageId();
-        String user = docker.inspectImageCmd(released).exec().getConfig().getUser();
         String repository = ContainerStorageHelper.dockerName(config, COMPONENT);
-        lifecycleManager.commit(containerId, repository, bootstrap.name(),
-                user == null || user.isBlank() ? "root" : user, labels);
+        lifecycleManager.commit(containerId, repository, bootstrap.name(), EmrMadeImages.user(docker, released),
+                labels);
         String tag = repository + ":" + bootstrap.name();
         String committed = docker.inspectImageCmd(tag).exec().getId();
         LOG.infov("Kept the bootstrap of EMR cluster {0} as image {1} ({2})", bootstrap.clusterId(), tag, committed);

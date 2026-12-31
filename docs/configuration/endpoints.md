@@ -45,6 +45,17 @@ curl -s http://localhost:4566/_floci/health
 
 `POST /_floci/state/reset` clears every service's state, stops the containers Floci started, and runs each service's bootstrap again, so the emulator looks freshly started. It answers 409 and changes nothing when a service cannot be reset, such as DynamoDB with the DynamoDB Local backend.
 
+Reset also removes persisted JSON stores and WAL files for services not used since startup. It keeps the local CA,
+cached AWS price lists under `<persistent-path>/pricing`, and the files set in `AI_MOCK_CONFIG`, `SFN_MOCK_CONFIG`,
+the Pricing snapshot path, `FLOCI_SERVICES_IAM_PARTNER_PERMISSION_BOUNDARIES_PATH`,
+`FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH`, `FLOCI_SERVICES_APPSYNC_TRUSTED_COGNITO_POOLS_FILE`,
+`FLOCI_STORAGE_REGION_MIGRATION_FILE` and the `FLOCI_DOCKER_DOCKER_CONFIG_PATH` directory, so there is no need to
+replace the data volume, trust a new CA or log in to registries again.
+
+Reset keeps the Region migration file but can delete the stores its mappings name. A service not used since startup,
+such as AppConfig, then fails its next call with a missing migration source. Unset
+`FLOCI_STORAGE_REGION_MIGRATION_FILE` and restart Floci after a reset.
+
 ## TLS certificate
 
 ```bash
@@ -71,4 +82,4 @@ No S3 bucket can be named `_floci`, so this shadows no bucket. A virtual-hosted 
 
 ## Other endpoints under `/_floci`
 
-These are specific to Floci AWS and are not part of the shared contract: the [web console](../ui/index.md) at `/_floci/ui`, `/_floci/ecr/gc`, the EKS cluster webhooks under `/_floci/eks/`, the AppSync resolver callback, and the AWS Sign-In consent page. `GET /_floci/diagnose` and `GET /_floci/config` return `{}` for LocalStack compatibility.
+These are specific to Floci AWS and are not part of the shared contract: the [web console](../ui/index.md) at `/_floci/ui`, `/_floci/ecr/gc`, the EKS cluster webhooks under `/_floci/eks/`, the AppSync resolver callback, the AWS Sign-In consent page, and the CloudFormation wait condition handle URLs under `/_floci/cfn-waitcondition/`. `GET /_floci/diagnose` and `GET /_floci/config` return `{}` for LocalStack compatibility.

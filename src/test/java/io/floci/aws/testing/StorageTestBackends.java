@@ -1,10 +1,11 @@
 package io.floci.aws.testing;
 
-import io.floci.aws.core.storage.HybridStorage;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
-import io.floci.aws.core.storage.WalStorage;
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
@@ -22,7 +23,7 @@ public final class StorageTestBackends {
             case "memory" -> new InMemoryStorage<>();
             case "persistent" -> new PersistentStorage<>(snapshot, type);
             case "hybrid" -> new HybridStorage<>(snapshot, type, intervalMillis);
-            case "wal" -> new WalStorage<>(snapshot, journal, type, intervalMillis);
+            case "wal" -> new WalStorage<>(snapshot, journal, type, intervalMillis, WalDialect.AWS_CBOR);
             default -> throw new IllegalArgumentException("Unsupported test storage mode: " + mode);
         };
     }

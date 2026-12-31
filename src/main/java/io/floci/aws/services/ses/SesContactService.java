@@ -4,14 +4,17 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ses.model.ConfigurationSet;
+import io.floci.aws.services.ses.model.ConfigurationSetListManagementOptions;
 import io.floci.aws.services.ses.model.Contact;
 import io.floci.aws.services.ses.model.ContactList;
+import io.floci.aws.services.ses.model.ContactListOptions;
 import io.floci.aws.services.ses.model.ListManagementOptions;
 import io.floci.aws.services.ses.model.Tag;
 import io.floci.aws.services.ses.model.Topic;
 import io.floci.aws.services.ses.model.TopicPreference;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -22,16 +25,19 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.core.common.SmithyValidationErrors.notNullWithoutValue;
+import static io.floci.aws.services.ses.SesErrors.badRequest;
 
 /**
  * Contact lists and contacts (the {@code contactListStore} + {@code contactStore}), extracted from
@@ -50,6 +56,8 @@ public class SesContactService implements SesTaggable {
     private static final Logger LOG = Logger.getLogger(SesContactService.class);
 
     private static final Set<String> SUBSCRIPTION_STATUSES = Set.of("OPT_IN", "OPT_OUT");
+    private static final Set<String> CONTACT_DEFAULT_STATUSES = Set.of("INHERIT", "OPT_OUT");
+    private static final Set<String> SUBSCRIPTION_MANAGEMENT_VALUES = Set.of("ENABLED", "DISABLED");
     private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
     private static final int MAX_TOPICS_PER_LIST = 20;
     private static final int MAX_DISPLAY_NAME_LENGTH = 128;
@@ -62,34 +70,42 @@ public class SesContactService implements SesTaggable {
     // Serializes contact create/update against contact-list deletion so a concurrent delete
     // can't purge the list between validation and the write, leaving an orphaned contact.
     private final Object contactMutationLock = new Object();
+    private final SesConfigurationSetService configSetService;
     private final Clock clock;
 
     @Inject
-    public SesContactService(StorageFactory storageFactory, Clock clock) {
+    public SesContactService(StorageFactory storageFactory, SesConfigurationSetService configSetService,
+                             Clock clock) {
         this.contactListStore = storageFactory.create("ses", "ses-contact-lists.json",
                 new TypeReference<Map<String, ContactList>>() {});
         this.contactStore = storageFactory.create("ses", "ses-contacts.json",
                 new TypeReference<Map<String, Contact>>() {});
+        this.configSetService = configSetService;
         this.clock = clock;
     }
 
     SesContactService(StorageBackend<String, ContactList> contactListStore,
-                      StorageBackend<String, Contact> contactStore, Clock clock) {
+                      StorageBackend<String, Contact> contactStore,
+                      SesConfigurationSetService configSetService, Clock clock) {
         this.contactListStore = contactListStore;
         this.contactStore = contactStore;
+        this.configSetService = configSetService;
         this.clock = clock;
     }
 
     // ─────────────────────────── Contact lists ───────────────────────────
 
     public ContactList createContactList(String name, String description, List<Topic> topics,
-                                         List<Tag> tags, String region) {
-        validateContactListInput(name, description, topics);
+                                         List<Tag> tags, Map<String, String> attributesSchema, String region) {
+        validateContactListShape(name, topics, attributesSchema);
+        validateContactListConstraints(name, description, topics);
         SesTags.validate(tags);
+        SesContactAttributes.validateSchema(attributesSchema);
         ContactList list = new ContactList(name);
         list.setDescription(description);
         list.setTopics(topics);
         list.setTags(tags);
+        list.setAttributesSchema(attributesSchema);
         Instant now = Instant.now();
         list.setCreatedTimestamp(now);
         list.setLastUpdatedTimestamp(now);
@@ -179,21 +195,142 @@ public class SesContactService implements SesTaggable {
                 .toList();
     }
 
-    public ContactList updateContactList(String name, String description, boolean descriptionPresent,
-                                         List<Topic> topics, String region) {
-        validateContactListInput(name, description, topics);
-        String key = contactListKey(region, name);
-        ContactList existing = contactListStore.get(key).orElseThrow(() -> contactListNotFound(name));
-        if (topics != null) {
-            existing.setTopics(topics);
+    /**
+     * Replaces the description and the topics: a {@code null} removes the stored value, as SES does. SES
+     * refuses to drop a topic a configuration set uses ahead of the checks on the new topics, and a changed
+     * {@code SubscriptionManagement} after them (probed 2026-12-24). A {@code null} schema keeps the stored
+     * one instead, and an empty one removes it. The stored contacts are left as they are (probed 2026-12-25).
+     */
+    public ContactList updateContactList(String name, String description, List<Topic> topics,
+                                         Map<String, String> attributesSchema, String region) {
+        validateContactListShape(name, topics, attributesSchema);
+        ContactList updated = new ContactList(name);
+        updated.setTopics(topics);
+        updated.setDescription(description == null || description.isEmpty() ? null : description);
+        // The lock keeps tags and deletions made meanwhile; storing a new object instead of changing the
+        // live one keeps a concurrent read or update from seeing half of this one.
+        synchronized (contactMutationLock) {
+            requireUsedTopicsKept(name, topics, configSetService.list(region));
+            validateContactListConstraints(name, description, topics);
+            String key = contactListKey(region, name);
+            ContactList existing = contactListStore.get(key).orElseThrow(() -> contactListNotFound(name));
+            keepSubscriptionManagement(existing, updated);
+            SesContactAttributes.validateSchema(attributesSchema);
+            updated.setAttributesSchema(attributesSchema == null ? existing.getAttributesSchema() : attributesSchema);
+            updated.setTags(existing.getTags());
+            updated.setCreatedTimestamp(existing.getCreatedTimestamp());
+            updated.setLastUpdatedTimestamp(Instant.now());
+            contactListStore.put(key, updated);
         }
-        if (descriptionPresent) {
-            existing.setDescription(description);
-        }
-        existing.setLastUpdatedTimestamp(Instant.now());
-        contactListStore.put(key, existing);
         LOG.infov("Updated SES contact list: {0} in region {1}", name, region);
-        return existing;
+        return updated;
+    }
+
+    // The value is fixed when the topic is created; one the request leaves out keeps it.
+    private static void keepSubscriptionManagement(ContactList existing, ContactList updated) {
+        Map<String, String> stored = new HashMap<>();
+        for (Topic topic : topicsOf(existing)) {
+            stored.put(topic.getTopicName(), topic.effectiveSubscriptionManagement());
+        }
+        for (Topic topic : topicsOf(updated)) {
+            String value = stored.get(topic.getTopicName());
+            if (value == null) {
+                continue;
+            }
+            if (topic.getSubscriptionManagement() != null && !topic.getSubscriptionManagement().equals(value)) {
+                throw new AwsException("BadRequestException", "Topic: " + topic.getTopicName()
+                        + " has SubscriptionManagement: " + value
+                        + ", which cannot change after the topic is created", 400);
+            }
+            topic.setSubscriptionManagement(value);
+        }
+    }
+
+    // ──────────────── Contact lists used by configuration sets ────────────────
+
+    /**
+     * Runs {@code action} while no contact list can be updated or deleted, so a configuration set is
+     * never stored with a list or topic that is removed between the check and the write.
+     */
+    public <T> T withContactListsLocked(Supplier<T> action) {
+        synchronized (contactMutationLock) {
+            return action.get();
+        }
+    }
+
+    /** The checks SES runs on the {@code ContactListOptions} of a configuration set (probed 2026-12-24). */
+    public void requireUsableByConfigurationSet(ContactListOptions options, String region) {
+        ConfigurationSetListManagementOptions list = options.getListManagementOptions();
+        if ((options.getNoContactListOptions() == null) == (list == null)) {
+            throw new AwsException("BadRequestException", "ContactListOptions must set exactly one of "
+                    + "ListManagementOptions or NoContactListOptions.", 400);
+        }
+        if (list == null) {
+            return;
+        }
+        String listName = list.getContactListName();
+        String topicName = list.getTopicName();
+        if (listName.isBlank()) {
+            throw new AwsException("BadRequestException",
+                    "The ContactListName must be specified in ListManagementOptions.", 400);
+        }
+        requireValidReference("ContactListName", listName);
+        if (topicName != null) {
+            if (topicName.isBlank()) {
+                throw new AwsException("BadRequestException", "The TopicName in ListManagementOptions must "
+                        + "not be empty. Omit TopicName to use no topic.", 400);
+            }
+            requireValidReference("TopicName", topicName);
+        }
+        ContactList stored = contactListStore.get(contactListKey(region, listName))
+                .orElseThrow(() -> new AwsException("NotFoundException",
+                        "ContactList <" + listName + "> doesn't exist", 404));
+        if (topicName != null && defaultTopicStatus(stored, topicName) == null) {
+            throw new AwsException("NotFoundException",
+                    "Topic <" + topicName + "> doesn't exist in ContactList <" + listName + ">", 404);
+        }
+    }
+
+    private static void requireValidReference(String member, String name) {
+        if (!SesNames.isValid(name)) {
+            throw new AwsException("BadRequestException", "Invalid " + member + ": only alphanumeric ASCII "
+                    + "characters, '_', and '-' are allowed, with a maximum length of 64.", 400);
+        }
+    }
+
+    private static void requireUsedTopicsKept(String listName, List<Topic> topics,
+                                              List<ConfigurationSet> configurationSets) {
+        Set<String> kept = new HashSet<>();
+        if (topics != null) {
+            topics.forEach(topic -> kept.add(topic.getTopicName()));
+        }
+        for (ConfigurationSet configurationSet : configurationSets) {
+            ConfigurationSetListManagementOptions used = listUsedBy(configurationSet, listName);
+            if (used != null && used.getTopicName() != null && !kept.contains(used.getTopicName())) {
+                throw new AwsException("BadRequestException", "Topic <" + used.getTopicName() + "> of ContactList <"
+                        + listName + "> is used by ConfigurationSet <" + configurationSet.getName()
+                        + ">. Keep the topic in Topics, or set NoContactListOptions on each configuration set "
+                        + "that uses it or point it at another topic, then try again.", 400);
+            }
+        }
+    }
+
+    private static void requireUnused(String listName, List<ConfigurationSet> configurationSets) {
+        for (ConfigurationSet configurationSet : configurationSets) {
+            if (listUsedBy(configurationSet, listName) != null) {
+                throw new AwsException("BadRequestException", "ContactList <" + listName
+                        + "> is used by ConfigurationSet <" + configurationSet.getName()
+                        + ">. Set NoContactListOptions on each configuration set that uses this list, point it at "
+                        + "another list, or delete those configuration sets, then try again.", 400);
+            }
+        }
+    }
+
+    private static ConfigurationSetListManagementOptions listUsedBy(ConfigurationSet configurationSet,
+                                                                    String listName) {
+        ContactListOptions options = configurationSet.getContactListOptions();
+        ConfigurationSetListManagementOptions list = options == null ? null : options.getListManagementOptions();
+        return list != null && listName.equals(list.getContactListName()) ? list : null;
     }
 
     public void deleteContactList(String name, String region) {
@@ -207,6 +344,7 @@ public class SesContactService implements SesTaggable {
             if (contactListStore.get(key).isEmpty()) {
                 throw contactListNotFound(name);
             }
+            requireUnused(name, configSetService.list(region));
             contactListStore.delete(key);
             // Delete by the actual stored keys (not keys rebuilt from each value's EmailAddress),
             // so a persisted entry whose key and EmailAddress diverge is still purged.
@@ -227,9 +365,8 @@ public class SesContactService implements SesTaggable {
 
     // SES V2 surfaces missing/invalid input as Smithy validation errors. Field paths and the
     // enum value order are taken verbatim from real AWS.
-    private static AwsException validationError(String fieldPath, String constraint) {
-        return SmithyValidationErrors.badRequest(
-                "Value at '" + fieldPath + "' failed to satisfy constraint: " + constraint);
+    private static String violation(String fieldPath, String constraint) {
+        return "Value at '" + fieldPath + "' failed to satisfy constraint: " + constraint;
     }
 
     private static void validateContactListName(String name) {
@@ -253,35 +390,53 @@ public class SesContactService implements SesTaggable {
         }
     }
 
-    // Validates Create/Update input in the same two-phase order as real AWS (verified by probe):
-    // protocol-layer (Smithy) checks across all fields first, then service-level constraints with
-    // ContactListName ahead of topic/description constraints.
-    private static void validateContactListInput(String name, String description, List<Topic> topics) {
-        // Phase 1 — protocol-layer (Smithy) validation: null members and the subscription-status
-        // enum. AWS reports these before any service-level constraint.
-        if (name == null) {
-            throw SmithyValidationErrors.badRequest(notNullWithoutValue("contactListName"));
+    // Create/Update input is validated in the same two phases as real AWS (verified by probe). This is the
+    // first, the protocol-layer (Smithy) one: null members and the enums, ahead of any service-level
+    // constraint.
+    private static void validateContactListShape(String name, List<Topic> topics,
+                                                 Map<String, String> attributesSchema) {
+        List<String> violations = new ArrayList<>();
+        String firstViolation = name == null ? notNullWithoutValue("contactListName") : firstTopicViolation(topics);
+        if (firstViolation != null) {
+            violations.add(firstViolation);
         }
-        if (topics != null) {
-            for (int i = 0; i < topics.size(); i++) {
-                Topic t = topics.get(i);
-                String member = "topics." + (i + 1) + ".member.";
-                if (t.getTopicName() == null) {
-                    throw SmithyValidationErrors.badRequest(notNullWithoutValue(member + "topicName"));
-                }
-                if (t.getDisplayName() == null) {
-                    throw SmithyValidationErrors.badRequest(notNullWithoutValue(member + "displayName"));
-                }
-                if (t.getDefaultSubscriptionStatus() == null) {
-                    throw SmithyValidationErrors.badRequest(notNullWithoutValue(member + "defaultSubscriptionStatus"));
-                }
-                if (!SUBSCRIPTION_STATUSES.contains(t.getDefaultSubscriptionStatus())) {
-                    throw validationError(member + "defaultSubscriptionStatus",
-                            "Member must satisfy enum value set: [OPT_OUT, OPT_IN]");
-                }
+        violations.addAll(SesContactAttributes.schemaViolations(attributesSchema));
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.badRequest(violations);
+        }
+    }
+
+    private static String firstTopicViolation(List<Topic> topics) {
+        if (topics == null) {
+            return null;
+        }
+        for (int i = 0; i < topics.size(); i++) {
+            Topic t = topics.get(i);
+            String member = "topics." + (i + 1) + ".member.";
+            if (t.getTopicName() == null) {
+                return notNullWithoutValue(member + "topicName");
+            }
+            if (t.getDisplayName() == null) {
+                return notNullWithoutValue(member + "displayName");
+            }
+            if (t.getDefaultSubscriptionStatus() == null) {
+                return notNullWithoutValue(member + "defaultSubscriptionStatus");
+            }
+            if (!SUBSCRIPTION_STATUSES.contains(t.getDefaultSubscriptionStatus())) {
+                return violation(member + "defaultSubscriptionStatus",
+                        "Member must satisfy enum value set: [OPT_OUT, OPT_IN]");
+            }
+            if (t.getSubscriptionManagement() != null
+                    && !SUBSCRIPTION_MANAGEMENT_VALUES.contains(t.getSubscriptionManagement())) {
+                return violation(member + "subscriptionManagement",
+                        "Member must satisfy enum value set: [ENABLED, DISABLED]");
             }
         }
-        // Phase 2 — service-level constraints: ContactListName first, then topics, then description.
+        return null;
+    }
+
+    // The second phase, the service-level constraints: ContactListName first, then topics, then description.
+    private static void validateContactListConstraints(String name, String description, List<Topic> topics) {
         if (name.isBlank()) {
             throw new AwsException("BadRequestException", "ContactListName can't be blank.", 400);
         }
@@ -330,12 +485,14 @@ public class SesContactService implements SesTaggable {
     // ─────────────────────────── Contacts ───────────────────────────
 
     public Contact createContact(String listName, String emailAddress, List<TopicPreference> topicPreferences,
-                                 Boolean unsubscribeAll, String attributesData, String region) {
-        validateContactInput(listName, emailAddress, topicPreferences, region);
+                                 Boolean unsubscribeAll, String attributesData, String defaultSubscriptionStatus,
+                                 String region) {
+        validateContactInput(listName, emailAddress, topicPreferences, defaultSubscriptionStatus, region);
         Contact contact = new Contact(emailAddress);
         contact.setTopicPreferences(topicPreferences);
         contact.setUnsubscribeAll(unsubscribeAll != null && unsubscribeAll);
         contact.setAttributesData(attributesData);
+        contact.setDefaultSubscriptionStatus(defaultSubscriptionStatus);
         Instant now = Instant.now(clock);
         contact.setCreatedTimestamp(now);
         contact.setLastUpdatedTimestamp(now);
@@ -343,7 +500,8 @@ public class SesContactService implements SesTaggable {
         // Re-check the list, duplicate, and put under the lock so a concurrent deleteContactList
         // can't purge the list between validation and the write (which would orphan this contact).
         synchronized (contactMutationLock) {
-            getContactList(listName, region);
+            ContactList list = getContactList(listName, region);
+            SesContactAttributes.validateData(attributesData, listName, list.getAttributesSchema());
             if (contactStore.get(key).isPresent()) {
                 throw new AwsException("AlreadyExistsException",
                         emailAddress + " already exists in List.", 400);
@@ -374,8 +532,9 @@ public class SesContactService implements SesTaggable {
     public record ContactPage(PaginatedResult<Contact> contacts, ContactList list) {
     }
 
-    /** A ListContacts {@code Filter}; {@code topicFilter} is null when the request has none. */
-    public record ContactFilter(String filteredStatus, TopicFilter topicFilter) {
+    /** A ListContacts {@code Filter}; each member is null when the request has none. */
+    public record ContactFilter(String filteredStatus, TopicFilter topicFilter,
+                                SesContactAttributeFilter attributeFilter) {
     }
 
     public record TopicFilter(String topicName, boolean useDefaultIfPreferenceUnavailable) {
@@ -386,17 +545,35 @@ public class SesContactService implements SesTaggable {
      * list and last the topic. SES cuts the page before it filters, so its filtered pages come back
      * short or empty; Floci filters first and returns exact pages. The token is a position in the
      * list, not bound to the filter, so SES and Floci both take one across filters.
+     *
+     * <p>An {@code AttributeFilter} changes that: SES serves full pages in address order, looks the list
+     * up before it reads the token, and binds the token to the filter. {@code AttributesToGet} is checked
+     * after the page size and before the token, and may change from page to page.
      */
     public ContactPage listContacts(String listName, String region, SesListPaging paging, Integer pageSize,
-                                    String nextToken, ContactFilter filter) {
+                                    String nextToken, ContactFilter filter, List<String> attributesToGet) {
+        SesContactAttributeFilter attributeFilter = filter == null ? null : filter.attributeFilter();
+        List<String> violations = new ArrayList<>();
         if (filter != null && filter.filteredStatus() != null
                 && !SUBSCRIPTION_STATUSES.contains(filter.filteredStatus())) {
-            throw validationError("filter.filteredStatus",
-                    "Member must satisfy enum value set: [OPT_OUT, OPT_IN]");
+            violations.add(violation("filter.filteredStatus",
+                    "Member must satisfy enum value set: [OPT_OUT, OPT_IN]"));
+        }
+        if (attributeFilter != null) {
+            violations.addAll(attributeFilter.violations());
+        }
+        violations.addAll(SesContactAttributes.namesToGetViolations(attributesToGet));
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.badRequest(violations);
         }
         // Validated here as well as in page() so the size error wins over the filter's shape.
         paging.pageSize(pageSize);
-        if (filter != null) {
+        if (attributeFilter != null) {
+            if (filter.filteredStatus() != null || filter.topicFilter() != null) {
+                throw badRequest("AttributeFilter can't be combined with FilteredStatus or TopicFilter.");
+            }
+            attributeFilter.validateShape();
+        } else if (filter != null) {
             if (filter.filteredStatus() == null) {
                 throw new AwsException("BadRequestException", "Invalid FilteredStatus <null>", 400);
             }
@@ -406,12 +583,24 @@ public class SesContactService implements SesTaggable {
             }
         }
         ContactList list = contactListStore.get(contactListKey(region, listName)).orElse(null);
+        if (attributeFilter != null) {
+            if (list == null) {
+                throw contactListNotFound(listName);
+            }
+            attributeFilter.validateConditions(list);
+        }
+        if (list != null) {
+            SesContactAttributes.validateNamesToGet(attributesToGet, listName, list.getAttributesSchema());
+        }
         String topicName = filter == null || filter.topicFilter() == null ? null : filter.topicFilter().topicName();
         boolean topicFound = topicName == null || (list != null && defaultTopicStatus(list, topicName) != null);
         List<Contact> contacts = list == null || !topicFound ? List.of()
                 : contactsOf(listName, region).stream().filter(c -> matchesFilter(c, list, filter)).toList();
-        PaginatedResult<Contact> page = paging.page(region, contacts, Contact::getEmailAddress, pageSize,
-                nextToken);
+        if (attributeFilter == null && paging.issuedWithScope(nextToken, region)) {
+            throw badRequest("Invalid nextToken parameter.");
+        }
+        PaginatedResult<Contact> page = paging.page(region, attributeFilter == null ? "" : attributeFilter.identity(),
+                contacts, Contact::getEmailAddress, pageSize, nextToken);
         if (list == null) {
             throw contactListNotFound(listName);
         }
@@ -424,9 +613,13 @@ public class SesContactService implements SesTaggable {
 
     // UnsubscribeAll is OPT_OUT for every topic. Without a topic it is the only thing a status
     // matches; with one, an explicit preference decides, and the topic default only when asked for.
+    // The contact's own DefaultSubscriptionStatus plays no part, as the SES model documents.
     private boolean matchesFilter(Contact contact, ContactList list, ContactFilter filter) {
         if (filter == null) {
             return true;
+        }
+        if (filter.attributeFilter() != null) {
+            return filter.attributeFilter().matches(contact, list);
         }
         TopicFilter topicFilter = filter.topicFilter();
         String status;
@@ -459,53 +652,62 @@ public class SesContactService implements SesTaggable {
 
     public Contact updateContact(String listName, String emailAddress, List<TopicPreference> topicPreferences,
                                  boolean topicPreferencesPresent, Boolean unsubscribeAll, String attributesData,
-                                 String region) {
-        validateContactInput(listName, emailAddress, topicPreferences, region);
+                                 String defaultSubscriptionStatus, String region) {
+        validateContactInput(listName, emailAddress, topicPreferences, defaultSubscriptionStatus, region);
         String key = contactKey(region, listName, emailAddress);
-        Contact existing;
+        Contact updated;
         // Re-check the list and read-modify-write under the lock so a concurrent deleteContactList
         // can't purge the contact/list between validation and the write (which would resurrect it).
         synchronized (contactMutationLock) {
-            getContactList(listName, region);
-            existing = contactStore.get(key).orElseThrow(() -> contactNotFound(emailAddress));
+            ContactList list = getContactList(listName, region);
+            Contact existing = contactStore.get(key).orElseThrow(() -> contactNotFound(emailAddress));
+            SesContactAttributes.validateData(attributesData, listName, list.getAttributesSchema());
+            updated = new Contact(existing);
             // Verified against real AWS: TopicPreferences merge by topic name (omitting keeps existing);
-            // AttributesData and UnsubscribeAll are replaced (omitting clears / resets them).
+            // AttributesData and UnsubscribeAll are replaced (omitting clears / resets them);
+            // DefaultSubscriptionStatus is kept when omitted or null.
             if (topicPreferencesPresent) {
-                existing.setTopicPreferences(mergeTopicPreferences(existing.getTopicPreferences(), topicPreferences));
+                updated.setTopicPreferences(mergeTopicPreferences(existing.getTopicPreferences(), topicPreferences));
             }
-            existing.setUnsubscribeAll(unsubscribeAll != null && unsubscribeAll);
-            existing.setAttributesData(attributesData);
-            existing.setLastUpdatedTimestamp(Instant.now(clock));
-            contactStore.put(key, existing);
+            if (defaultSubscriptionStatus != null) {
+                updated.setDefaultSubscriptionStatus(defaultSubscriptionStatus);
+            }
+            updated.setUnsubscribeAll(unsubscribeAll != null && unsubscribeAll);
+            updated.setAttributesData(attributesData);
+            updated.setLastUpdatedTimestamp(Instant.now(clock));
+            contactStore.put(key, updated);
         }
         LOG.infov("Updated SES contact {0} in list {1}", emailAddress, listName);
-        return existing;
+        return updated;
     }
 
     /**
      * Replaces a contact outright, as a contact-list import job's {@code PUT} action does. Probed
      * against real AWS: an imported record is the whole contact, so preferences, attributes, and
      * the unsubscribe flag it omits are cleared rather than merged, unlike
-     * {@link #updateContact}, whose topic preferences merge by name.
+     * {@link #updateContact}, whose topic preferences merge by name. The {@code DefaultSubscriptionStatus}
+     * is kept: SES documents no import field for it, and says nothing of what an import does to it.
      */
     public Contact replaceContact(String listName, String emailAddress, List<TopicPreference> topicPreferences,
                                   Boolean unsubscribeAll, String attributesData, String region) {
-        validateContactInput(listName, emailAddress, topicPreferences, region);
+        validateContactInput(listName, emailAddress, topicPreferences, null, region);
         String key = contactKey(region, listName, emailAddress);
-        Contact existing;
+        Contact updated;
         // Same lock as create/update: a concurrent deleteContactList must not slip between the
         // validation and the write.
         synchronized (contactMutationLock) {
-            getContactList(listName, region);
-            existing = contactStore.get(key).orElseThrow(() -> contactNotFound(emailAddress));
-            existing.setTopicPreferences(topicPreferences);
-            existing.setUnsubscribeAll(unsubscribeAll != null && unsubscribeAll);
-            existing.setAttributesData(attributesData);
-            existing.setLastUpdatedTimestamp(Instant.now(clock));
-            contactStore.put(key, existing);
+            ContactList list = getContactList(listName, region);
+            Contact existing = contactStore.get(key).orElseThrow(() -> contactNotFound(emailAddress));
+            SesContactAttributes.validateData(attributesData, listName, list.getAttributesSchema());
+            updated = new Contact(existing);
+            updated.setTopicPreferences(topicPreferences);
+            updated.setUnsubscribeAll(unsubscribeAll != null && unsubscribeAll);
+            updated.setAttributesData(attributesData);
+            updated.setLastUpdatedTimestamp(Instant.now(clock));
+            contactStore.put(key, updated);
         }
         LOG.infov("Replaced SES contact {0} in list {1}", emailAddress, listName);
-        return existing;
+        return updated;
     }
 
     public void deleteContact(String listName, String emailAddress, String region) {
@@ -526,51 +728,75 @@ public class SesContactService implements SesTaggable {
 
     /**
      * Derives {@code TopicDefaultPreferences}: each list topic the contact has not set an explicit
-     * preference for, carrying that topic's default subscription status.
+     * preference for, carrying that topic's default subscription status. A topic whose
+     * {@code SubscriptionManagement} is {@code DISABLED} is left out. A contact whose own
+     * {@code DefaultSubscriptionStatus} is {@code OPT_OUT} takes no topic default, so it has none.
      */
     public List<TopicPreference> deriveTopicDefaultPreferences(Contact contact, ContactList list) {
+        if (contact.optsOutByDefault()) {
+            return List.of();
+        }
         Set<String> explicit = new HashSet<>();
         for (TopicPreference p : contact.getTopicPreferences()) {
             explicit.add(p.getTopicName());
         }
         List<TopicPreference> defaults = new ArrayList<>();
-        for (Topic t : list.getTopics()) {
-            if (!explicit.contains(t.getTopicName())) {
+        for (Topic t : topicsOf(list)) {
+            if (t.isSubscriptionManaged() && !explicit.contains(t.getTopicName())) {
                 defaults.add(new TopicPreference(t.getTopicName(), t.getDefaultSubscriptionStatus()));
             }
         }
         return defaults;
     }
 
+    /**
+     * The contact's explicit preferences as SES returns them: without those for a topic whose
+     * {@code SubscriptionManagement} is {@code DISABLED}, which stay stored and which a
+     * {@code TopicFilter} still finds.
+     */
+    public List<TopicPreference> managedTopicPreferences(Contact contact, ContactList list) {
+        return contact.getTopicPreferences().stream()
+                .filter(preference -> isSubscriptionManaged(list, preference.getTopicName()))
+                .toList();
+    }
+
+    private static boolean isSubscriptionManaged(ContactList list, String topicName) {
+        return topicsOf(list).stream()
+                .filter(topic -> topic.getTopicName().equals(topicName))
+                .allMatch(Topic::isSubscriptionManaged);
+    }
+
+    private static List<Topic> topicsOf(ContactList list) {
+        List<Topic> topics = list.getTopics();
+        return topics == null ? List.of() : topics;
+    }
+
     private static AwsException contactNotFound(String emailAddress) {
         return new AwsException("NotFoundException", emailAddress + " doesn't exist in List.", 404);
     }
 
-    // Validation order verified against real AWS: protocol-layer (Smithy) topic-preference checks
-    // first, then EmailAddress format, then contact-list existence, then topic existence.
+    // Validation order verified against real AWS: protocol-layer (Smithy) topic-preference and
+    // default-status checks first, reported together, then EmailAddress format, then contact-list
+    // existence, then topic existence.
     private void validateContactInput(String listName, String emailAddress, List<TopicPreference> prefs,
-                                      String region) {
-        if (prefs != null) {
-            for (int i = 0; i < prefs.size(); i++) {
-                TopicPreference p = prefs.get(i);
-                String member = "topicPreferences." + (i + 1) + ".member.";
-                if (p.getTopicName() == null) {
-                    throw SmithyValidationErrors.badRequest(notNullWithoutValue(member + "topicName"));
-                }
-                if (p.getSubscriptionStatus() == null) {
-                    throw SmithyValidationErrors.badRequest(notNullWithoutValue(member + "subscriptionStatus"));
-                }
-                if (!SUBSCRIPTION_STATUSES.contains(p.getSubscriptionStatus())) {
-                    throw validationError(member + "subscriptionStatus",
-                            "Member must satisfy enum value set: [OPT_OUT, OPT_IN]");
-                }
-            }
+                                      String defaultSubscriptionStatus, String region) {
+        List<String> violations = new ArrayList<>();
+        String topicPreferenceViolation = firstTopicPreferenceViolation(prefs);
+        if (topicPreferenceViolation != null) {
+            violations.add(topicPreferenceViolation);
+        }
+        if (defaultSubscriptionStatus != null && !CONTACT_DEFAULT_STATUSES.contains(defaultSubscriptionStatus)) {
+            violations.add(violation("defaultSubscriptionStatus",
+                    "Member must satisfy enum value set: [OPT_OUT, INHERIT]"));
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.badRequest(violations);
         }
         validateEmailAddress(emailAddress);
         ContactList list = getContactList(listName, region);
         if (prefs != null && !prefs.isEmpty()) {
             Set<String> topicNames = new HashSet<>();
-            for (Topic t : list.getTopics()) {
+            for (Topic t : topicsOf(list)) {
                 topicNames.add(t.getTopicName());
             }
             for (TopicPreference p : prefs) {
@@ -580,6 +806,27 @@ public class SesContactService implements SesTaggable {
                 }
             }
         }
+    }
+
+    private static String firstTopicPreferenceViolation(List<TopicPreference> prefs) {
+        if (prefs == null) {
+            return null;
+        }
+        for (int i = 0; i < prefs.size(); i++) {
+            TopicPreference p = prefs.get(i);
+            String member = "topicPreferences." + (i + 1) + ".member.";
+            if (p.getTopicName() == null) {
+                return notNullWithoutValue(member + "topicName");
+            }
+            if (p.getSubscriptionStatus() == null) {
+                return notNullWithoutValue(member + "subscriptionStatus");
+            }
+            if (!SUBSCRIPTION_STATUSES.contains(p.getSubscriptionStatus())) {
+                return violation(member + "subscriptionStatus",
+                        "Member must satisfy enum value set: [OPT_OUT, OPT_IN]");
+            }
+        }
+        return null;
     }
 
     private static List<TopicPreference> mergeTopicPreferences(List<TopicPreference> existing,
@@ -654,24 +901,31 @@ public class SesContactService implements SesTaggable {
 
     /**
      * Whether a contact is opted out for a list-managed send. A contact with {@code UnsubscribeAll}
-     * is opted out of everything. When no topic is given, only {@code UnsubscribeAll} suppresses
-     * (AWS documents suppression of whole-list unsubscribers). When a topic is given, an explicit
-     * {@code OPT_OUT} preference for that topic suppresses; absent an explicit preference, the topic's
-     * {@code DefaultSubscriptionStatus} is used — the default-status fallback at send time is not
-     * documented by AWS but mirrors the effective-status model AWS uses for {@code ListContacts}.
+     * is opted out of everything. When no topic is given, so is one whose own
+     * {@code DefaultSubscriptionStatus} is {@code OPT_OUT}. When a topic is given, an explicit preference
+     * for it decides; absent one, the contact's {@code OPT_OUT} suppresses, and otherwise the topic's
+     * {@code DefaultSubscriptionStatus} is used. This follows the SES model and was not probed at send time.
      */
     public boolean isListManagementOptedOut(Contact contact, ContactList list, String topicName) {
-        if (contact.isUnsubscribeAll()) {
-            return true;
-        }
         if (topicName == null) {
-            return false;
+            return contact.isUnsubscribeAll() || contact.optsOutByDefault();
+        }
+        return "OPT_OUT".equals(effectiveTopicStatus(contact, list, topicName));
+    }
+
+    /**
+     * What a contact's status for a topic comes to: {@code UnsubscribeAll}, then its explicit preference,
+     * then its own {@code DefaultSubscriptionStatus}, then the topic's default, null when the list lacks it.
+     */
+    static String effectiveTopicStatus(Contact contact, ContactList list, String topicName) {
+        if (contact.isUnsubscribeAll()) {
+            return "OPT_OUT";
         }
         String explicit = explicitTopicStatus(contact, topicName);
         if (explicit != null) {
-            return "OPT_OUT".equals(explicit);
+            return explicit;
         }
-        return "OPT_OUT".equals(defaultTopicStatus(list, topicName));
+        return contact.optsOutByDefault() ? "OPT_OUT" : defaultTopicStatus(list, topicName);
     }
 
     private static String explicitTopicStatus(Contact contact, String topicName) {
@@ -686,11 +940,8 @@ public class SesContactService implements SesTaggable {
         return null;
     }
 
-    public String defaultTopicStatus(ContactList list, String topicName) {
-        if (list.getTopics() == null) {
-            return null;
-        }
-        for (Topic topic : list.getTopics()) {
+    public static String defaultTopicStatus(ContactList list, String topicName) {
+        for (Topic topic : topicsOf(list)) {
             if (topicName.equals(topic.getTopicName())) {
                 return topic.getDefaultSubscriptionStatus();
             }
@@ -715,7 +966,7 @@ public class SesContactService implements SesTaggable {
                 throw new AwsException("BadRequestException",
                         "Topic " + effectiveTopic + " does not exist in contact list " + listName + ".", 400);
             }
-            Contact contact = contactStore.get(key).orElseGet(() -> {
+            Contact contact = contactStore.get(key).map(Contact::new).orElseGet(() -> {
                 Contact created = new Contact(emailAddress);
                 created.setCreatedTimestamp(Instant.now(clock));
                 return created;
@@ -733,21 +984,19 @@ public class SesContactService implements SesTaggable {
     }
 
     private static void setTopicPreference(Contact contact, String topicName, String status) {
-        // Copy into a fresh mutable list and set it back, so this works even if the contact's
-        // preferences were stored as an unmodifiable list (setTopicPreferences keeps the list as-is).
-        List<TopicPreference> prefs = new ArrayList<>(contact.getTopicPreferences());
-        boolean found = false;
-        for (TopicPreference pref : prefs) {
-            if (topicName.equals(pref.getTopicName())) {
-                pref.setSubscriptionStatus(status);
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            prefs.add(new TopicPreference(topicName, status));
-        }
-        contact.setTopicPreferences(prefs);
+        contact.setTopicPreferences(mergeTopicPreferences(contact.getTopicPreferences(),
+                List.of(new TopicPreference(topicName, status))));
+    }
+
+    /**
+     * False when the send names a topic whose {@code SubscriptionManagement} is {@code DISABLED}. An unknown
+     * list is not refused here but by {@link #collectListManagementOptOuts}, after the message is checked.
+     */
+    public boolean managesSubscriptions(ListManagementOptions listManagement, String region) {
+        return listManagement.topicName() == null
+                || contactListStore.get(contactListKey(region, listManagement.contactListName()))
+                        .map(list -> isSubscriptionManaged(list, listManagement.topicName()))
+                        .orElse(true);
     }
 
     /**
@@ -780,6 +1029,10 @@ public class SesContactService implements SesTaggable {
             throw new AwsException("BadRequestException",
                     "Topic " + effectiveTopic + " does not exist in contact list "
                             + list.getContactListName() + ".", 400);
+        }
+        // SES checks no subscription for such a topic, not even UnsubscribeAll.
+        if (effectiveTopic != null && !isSubscriptionManaged(list, effectiveTopic)) {
+            return Map.of();
         }
         Map<String, String> optOuts = new LinkedHashMap<>();
         for (String address : addresses) {

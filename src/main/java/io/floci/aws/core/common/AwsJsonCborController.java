@@ -63,7 +63,6 @@ public class AwsJsonCborController {
     private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     private static final RpcV2CborCodec RPC_CODEC = RpcV2CborCodec.load();
     private static final String GENERIC_CBOR_MEDIA_TYPE = "application/cbor";
-    private static final String EVENT_STREAM_MEDIA_TYPE = "application/vnd.amazon.eventstream";
     private static final String AWS_CBOR_1_1_MEDIA_TYPE = "application/x-amz-cbor-1.1";
 
     /** The RPC v2 path parameters {@link IamEnforcementFilter} authorizes, as this endpoint dispatches them. */
@@ -208,7 +207,7 @@ public class AwsJsonCborController {
             gen.writeNumber(JsonNodes.longValue(node));
         } else if (node.isBoolean()) {
             gen.writeBoolean(node.booleanValue());
-        } else if (node.isNull()) {
+        } else if (node.isNull() || node.isMissingNode()) {
             gen.writeNull();
         } else {
             gen.writeString(JsonNodes.asText(node));
@@ -334,7 +333,7 @@ public class AwsJsonCborController {
     @POST
     @Path("service/{serviceId}/operation/{operation}")
     @Consumes({GENERIC_CBOR_MEDIA_TYPE, AWS_CBOR_1_1_MEDIA_TYPE})
-    @Produces({GENERIC_CBOR_MEDIA_TYPE, AWS_CBOR_1_1_MEDIA_TYPE, EVENT_STREAM_MEDIA_TYPE})
+    @Produces({GENERIC_CBOR_MEDIA_TYPE, AWS_CBOR_1_1_MEDIA_TYPE, AwsEventStreamWriter.MEDIA_TYPE})
     @RunOnVirtualThread
     public Response handleSmithyRpcV2Cbor(
             @PathParam(RPC_V2_SERVICE_PARAMETER) String serviceId,
@@ -345,6 +344,7 @@ public class AwsJsonCborController {
 
         LOG.debugv("Smithy RPC v2 CBOR: service={0}, operation={1}", serviceId, operation);
 
+        ServiceDescriptor service = catalog.byCborSdkServiceId(serviceId).orElse(null);
         try {
             JsonNode request = bodyToJson(httpHeaders, body);
             boolean modeled = RPC_CODEC.supports(serviceId);
@@ -356,7 +356,7 @@ public class AwsJsonCborController {
             Response delegated = dispatchCbor(serviceId, operation, request, region, httpHeaders, uriInfo);
             if (delegated == null) {
                 return cborUnknownOperationError("Unknown service or operation: " + serviceId + "." + operation,
-                        httpHeaders);
+                        httpHeaders, service);
             }
 
             boolean successful = delegated.getStatus() >= 200 && delegated.getStatus() < 300;
@@ -366,9 +366,9 @@ public class AwsJsonCborController {
                     .header("X-Amz-Crc32", null)
                     .header("smithy-protocol", "rpc-v2-cbor");
             if (delegated.getMediaType() != null
-                    && MediaType.valueOf(EVENT_STREAM_MEDIA_TYPE).isCompatible(delegated.getMediaType())
+                    && MediaType.valueOf(AwsEventStreamWriter.MEDIA_TYPE).isCompatible(delegated.getMediaType())
                     && delegated.getEntity() instanceof byte[] frames) {
-                return response.type(EVENT_STREAM_MEDIA_TYPE)
+                return response.type(AwsEventStreamWriter.MEDIA_TYPE)
                         .entity(RPC_CODEC.encodeEventStream(serviceId, operation, frames)).build();
             }
             if (modeled && successful && !RPC_CODEC.hasOutput(serviceId, operation)) {
@@ -379,10 +379,10 @@ public class AwsJsonCborController {
                     : nodeToSmithyCbor(responseNode, timestampMembers(serviceId));
             return response.type(responseContentType(httpHeaders)).entity(cborBytes).build();
         } catch (AwsException e) {
-            return cborErrorResponse(e, "smithy-protocol", responseContentType(httpHeaders));
+            return cborErrorResponse(e, "smithy-protocol", responseContentType(httpHeaders), service);
         } catch (JacksonException e) {
            return cborErrorResponse(new AwsException("SerializationException", e.getMessage(), 400),
-                    "smithy-protocol", responseContentType(httpHeaders));
+                    "smithy-protocol", responseContentType(httpHeaders), service);
         } catch (Exception e) {
             LOG.error("Error processing Smithy CBOR request: " + serviceId + "." + operation, e);
             return Response.status(500).build();
@@ -414,8 +414,9 @@ public class AwsJsonCborController {
         return request;
     }
 
-    // Package-private: PassedRoles reads the same body before this controller runs.
-    static boolean isGZipped(List<String> contentEncodingHeaders) {
+    // Shared: RequestBodyReader reads the same body before this controller runs, and AthenaRestController reads a
+    // REST-JSON body itself.
+    public static boolean isGZipped(List<String> contentEncodingHeaders) {
         if (contentEncodingHeaders == null) {
             return false;
         }
@@ -447,6 +448,7 @@ public class AwsJsonCborController {
     public Response handleCborRequest(
             @HeaderParam("X-Amz-Target") String target,
             @Context HttpHeaders httpHeaders,
+            @Context UriInfo uriInfo,
             byte[] body) {
 
         if (target == null) {
@@ -475,12 +477,13 @@ public class AwsJsonCborController {
                         yield dynamoDbStreamsJsonHandler.handle(action, request, region);
                     }
                     DynamoDbRequestShapes.check(action, request);
-                    yield dynamoDbJsonHandler.handle(action, request, region);
+                    yield dynamoDbJsonHandler.handleCallerRequest(action, request, region);
                 }
                 case "sqs" -> sqsJsonHandler.handle(action, request, region);
                 case "sns" -> snsJsonHandler.handle(action, request, region);
                 case "kinesis" -> kinesisJsonHandler.handle(action, request, region);
-                case "states" -> sfnJsonHandler.handle(action, request, region);
+                case "states" -> sfnJsonHandler.handle(action, request, region,
+                        AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo));
                 case "monitoring" -> cloudWatchMetricsJsonHandler.handle(action, request, region);
                 default -> throw new AwsException("UnknownOperationException", "Unknown operation: " + target, 404);
             };
@@ -509,7 +512,7 @@ public class AwsJsonCborController {
         }
     }
 
-    static byte[] decodeBody(byte[] compressed) {
+    public static byte[] decodeBody(byte[] compressed) {
         return decodeBody(compressed, 10 * 1024 * 1024, "PayloadTooLargeException");
     }
 
@@ -549,17 +552,19 @@ public class AwsJsonCborController {
                     yield dynamoDbStreamsJsonHandler.handle(operation, request, region);
                 }
                 DynamoDbRequestShapes.check(operation, request);
-                yield dynamoDbJsonHandler.handle(operation, request, region);
+                yield dynamoDbJsonHandler.handleCallerRequest(operation, request, region);
             }
             case "sqs" -> sqsJsonHandler.handle(operation, request, region);
             case "sns" -> snsJsonHandler.handle(operation, request, region);
             case "kinesis" -> kinesisJsonHandler.handle(operation, request, region);
-            case "states" -> sfnJsonHandler.handle(operation, request, region);
+            case "states" -> sfnJsonHandler.handle(operation, request, region,
+                    AwsJson11Controller.requestAuthorization(headers, uriInfo));
             case "monitoring" -> cloudWatchMetricsJsonHandler.handle(operation, request, region);
             case "marketplace" -> descriptor.cborSdkServiceIds().contains(serviceId)
                     ? marketplaceEntitlementController.handle(operation, request, region)
                     : dispatchJson(serviceId, operation, request, region, headers, uriInfo);
-            case "eventsv2" -> eventBridgeV2Handler.handle(operation, request, region);
+            case "eventsv2" -> eventBridgeV2Handler.handle(operation, request, region,
+                    AwsJson11Controller.requestAuthorization(headers, uriInfo));
             case "translate" -> translateJsonHandler.handleCbor(operation, request, region);
             default -> dispatchJson(serviceId, operation, request, region, headers, uriInfo);
         };
@@ -576,7 +581,7 @@ public class AwsJsonCborController {
         }
         String authorization = AwsJson11Controller.requestAuthorization(headers, uriInfo);
         Response response = json11Controller.dispatch(target, request, region, authorization, uriInfo.getBaseUri());
-        return response != null ? response : jsonController.dispatch(target, request, region, null);
+        return response != null ? response : jsonController.dispatch(target, request, region, authorization, null);
     }
 
     private JsonNode responseNode(Object entity) throws IOException {
@@ -601,13 +606,22 @@ public class AwsJsonCborController {
     }
 
     private Response cborUnknownOperationError(String message, HttpHeaders httpHeaders) {
+        return cborUnknownOperationError(message, httpHeaders, null);
+    }
+
+    private Response cborUnknownOperationError(String message, HttpHeaders httpHeaders, ServiceDescriptor service) {
         return cborErrorResponse(
                 new AwsException("UnknownOperationException", message, 404),
-                "smithy-protocol", responseContentType(httpHeaders));
+                "smithy-protocol", responseContentType(httpHeaders), service);
     }
 
     private Response cborErrorResponse(AwsException e, String protocolHeader, String mediaType) {
-        return CborErrorResponses.of(e, mediaType);
+        return cborErrorResponse(e, protocolHeader, mediaType, null);
+    }
+
+    private Response cborErrorResponse(AwsException e, String protocolHeader, String mediaType,
+                                       ServiceDescriptor service) {
+        return CborErrorResponses.of(e, mediaType, service);
     }
 
     private String responseContentType(HttpHeaders httpHeaders) {

@@ -24,12 +24,16 @@ import java.util.Set;
  * with {@link IllegalStateException} rather than degrading to no services, which would route every
  * request without a credential scope to SQS.
  */
-final class QueryServiceModels {
+public final class QueryServiceModels {
 
     static final String RESOURCE_NAME = "aws/query-services.json";
 
-    /** One service's API versions and the operations its models define. */
-    record ServiceModel(Set<String> apiVersions, Set<String> operations) {
+    /**
+     * One service's API versions, of every version, the operations its models' latest versions define, and the
+     * operations of each version no model of the service has as its latest ({@code olderVersions}), which an SDK built
+     * on it still sends.
+     */
+    record ServiceModel(Set<String> apiVersions, Set<String> operations, Map<String, Set<String>> olderVersions) {
     }
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -49,6 +53,14 @@ final class QueryServiceModels {
         return model;
     }
 
+    /**
+     * The operations of {@code service}, as the credential scope names it, that its model's latest version defines: its
+     * API operations, where an IAM action of the same namespace may name a permission alone.
+     */
+    public static Set<String> operations(String service) {
+        return of(service).operations();
+    }
+
     /** The file's services, keyed by the name the credential scope uses. */
     static Map<String, ServiceModel> parse(InputStream in) throws IOException {
         JsonNode services = MAPPER.readTree(in).path("services");
@@ -58,8 +70,31 @@ final class QueryServiceModels {
         Map<String, ServiceModel> models = new LinkedHashMap<>();
         services.properties().forEach(service -> models.put(service.getKey(), new ServiceModel(
                 names(service.getKey(), "apiVersions", service.getValue()),
-                names(service.getKey(), "operations", service.getValue()))));
+                names(service.getKey(), "operations", service.getValue()),
+                olderVersions(service.getKey(), service.getValue()))));
         return Map.copyOf(models);
+    }
+
+    /** The operations of each older API version of a service, which must be among its versions. */
+    private static Map<String, Set<String>> olderVersions(String service, JsonNode model) {
+        JsonNode older = model.path("olderVersions");
+        if (older.isMissingNode()) {
+            return Map.of();
+        }
+        if (!older.isObject() || older.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has invalid olderVersions for " + service);
+        }
+        Set<String> versions = names(service, "apiVersions", model);
+        Map<String, Set<String>> found = new LinkedHashMap<>();
+        older.properties().forEach(version -> {
+            Set<String> named = names(service + " " + version.getKey(), version.getKey(), older);
+            if (!versions.contains(version.getKey())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + service + " an older API version "
+                        + version.getKey() + " outside its versions");
+            }
+            found.put(version.getKey(), named);
+        });
+        return Map.copyOf(found);
     }
 
     private static Set<String> names(String service, String field, JsonNode model) {

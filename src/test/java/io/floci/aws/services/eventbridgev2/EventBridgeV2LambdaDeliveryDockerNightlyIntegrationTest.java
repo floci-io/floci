@@ -3,13 +3,12 @@ package io.floci.aws.services.eventbridgev2;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.FilteredLogEvent;
@@ -77,10 +76,8 @@ class EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest {
              CloudWatchLogsClient logs = AwsTestClients.create(CloudWatchLogsClient.builder(), ACCOUNT,
                      Region.US_EAST_1);
              SqsClient sqs = AwsTestClients.create(SqsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
-            String functionArn = lambda.createFunction(request -> request.functionName(function)
-                    .runtime(Runtime.NODEJS20_X).handler("index.handler").role(ROLE).timeout(10)
-                    .code(code -> code.zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip(HANDLER)))))
-                    .functionArn();
+            String functionArn = LambdaFunctionFixtures.createNodeJsFunction(lambda, function, ROLE, HANDLER,
+                    request -> request.runtime(Runtime.NODEJS20_X).timeout(10));
             String version = lambda.publishVersion(request -> request.functionName(function)).version();
             lambda.createAlias(request -> request.functionName(function).name("live").functionVersion(version));
             String bus = events.createEventBus(request -> request.name("v2-lambda-" + suffix)).eventBusArn();
@@ -97,6 +94,12 @@ class EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest {
                         .transformer(transformer -> transformer.type("WITH_METADATA"))
                         .batchConfiguration(batch -> batch.maxBatchSize(1))
                         .filterConfiguration(filter("meta")));
+                events.createSubscriber(request -> request.name("jsonata").eventBusArn(bus)
+                        .invokeConfiguration(invoke -> invoke.targetArn(functionArn).roleArn(ROLE))
+                        .transformer(transformer -> transformer.type("JSONATA").jsonataConfiguration(
+                                jsonata -> jsonata.expression("{% {'jsonata': $events.Data.detail.n} %}")))
+                        .batchConfiguration(batch -> batch.maxBatchSize(1))
+                        .filterConfiguration(filter("jsonata")));
                 events.createSubscriber(request -> request.name("fail").eventBusArn(bus)
                         .invokeConfiguration(invoke -> invoke.targetArn(functionArn).roleArn(ROLE))
                         .retryPolicy(policy -> policy.maxRetryAttempts(1))
@@ -108,13 +111,16 @@ class EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest {
                     entries.add(entry("raw", "{\"n\":" + i + "}"));
                 }
                 entries.add(entry("meta", "{\"n\":9}"));
+                entries.add(entry("jsonata", "{\"n\":5}"));
                 entries.add(entry("fail", "{\"n\":7}"));
                 PutEventsResponse published = events.putEvents(request -> request.eventBusArn(bus).entries(entries));
 
                 List<JsonNode> invocations = await().atMost(DEADLINE).pollInterval(Duration.ofMillis(500))
-                        .until(() -> invocations(logs, function), found -> found.size() >= 2);
+                        .until(() -> invocations(logs, function), found -> found.size() >= 3);
 
-                JsonNode raw = invocationAs(invocations, functionArn);
+                JsonNode raw = invocations.stream().filter(invocation -> functionArn.equals(
+                        invocation.path("arn").asString()) && invocation.path("events").isArray()).findFirst()
+                        .orElseThrow(() -> new AssertionError("no raw invocation: " + invocations));
                 assertEquals(3, raw.path("events").size(), raw.toString());
                 for (int i = 0; i < 3; i++) {
                     JsonNode event = raw.path("events").get(i);
@@ -132,7 +138,11 @@ class EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest {
                 assertTrue(withMetadata.path("Metadata").isObject(), withMetadata.toString());
                 assertEquals("meta", withMetadata.at("/SystemMetadata/aws:DetailType").asString(),
                         withMetadata.toString());
-                assertEquals(2, invocations.size(), "one invocation for each subscriber");
+                JsonNode jsonata = invocations.stream().filter(invocation -> functionArn.equals(
+                        invocation.path("arn").asString()) && invocation.path("events").has("jsonata")).findFirst()
+                        .orElseThrow(() -> new AssertionError("no JSONata invocation: " + invocations));
+                assertEquals(5, jsonata.at("/events/jsonata").asInt(), jsonata.toString());
+                assertEquals(3, invocations.size(), "one invocation for each subscriber");
 
                 List<Message> deadLetters = await().atMost(DEADLINE).pollInterval(Duration.ofMillis(500))
                         .until(() -> sqs.receiveMessage(request -> request.queueUrl(queueUrl)
@@ -190,10 +200,5 @@ class EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest {
             }
         }
         return invocations;
-    }
-
-    private static JsonNode invocationAs(List<JsonNode> invocations, String invokedArn) {
-        return invocations.stream().filter(invocation -> invokedArn.equals(invocation.path("arn").asString()))
-                .findFirst().orElseThrow(() -> new AssertionError("no invocation as " + invokedArn + ": " + invocations));
     }
 }

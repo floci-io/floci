@@ -4,20 +4,22 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.ThreadStates.assertMonitorBlocked;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -63,7 +65,8 @@ class SecretsManagerManagedSecretRestoreTest {
         try {
             assertTrue(storage.entered.await(5, TimeUnit.SECONDS));
             loser.thread.start();
-            assertTrue(loser.awaitBlocked(), "The competing operation must wait for the name's pending write");
+            assertMonitorBlocked(loser.thread, Duration.ofSeconds(5),
+                    "The competing operation must wait for the name's pending write");
         } finally {
             storage.released.countDown();
             winner.awaitSuccess();
@@ -175,20 +178,6 @@ class SecretsManagerManagedSecretRestoreTest {
                 }
             });
             thread.setDaemon(true);
-        }
-
-        boolean awaitBlocked() throws InterruptedException {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (System.nanoTime() < deadline) {
-                if (thread.getState() == Thread.State.BLOCKED) {
-                    return true;
-                }
-                if (!thread.isAlive()) {
-                    return false;
-                }
-                Thread.sleep(5);
-            }
-            return false;
         }
 
         void awaitSuccess() throws InterruptedException {

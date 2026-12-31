@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb.backend;
 
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.resource.ExplorerResource;
+import io.floci.aws.services.dynamodb.DynamoDbLoneSurrogates;
 import io.floci.aws.services.dynamodb.DynamoDbMapOrder;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.DynamoDbStreamService;
@@ -76,6 +77,8 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     @Override
     public void beforeReset() {
         ttlService.pause();
+        dynamoDbService.suspendTableStateWindows();
+        dynamoDbService.suspendPointInTimePacking();
     }
 
     @Override
@@ -85,6 +88,8 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
 
     @Override
     public void afterReset() {
+        dynamoDbService.resumePointInTimePacking();
+        dynamoDbService.finishSuspendedTableStateWindows();
         ttlService.resume();
     }
 
@@ -116,19 +121,25 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
         return new Reply(response.getStatus(), body, response.getStringHeaders());
     }
 
+    /** A Java consumer's value as a request's would be read, its lone surrogates replaced. */
+    private static JsonNode stored(JsonNode node) {
+        return DynamoDbLoneSurrogates.replace(node);
+    }
+
     @Override
     public void putItem(Scope scope, String tableName, JsonNode item, String conditionExpression,
                         JsonNode expressionAttributeNames, JsonNode expressionAttributeValues) {
         dynamoDbService.validateConditionExpression(conditionExpression, expressionAttributeNames,
                 expressionAttributeValues);
         RequestScopes.runAs(scope.accountId(), () -> dynamoDbService.putItem(tableName,
-                DynamoDbMapOrder.sortedItem(item), conditionExpression,
-                expressionAttributeNames, expressionAttributeValues, scope.region(), "NONE"));
+                DynamoDbMapOrder.sortedItem(stored(item)), conditionExpression,
+                stored(expressionAttributeNames), stored(expressionAttributeValues), scope.region(), "NONE"));
     }
 
     @Override
     public JsonNode getItem(Scope scope, String tableName, JsonNode key) {
-        return RequestScopes.callAs(scope.accountId(), () -> dynamoDbService.getItem(tableName, key, scope.region()));
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.getItem(tableName, stored(key), scope.region()));
     }
 
     @Override
@@ -136,8 +147,9 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
                            JsonNode expressionAttributeNames, JsonNode expressionAttributeValues) {
         dynamoDbService.validateConditionExpression(conditionExpression, expressionAttributeNames,
                 expressionAttributeValues);
-        RequestScopes.runAs(scope.accountId(), () -> dynamoDbService.deleteItem(tableName, key, conditionExpression,
-                expressionAttributeNames, expressionAttributeValues, scope.region(), "NONE"));
+        RequestScopes.runAs(scope.accountId(), () -> dynamoDbService.deleteItem(tableName, stored(key),
+                conditionExpression, stored(expressionAttributeNames), stored(expressionAttributeValues),
+                scope.region(), "NONE"));
     }
 
     @Override
@@ -146,10 +158,13 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
                                JsonNode expressionAttributeValues, String returnValues, String conditionExpression) {
         dynamoDbService.validateConditionExpression(conditionExpression, expressionAttributeNames,
                 expressionAttributeValues);
+        dynamoDbService.validateUpdateExpression(updateExpression, expressionAttributeNames,
+                expressionAttributeValues);
         DynamoDbService.UpdateResult result = RequestScopes.callAs(scope.accountId(), () ->
-                dynamoDbService.updateItem(tableName, key,
-                        DynamoDbMapOrder.sortedAttributeUpdates(attributeUpdates), updateExpression,
-                        expressionAttributeNames, DynamoDbMapOrder.sortedItem(expressionAttributeValues),
+                dynamoDbService.updateItem(tableName, stored(key),
+                        DynamoDbMapOrder.sortedAttributeUpdates(stored(attributeUpdates)), updateExpression,
+                        stored(expressionAttributeNames),
+                        DynamoDbMapOrder.sortedItem(stored(expressionAttributeValues)),
                         returnValues, conditionExpression, scope.region(), "NONE"));
         if ("ALL_NEW".equals(returnValues)) {
             return result.newItem();
@@ -166,8 +181,9 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
                          JsonNode exclusiveStartKey) {
         dynamoDbService.validateFilterExpression(filterExpression, expressionAttributeNames, expressionAttributeValues);
         DynamoDbService.ScanResult result = RequestScopes.callAs(scope.accountId(), () ->
-                dynamoDbService.scan(tableName, filterExpression, expressionAttributeNames,
-                        expressionAttributeValues, scanFilter, limit, exclusiveStartKey, scope.region()));
+                dynamoDbService.scan(tableName, filterExpression, stored(expressionAttributeNames),
+                        stored(expressionAttributeValues), stored(scanFilter), limit, stored(exclusiveStartKey),
+                        scope.region()));
         return new ScanPage(result.items(), result.scannedCount(), result.lastEvaluatedKey());
     }
 
@@ -205,6 +221,12 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public TableDefinition setDeletionProtection(Scope scope, String tableName, boolean enabled) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> tableService.setDeletionProtection(tableName, enabled, scope.region()));
+    }
+
+    @Override
     public TableDefinition createOnDemandTable(Scope scope, String tableName, List<KeySchemaElement> keySchema,
                                                List<AttributeDefinition> attributeDefinitions,
                                                List<GlobalSecondaryIndex> globalSecondaryIndexes,
@@ -233,6 +255,12 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     public TableDefinition enableStream(Scope scope, String tableName, String viewType) {
         return RequestScopes.callAs(scope.accountId(),
                 () -> dynamoDbService.enableStream(tableName, viewType, scope.region()));
+    }
+
+    @Override
+    public TableDefinition restoreStream(Scope scope, String tableName, String streamArn, String viewType) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.restoreStream(tableName, streamArn, viewType, scope.region()));
     }
 
     @Override
@@ -266,11 +294,19 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
         });
     }
 
+    @Override
+    public TableDefinition updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
+                                                     Integer recoveryPeriodInDays) {
+        RequestScopes.runAs(scope.accountId(), () -> dynamoDbService.updateContinuousBackups(
+                tableName, enabled, recoveryPeriodInDays, scope.region()));
+        return describeTable(scope, tableName);
+    }
+
     // Mirrors the native DescribeTimeToLive: no attribute name is reported while TTL is off.
     @Override
     public TimeToLive timeToLive(Scope scope, String tableName) {
         TableDefinition table = describeTable(scope, tableName);
-        boolean enabled = table.isTtlEnabled() && table.getTtlAttributeName() != null;
+        boolean enabled = table.isTtlActive();
         return new TimeToLive(enabled, enabled ? table.getTtlAttributeName() : null);
     }
 
@@ -278,6 +314,24 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     public void updateTimeToLive(Scope scope, String tableName, String attributeName, boolean enabled) {
         RequestScopes.runAs(scope.accountId(),
                 () -> dynamoDbService.updateTimeToLive(tableName, attributeName, enabled, scope.region()));
+    }
+
+    @Override
+    public Optional<String> resourcePolicy(Scope scope, String tableName) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.resourcePolicyOf(tableName, scope.region()));
+    }
+
+    @Override
+    public void putResourcePolicy(Scope scope, String tableName, String policy) {
+        RequestScopes.runAs(scope.accountId(),
+                () -> dynamoDbService.putResourcePolicy(tableName, policy, scope.region()));
+    }
+
+    @Override
+    public void deleteResourcePolicy(Scope scope, String tableName) {
+        RequestScopes.runAs(scope.accountId(),
+                () -> dynamoDbService.deleteResourcePolicy(tableName, null, scope.region()));
     }
 
     @Override
@@ -303,6 +357,11 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
+    public Optional<TableDefinition> storedTable(String arn) {
+        return dynamoDbService.storedTable(arn);
+    }
+
+    @Override
     public TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                                List<String> removeRegions) {
         return RequestScopes.callAs(scope.accountId(),
@@ -310,9 +369,15 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     }
 
     @Override
-    public TableDefinition ensureGlobalTable(Scope scope, String tableName) {
+    public TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled) {
         return RequestScopes.callAs(scope.accountId(),
-                () -> dynamoDbService.ensureGlobalTable(tableName, scope.region()));
+                () -> dynamoDbService.setDisassociationProtection(tableName, enabled, scope.region()));
+    }
+
+    @Override
+    public TableDefinition disassociateReplica(Scope scope, String tableName) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.disassociateReplica(tableName, scope.region()));
     }
 
     @Override

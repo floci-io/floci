@@ -3,16 +3,20 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessCfnProvisioner;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -26,6 +30,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 class CloudFormationTemplateEngineTest {
+
+    /** One parameter of each type whose shape CloudFormation tells apart: text, number and the list forms. */
+    private static final Map<String, String> PARAMETER_TYPES = Map.of("Str", "String", "Num", "Number",
+            "Csv", "CommaDelimitedList", "Subnets", "List<AWS::EC2::Subnet::Id>",
+            "SsmList", "AWS::SSM::Parameter::Value<List<String>>",
+            "SsmCsv", "AWS::SSM::Parameter::Value<CommaDelimitedList>");
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
@@ -144,6 +154,41 @@ class CloudFormationTemplateEngineTest {
                   ]
                 }
                 """)));
+    }
+
+    @Test
+    void findInMapReturnsTheDefaultValueWhenEitherKeyIsMissing() {
+        CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "stack/id", Map.of("Env", "dev"), Map.of(), Map.of(), Map.of(),
+                Map.of("Sizes", json("{\"dev\":{\"Instance\":\"t3.small\"}}")), mapper,
+                (Function<String, String>) name -> null);
+
+        assertEquals("t3.micro", e.resolve(json("""
+                {"Fn::FindInMap":["Sizes","prod","Instance",{"DefaultValue":"t3.micro"}]}
+                """)));
+        assertEquals("t3.micro", e.resolve(json("""
+                {"Fn::FindInMap":["Sizes","dev","Volume",{"DefaultValue":"t3.micro"}]}
+                """)));
+        assertEquals("t3.small", e.resolve(json("""
+                {"Fn::FindInMap":["Sizes","dev","Instance",{"DefaultValue":"t3.micro"}]}
+                """)));
+        assertEquals("fallback-dev", e.resolve(json("""
+                {"Fn::FindInMap":["Sizes","prod","Instance",{"DefaultValue":{"Fn::Sub":"fallback-${Env}"}}]}
+                """)));
+        JsonNode listDefault = json("""
+                {"Fn::FindInMap":["Sizes","prod","Zones",{"DefaultValue":["a","b"]}]}
+                """);
+        assertEquals(json("[\"a\",\"b\"]"), e.resolveNode(listDefault));
+        assertEquals("a|b", e.resolve(mapper.createObjectNode()
+                .set("Fn::Join", mapper.createArrayNode().add("|").add(listDefault))));
+
+        JsonNode splitDefault = json("""
+                {"Fn::FindInMap":["Sizes","prod","Zones",{"DefaultValue":{"Fn::Split":[",","a,b"]}}]}
+                """);
+        assertEquals("a|b|c", e.resolve(mapper.createObjectNode()
+                .set("Fn::Join", mapper.createArrayNode().add("|")
+                        .add(mapper.createArrayNode().add(splitDefault).add("c")))));
+        assertEquals(List.of("a", "b", "c"), e.resolveStringList(mapper.createArrayNode().add(splitDefault).add("c")));
     }
 
     @Test
@@ -288,6 +333,43 @@ class CloudFormationTemplateEngineTest {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
+    }
+
+    private CloudFormationTemplateEngine engineWithListAttribute(String stored) {
+        RedshiftServerlessCfnProvisioner provisioner = new RedshiftServerlessCfnProvisioner(null);
+        return new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack", "stack/id",
+                Map.of(), Map.of(), Map.of("Wg", Map.of("Workgroup.SubnetIds", stored)),
+                Map.of(), Map.of(), mapper, name -> null, null, null, Map.of(),
+                (id, attribute, value) ->
+                        provisioner.attributeValue("AWS::RedshiftServerless::Workgroup", attribute, value));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', emptyValue = "", value = {
+        "''                | []                          | ''                | ''",
+        "subnet-1          | [\"subnet-1\"]              | subnet-1          | ''",
+        "subnet-1,subnet-2 | [\"subnet-1\",\"subnet-2\"] | subnet-1/subnet-2 | subnet-2"
+    })
+    void getAttOfAListAttributeIsAListThatJoinSelectAndListPropertiesRead(String stored, String list,
+                                                                         String joined, String second) {
+        CloudFormationTemplateEngine e = engineWithListAttribute(stored);
+        String getAtt = "{\"Fn::GetAtt\":[\"Wg\",\"Workgroup.SubnetIds\"]}";
+
+        assertEquals(json(list), e.resolveNode(json(getAtt)));
+        assertEquals(joined, e.resolve(json("{\"Fn::Join\":[\"/\"," + getAtt + "]}")));
+        assertEquals(second, e.resolve(json("{\"Fn::Select\":[1," + getAtt + "]}")));
+        assertEquals(json(list), mapper.valueToTree(e.resolveStringList(json(getAtt))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{\"Fn::Sub\":\"${Wg.Workgroup.SubnetIds}\"}",
+        "{\"Fn::Split\":[\",\",{\"Fn::GetAtt\":[\"Wg\",\"Workgroup.SubnetIds\"]}]}"
+    })
+    void aListAttributeCannotBeUsedAsAString(String intrinsic) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> engineWithListAttribute("subnet-1,subnet-2").resolveNode(json(intrinsic)));
+        assertEquals("ValidationError", error.getErrorCode());
     }
 
     private CloudFormationTemplateEngine engineWithNumericAttribute() {
@@ -579,14 +661,8 @@ class CloudFormationTemplateEngineTest {
      */
     @Test
     void yieldsStringTellsTheFormsCloudFormationRefusesWhereAListIsExpected() {
-        Map<String, String> types = Map.of("Str", "String", "Num", "Number", "Csv", "CommaDelimitedList",
-                "Subnets", "List<AWS::EC2::Subnet::Id>", "SsmList", "AWS::SSM::Parameter::Value<List<String>>",
-                "SsmCsv", "AWS::SSM::Parameter::Value<CommaDelimitedList>");
-        Map<String, String> values = Map.of("Str", "x86_64", "Num", "1", "Csv", "x86_64", "Subnets", "subnet-a",
-                "SsmList", "/p", "SsmCsv", "/p");
-        CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1",
-                "my-stack", "stack/id", values, Map.of(), Map.of(), Map.of("Yes", true), Map.of(), mapper,
-                (Function<String, String>) name -> null, null, null, types);
+        CloudFormationTemplateEngine e = engineWithTypedParameters(Map.of("Str", "x86_64", "Num", "1",
+                "Csv", "x86_64", "Subnets", "subnet-a", "SsmList", "/p", "SsmCsv", "/p"), PARAMETER_TYPES);
 
         for (String string : List.of("\"x86_64\"", "5", "true", "{\"Ref\": \"Str\"}", "{\"Ref\": \"Num\"}",
                 "{\"Ref\": \"AWS::Region\"}", "{\"Fn::Select\": [0, {\"Ref\": \"Csv\"}]}",
@@ -600,6 +676,22 @@ class CloudFormationTemplateEngineTest {
                 "{\"Fn::GetAtt\": [\"Queue\", \"Arn\"]}", "{\"Fn::ImportValue\": \"Archs\"}")) {
             assertFalse(e.yieldsString(json(list)), list);
         }
+    }
+
+    @Test
+    void resolveNodeMakesARefToAListParameterAListWhereverItIs() {
+        // "Text" pins existing behavior: a Ref to a String parameter stays the text, commas and all.
+        // A list parameter's members are trimmed, as CloudFormation does (measured, us-east-2, 2026-12-16).
+        CloudFormationTemplateEngine e = engineWithTypedParameters(Map.of("Str", "a, b", "Csv", "a, b",
+                "Subnets", "subnet-a,subnet-b", "SsmCsv", "c,d"), PARAMETER_TYPES);
+
+        assertEquals(json("""
+                {"Origins": {"Items": ["a", "b"]}, "Subnets": ["subnet-a", "subnet-b"], "Ssm": ["c", "d"],
+                 "Text": "a, b"}
+                """), e.resolveNode(json("""
+                {"Origins": {"Items": {"Ref": "Csv"}}, "Subnets": {"Ref": "Subnets"}, "Ssm": {"Ref": "SsmCsv"},
+                 "Text": {"Ref": "Str"}}
+                """)));
     }
 
     private CloudFormationTemplateEngine engineWithCondition(String name, boolean value) {
@@ -661,12 +753,18 @@ class CloudFormationTemplateEngineTest {
                 (Function<String, String>) n -> null);
     }
 
+    /** An engine whose parameters carry their declared types, with the condition {@code Yes} true. */
+    private CloudFormationTemplateEngine engineWithTypedParameters(Map<String, String> values,
+                                                                   Map<String, String> types) {
+        return new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "stack/id", values, Map.of(), Map.of(), Map.of("Yes", true), Map.of(), mapper,
+                (Function<String, String>) n -> null, null, null, types);
+    }
+
     // github.com/floci-io/floci/issues/2848 (Greptile review on the follow-up fix): "List
-    // intrinsics remain scalar" - resolveNode's Fn::If fix alone does not make Fn::Split or a Ref
-    // to a CommaDelimitedList parameter list-shaped, since resolveNode never split anything to
-    // begin with. resolveStringList already handled Fn::Split and comma-delimited scalars
-    // correctly (and drops blank entries, unlike the private resolveList it delegates to); it
-    // only needed Fn::If added, which is what these exercise.
+    // intrinsics remain scalar". resolveStringList already handled Fn::Split and comma-delimited
+    // scalars correctly (and drops blank entries, unlike the private resolveList it delegates to);
+    // it only needed Fn::If added, which is what these exercise.
 
     @Test
     void resolveStringListSplitsFnSplitWithItsActualDelimiter() {
@@ -985,5 +1083,24 @@ class CloudFormationTemplateEngineTest {
     void resolveNodeWithNoResolverLeavesDynamicReferenceSyntaxVerbatim() {
         assertEquals("{{resolve:ssm:/demo/url}}",
                 engine().resolveNode(json("\"{{resolve:ssm:/demo/url}}\"")).asString());
+    }
+
+    /** A custom resource can return a security group's id, and an attribute of any name, as its own. */
+    @Test
+    void attributesOfReadsOnlyAResourceOfTheAskedType() {
+        Map<String, String> types = Map.of("Lookup", "Custom::Lookup", "Group", "AWS::EC2::SecurityGroup");
+        Map<String, String> ids = new LinkedHashMap<>();
+        ids.put("Lookup", "sg-1");
+        Map<String, Map<String, String>> attributes = Map.of(
+                "Lookup", Map.of("GroupId", "sg-1"), "Group", Map.of("GroupId", "sg-1", "VpcId", "vpc-1"));
+        CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "stack/id", Map.of(), ids, attributes, Map.of(), Map.of(), mapper, name -> null, null, null, Map.of(),
+                (logicalId, attribute, value) -> StringNode.valueOf(value), types::get);
+
+        assertEquals(Optional.empty(), e.attributesOf("AWS::EC2::SecurityGroup", "sg-1"));
+        assertTrue(e.hasPhysicalId("sg-1"));
+
+        ids.put("Group", "sg-1");
+        assertEquals(Optional.of(attributes.get("Group")), e.attributesOf("AWS::EC2::SecurityGroup", "sg-1"));
     }
 }

@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.ApiGatewayRequests.deploy;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -834,11 +835,6 @@ class ApiGatewayPutRestApiMergeAuthorizationTest {
             given().contentType(ContentType.JSON).queryParam("mode", mode).body(spec)
                     .put("/restapis/" + apiId).then().statusCode(200);
         }
-    }
-
-    private static void deploy(String apiId, String stageName) {
-        given().contentType(ContentType.JSON).body(Map.of("stageName", stageName))
-                .post("/restapis/" + apiId + "/deployments").then().statusCode(201);
     }
 
     private static int invoke(String apiId, String stageName) {

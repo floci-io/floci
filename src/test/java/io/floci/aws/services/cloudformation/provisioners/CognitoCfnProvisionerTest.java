@@ -10,6 +10,7 @@ import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
@@ -18,15 +19,12 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.ArrayList;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -137,23 +135,27 @@ class CognitoCfnProvisionerTest {
 
     private void verifyNoClientCreate() {
         verify(cognito, never()).createUserPoolClient(any(), any(), anyBoolean(), anyBoolean(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     private void verifyNoClientUpdate() {
         verify(cognito, never()).updateUserPoolClient(any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     private void stubClientCreate(UserPoolClient created) {
         when(cognito.createUserPoolClient(any(), any(), anyBoolean(), anyBoolean(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(created);
     }
 
     private void stubClientUpdate(UserPoolClient updated) {
         when(cognito.updateUserPoolClient(any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(updated);
     }
 
@@ -512,7 +514,9 @@ class CognitoCfnProvisionerTest {
                 .put("ClientName", "web")
                 .put("GenerateSecret", true)
                 .put("AccessTokenValidity", 60)
-                .put("PreventUserExistenceErrors", "ENABLED");
+                .put("PreventUserExistenceErrors", "ENABLED")
+                .put("AuthSessionValidity", 5)
+                .put("EnablePropagateAdditionalUserContextData", true);
         props.putArray("ExplicitAuthFlows").add("ALLOW_USER_SRP_AUTH").add("ALLOW_REFRESH_TOKEN_AUTH");
         props.putArray("CallbackURLs").add("https://app.example.com/cb");
         props.putObject("TokenValidityUnits").put("AccessToken", "minutes");
@@ -525,7 +529,7 @@ class CognitoCfnProvisionerTest {
                 isNull(), eq(List.of("ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH")), eq(60), isNull(),
                 eq(List.of()), eq("ENABLED"), eq(List.of()), isNull(),
                 eq(List.of()), eq(Map.of("AccessToken", "minutes")), eq(List.of()),
-                isNull(), isNull());
+                isNull(), isNull(), eq(5), eq(Boolean.TRUE));
         assertEquals(CLIENT_ID, r.getPhysicalId());
         assertEquals(Set.of("ClientId", "Name", "ClientSecret"), r.getAttributes().keySet());
         assertEquals(CLIENT_ID, r.getAttributes().get("ClientId"));
@@ -552,7 +556,8 @@ class CognitoCfnProvisionerTest {
 
         ArgumentCaptor<String> name = ArgumentCaptor.forClass(String.class);
         verify(cognito).createUserPoolClient(eq(POOL_ID), name.capture(), anyBoolean(), anyBoolean(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any());
         assertTrue(name.getValue().startsWith("my-stack-Client-"), name.getValue());
     }
 
@@ -570,7 +575,7 @@ class CognitoCfnProvisionerTest {
         verify(cognito).updateUserPoolClient(eq(POOL_ID), eq(CLIENT_ID), eq("web"), eq(false),
                 eq(List.of()), eq(List.of()), isNull(), eq(List.of()), isNull(), eq(List.of()), isNull(), isNull(),
                 eq(List.of()), isNull(), eq(List.of()), isNull(), eq(List.of()), isNull(), eq(List.of()),
-                isNull(), eq(Boolean.TRUE));
+                isNull(), eq(Boolean.TRUE), isNull(), isNull());
         verifyNoClientCreate();
         assertEquals(CLIENT_ID, r.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(r));
@@ -588,7 +593,8 @@ class CognitoCfnProvisionerTest {
         provisioner.provision(r, props, ctx(CLIENT_ID));
 
         verify(cognito).createUserPoolClient(eq("us-east-1_OtherPool"), eq("web"), eq(false), anyBoolean(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any());
         verifyNoClientUpdate();
         assertEquals("replacement-client", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -607,7 +613,8 @@ class CognitoCfnProvisionerTest {
         provisioner.provision(r, props, ctx(CLIENT_ID));
 
         verify(cognito).createUserPoolClient(eq(POOL_ID), eq("web"), eq(true), anyBoolean(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any());
         verifyNoClientUpdate();
         assertEquals("replacement-client", r.getPhysicalId());
         assertEquals("s3cr3t", r.getAttributes().get("ClientSecret"));
@@ -710,44 +717,33 @@ class CognitoCfnProvisionerTest {
             }
             throw new AwsException("ResourceNotFoundException", "User pool client not found", 400);
         });
+        Runnable provisionClient = () -> provisioner.provision(resource(USER_POOL_CLIENT, "Client"),
+                mapper.createObjectNode().put("UserPoolId", POOL_ID).put("ClientName", "web"), ctx());
+        FutureTask<AwsException> competingCreate = new FutureTask<>(
+                () -> assertThrows(AwsException.class, provisionClient::run));
+        Thread competitor = Thread.ofPlatform().name("competing-cognito-client-create").unstarted(competingCreate);
         AtomicInteger creates = new AtomicInteger();
         when(cognito.createUserPoolClient(any(), any(), anyBoolean(), anyBoolean(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> {
-                    creates.incrementAndGet();
-                    Thread.sleep(50);
+                    if (creates.incrementAndGet() == 1) {
+                        competitor.start();
+                        ThreadStates.awaitBlockedBehind(() -> competitor, Thread.currentThread(), competingCreate,
+                                Duration.ofSeconds(5));
+                    }
                     created.set(true);
                     return client("web", POOL_ID, "web", null);
                 });
-        CountDownLatch ready = new CountDownLatch(2);
-        ExecutorService pool = Executors.newFixedThreadPool(2);
-        try {
-            List<Future<Throwable>> outcomes = new ArrayList<>();
-            for (int i = 0; i < 2; i++) {
-                outcomes.add(pool.submit(() -> {
-                    ready.countDown();
-                    ready.await(5, TimeUnit.SECONDS);
-                    try {
-                        provisioner.provision(resource(USER_POOL_CLIENT, "Client"),
-                                mapper.createObjectNode().put("UserPoolId", POOL_ID).put("ClientName", "web"), ctx());
-                        return null;
-                    } catch (Throwable t) {
-                        return t;
-                    }
-                }));
-            }
-            long refused = outcomes.stream().map(f -> {
-                try {
-                    return f.get(10, TimeUnit.SECONDS);
-                } catch (Exception e) {
-                    throw new AssertionError(e);
-                }
-            }).filter(t -> t instanceof AwsException a && "ValidationError".equals(a.getErrorCode())).count();
 
+        try {
+            provisionClient.run();
+
+            assertEquals("ValidationError", competingCreate.get(5, TimeUnit.SECONDS).getErrorCode());
             assertEquals(1, creates.get(), "exactly one create");
-            assertEquals(1, refused, "the other provision is refused, not silently overwriting");
         } finally {
-            pool.shutdownNow();
+            competitor.join(5000);
+            assertFalse(competitor.isAlive(), "competing create finished");
         }
     }
 
@@ -829,7 +825,8 @@ class CognitoCfnProvisionerTest {
         InOrder order = inOrder(cognito);
         order.verify(cognito).userPoolClientSettings(POOL_ID, CLIENT_ID);
         order.verify(cognito).updateUserPoolClient(any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any());
 
         assertTrue(provisioner.rollbackUpdate(r));
 

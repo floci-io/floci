@@ -20,6 +20,8 @@ import software.amazon.awssdk.services.ec2.model.Tag;
 import software.amazon.awssdk.services.ec2.model.VpcEndpointType;
 
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -126,18 +128,38 @@ class Ec2VpcEndpointResourceTagIamIntegrationTest {
     }
 
     /**
-     * A client for a principal holding exactly AmazonOpenSearchServiceRolePolicy, the AWS managed
-     * document attached by ARN. The detach is registered last so it runs before the user is deleted.
+     * A client for a principal holding exactly AmazonOpenSearchServiceRolePolicy's document. AWS refuses
+     * to attach a service role policy to a user, so the document is copied into a customer managed
+     * policy, which is attached instead. The detach is registered last so it runs before the user is
+     * deleted.
      */
     private Ec2Client serviceLinkedRoleClient() throws Exception {
         SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "vpce-slr-");
         Ec2Client client = client(user);
-        SignedIamUsers.iam(endpoint, "AttachUserPolicy", Map.of("UserName", user.name(), "PolicyArn", SLR_POLICY))
+        String versionId = SignedIamUsers.iam(endpoint, "GetPolicy", Map.of("PolicyArn", SLR_POLICY))
+                .then().statusCode(200).extract().xmlPath().getString("GetPolicyResponse.GetPolicyResult.Policy.DefaultVersionId");
+        String document = URLDecoder.decode(SignedIamUsers.iam(endpoint, "GetPolicyVersion",
+                        Map.of("PolicyArn", SLR_POLICY, "VersionId", versionId))
+                .then().statusCode(200).extract().xmlPath().getString("GetPolicyVersionResponse.GetPolicyVersionResult.PolicyVersion.Document"),
+                StandardCharsets.UTF_8);
+        String policyArn = SignedIamUsers.iam(endpoint, "CreatePolicy",
+                        Map.of("PolicyName", user.name(), "PolicyDocument", document))
+                .then().statusCode(200).extract()
+                .xmlPath().getString("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
+        cleanup.register(() -> {
+            try {
+                SignedIamUsers.iam(endpoint, "DeletePolicy", Map.of("PolicyArn", policyArn))
+                        .then().statusCode(200);
+            } catch (Exception error) {
+                throw new IllegalStateException("Cannot delete the test user's policy", error);
+            }
+        });
+        SignedIamUsers.iam(endpoint, "AttachUserPolicy", Map.of("UserName", user.name(), "PolicyArn", policyArn))
                 .then().statusCode(200);
         cleanup.register(() -> {
             try {
                 SignedIamUsers.iam(endpoint, "DetachUserPolicy",
-                        Map.of("UserName", user.name(), "PolicyArn", SLR_POLICY)).then().statusCode(200);
+                        Map.of("UserName", user.name(), "PolicyArn", policyArn)).then().statusCode(200);
             } catch (Exception error) {
                 throw new IllegalStateException("Cannot detach the test user's policy", error);
             }

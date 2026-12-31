@@ -2,14 +2,15 @@ package io.floci.aws.services.appconfig;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.RegionScopedStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.aws.core.storage.StorageJson;
 import io.floci.aws.core.storage.StorageOperations;
+import io.floci.aws.services.appconfig.model.AccountSettings;
 import io.floci.aws.services.appconfig.model.Application;
 import io.floci.aws.services.appconfig.model.ConfigurationProfile;
 import io.floci.aws.services.appconfig.model.Deployment;
@@ -19,29 +20,39 @@ import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.services.appconfig.model.HostedConfigurationVersionSummary;
 import io.floci.aws.services.appconfig.model.Monitor;
+import io.floci.aws.services.appconfig.model.Validator;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageJson;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class AppConfigService {
     private static final Logger LOG = Logger.getLogger(AppConfigService.class);
+    private static final String READY_FOR_DEPLOYMENT = "ReadyForDeployment";
 
     private final RegionScopedStorage<Application> applicationStore;
     private final RegionScopedStorage<Environment> environmentStore;
@@ -50,14 +61,19 @@ public class AppConfigService {
     private final StorageBackend<String, HostedConfigurationVersion> versionStore;
     private final StorageBackend<String, Deployment> deploymentStore;
     private final StorageBackend<String, String> activeConfigStore; // envId::profileId -> versionNumber
+    private final HostedVersionIndex hostedVersionIndex;
+    private final DeletionProtection deletionProtection;
     private final Clock clock;
     private final RegionResolver regions;
     private final Map<String, DeploymentPageToken> deploymentPageTokens = new ConcurrentHashMap<>();
     private static final int MAX_DEPLOYMENT_PAGE_TOKENS = 1000;
+    static final String HOSTED = "hosted";
     private static final int MAX_MONITORS = 5;
+    private static final int MAX_VERSION_LABEL_LENGTH = 64;
     private static final int MAX_ARN_LENGTH = 2048;
     private static final String APPLICATION_RESOURCE = "application/";
     private static final String STRATEGY_RESOURCE = "deploymentstrategy/";
+    private static final String PREDEFINED_STRATEGY_PREFIX = "AppConfig.";
     private static final Pattern ROLE_ARN = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::\\d{12}:role/.*");
 
     @Inject
@@ -80,8 +96,16 @@ public class AppConfigService {
                 "appconfig", "appconfig-versions.json", new TypeReference<>() {});
         this.deploymentStore = new RegionScopedStorage<>(storageFactory, regions,
                 "appconfig", "appconfig-deployments.json", new TypeReference<>() {});
+        this.hostedVersionIndex = new HostedVersionIndex(regions, versionStore, deploymentStore,
+                new RegionScopedStorage<>(storageFactory, regions, "appconfig",
+                        "appconfig-last-version-numbers.json", new TypeReference<>() {}));
         this.activeConfigStore = new RegionScopedStorage<>(storageFactory, regions,
                 "appconfig", "appconfig-active-configs.json", new TypeReference<>() {});
+        this.deletionProtection = new DeletionProtection(
+                new RegionScopedStorage<>(storageFactory, regions,
+                        "appconfig", "appconfig-account-settings.json", new TypeReference<>() {}),
+                new RegionScopedStorage<>(storageFactory, regions,
+                        "appconfig", "appconfig-activity.json", new TypeReference<>() {}), clock);
     }
 
     // ──────────────────────────── Application ────────────────────────────
@@ -103,10 +127,14 @@ public class AppConfigService {
 
     /** The application whose ID or name is {@code idOrName}. */
     public Application resolveApplication(String idOrName) {
+        return application(idOrName)
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Application not found", 404));
+    }
+
+    private Optional<Application> application(String idOrName) {
         return applicationStore.get(idOrName)
                 .or(() -> uniqueNamed(listApplications().stream()
-                        .filter(a -> idOrName.equals(a.getName())).toList(), "Application"))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Application not found", 404));
+                        .filter(a -> idOrName.equals(a.getName())).toList(), "Application"));
     }
 
     public List<Application> listApplications() {
@@ -183,21 +211,72 @@ public class AppConfigService {
         env.setApplicationId(appId);
         env.setName((String) request.get("Name"));
         env.setDescription((String) request.get("Description"));
-        env.setState("READY");
+        env.setState(READY_FOR_DEPLOYMENT);
         env.setMonitors(monitors);
         env.getTags().putAll(tags);
         environmentStore.put(env.getId(), env);
+        deletionProtection.created(env.getId());
         return env;
     }
 
-    public Environment getEnvironment(String applicationIdentifier, String environmentIdentifier) {
+    public synchronized Environment getEnvironment(String applicationIdentifier, String environmentIdentifier) {
+        return withState(storedEnvironment(applicationIdentifier, environmentIdentifier));
+    }
+
+    /** Fails as {@link #getEnvironment} does when the environment does not exist, without deriving its state. */
+    public void requireEnvironment(String applicationIdentifier, String environmentIdentifier) {
+        storedEnvironment(applicationIdentifier, environmentIdentifier);
+    }
+
+    private Environment storedEnvironment(String applicationIdentifier, String environmentIdentifier) {
         String appId = resolveApplication(applicationIdentifier).getId();
         return resolveEnvironment(appId, environmentIdentifier);
     }
 
-    public synchronized void deleteEnvironment(String applicationIdentifier, String environmentIdentifier) {
+    /** {@link #withState(Environment, List)} over the environment's own deployments. */
+    private Environment withState(Environment env) {
+        String prefix = env.getApplicationId() + "::" + env.getId() + "::";
+        return withState(env, deploymentStore.scan(key -> key.startsWith(prefix)));
+    }
+
+    /**
+     * A copy of the environment whose State is the one AppConfig reports for it, which follows its
+     * deployments: {@code Deploying} while one is deploying or baking, otherwise the outcome of the
+     * latest one. AppConfig writes this State in CamelCase ({@code ReadyForDeployment},
+     * {@code RolledBack}...) even though its API model lists the values in upper case, as the
+     * deployment states are.
+     */
+    private Environment withState(Environment env, List<Deployment> deployments) {
+        List<Deployment> current = deployments.stream().map(this::refreshDeployment).toList();
+        String state = READY_FOR_DEPLOYMENT;
+        if (current.stream().anyMatch(d -> "DEPLOYING".equals(d.getState()) || "BAKING".equals(d.getState()))) {
+            state = "Deploying";
+        } else {
+            Optional<Deployment> latest = current.stream()
+                    .max(Comparator.comparingInt(Deployment::getDeploymentNumber));
+            if (latest.isPresent()) {
+                state = switch (String.valueOf(latest.get().getState())) {
+                    case "ROLLING_BACK" -> "RollingBack";
+                    case "ROLLED_BACK" -> "RolledBack";
+                    case "REVERTED" -> "Reverted";
+                    default -> READY_FOR_DEPLOYMENT;
+                };
+            }
+        }
+        Environment answer = copy(env);
+        answer.setState(state);
+        return answer;
+    }
+
+    /**
+     * Deletes the environment unless deletion protection, as {@code protectionCheck} asks for it, keeps it. A null
+     * check leaves it to the account's setting.
+     */
+    public synchronized void deleteEnvironment(String applicationIdentifier, String environmentIdentifier,
+                                               String protectionCheck) {
         Application application = resolveApplication(applicationIdentifier);
         Environment environment = resolveEnvironment(application.getId(), environmentIdentifier);
+        deletionProtection.requireInactive(environment.getId(), "Environment " + environment.getName(), protectionCheck);
         removeEnvironment(application.getId(), environment.getId());
     }
 
@@ -219,6 +298,7 @@ public class AppConfigService {
         String deploymentScope = deploymentScope(appId, envId);
         deploymentPageTokens.entrySet().removeIf(entry -> entry.getValue().scope().equals(deploymentScope));
         environmentStore.delete(envId);
+        deletionProtection.deleted(envId);
     }
 
     /** The environment of {@code appId} whose ID or name is {@code idOrName}. */
@@ -228,7 +308,7 @@ public class AppConfigService {
                 .filter(e -> appId.equals(e.getApplicationId()))
                 .or(() -> uniqueNamed(listEnvironments(appId).stream()
                         .filter(e -> idOrName.equals(e.getName())).toList(), "Environment"))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Environment not found", 404));
+                .orElseThrow(() -> environmentNotFound(appId, idOrName));
     }
 
     public List<Environment> listEnvironments(String applicationIdentifier) {
@@ -238,11 +318,19 @@ public class AppConfigService {
                 .toList();
     }
 
-    public PaginatedResult<Environment> listEnvironmentsPage(String applicationIdentifier,
-                                                              Integer maxResults, String nextToken) {
+    public synchronized PaginatedResult<Environment> listEnvironmentsPage(String applicationIdentifier,
+                                                                           Integer maxResults, String nextToken) {
         String appId = resolveApplication(applicationIdentifier).getId();
         String scope = "appconfig-environments:" + regions.getAccountId() + ":" + regions.getRegion() + ":" + appId;
-        return pageAppConfigList(listEnvironments(appId), Environment::getId, maxResults, nextToken, scope);
+        PaginatedResult<Environment> page = pageAppConfigList(listEnvironments(appId), Environment::getId,
+                maxResults, nextToken, scope);
+        // One scan of the application's deployments serves the whole page.
+        Map<String, List<Deployment>> deployments = deploymentStore.scan(key -> key.startsWith(appId + "::")).stream()
+                .filter(deployment -> deployment.getEnvironmentId() != null)
+                .collect(Collectors.groupingBy(Deployment::getEnvironmentId));
+        return new PaginatedResult<>(page.items().stream()
+                .map(env -> withState(env, deployments.getOrDefault(env.getId(), List.of())))
+                .toList(), page.nextToken());
     }
 
     /** The environment whose ID is exactly {@code environmentId}, in whichever application holds it. */
@@ -254,8 +342,7 @@ public class AppConfigService {
      * Sets the name, description and monitors of an environment, as a CloudFormation update of
      * {@code AWS::AppConfig::Environment} does: all three are written, so a null description or
      * monitor list clears it. The monitors are checked as CreateEnvironment checks them, before
-     * anything is written. Floci serves no UpdateEnvironment route; the CloudFormation provisioner
-     * is the only caller.
+     * anything is written. The answer carries the State that {@link #getEnvironment} reports.
      */
     public synchronized Environment updateEnvironment(String applicationId, String environmentId, String name,
                                                       String description, Object monitors) {
@@ -267,7 +354,67 @@ public class AppConfigService {
         env.setDescription(description);
         env.setMonitors(checked);
         environmentStore.put(env.getId(), env);
-        return env;
+        return withState(env);
+    }
+
+    /** Updates only the environment fields present in an UpdateEnvironment request. */
+    public synchronized Environment updateEnvironment(String applicationIdentifier, String environmentIdentifier,
+                                                      JsonNode request) {
+        Environment env = copy(environmentIn(applicationIdentifier, environmentIdentifier));
+        updated(request, "Name", env::setName);
+        updated(request, "Description", env::setDescription);
+        if (request.hasNonNull("Monitors")) {
+            for (JsonNode monitor : request.path("Monitors")) {
+                if (!monitor.hasNonNull("AlarmRoleArn")) {
+                    // UpdateEnvironment requires the role its model leaves optional.
+                    throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNull("alarmRoleArn") + ".");
+                }
+            }
+            env.setMonitors(monitors(entries(request.path("Monitors"))));
+        }
+        environmentStore.put(env.getId(), env);
+        return withState(env);
+    }
+
+    /** The environment of an update; an unknown application is answered as the environment AWS did not find. */
+    private Environment environmentIn(String applicationIdentifier, String environmentIdentifier) {
+        String appId = application(applicationIdentifier).map(Application::getId)
+                .orElseThrow(() -> environmentNotFound(applicationIdentifier, environmentIdentifier));
+        return resolveEnvironment(appId, environmentIdentifier);
+    }
+
+    /** A list of structures of strings as {@link #monitors} and {@link #validators} read it. */
+    private static List<Map<String, String>> entries(JsonNode list) {
+        List<Map<String, String>> entries = new ArrayList<>();
+        for (JsonNode item : list) {
+            Map<String, String> entry = new HashMap<>();
+            item.properties().forEach(member -> entry.put(member.getKey(), JsonNodes.asText(member.getValue(), null)));
+            entries.add(entry);
+        }
+        return entries;
+    }
+
+    private static void updated(JsonNode request, String member, Consumer<String> setter) {
+        if (request.hasNonNull(member)) {
+            setter.accept(JsonNodes.asText(request.path(member)));
+        }
+    }
+
+    private AwsException environmentNotFound(String applicationId, String environmentId) {
+        return new AwsException("ResourceNotFoundException", "Environment with Application Id " + applicationId
+                + " and Environment Id " + environmentId + " could not be found for account "
+                + regions.getAccountId() + ".", 404);
+    }
+
+    private AwsException profileNotFound(String applicationId, String profileId) {
+        return new AwsException("ResourceNotFoundException", "Configuration Profile with Application Id "
+                + applicationId + " and Configuration Profile Id " + profileId + " could not be found for account "
+                + regions.getAccountId() + ".", 404);
+    }
+
+    private static AwsException strategyNotFound(String id) {
+        return new AwsException("ResourceNotFoundException",
+                "DeploymentStrategy with Id " + id + " could not be found.", 404);
     }
 
     /** The request's Monitors, checked against the limits AWS documents for CreateEnvironment. */
@@ -301,6 +448,7 @@ public class AppConfigService {
     public ConfigurationProfile createConfigurationProfile(String applicationIdentifier, Map<String, Object> request) {
         String appId = resolveApplication(applicationIdentifier).getId();
         Map<String, String> tags = requestTags(request);
+        List<Validator> validators = validators(request.get("Validators"));
         ConfigurationProfile profile = new ConfigurationProfile();
         profile.setId(shortId(7));
         profile.setApplicationId(appId);
@@ -308,9 +456,13 @@ public class AppConfigService {
         profile.setDescription((String) request.get("Description"));
         profile.setLocationUri((String) request.get("LocationUri"));
         String type = (String) request.get("Type");
-        profile.setType(type == null && "hosted".equals(profile.getLocationUri()) ? "AWS.Freeform" : type);
+        profile.setType(type == null && HOSTED.equals(profile.getLocationUri()) ? "AWS.Freeform" : type);
+        profile.setRetrievalRoleArn((String) request.get("RetrievalRoleArn"));
+        profile.setValidators(validators);
+        setKmsKey(profile, (String) request.get("KmsKeyIdentifier"));
         profile.getTags().putAll(tags);
         profileStore.put(profile.getId(), profile);
+        deletionProtection.created(profile.getId());
         return profile;
     }
 
@@ -325,7 +477,7 @@ public class AppConfigService {
                 .filter(p -> appId.equals(p.getApplicationId()))
                 .or(() -> uniqueNamed(listConfigurationProfiles(appId).stream()
                         .filter(p -> idOrName.equals(p.getName())).toList(), "Configuration profile"))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Configuration profile not found", 404));
+                .orElseThrow(() -> profileNotFound(appId, idOrName));
     }
 
     private static <T> Optional<T> uniqueNamed(List<T> matches, String resourceType) {
@@ -357,23 +509,92 @@ public class AppConfigService {
     }
 
     /**
-     * Sets the name and description of a configuration profile, as a CloudFormation update of
-     * {@code AWS::AppConfig::ConfigurationProfile} does: both are written, so a null description
-     * clears it. Floci serves no UpdateConfigurationProfile route; the CloudFormation provisioner is
-     * the only caller.
+     * Sets every mutable property of a configuration profile, as a CloudFormation update of
+     * {@code AWS::AppConfig::ConfigurationProfile} does: all are written, so one {@code properties} leaves out is
+     * cleared.
      */
-    public synchronized ConfigurationProfile updateConfigurationProfile(String applicationId, String profileId,
-                                                                        String name, String description) {
+    public synchronized ConfigurationProfile replaceConfigurationProfile(String applicationId, String profileId,
+                                                                         Map<String, Object> properties) {
+        List<Validator> validators = validators(properties.get("Validators"));
         ConfigurationProfile profile = copy(profileStore.get(profileId)
                 .filter(p -> applicationId.equals(p.getApplicationId()))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Configuration profile not found", 404)));
-        profile.setName(name);
-        profile.setDescription(description);
+                .orElseThrow(() -> profileNotFound(applicationId, profileId)));
+        profile.setName((String) properties.get("Name"));
+        profile.setDescription((String) properties.get("Description"));
+        profile.setRetrievalRoleArn((String) properties.get("RetrievalRoleArn"));
+        profile.setValidators(validators);
+        setKmsKey(profile, (String) properties.get("KmsKeyIdentifier"));
         profileStore.put(profile.getId(), profile);
         return profile;
     }
 
-    public synchronized void deleteConfigurationProfile(String applicationIdentifier, String profileIdentifier) {
+    /** Updates only the profile fields present in an UpdateConfigurationProfile request. */
+    public synchronized ConfigurationProfile updateConfigurationProfile(String applicationIdentifier,
+                                                                        String profileIdentifier, JsonNode request) {
+        if (request.has("Type")) {
+            throw new AwsException("BadRequestException",
+                    "The Type of a configuration profile cannot be changed.", 400);
+        }
+        ConfigurationProfile profile = copy(profileIn(applicationIdentifier, profileIdentifier));
+        updated(request, "Name", profile::setName);
+        updated(request, "Description", profile::setDescription);
+        updated(request, "RetrievalRoleArn", profile::setRetrievalRoleArn);
+        updated(request, "KmsKeyIdentifier", identifier -> setKmsKey(profile, identifier));
+        if (request.hasNonNull("Validators")) {
+            profile.setValidators(validators(entries(request.path("Validators"))));
+        }
+        profileStore.put(profile.getId(), profile);
+        return profile;
+    }
+
+    /** The profile of a request; an unknown application is answered as the profile AWS did not find. */
+    ConfigurationProfile profileIn(String applicationIdentifier, String profileIdentifier) {
+        String appId = application(applicationIdentifier).map(Application::getId)
+                .orElseThrow(() -> profileNotFound(applicationIdentifier, profileIdentifier));
+        return resolveConfigurationProfile(appId, profileIdentifier);
+    }
+
+    /** An empty identifier takes the customer managed key off the profile. */
+    private void setKmsKey(ConfigurationProfile profile, String identifier) {
+        if (identifier == null || identifier.isEmpty()) {
+            profile.setKmsKeyIdentifier(null);
+            profile.setKmsKeyArn(null);
+            return;
+        }
+        profile.setKmsKeyIdentifier(identifier);
+        String resource = identifier.startsWith("alias/") ? identifier : "key/" + identifier;
+        profile.setKmsKeyArn(AwsArnUtils.looksLikeArn(identifier)
+                ? identifier : regions.buildArn("kms", regions.getRegion(), resource));
+    }
+
+    /** The Validators of CreateConfigurationProfile or of a template; null when it gives none. */
+    private static List<Validator> validators(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (!(value instanceof List<?> entries)) {
+            throw new AwsException("BadRequestException", "Validators must be a list", 400);
+        }
+        List<Validator> result = new ArrayList<>();
+        for (Object entry : entries) {
+            String path = "validators." + (result.size() + 1) + ".member.";
+            if (!(entry instanceof Map<?, ?> validator) || !(validator.get("Type") instanceof String type)) {
+                throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNull(path + "type"));
+            }
+            if (!(validator.get("Content") instanceof String content)) {
+                throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNull(path + "content"));
+            }
+            result.add(new Validator(type, content));
+        }
+        return result.isEmpty() ? null : result;
+    }
+
+    /**
+     * Deletes the profile unless it still has hosted configuration versions or deletion protection, as
+     * {@code protectionCheck} asks for it, keeps it. A null check leaves it to the account's setting.
+     */
+    public synchronized void deleteConfigurationProfile(String applicationIdentifier, String profileIdentifier,
+                                                        String protectionCheck) {
         String appId = resolveApplication(applicationIdentifier).getId();
         // Unlike deleteApplication (a single, unscoped ID), a profile is nested under an
         // application - a mismatched appId must not be able to delete another application's
@@ -394,7 +615,34 @@ public class AppConfigService {
         if (profile == null) {
             return;
         }
+        String versions = appId + "::" + profile.getId() + "::";
+        if (versionStore.keys().stream().anyMatch(key -> key.startsWith(versions))) {
+            throw new AwsException("BadRequestException", "Cannot delete configuration profile " + profile.getId()
+                    + " because there are still hosted configuration versions existing under it.", 400);
+        }
+        deletionProtection.requireInactive(profile.getId(), "Configuration profile " + profile.getName(),
+                protectionCheck);
         removeConfigurationProfile(appId, profile.getId());
+    }
+
+    // ──────────────────────────── Account settings ────────────────────────────
+
+    public synchronized AccountSettings getAccountSettings() {
+        return deletionProtection.settings();
+    }
+
+    public synchronized AccountSettings updateAccountSettings(JsonNode request) {
+        return deletionProtection.update(request);
+    }
+
+    /** Notes that a configuration was read through the environment and the profile, for deletion protection. */
+    synchronized void configurationRead(String environmentId, String profileId) {
+        if (environmentStore.get(environmentId).isPresent()) {
+            deletionProtection.read(environmentId);
+        }
+        if (profileStore.get(profileId).isPresent()) {
+            deletionProtection.read(profileId);
+        }
     }
 
     /**
@@ -414,7 +662,9 @@ public class AppConfigService {
         // lifecycle - cascade the delete so a caller can't still fetch versions for a profile
         // that's supposedly gone.
         StorageOperations.deleteByPrefix(versionStore, appId + "::" + profileId + "::");
+        hostedVersionIndex.deleteProfile(appId, profileId);
         profileStore.delete(profileId);
+        deletionProtection.deleted(profileId);
     }
 
     // ──────────────────────────── Hosted Configuration Version ────────────────────────────
@@ -425,20 +675,23 @@ public class AppConfigService {
                 description, null);
     }
 
-    public synchronized HostedConfigurationVersion createHostedConfigurationVersion(
+    public HostedConfigurationVersion createHostedConfigurationVersion(
             String applicationIdentifier, String profileIdentifier, byte[] content, String contentType,
             String description, Integer latestVersionNumber) {
+        return createHostedConfigurationVersion(applicationIdentifier, profileIdentifier, content, contentType,
+                description, latestVersionNumber, null);
+    }
+
+    public synchronized HostedConfigurationVersion createHostedConfigurationVersion(
+            String applicationIdentifier, String profileIdentifier, byte[] content, String contentType,
+            String description, Integer latestVersionNumber, String versionLabel) {
         String appId = resolveApplication(applicationIdentifier).getId();
         String profileId = resolveConfigurationProfile(appId, profileIdentifier).getId();
         String prefix = appId + "::" + profileId + "::";
-        int currentVersion = versionStore.scan(k -> k.startsWith(prefix))
-                .stream().mapToInt(HostedConfigurationVersion::getVersionNumber).max().orElse(0);
-        if (latestVersionNumber != null && latestVersionNumber != currentVersion) {
-            String message = "Expected latest version " + latestVersionNumber
-                    + " does not match actual latest version " + currentVersion;
-            throw new AwsException("ConflictException", message, 409);
+        if (versionLabel != null) {
+            validateNewVersionLabel(versionLabel);
         }
-        int nextVersion = currentVersion + 1;
+        int nextVersion = hostedVersionIndex.reserve(appId, profileId, latestVersionNumber, versionLabel);
 
         HostedConfigurationVersion version = new HostedConfigurationVersion();
         version.setApplicationId(appId);
@@ -447,6 +700,7 @@ public class AppConfigService {
         version.setContent(content);
         version.setContentType(contentType);
         version.setDescription(description);
+        version.setVersionLabel(versionLabel);
 
         versionStore.put(prefix + nextVersion, version);
         return version;
@@ -476,6 +730,7 @@ public class AppConfigService {
                     s.setVersionNumber(v.getVersionNumber());
                     s.setDescription(v.getDescription());
                     s.setContentType(v.getContentType());
+                    s.setVersionLabel(v.getVersionLabel());
                     return s;
                 })
                 .toList();
@@ -483,13 +738,91 @@ public class AppConfigService {
 
     public PaginatedResult<HostedConfigurationVersionSummary> listHostedConfigurationVersionsPage(
             String applicationIdentifier, String profileIdentifier, Integer maxResults, String nextToken) {
+        return listHostedConfigurationVersionsPage(applicationIdentifier, profileIdentifier, maxResults, nextToken, null);
+    }
+
+    public PaginatedResult<HostedConfigurationVersionSummary> listHostedConfigurationVersionsPage(
+            String applicationIdentifier, String profileIdentifier, Integer maxResults, String nextToken,
+            String versionLabel) {
         String appId = resolveApplication(applicationIdentifier).getId();
         String profileId = resolveConfigurationProfile(appId, profileIdentifier).getId();
         String scope = "appconfig-hosted-versions:" + regions.getAccountId() + ":" + regions.getRegion()
                 + ":" + appId + ":" + profileId;
-        return pageAppConfigList(listHostedConfigurationVersions(appId, profileId),
+        if (versionLabel != null) {
+            validateVersionLabelLength(versionLabel);
+        }
+        List<HostedConfigurationVersionSummary> versions = listHostedConfigurationVersions(appId, profileId);
+        if (versionLabel != null) {
+            versions = versions.stream()
+                    .filter(version -> matchesVersionLabel(version.getVersionLabel(), versionLabel))
+                    .toList();
+            String encodedLabel = Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(versionLabel.getBytes(StandardCharsets.UTF_8));
+            scope += "/label/" + encodedLabel;
+        }
+        return pageAppConfigList(versions,
                 version -> String.format(Locale.ROOT, "%010d", version.getVersionNumber()),
                 maxResults, nextToken, scope);
+    }
+
+    private static boolean isVersionNumber(String selector) {
+        return !selector.isEmpty() && selector.chars().allMatch(c -> c >= '0' && c <= '9');
+    }
+
+    /** The hosted version whose number or label is {@code selector}. */
+    synchronized HostedConfigurationVersion hostedVersion(ConfigurationProfile profile, String selector) {
+        return selectHostedVersion(profile, selector);
+    }
+
+    private HostedConfigurationVersion selectHostedVersion(ConfigurationProfile profile, String selector) {
+        if (!isVersionNumber(selector)) {
+            Optional<HostedConfigurationVersion> labeled = hostedVersionIndex.findLabel(
+                    profile.getApplicationId(), profile.getId(), selector);
+            if (labeled.isPresent()) {
+                return labeled.get();
+            }
+        }
+        return requireDeployedVersion(profile, selector);
+    }
+
+    HostedConfigurationVersion requireDeployedVersion(ConfigurationProfile profile, String storedVersion) {
+        return findDeployedVersion(profile, storedVersion).orElseThrow(() ->
+                new AwsException("ResourceNotFoundException", "Hosted configuration version not found", 404));
+    }
+
+    // Older deployments saved numeric selectors verbatim, including leading zeroes and a plus sign.
+    private Optional<HostedConfigurationVersion> findDeployedVersion(ConfigurationProfile profile, String storedVersion) {
+        try {
+            int number = Integer.parseInt(storedVersion);
+            return versionStore.get(profile.getApplicationId() + "::" + profile.getId() + "::" + number);
+        } catch (NumberFormatException ignored) {
+            // A legacy label alone cannot identify which version was deployed.
+            return Optional.empty();
+        }
+    }
+
+    private static void validateNewVersionLabel(String versionLabel) {
+        validateVersionLabelLength(versionLabel);
+        if (isVersionNumber(versionLabel) || versionLabel.contains("*")) {
+            throw new AwsException("BadRequestException",
+                    "VersionLabel must contain a non-numeric character and cannot contain an asterisk.", 400);
+        }
+    }
+
+    private static void validateVersionLabelLength(String label) {
+        if (label.isEmpty() || label.codePointCount(0, label.length()) > MAX_VERSION_LABEL_LENGTH) {
+            throw new AwsException("BadRequestException", "VersionLabel must contain 1 to 64 characters.", 400);
+        }
+    }
+
+    private static boolean matchesVersionLabel(String label, String filter) {
+        if (label == null) {
+            return false;
+        }
+        if (filter.endsWith("*")) {
+            return label.startsWith(filter.substring(0, filter.length() - 1));
+        }
+        return label.equals(filter);
     }
 
     public synchronized void deleteHostedConfigurationVersion(String applicationIdentifier,
@@ -497,7 +830,7 @@ public class AppConfigService {
                                                   int versionNumber) {
         String appId = resolveApplication(applicationIdentifier).getId();
         String profileId = resolveConfigurationProfile(appId, profileIdentifier).getId();
-        versionStore.delete(appId + "::" + profileId + "::" + versionNumber);
+        hostedVersionIndex.deleteVersion(appId, profileId, versionNumber);
     }
 
     // ──────────────────────────── Deployment Strategy ────────────────────────────
@@ -520,7 +853,7 @@ public class AppConfigService {
 
     public DeploymentStrategy getDeploymentStrategy(String id) {
         return findDeploymentStrategy(id)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Deployment strategy not found", 404));
+                .orElseThrow(() -> strategyNotFound(id));
     }
 
     /** The predefined or stored deployment strategy whose ID is {@code id}. */
@@ -555,18 +888,33 @@ public class AppConfigService {
                 50, 50, 2048, "BadRequestException", scope, true);
     }
 
+    /** Updates only the strategy fields present in an UpdateDeploymentStrategy request. */
+    public synchronized DeploymentStrategy updateDeploymentStrategy(String id, JsonNode request) {
+        if (id.startsWith(PREDEFINED_STRATEGY_PREFIX)) {
+            throw new AwsException("BadRequestException",
+                    "Cannot update predefined Deployment Strategy " + id, 400);
+        }
+        DeploymentStrategy strategy = strategyStore.get(id).orElseThrow(() -> strategyNotFound(id));
+        return updateDeploymentStrategy(id,
+                JsonNodes.asText(request.path("Description"), strategy.getDescription()),
+                JsonNodes.asInt(request.path("DeploymentDurationInMinutes"), strategy.getDeploymentDurationInMinutes()),
+                JsonNodes.asInt(request.path("FinalBakeTimeInMinutes"), strategy.getFinalBakeTimeInMinutes()),
+                request.path("GrowthFactor").isNumber()
+                        ? request.path("GrowthFactor").floatValue() : strategy.getGrowthFactor(),
+                JsonNodes.asText(request.path("GrowthType"), strategy.getGrowthType()));
+    }
+
     /**
-     * Sets the mutable settings of a stored deployment strategy, as a CloudFormation update of
+     * Sets every mutable setting of a stored deployment strategy, as a CloudFormation update of
      * {@code AWS::AppConfig::DeploymentStrategy} does; its name and {@code ReplicateTo} are
-     * create-only. The predefined strategies are not stored, so they are not found here. Floci
-     * serves no UpdateDeploymentStrategy route; the CloudFormation provisioner is the only caller.
+     * create-only. The predefined strategies are not stored, so they are not found here.
      */
     public synchronized DeploymentStrategy updateDeploymentStrategy(String id, String description,
                                                                     int deploymentDurationInMinutes,
                                                                     int finalBakeTimeInMinutes, float growthFactor,
                                                                     String growthType) {
         DeploymentStrategy strategy = copy(strategyStore.get(id)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Deployment strategy not found", 404)));
+                .orElseThrow(() -> strategyNotFound(id)));
         strategy.setDescription(description);
         strategy.setDeploymentDurationInMinutes(deploymentDurationInMinutes);
         strategy.setFinalBakeTimeInMinutes(finalBakeTimeInMinutes);
@@ -622,6 +970,31 @@ public class AppConfigService {
 
     // ──────────────────────────── Deployment ────────────────────────────
 
+    /**
+     * Starts the deployment of what the validators accepted. They run outside this lock, so the profile's validators
+     * and the version are compared with {@code validated} first, and a change since is a conflict.
+     */
+    synchronized Deployment startValidatedDeployment(String applicationIdentifier, String environmentIdentifier,
+                                                     Map<String, Object> request, ValidatedVersion validated) {
+        ConfigurationProfile profile = resolveConfigurationProfile(resolveApplication(applicationIdentifier).getId(),
+                (String) request.get("ConfigurationProfileId"));
+        if (!validated.isStill(profile, selectHostedVersion(profile, (String) request.get("ConfigurationVersion")))) {
+            throw new AwsException("ConflictException",
+                    "The configuration or its validators changed while they were being validated.", 409);
+        }
+        return startDeployment(applicationIdentifier, environmentIdentifier, request);
+    }
+
+    /** The version of a profile that the profile's validators accepted. A version number is never given twice. */
+    record ValidatedVersion(String profileId, List<Validator> validators, HostedConfigurationVersion version) {
+
+        boolean isStill(ConfigurationProfile profile, HostedConfigurationVersion current) {
+            return profileId.equals(profile.getId())
+                    && Objects.equals(validators, profile.getValidators())
+                    && version.getVersionNumber() == current.getVersionNumber();
+        }
+    }
+
     public synchronized Deployment startDeployment(String applicationIdentifier,
                                                     String environmentIdentifier,
                                                     Map<String, Object> request) {
@@ -641,6 +1014,16 @@ public class AppConfigService {
         deployment.setConfigurationProfileId(profileId);
         deployment.setConfigurationName(profile.getName());
         deployment.setConfigurationLocationUri(profile.getLocationUri());
+        if (HOSTED.equals(profile.getLocationUri())) {
+            if (version == null || version.isEmpty()) {
+                throw new AwsException("BadRequestException", "ConfigurationVersion is required.", 400);
+            }
+            HostedConfigurationVersion selected = selectHostedVersion(profile, version);
+            if (version.equals(selected.getVersionLabel())) {
+                version = Integer.toString(selected.getVersionNumber());
+            }
+            deployment.setVersionLabel(selected.getVersionLabel());
+        }
         deployment.setConfigurationVersion(version);
         deployment.setDeploymentStrategyId(strategyId);
         deployment.setDeploymentDurationInMinutes(strategy.getDeploymentDurationInMinutes());
@@ -713,7 +1096,7 @@ public class AppConfigService {
                     deployment.getApplicationId(), deployment.getConfigurationProfileId());
             String location = previous.getConfigurationLocationUri() != null
                     ? previous.getConfigurationLocationUri() : profile.getLocationUri();
-            if ("hosted".equals(location) && !hasHostedConfigurationVersion(previous)) {
+            if (HOSTED.equals(location) && findDeployedVersion(profile, previous.getConfigurationVersion()).isEmpty()) {
                 throw new AwsException("BadRequestException",
                         "The previous hosted configuration version is no longer available.", 400);
             }
@@ -726,22 +1109,9 @@ public class AppConfigService {
         }
         deployment.setState(completed ? "REVERTED" : "ROLLED_BACK");
         deployment.setPercentageComplete(0.0f);
-        deployment.setCompletedAt(clock.instant().toString());
         deploymentStore.put(deployment.getApplicationId() + "::" + deployment.getEnvironmentId()
                 + "::" + deploymentNumber, deployment);
         return deployment;
-    }
-
-    private boolean hasHostedConfigurationVersion(Deployment deployment) {
-        int versionNumber;
-        try {
-            versionNumber = Integer.parseInt(deployment.getConfigurationVersion());
-        } catch (NumberFormatException ignored) {
-            // Non-numeric deployed versions cannot identify content in the hosted version store.
-            return false;
-        }
-        return versionStore.get(deployment.getApplicationId() + "::" + deployment.getConfigurationProfileId()
-                + "::" + versionNumber).isPresent();
     }
 
     private Deployment refreshDeployment(Deployment deployment) {
@@ -820,6 +1190,7 @@ public class AppConfigService {
         DeploymentSummary summary = new DeploymentSummary();
         summary.setConfigurationProfileId(deployment.getConfigurationProfileId());
         summary.setConfigurationVersion(deployment.getConfigurationVersion());
+        summary.setVersionLabel(deployment.getVersionLabel());
         summary.setDeploymentNumber(deployment.getDeploymentNumber());
         summary.setState(deployment.getState());
         summary.setConfigurationName(deployment.getConfigurationName());
@@ -990,17 +1361,17 @@ public class AppConfigService {
     }
 
     public Map<String, String> getEnvironmentTags(String appId, String envId) {
-        return getEnvironment(appId, envId).getTags();
+        return storedEnvironment(appId, envId).getTags();
     }
 
     public synchronized void tagEnvironment(String appId, String envId, Map<String, String> tags) {
-        Environment env = copy(getEnvironment(appId, envId));
+        Environment env = copy(storedEnvironment(appId, envId));
         env.getTags().putAll(tags);
         environmentStore.put(env.getId(), env);
     }
 
     public synchronized void untagEnvironment(String appId, String envId, List<String> tagKeys) {
-        Environment env = copy(getEnvironment(appId, envId));
+        Environment env = copy(storedEnvironment(appId, envId));
         tagKeys.forEach(env.getTags()::remove);
         environmentStore.put(env.getId(), env);
     }

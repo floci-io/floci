@@ -3,7 +3,6 @@ package io.floci.aws.services.apigateway;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.apigateway.model.GatewayResponseType;
 import io.floci.aws.services.apigateway.model.UsagePlan;
@@ -13,6 +12,7 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.StorageFactories;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -48,7 +48,8 @@ class ApiGatewayUsageMeteringServiceTest {
     private ApiGatewayService service(StorageFactory storageFactory) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         return new ApiGatewayService(storageFactory, config, mock(TlsCertificateManager.class), regionResolver,
-                new ApiGatewayV2Service(storageFactory, config, regionResolver), clock);
+                new ApiGatewayV2Service(storageFactory, config, regionResolver),
+                mock(ApiGatewayClientCertificateService.class), clock);
     }
 
     private String plan(Map<String, Object> limits) {

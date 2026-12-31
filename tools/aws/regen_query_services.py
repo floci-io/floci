@@ -15,7 +15,12 @@ three protocols), RDS's scope also serves DocumentDB and Neptune, and Elastic Lo
 both of its APIs. The order the services are tried in is `AwsQueryController`'s.
 
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0,
-https://github.com/boto/botocore), the latest API version of each. They are located, in order, at
+https://github.com/boto/botocore), every API version botocore ships of each: an SDK built on an older one
+still declares its `Version` (EC2's 2014-09-01 through 2016-11-15) and calls the operations it has. A service's
+`apiVersions` are those of every version, its `operations` those of its models' latest versions, which a request
+declaring a current version is routed by, and `olderVersions` gives the operations of each version no model of the
+service has as its latest, so a request declaring one is routed by what that version has: RDS's 2014-09-01 has no
+`DescribeAccountAttributes`, so EC2's request of that version naming it is not RDS's. They are located, in order, at
 `--botocore-data`, the `local/aws/botocore` checkout, then the installed `botocore` package, which
 `requirements.txt` pins so CI regenerates the same bytes.
 
@@ -26,12 +31,13 @@ Run from anywhere in the repo:
 from __future__ import annotations
 
 import argparse
+import functools
 import gzip
 import json
 import sys
 from pathlib import Path
 
-from regen_partitions import resolve_botocore_data, strip_source
+from regen_partitions import latest_version, resolve_botocore_data, strip_source, version_dirs
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/query-services.json"
@@ -57,10 +63,46 @@ SERVICES: dict[str, tuple[str, ...]] = {
 
 def latest_model_dir(data: Path, model: str) -> Path:
     """The model's directory for its latest API version, which is what current SDKs send."""
-    versions = sorted(path for path in (data / model).iterdir() if path.is_dir())
+    version = latest_version(data / model)
+    if version is None:
+        raise SystemExit(f"error: no API version of {model} under {data}")
+    return version
+
+
+# Beside a model's latest API version, each older one botocore ships is read under `<model>@<apiVersion>`; the latest
+# keeps the model's own name, so a table naming models names the ones current SDKs send.
+VERSION_MARK = "@"
+
+
+def model_dirs(data: Path, model: str) -> list[Path]:
+    """The model's directory for each API version botocore ships of it, oldest first: the last is what current SDKs
+    send, and each other one what an SDK built on it still sends (Lambda's 2014-11-11 AddEventSource, CloudFront's
+    routes under `/2014-05-31/`)."""
+    versions = version_dirs(data / model)
     if not versions:
         raise SystemExit(f"error: no API version of {model} under {data}")
-    return versions[-1]
+    return versions
+
+
+def versioned_models(data: Path, model: str) -> dict[str, dict]:
+    """Every API version of the model: the latest under the model's own name, each older one under
+    `<model>@<apiVersion>` (`client_of` gives the model's name back)."""
+    *older, latest = model_dirs(data, model)
+    return {model: _version_model(latest),
+            **{f"{model}{VERSION_MARK}{path.name}": _version_model(path) for path in older}}
+
+
+@functools.lru_cache(maxsize=32)
+def _version_model(directory: Path) -> dict:
+    """An API version's model, kept while a generator reads one namespace's operations in turn: the request resources
+    read every model of a namespace's clients for each operation, EC2's eight API versions among them. Its callers
+    only read it."""
+    return load_model(directory)
+
+
+def client_of(key: str) -> str:
+    """The model an API version's key is of: `lambda` for `lambda@2014-11-11`, a model's own name for itself."""
+    return key.split(VERSION_MARK, 1)[0]
 
 
 def load_model(directory: Path) -> dict:
@@ -74,13 +116,22 @@ def load_model(directory: Path) -> dict:
     raise SystemExit(f"error: {plain} not found")
 
 
-def build(models: dict[str, list[dict]], provenance: str) -> dict:
-    """The vendored document from each service's loaded models."""
+def build(models: dict[str, dict[str, dict]], provenance: str) -> dict:
+    """The vendored document from each service's loaded models, by the key `versioned_models` gives each."""
     services = {}
     for name in sorted(models):
-        versions = sorted({model["metadata"]["apiVersion"] for model in models[name]})
-        operations = sorted({operation for model in models[name] for operation in model["operations"]})
+        loaded = models[name]
+        versions = sorted({model["metadata"]["apiVersion"] for model in loaded.values()})
+        operations = sorted({operation for key, model in loaded.items() if key == client_of(key)
+                             for operation in model["operations"]})
         services[name] = {"apiVersions": versions, "operations": operations}
+        current = {model["metadata"]["apiVersion"] for key, model in loaded.items() if key == client_of(key)}
+        older: dict[str, set[str]] = {}
+        for key, model in loaded.items():
+            if model["metadata"]["apiVersion"] not in current:
+                older.setdefault(model["metadata"]["apiVersion"], set()).update(model["operations"])
+        if older:
+            services[name]["olderVersions"] = {version: sorted(found) for version, found in sorted(older.items())}
     return {
         "_source": {
             "generator": "tools/aws/regen_query_services.py",
@@ -90,8 +141,10 @@ def build(models: dict[str, list[dict]], provenance: str) -> dict:
     }
 
 
-def load_models(data: Path) -> dict[str, list[dict]]:
-    return {name: [load_model(latest_model_dir(data, model)) for model in models]
+def load_models(data: Path) -> dict[str, dict[str, dict]]:
+    """Every API version of each model of each service (`versioned_models`), by service."""
+    return {name: {key: model for botocore_model in models
+                   for key, model in versioned_models(data, botocore_model).items()}
             for name, models in SERVICES.items()}
 
 

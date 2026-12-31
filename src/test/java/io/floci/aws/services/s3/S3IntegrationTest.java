@@ -3,6 +3,7 @@ package io.floci.aws.services.s3;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.config.DecoderConfig;
 import io.restassured.config.RestAssuredConfig;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 
+import static io.floci.aws.services.s3.S3XmlTimestamps.assertS3Timestamps;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -58,12 +60,14 @@ class S3IntegrationTest {
     @Test
     @Order(3)
     void listBuckets() {
-        given()
+        String xml = given()
         .when()
             .get("/")
         .then()
             .statusCode(200)
-            .body(containsString("test-bucket"));
+            .body(containsString("test-bucket"))
+            .extract().asString();
+        assertS3Timestamps(xml, "ListAllMyBucketsResult.Buckets.Bucket.CreationDate");
     }
 
     @Test
@@ -155,13 +159,15 @@ class S3IntegrationTest {
     @Test
     @Order(10)
     void listObjects() {
-        given()
+        String xml = given()
         .when()
             .get("/test-bucket")
         .then()
             .statusCode(200)
             .body(containsString("greeting.txt"))
-            .body(containsString("data/config.json"));
+            .body(containsString("data/config.json"))
+            .extract().asString();
+        assertS3Timestamps(xml, "ListBucketResult.Contents.LastModified");
     }
 
     @Test
@@ -180,7 +186,7 @@ class S3IntegrationTest {
     @Test
     @Order(12)
     void listObjectsWithDelimiterReturnsCommonPrefixes() {
-        given()
+        String xml = given()
             .queryParam("delimiter", "/")
             .queryParam("list-type", "2")
         .when()
@@ -191,13 +197,15 @@ class S3IntegrationTest {
             .body(containsString("<Prefix>data/</Prefix>"))
             .body(containsString("<Key>greeting.txt</Key>"))
             .body(containsString("<KeyCount>2</KeyCount>"))
-            .body(containsString("<IsTruncated>false</IsTruncated>"));
+            .body(containsString("<IsTruncated>false</IsTruncated>"))
+            .extract().asString();
+        assertS3Timestamps(xml, "ListBucketResult.Contents.LastModified");
     }
 
     @Test
     @Order(13)
     void copyObject() {
-        given()
+        String copied = given()
             .header("x-amz-copy-source", "/test-bucket/greeting.txt")
             .header("x-amz-metadata-directive", "REPLACE")
             .header("x-amz-meta-owner", "team-b")
@@ -208,7 +216,9 @@ class S3IntegrationTest {
             .put("/test-bucket/greeting-copy.txt")
         .then()
             .statusCode(200)
-            .body(containsString("CopyObjectResult"));
+            .body(containsString("CopyObjectResult"))
+            .extract().asString();
+        assertS3Timestamps(copied, "CopyObjectResult.LastModified");
 
         given().when().get("/test-bucket/greeting-copy.txt").then().statusCode(403)
                 .body("Error.Code", equalTo("InvalidObjectState"));
@@ -495,6 +505,63 @@ class S3IntegrationTest {
             .statusCode(204);
     }
 
+    /**
+     * {@code EU} is the older name of {@code eu-west-1}, which S3 still accepts as a constraint for
+     * that region and which the AWS SDK for .NET always sends there.
+     */
+    @Test
+    @Order(33)
+    void createBucketWithTheEuConstraintOnTheEuWest1Endpoint() {
+        assertLegacyEuBucketLifecycle("legacy-eu-constraint-bucket",
+                "AWS4-HMAC-SHA256 Credential=test/20260325/eu-west-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=test");
+    }
+
+    @Test
+    @Order(34)
+    void createBucketWithTheEuConstraintOnGlobalEndpointReportsLegacyEu() {
+        assertLegacyEuBucketLifecycle("legacy-eu-global-bucket", null);
+    }
+
+    /**
+     * Creates a bucket with the legacy {@code EU} constraint using the given Authorization header
+     * (none for the global endpoint), checks that it is placed in eu-west-1 while GetBucketLocation
+     * still reports {@code EU}, then deletes it.
+     */
+    private void assertLegacyEuBucketLifecycle(String bucket, String authorization) {
+        RequestSpecification create = given();
+        if (authorization != null) {
+            create = create.header("Authorization", authorization);
+        }
+        create
+            .contentType("application/xml")
+            .body("<CreateBucketConfiguration><LocationConstraint>EU</LocationConstraint></CreateBucketConfiguration>")
+        .when()
+            .put("/" + bucket)
+        .then()
+            .statusCode(200)
+            .header("Location", equalTo("/" + bucket));
+
+        given()
+        .when()
+            .head("/" + bucket)
+        .then()
+            .statusCode(200)
+            .header("x-amz-bucket-region", equalTo("eu-west-1"));
+
+        given()
+        .when()
+            .get("/" + bucket + "?location")
+        .then()
+            .statusCode(200)
+            .body(containsString(">EU</LocationConstraint>"));
+
+        given()
+        .when()
+            .delete("/" + bucket)
+        .then()
+            .statusCode(204);
+    }
+
     @Test
     @Order(22)
     void createBucketRejectsUsEast1LocationConstraint() {
@@ -593,6 +660,39 @@ class S3IntegrationTest {
         .then()
             .statusCode(400)
             .body(containsString("MalformedXML"));
+    }
+
+    @Test
+    void putObjectTaggingRefusesAMisshapenOrOversizedTagSetAndKeepsTheTags() {
+        String bucket = "put-object-tagging-refused-bucket";
+        given().put("/" + bucket).then().statusCode(200);
+        given().body("x").put("/" + bucket + "/obj.txt").then().statusCode(200);
+        StringBuilder eleven = new StringBuilder("<Tagging><TagSet>");
+        for (int i = 0; i < 11; i++) {
+            eleven.append("<Tag><Key>k").append(i).append("</Key><Value>v</Value></Tag>");
+        }
+        eleven.append("</TagSet></Tagging>");
+        String malformed = "The XML you provided was not well-formed or did not validate against our published schema";
+
+        String[] bodies = {
+            "<Other><TagSet><Tag><Key>a</Key><Value>b</Value></Tag></TagSet></Other>",
+            "<Tagging><Tag><Key>a</Key><Value>b</Value></Tag></Tagging>",
+            "<Tagging><TagSet><Tag><Key>a</Key><Value>b</Value></Tag><Tag>",
+            eleven.toString()
+        };
+        String[] codes = {"MalformedXML", "MalformedXML", "MalformedXML", "BadRequest"};
+        String[] messages = {malformed, malformed, malformed, "Object tags cannot be greater than 10"};
+        for (int i = 0; i < bodies.length; i++) {
+            given().contentType("application/xml").body(bodies[i])
+            .when()
+                .put("/" + bucket + "/obj.txt?tagging")
+            .then()
+                .statusCode(400)
+                .body(containsString("<Code>" + codes[i] + "</Code>"))
+                .body(containsString("<Message>" + messages[i] + "</Message>"));
+        }
+        given().get("/" + bucket + "/obj.txt?tagging").then().statusCode(200)
+            .body(not(containsString("<Key>")));
     }
 
     @Test
@@ -3031,7 +3131,7 @@ class S3IntegrationTest {
                 .get("/" + bucket + "?list-type=2&encoding-type=url")
             .then()
                 .statusCode(200)
-                .body(containsString("<Key>run_id%3D2026-06-26T00%3A00%3A00%2B00%3A00%2Ff.log</Key>"));
+                .body(containsString("<Key>run_id%3D2026-06-26T00%3A00%3A00%2B00%3A00/f.log</Key>"));
 
             // 4. list-objects-v2 with encoding-type=url and prefix/delimiter with '+' should return encoded fields
             given()
@@ -3040,9 +3140,9 @@ class S3IntegrationTest {
                 .get("/" + bucket + "?list-type=2&encoding-type=url&prefix=run_id=2026-06-26T00:00:00%2B00:00/&delimiter=%2B")
             .then()
                 .statusCode(200)
-                .body(containsString("<Prefix>run_id%3D2026-06-26T00%3A00%3A00%2B00%3A00%2F</Prefix>"))
+                .body(containsString("<Prefix>run_id%3D2026-06-26T00%3A00%3A00%2B00%3A00/</Prefix>"))
                 .body(containsString("<Delimiter>%2B</Delimiter>"))
-                .body(containsString("<Key>run_id%3D2026-06-26T00%3A00%3A00%2B00%3A00%2Ff.log</Key>"));
+                .body(containsString("<Key>run_id%3D2026-06-26T00%3A00%3A00%2B00%3A00/f.log</Key>"));
         } finally {
             given().urlEncodingEnabled(false).when().delete("/" + bucket + "/run_id=2026-06-26T00:00:00%2B00:00/f.log");
             given().when().delete("/" + bucket);
@@ -3087,7 +3187,7 @@ class S3IntegrationTest {
                 .get("/" + bucket + "?list-type=2&encoding-type=url")
             .then()
                 .statusCode(200)
-                .body(containsString("<Key>percent%2520test%2Ff.log</Key>"));
+                .body(containsString("<Key>percent%2520test/f.log</Key>"));
 
             // 4. list-objects-v2 with prefix with '%20' should return correct fields without double-decoding
             given()
@@ -3096,10 +3196,62 @@ class S3IntegrationTest {
                 .get("/" + bucket + "?list-type=2&encoding-type=url&prefix=percent%2520test/")
             .then()
                 .statusCode(200)
-                .body(containsString("<Prefix>percent%2520test%2F</Prefix>"))
-                .body(containsString("<Key>percent%2520test%2Ff.log</Key>"));
+                .body(containsString("<Prefix>percent%2520test/</Prefix>"))
+                .body(containsString("<Key>percent%2520test/f.log</Key>"));
         } finally {
             given().urlEncodingEnabled(false).when().delete("/" + bucket + "/percent%2520test/f.log");
+            given().when().delete("/" + bucket);
+        }
+    }
+
+    @Test
+    @Order(126)
+    void listingsWithEncodingTypeUrlFormEncodeSpacesAndKeepSlashes() {
+        String bucket = "form-encoding-test-bucket";
+        given().when().put("/" + bucket).then().statusCode(200);
+        try {
+            given()
+                .urlEncodingEnabled(false)
+                .body("data")
+            .when()
+                .put("/" + bucket + "/runs/a%20b")
+            .then()
+                .statusCode(200);
+
+            given()
+            .when()
+                .get("/" + bucket + "?list-type=2&encoding-type=url")
+            .then()
+                .statusCode(200)
+                .body(containsString("<Key>runs/a+b</Key>"));
+
+            given()
+                .urlEncodingEnabled(false)
+            .when()
+                .get("/" + bucket + "?encoding-type=url&prefix=runs/a%20b&marker=runs/a%20a")
+            .then()
+                .statusCode(200)
+                .body(containsString("<Prefix>runs/a+b</Prefix>"))
+                .body(containsString("<Marker>runs/a+a</Marker>"))
+                .body(containsString("<Key>runs/a+b</Key>"));
+
+            given()
+                .urlEncodingEnabled(false)
+            .when()
+                .get("/" + bucket + "?versions&encoding-type=url&prefix=runs/a%20b")
+            .then()
+                .statusCode(200)
+                .body(containsString("<Key>runs/a+b</Key>"));
+
+            given()
+                .urlEncodingEnabled(false)
+            .when()
+                .get("/" + bucket + "?list-type=2&encoding-type=url&start-after=runs/a%20a")
+            .then()
+                .statusCode(200)
+                .body(containsString("<StartAfter>runs/a+a</StartAfter>"));
+        } finally {
+            given().urlEncodingEnabled(false).when().delete("/" + bucket + "/runs/a%20b");
             given().when().delete("/" + bucket);
         }
     }
@@ -3131,10 +3283,10 @@ class S3IntegrationTest {
                 .get("/" + bucket + "?versions&delimiter=/&encoding-type=url")
             .then()
                 .statusCode(200)
-                .body(containsString("<Delimiter>%2F</Delimiter>"))
-                .body(containsString("<Prefix>dir%2F</Prefix>"))
+                .body(containsString("<Delimiter>/</Delimiter>"))
+                .body(containsString("<Prefix>dir/</Prefix>"))
                 .body(containsString("<Key>root.txt</Key>"))
-                .body(not(containsString("<Key>dir%2Fone.txt</Key>")));
+                .body(not(containsString("<Key>dir/one.txt</Key>")));
         } finally {
             given().urlEncodingEnabled(false).when().delete("/" + bucket + "/dir/one.txt");
             given().urlEncodingEnabled(false).when().delete("/" + bucket + "/root.txt");

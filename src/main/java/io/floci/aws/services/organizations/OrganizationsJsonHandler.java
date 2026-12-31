@@ -651,12 +651,7 @@ public class OrganizationsJsonHandler {
 
     private ObjectNode organizationNode(Organization organization) {
         ObjectNode node = objectMapper.createObjectNode();
-        node.put("Id", organization.getId());
-        node.put("Arn", organization.getArn());
-        node.put("FeatureSet", organization.getFeatureSet());
-        node.put("MasterAccountArn", organization.getMasterAccountArn());
-        node.put("MasterAccountId", organization.getMasterAccountId());
-        node.put("MasterAccountEmail", organization.getMasterAccountEmail());
+        organization.description().forEach(node::put);
         // Deprecated in AWS and distinct from the root's enabled types (ListRoots): it reports SCPs as
         // available for an all-features organization and never includes any other policy type.
         ArrayNode policyTypes = node.putArray("AvailablePolicyTypes");

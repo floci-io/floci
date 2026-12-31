@@ -2,13 +2,13 @@ package io.floci.aws.services.sns;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.SqsServiceFactory;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -22,6 +22,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
@@ -62,6 +63,7 @@ class SnsSqsSubscriptionDlqIntegrationTest {
         assertNotNull(publishMessageId);
         List<Message> deadLetterMessages = sqsService.receiveMessage(dlqUrl, 1, 30, 0, REGION);
         assertEquals(1, deadLetterMessages.size());
+        assertNull(deadLetterMessages.getFirst().getDeadLetterQueueSourceArn());
         JsonNode envelope = JacksonConfig.jsonMapper().readTree(deadLetterMessages.getFirst().getBody());
         assertEquals("Notification", envelope.path("Type").asString());
         assertEquals(publishMessageId, envelope.path("MessageId").asString());

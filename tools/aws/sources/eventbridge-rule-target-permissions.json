@@ -1,0 +1,90 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-targets.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-resource-based.html"
+    ],
+    "fetcher": "tools/aws/fetch_eventbridge_rule_target_permissions.py",
+    "retrieved": "2026-12-23",
+    "note": "Every sentence of the EventBridge user guide's targets page's Permissions section naming RoleARN, and each section of its resource-based policies page, with the service principals and actions of every statement of its policy listings that has a service principal."
+  },
+  "roles": [
+    {
+      "sentence": "Specify an IAM execution role using the EventBridge console, or by setting the RoleARN parameter in PutTargets."
+    }
+  ],
+  "resourcePolicies": [
+    {
+      "section": "eb-api-gateway-permissions",
+      "title": "Amazon API Gateway permissions",
+      "statements": [
+        {
+          "principals": [
+            "events.amazonaws.com"
+          ],
+          "actions": [
+            "execute-api:Invoke"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "eb-cloudwatchlogs-permissions",
+      "title": "CloudWatch Logs permissions",
+      "statements": [
+        {
+          "principals": [
+            "events.amazonaws.com",
+            "delivery.logs.amazonaws.com"
+          ],
+          "actions": [
+            "logs:CreateLogStream",
+            "logs:PutLogEvents"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "eb-lambda-permissions",
+      "title": "AWS Lambda permissions",
+      "statements": [
+        {
+          "principals": [
+            "events.amazonaws.com"
+          ],
+          "actions": [
+            "lambda:InvokeFunction"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "eb-sns-permissions",
+      "title": "Amazon SNS permissions",
+      "statements": [
+        {
+          "principals": [
+            "events.amazonaws.com"
+          ],
+          "actions": [
+            "sns:Publish"
+          ]
+        }
+      ]
+    },
+    {
+      "section": "eb-sqs-permissions",
+      "title": "Amazon SQS permissions",
+      "statements": [
+        {
+          "principals": [
+            "events.amazonaws.com"
+          ],
+          "actions": [
+            "sqs:SendMessage"
+          ]
+        }
+      ]
+    }
+  ]
+}

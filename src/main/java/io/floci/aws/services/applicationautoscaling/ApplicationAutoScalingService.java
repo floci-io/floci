@@ -12,10 +12,10 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.applicationautoscaling.model.Alarm;
 import io.floci.aws.services.applicationautoscaling.model.PredefinedMetricSpecification;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
 import io.floci.aws.services.applicationautoscaling.model.ScalableTarget;
 import io.floci.aws.services.applicationautoscaling.model.ScalingActivity;
 import io.floci.aws.services.applicationautoscaling.model.ScalingPolicy;
@@ -25,17 +25,22 @@ import io.floci.aws.services.applicationautoscaling.model.StepScalingConfigurati
 import io.floci.aws.services.applicationautoscaling.model.SuspendedState;
 import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfiguration;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.MetricStat;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.aws.services.scheduler.SchedulerExpressionParser;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -62,6 +67,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(ApplicationAutoScalingService.class);
     private static final int MAX_TARGET_PAGE_SIZE = 50;
+    private static final int MAX_ALARM_NAME_LENGTH = 255;
     private static final int MAX_POLICY_PAGE_SIZE = 10;
 
     static final Set<String> SERVICE_NAMESPACES = Set.of(
@@ -95,6 +101,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
             "sagemaker:inference-component:DesiredCopyCount",
             "workspaces:workspacespool:DesiredUserSessions");
 
+    private static final Duration FORECAST_RANGE = Duration.ofDays(30);
     private static final Set<String> POLICY_TYPES =
             Set.of("StepScaling", "TargetTrackingScaling", "PredictiveScaling");
 
@@ -106,13 +113,15 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     private final Object[] targetLocks = new Object[256];
     private final RegionResolver regionResolver;
     private final CloudWatchMetricsService cloudWatchMetricsService;
+    private final IamService iamService;
     private final SignedMarkers pageTokens = new SignedMarkers();
 
     @Inject
     public ApplicationAutoScalingService(StorageFactory factory,
                                          RegionResolver regionResolver,
                                          CloudWatchMetricsService cloudWatchMetricsService,
-                                         EcsCapacityAdjuster ecsCapacityAdjuster) {
+                                         EcsCapacityAdjuster ecsCapacityAdjuster,
+                                         IamService iamService) {
         this(factory.create("applicationautoscaling", "application-autoscaling-targets.json",
                         new TypeReference<Map<String, ScalableTarget>>() {}),
                 factory.create("applicationautoscaling", "application-autoscaling-policies.json",
@@ -121,7 +130,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                         new TypeReference<Map<String, ScalingActivity>>() {}),
                 factory.create("applicationautoscaling", "application-autoscaling-scheduled-actions.json",
                         new TypeReference<Map<String, ScheduledAction>>() {}),
-                regionResolver, cloudWatchMetricsService, ecsCapacityAdjuster);
+                regionResolver, cloudWatchMetricsService, ecsCapacityAdjuster, iamService);
     }
 
     ApplicationAutoScalingService(StorageBackend<String, ScalableTarget> targets,
@@ -130,7 +139,8 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                                   StorageBackend<String, ScheduledAction> scheduledActions,
                                   RegionResolver regionResolver,
                                   CloudWatchMetricsService cloudWatchMetricsService,
-                                  EcsCapacityAdjuster ecsCapacityAdjuster) {
+                                  EcsCapacityAdjuster ecsCapacityAdjuster,
+                                  IamService iamService) {
         this.scheduledActions = scheduledActions;
         this.ecsCapacityAdjuster = ecsCapacityAdjuster;
         for (int i = 0; i < targetLocks.length; i++) {
@@ -141,9 +151,31 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         this.activities = activities;
         this.regionResolver = regionResolver;
         this.cloudWatchMetricsService = cloudWatchMetricsService;
+        this.iamService = iamService;
     }
 
     // ---------------------------------------------------------------- scalable targets
+
+    /**
+     * What a target that does not exist yet needs: both bounds. AWS names the minimum when both are missing, so the
+     * minimum is checked first. The one check for RegisterScalableTarget and for the services (DynamoDB's replica
+     * auto scaling) that register targets on a caller's behalf and answer with Application Auto Scaling's refusal.
+     */
+    public static void requireCapacityBounds(Integer minCapacity, Integer maxCapacity) {
+        if (minCapacity == null) {
+            throw new AwsException("ValidationException", "Minimum capacity must be specified", 400);
+        }
+        if (maxCapacity == null) {
+            throw new AwsException("ValidationException", "Maximum capacity must be specified", 400);
+        }
+    }
+
+    /** A scaling policy needs a name that is not blank, whoever asks for it. */
+    public static void requirePolicyName(String policyName) {
+        if (policyName == null || policyName.isBlank()) {
+            throw new AwsException("ValidationException", "PolicyName is required.", 400);
+        }
+    }
 
     public ScalableTarget registerScalableTarget(String serviceNamespace, String resourceId,
                                                  String scalableDimension, Integer minCapacity,
@@ -157,17 +189,14 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
             ScalableTarget existing = targets.get(key).map(ScalableTarget::new).orElse(null);
 
             if (existing == null) {
-                if (minCapacity == null || maxCapacity == null) {
-                    throw new AwsException("ValidationException",
-                            "Min and max capacity are required when registering a new scalable target.", 400);
-                }
+                requireCapacityBounds(minCapacity, maxCapacity);
                 ScalableTarget target = new ScalableTarget();
                 target.setServiceNamespace(serviceNamespace);
                 target.setResourceId(resourceId);
                 target.setScalableDimension(scalableDimension);
                 target.setMinCapacity(minCapacity);
                 target.setMaxCapacity(maxCapacity);
-                target.setRoleArn(roleArn != null ? roleArn : serviceLinkedRoleArn(serviceNamespace));
+                target.setRoleArn(targetRoleArn(serviceNamespace, roleArn));
                 target.setScalableTargetArn(buildScalableTargetArn(region));
                 target.setCreationTime(nowEpochSeconds());
                 target.setSuspendedState(suspendedState != null ? suspendedState : new SuspendedState());
@@ -180,6 +209,11 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 return target;
             }
 
+            // Resolved, and the role made where the namespace has one, before anything about the
+            // target changes, so a refusal here leaves the target as it was.
+            boolean roleResolved = roleArn != null
+                    || ServiceLinkedRoles.find(linkedPrincipal(serviceNamespace)).isPresent();
+            String updatedRoleArn = roleResolved ? targetRoleArn(serviceNamespace, roleArn) : null;
             if (suspendedState != null && suspendedState.isScheduledScalingSuspended()
                     != existing.getSuspendedState().isScheduledScalingSuspended()) {
                 runTargetScheduledActions(serviceNamespace, resourceId, scalableDimension, region, Instant.now());
@@ -192,8 +226,8 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
             if (maxCapacity != null) {
                 existing.setMaxCapacity(maxCapacity);
             }
-            if (roleArn != null) {
-                existing.setRoleArn(roleArn);
+            if (updatedRoleArn != null) {
+                existing.setRoleArn(updatedRoleArn);
             }
             if (suspendedState != null) {
                 existing.setSuspendedState(suspendedState);
@@ -229,7 +263,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         List<ScalableTarget> matching = describeScalableTargets(serviceNamespace, resourceIds,
                 scalableDimension, region);
         return signedPage(Pagination.paginate(matching, ApplicationAutoScalingService::scalableTargetCursor,
-                pageSize(maxResults, MAX_TARGET_PAGE_SIZE), cursor,
+                pageSize(maxResults, MAX_TARGET_PAGE_SIZE, false), cursor,
                 pageNamespace(resourceIds, "DescribeScalableTargets", region, serviceNamespace, scalableDimension),
                 token -> invalidNextToken("DescribeScalableTargets")));
     }
@@ -372,7 +406,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 .map(ScheduledAction::new).sorted(Comparator.comparing(ApplicationAutoScalingService::scheduledActionCursor))
                 .toList();
         return signedPage(Pagination.paginate(matching, ApplicationAutoScalingService::scheduledActionCursor,
-                pageSize(maxResults, 50), decodeNextToken(nextToken, "DescribeScheduledActions"),
+                pageSize(maxResults, 50, false), decodeNextToken(nextToken, "DescribeScheduledActions"),
                 pageNamespace(names, "DescribeScheduledActions", regionResolver.getAccountId(), region, namespace,
                         resourceId, dimension), token -> invalidNextToken("DescribeScheduledActions")));
     }
@@ -643,14 +677,31 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                                           String resourceId, String scalableDimension,
                                           TargetTrackingConfiguration targetTracking,
                                           StepScalingConfiguration stepScaling, String region) {
+        return putScalingPolicy(policyName, policyType, serviceNamespace, resourceId, scalableDimension,
+                targetTracking, stepScaling, null, region);
+    }
+
+    public ScalingPolicy putScalingPolicy(String policyName, String policyType, String serviceNamespace,
+                                          String resourceId, String scalableDimension,
+                                          TargetTrackingConfiguration targetTracking,
+                                          StepScalingConfiguration stepScaling,
+                                          PredictiveScalingConfiguration predictiveScaling, String region) {
         validateTriple(serviceNamespace, resourceId, scalableDimension);
-        if (policyName == null || policyName.isBlank()) {
-            throw new AwsException("ValidationException", "PolicyName is required.", 400);
-        }
+        requirePolicyName(policyName);
         if (policyType != null && !POLICY_TYPES.contains(policyType)) {
             throw new AwsException("ValidationException",
                     "Unsupported policy type: " + policyType, 400);
         }
+        String key = policyKey(region, serviceNamespace, resourceId, scalableDimension, policyName);
+        ScalingPolicy existing = policies.get(key).orElse(null);
+        String type = policyType != null ? policyType : existing != null ? existing.getPolicyType() : "StepScaling";
+        boolean predictive = "PredictiveScaling".equals(type);
+        if (predictive && !"ecs".equals(serviceNamespace)) {
+            throw new AwsException("ValidationException",
+                    "Predictive scaling is only supported for the ecs service namespace.", 400);
+        }
+        PredictiveScalingValidator.validate(predictive, predictiveScaling,
+                PredictiveScalingValidator.Api.APPLICATION_AUTO_SCALING);
         String targetKey = targetKey(region, serviceNamespace, resourceId, scalableDimension);
         if (targets.get(targetKey).isEmpty()) {
             throw new AwsException("ObjectNotFoundException",
@@ -659,26 +710,24 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                             + ", scalable dimension: " + scalableDimension, 400);
         }
 
-        String key = policyKey(region, serviceNamespace, resourceId, scalableDimension, policyName);
-        ScalingPolicy existing = policies.get(key).orElse(null);
-
         ScalingPolicy policy = existing != null ? existing : new ScalingPolicy();
         policy.setPolicyName(policyName);
-        policy.setPolicyType(policyType != null ? policyType : "StepScaling");
+        policy.setPolicyType(type);
         policy.setServiceNamespace(serviceNamespace);
         policy.setResourceId(resourceId);
         policy.setScalableDimension(scalableDimension);
         policy.setTargetTrackingConfiguration(targetTracking);
         policy.setStepScalingConfiguration(stepScaling);
+        policy.setPredictiveScalingConfiguration(predictiveScaling);
         if (existing == null) {
             policy.setCreationTime(nowEpochSeconds());
             policy.setPolicyArn(buildPolicyArn(region, serviceNamespace, resourceId, policyName));
         }
 
+        if (existing != null) {
+            deleteAlarms(existing, region);
+        }
         if ("TargetTrackingScaling".equals(policy.getPolicyType())) {
-            if (existing != null) {
-                deleteAlarms(existing, region);
-            }
             policy.setAlarms(createTargetTrackingAlarms(policy, region));
         } else {
             policy.setAlarms(new ArrayList<>());
@@ -712,7 +761,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         List<ScalingPolicy> matching = describeScalingPolicies(serviceNamespace, resourceId,
                 scalableDimension, policyNames, region);
         return signedPage(Pagination.paginate(matching, ApplicationAutoScalingService::scalingPolicyCursor,
-                pageSize(maxResults, MAX_POLICY_PAGE_SIZE), cursor,
+                pageSize(maxResults, MAX_POLICY_PAGE_SIZE, true), cursor,
                 pageNamespace(policyNames, "DescribeScalingPolicies", region, serviceNamespace,
                         resourceId, scalableDimension),
                 token -> invalidNextToken("DescribeScalingPolicies")));
@@ -721,9 +770,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     public void deleteScalingPolicy(String policyName, String serviceNamespace, String resourceId,
                                     String scalableDimension, String region) {
         validateTriple(serviceNamespace, resourceId, scalableDimension);
-        if (policyName == null || policyName.isBlank()) {
-            throw new AwsException("ValidationException", "PolicyName is required.", 400);
-        }
+        requirePolicyName(policyName);
         String key = policyKey(region, serviceNamespace, resourceId, scalableDimension, policyName);
         ScalingPolicy policy = policies.get(key).orElseThrow(() -> new AwsException("ObjectNotFoundException",
                 "No scaling policy found for service namespace: " + serviceNamespace
@@ -734,6 +781,56 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         policies.delete(key);
         LOG.infov("DeleteScalingPolicy: {0} for {1} {2} in {3}",
                 policyName, serviceNamespace, resourceId, region);
+    }
+
+    /** The forecast of a predictive scaling policy for the hours from {@code start} to before {@code end}. */
+    PredictiveScalingForecaster.Forecast predictiveScalingForecast(String policyName, String serviceNamespace,
+                                                                   String resourceId, String scalableDimension,
+                                                                   Double start, Double end, String region,
+                                                                   Instant now) {
+        validateTriple(serviceNamespace, resourceId, scalableDimension);
+        requirePolicyName(policyName);
+        List<String> missing = new ArrayList<>();
+        if (start == null) {
+            missing.add(SmithyValidationErrors.notNull("startTime"));
+        }
+        if (end == null) {
+            missing.add(SmithyValidationErrors.notNull("endTime"));
+        }
+        if (!missing.isEmpty()) {
+            throw SmithyValidationErrors.validationException(missing);
+        }
+        if (!(start < end) || end - start > FORECAST_RANGE.toSeconds()) {
+            throw new AwsException("ValidationException",
+                    "EndTime must be after StartTime and at most 30 days later.", 400);
+        }
+        if (start < now.atOffset(ZoneOffset.UTC).minusYears(1).toEpochSecond()) {
+            throw new AwsException("ValidationException", "StartTime can be at most one year ago.", 400);
+        }
+        ScalingPolicy policy = policies
+                .get(policyKey(region, serviceNamespace, resourceId, scalableDimension, policyName))
+                .filter(found -> found.getPredictiveScalingConfiguration() != null)
+                .orElseThrow(() -> new AwsException("ValidationException",
+                        "No predictive scaling policy named " + policyName + " was found.", 400));
+        return new PredictiveScalingForecaster(cloudWatchMetricsService).forecast(
+                policy.getPredictiveScalingConfiguration().metricSpecifications().getFirst(),
+                predefined -> predefinedLoadMetric(policy, predefined),
+                Instant.ofEpochMilli((long) Math.ceil(policy.getCreationTime() * 1000)),
+                Instant.ofEpochMilli(Math.round(start * 1000)), Instant.ofEpochMilli(Math.round(end * 1000)), now,
+                region);
+    }
+
+    /** The hourly load metric a predefined metric type of predictive scaling stands for. */
+    static MetricStat predefinedLoadMetric(ScalingPolicy policy,
+                                           PredictiveScalingConfiguration.PredefinedMetric predefined) {
+        return switch (predefined.predefinedMetricType()) {
+            case "ECSServiceAverageCPUUtilization", "ECSServiceCPUUtilization", "ECSServiceTotalCPUUtilization" ->
+                    PredictiveScalingForecaster.hourlySum("AWS/ECS", "CPUUtilization", resolveDimensions(policy));
+            case "ECSServiceAverageMemoryUtilization", "ECSServiceMemoryUtilization",
+                 "ECSServiceTotalMemoryUtilization" ->
+                    PredictiveScalingForecaster.hourlySum("AWS/ECS", "MemoryUtilization", resolveDimensions(policy));
+            default -> PredictiveScalingForecaster.requestCount(predefined.resourceLabel());
+        };
     }
 
     // ---------------------------------------------------------------- tagging
@@ -791,6 +888,14 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 .toList();
     }
 
+    private static String targetTrackingAlarmName(String resourceId, String kind) {
+        String prefix = "TargetTracking-" + resourceId;
+        String suffix = "-" + kind + "-" + UUID.randomUUID();
+        int available = MAX_ALARM_NAME_LENGTH - suffix.length();
+        int prefixLength = Math.min(prefix.codePointCount(0, prefix.length()), available);
+        return prefix.substring(0, prefix.offsetByCodePoints(0, prefixLength)) + suffix;
+    }
+
     /**
      * Creates the pair of CloudWatch alarms that AWS provisions on behalf of a target
      * tracking policy. The alarms are real: they show up in DescribeAlarms exactly as they
@@ -799,8 +904,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     private List<Alarm> createTargetTrackingAlarms(ScalingPolicy policy, String region) {
         List<Alarm> alarms = new ArrayList<>();
         for (String suffix : List.of("AlarmHigh", "AlarmLow")) {
-            String alarmName = "TargetTracking-" + policy.getResourceId() + "-" + suffix + "-"
-                    + UUID.randomUUID();
+            String alarmName = targetTrackingAlarmName(policy.getResourceId(), suffix);
             MetricAlarm alarm = new MetricAlarm();
             alarm.setActionsEnabled(true);
             alarm.setAlarmName(alarmName);
@@ -840,7 +944,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
      * service metrics by {@code ClusterName} + {@code ServiceName}; other namespaces are left
      * without dimensions, matching their existing "stored but inert" behavior.
      */
-    private static List<Dimension> resolveDimensions(ScalingPolicy policy) {
+    static List<Dimension> resolveDimensions(ScalingPolicy policy) {
         if ("ecs".equals(policy.getServiceNamespace()) && policy.getResourceId() != null) {
             String[] parts = policy.getResourceId().split("/");
             if (parts.length == 3 && "service".equals(parts[0])) {
@@ -946,7 +1050,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
      * {@code app/{name}/{id}/targetgroup/{name}/{id}}, which are verbatim the {@code
      * LoadBalancer} and {@code TargetGroup} dimension values the metric is published under.
      */
-    private static List<Dimension> resourceLabelDimensions(String resourceLabel) {
+    static List<Dimension> resourceLabelDimensions(String resourceLabel) {
         int split = resourceLabel == null ? -1 : resourceLabel.indexOf("/targetgroup/");
         return split <= 0 ? List.of() : List.of(
                 new Dimension("LoadBalancer", resourceLabel.substring(0, split)),
@@ -1018,32 +1122,35 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     }
 
     /**
-     * AWS creates and returns a service-linked role when the caller supplies none, so the
-     * emulator synthesizes one in the same shape to keep the Computed attribute stable.
+     * The role a scalable target reports. A namespace whose service has a service-linked role is
+     * scaled through that role whatever the request names: AWS reports it for a target registered
+     * with a customer role, and for one registered with a role that does not exist. Its name comes
+     * from the service-linked role table, which reads it off Application Auto Scaling's ARN
+     * reference, and its principal is the namespace in front of Application Auto Scaling's own, as
+     * "the service name and the service principal share the same prefix". A namespace the table
+     * has no role for, Amazon EMR's, takes the request's, which the API Reference says "is required
+     * for services that do not support service-linked roles (such as Amazon EMR)".
+     *
+     * <p>Every register of such a namespace, an update included, also makes the role in IAM when the
+     * account has none: "Application Auto Scaling creates a service-linked role for the target
+     * service in your account, if the role does not exist already."
      */
-    private String serviceLinkedRoleArn(String serviceNamespace) {
-        String principal = ServicePrincipals.of(serviceNamespace + ".application-autoscaling");
-        // Application Auto Scaling has one role per scalable dimension, and AWS names five of
-        // them in evidence the table carries. The switch below is only for the namespaces nothing
-        // records, where its shape is right even when the dimension is a guess, so it carries no
-        // arm for a namespace the table covers: that would be a second copy of the same fact,
-        // unreachable and free to drift from it.
-        Optional<ServiceLinkedRoles.Entry> recorded = ServiceLinkedRoles.find(principal);
-        if (recorded.isPresent()) {
+    private String targetRoleArn(String serviceNamespace, String requested) {
+        String principal = linkedPrincipal(serviceNamespace);
+        Optional<ServiceLinkedRoles.Entry> linked = ServiceLinkedRoles.find(principal);
+        if (linked.isPresent()) {
+            iamService.ensureServiceLinkedRole(principal, null, null);
             return regionResolver.buildGlobalArn("iam",
-                    "role/aws-service-role/" + principal + "/" + recorded.get().roleName());
+                    "role" + ServiceLinkedRoles.PATH + principal + "/" + linked.get().roleName());
         }
-        String suffix = switch (serviceNamespace) {
-            case "ecs" -> "ECSService";
-            case "kafka" -> "KafkaCluster";
-            case "lambda" -> "LambdaConcurrency";
-            case "rds" -> "RDSCluster";
-            case "elasticache" -> "ElastiCacheRG";
-            default -> "CustomResource";
-        };
-        return regionResolver.buildGlobalArn("iam",
-                "role/aws-service-role/" + ServicePrincipals.of(serviceNamespace + ".application-autoscaling") + "/"
-                + "AWSServiceRoleForApplicationAutoScaling_" + suffix);
+        if (requested == null || requested.isBlank()) {
+            throw new AwsException("ValidationException", "Role ARN must be specified", 400);
+        }
+        return requested;
+    }
+
+    private static String linkedPrincipal(String serviceNamespace) {
+        return ServicePrincipals.of(serviceNamespace + ".application-autoscaling");
     }
 
     private static double nowEpochSeconds() {
@@ -1051,12 +1158,20 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         return now.getEpochSecond() + (now.getNano() / 1_000_000 / 1000.0d);
     }
 
-    private static int pageSize(Integer maxResults, int maximum) {
-        if (maxResults != null && (maxResults < 1 || maxResults > maximum)) {
-            throw new AwsException("ValidationException",
-                    "MaxResults must be between 1 and " + maximum + ".", 400);
+    /**
+     * The page size for a {@code MaxResults}, {@code maximum} when it is absent. A value above the
+     * maximum is refused, or, where AWS accepts it (DescribeScalingPolicies), held to the maximum.
+     */
+    private static int pageSize(Integer maxResults, int maximum, boolean clampAboveMaximum) {
+        if (maxResults == null) {
+            return maximum;
         }
-        return maxResults == null ? maximum : maxResults;
+        if (maxResults < 1 || maxResults > maximum && !clampAboveMaximum) {
+            throw new AwsException("ValidationException", clampAboveMaximum
+                    ? "MaxResults must be at least 1."
+                    : "MaxResults must be between 1 and " + maximum + ".", 400);
+        }
+        return Math.min(maxResults, maximum);
     }
 
     private static AwsException invalidNextToken(String operation) {
@@ -1090,16 +1205,9 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     }
 
     private static String pageNamespace(List<String> filters, String... fields) {
-        StringBuilder namespace = new StringBuilder();
-        for (String field : fields) {
-            namespace.append(field == null ? "-1:" : field.length() + ":" + field);
-        }
         List<String> normalized = filters == null ? List.of() : filters.stream().distinct().sorted().toList();
-        namespace.append(normalized.size()).append(':');
-        for (String filter : normalized) {
-            namespace.append(filter.length()).append(':').append(filter);
-        }
-        return namespace.toString();
+        String namespace = Pagination.lengthPrefixedScope("", "", fields) + normalized.size() + ":";
+        return Pagination.lengthPrefixedScope(namespace, "", normalized.toArray(String[]::new));
     }
 
     private static String targetKey(String region, String serviceNamespace, String resourceId,

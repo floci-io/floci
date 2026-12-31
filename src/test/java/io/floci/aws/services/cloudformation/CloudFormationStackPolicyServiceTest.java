@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -10,6 +9,7 @@ import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,6 +21,8 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.deploy;
+import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.stack;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -50,11 +52,12 @@ class CloudFormationStackPolicyServiceTest {
     @BeforeEach
     void setUp() {
         provisioner = mock(CfnResourceDispatcher.class);
-        // The last two arguments are the permissions boundary a delegation registered for the caller,
-        // which a stack deployed by an ordinary caller carries as null, and the previous deployment's
-        // engine, which only an update has.
+        // The last four arguments are the permissions boundary a delegation registered for the caller,
+        // which a stack deployed by an ordinary caller carries as null, the previous deployment's
+        // engine, which only an update has, the IAM user or role the operation acts for, and what is
+        // told each name the provisioner generates, null where no handler call is decided.
         when(provisioner.provision(anyString(), anyString(), any(), any(), anyString(), anyString(), anyString(),
-                any(), any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+                any(), any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
                     StackResource resource = new StackResource();
                     resource.setLogicalId(invocation.getArgument(0));
                     resource.setResourceType(invocation.getArgument(1));
@@ -86,7 +89,7 @@ class CloudFormationStackPolicyServiceTest {
                 .toList();
         assertFalse(inProgress.isEmpty());
         assertTrue(inProgress.stream().allMatch(put -> POLICY.equals(put.stackPolicyBody())), inProgress::toString);
-        assertEquals(POLICY, service.describeStacks("policy-create", REGION, ACCOUNT).getFirst().getStackPolicyBody());
+        assertEquals(POLICY, stack(service, "policy-create").getStackPolicyBody());
     }
 
     @Test
@@ -104,13 +107,13 @@ class CloudFormationStackPolicyServiceTest {
                 .toList();
         assertFalse(completed.isEmpty());
         assertTrue(completed.stream().allMatch(put -> POLICY.equals(put.stackPolicyBody())), completed::toString);
-        assertEquals(POLICY, service.describeStacks("policy-update", REGION, ACCOUNT).getFirst().getStackPolicyBody());
+        assertEquals(POLICY, stack(service, "policy-update").getStackPolicyBody());
     }
 
     @Test
     void createStackChangeSetCarriesItsPolicyWhenItIsCreated() {
         ChangeSet changeSet = service.createChangeSetForCreateStack("policy-initial", "initial-create", TEMPLATE,
-                null, Map.of(), List.of(), Map.of(), REGION, false, POLICY);
+                null, Map.of(), List.of(), List.of(), Map.of(), REGION, false, POLICY);
 
         assertEquals(POLICY, changeSet.getStackPolicyBody());
         assertEquals(POLICY,
@@ -122,7 +125,7 @@ class CloudFormationStackPolicyServiceTest {
         createStack("policy-only");
 
         ChangeSet newPolicy = service.createChangeSetForUpdateStack("policy-only", "new-policy", TEMPLATE, null,
-                Map.of(), List.of(), Map.of(), REGION, POLICY);
+                Map.of(), List.of(), List.of(), Map.of(), REGION, POLICY);
 
         assertEquals("CREATE_COMPLETE", newPolicy.getStatus());
         assertEquals("AVAILABLE", newPolicy.getExecutionStatus());
@@ -131,7 +134,7 @@ class CloudFormationStackPolicyServiceTest {
 
         service.setStackPolicy("policy-only", POLICY, null, REGION);
         ChangeSet samePolicy = service.createChangeSetForUpdateStack("policy-only", "same-policy", TEMPLATE, null,
-                Map.of(), List.of(), Map.of(), REGION, POLICY);
+                Map.of(), List.of(), List.of(), Map.of(), REGION, POLICY);
 
         assertEquals("FAILED", samePolicy.getStatus());
         assertEquals(CloudFormationService.NO_CHANGES_REASON, samePolicy.getStatusReason());
@@ -140,7 +143,7 @@ class CloudFormationStackPolicyServiceTest {
     @Test
     void setStackPolicy_refusesAStackAnUpdateClaimedWhileItsPolicyWasRead() throws Exception {
         createStack("policy-race");
-        Stack stack = service.describeStacks("policy-race", REGION, ACCOUNT).getFirst();
+        Stack stack = stack(service, "policy-race");
         when(templateStore.getObject("policies", "policy.json")).thenAnswer(invocation -> {
             stack.setStatus("UPDATE_IN_PROGRESS");
             return new S3Object("policies", "policy.json", POLICY.getBytes(StandardCharsets.UTF_8),
@@ -157,10 +160,8 @@ class CloudFormationStackPolicyServiceTest {
     }
 
     private void createStack(String stackName) throws Exception {
-        service.createChangeSet(stackName, "create", "CREATE", TEMPLATE, null,
-                Map.of(), List.of(), Map.of(), REGION, ACCOUNT);
-        service.executeChangeSet(stackName, "create", REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
-        assertEquals("CREATE_COMPLETE", service.describeStacks(stackName, REGION, ACCOUNT).getFirst().getStatus());
+        deploy(service, stackName, "CREATE", TEMPLATE);
+        assertEquals("CREATE_COMPLETE", stack(service, stackName).getStatus());
     }
 
     private record PersistedStack(String status, String stackPolicyBody) {}

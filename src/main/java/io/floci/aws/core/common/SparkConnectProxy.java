@@ -3,7 +3,6 @@ package io.floci.aws.core.common;
 import io.vertx.core.Future;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
-import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpClientRequest;
@@ -49,11 +48,8 @@ public class SparkConnectProxy {
     public static final String TOKEN_METADATA = "x-aws-proxy-auth";
     // A call to a service no Spark Connect server has, which its gRPC server answers UNIMPLEMENTED once it runs.
     private static final String PROBE_PATH = "/grpc.health.v1.Health/Check";
-    // An empty gRPC message's bytes: no compression, a length of 0.
-    private static final int EMPTY_MESSAGE_LENGTH = 5;
     // How long a probe waits for the server's answer before it gives up on that call, its stream reset.
     private static final long PROBE_TIMEOUT_MILLIS = 5_000;
-    private static final String GRPC_CONTENT_TYPE = "application/grpc";
     // What the server never gets: the connection's own headers, the token, and the session id AWS's EMR connection
     // string puts in an authorization parameter for its own proxy.
     private static final Set<String> NOT_FORWARDED = Set.of("host", "connection", "keep-alive", "proxy-connection",
@@ -89,7 +85,7 @@ public class SparkConnectProxy {
     void handle(RoutingContext context) {
         HttpServerRequest request = context.request();
         if (request.version() != HttpVersion.HTTP_2 || request.method() != HttpMethod.POST
-                || !request.path().startsWith(SERVICE_PATH) || !grpc(request.getHeader("content-type"))) {
+                || !request.path().startsWith(SERVICE_PATH) || !GrpcContentType.matches(request.getHeader("content-type"))) {
             context.next();
             return;
         }
@@ -118,12 +114,10 @@ public class SparkConnectProxy {
         RequestOptions options = new RequestOptions().setMethod(HttpMethod.POST).setHost(host).setPort(port)
                 .setURI(PROBE_PATH)
                 .setIdleTimeout(PROBE_TIMEOUT_MILLIS)
-                .putHeader("content-type", GRPC_CONTENT_TYPE)
+                .putHeader("content-type", GrpcContentType.VALUE)
                 .putHeader("te", "trailers");
         return client.request(options)
-                // A Buffer of each call's own: one held in a static field would be built into the native image's
-                // heap, which its build refuses.
-                .compose(probe -> probe.send(Buffer.buffer(new byte[EMPTY_MESSAGE_LENGTH])))
+                .compose(probe -> probe.send(GrpcMessages.empty()))
                 .compose(answer -> answer.body().map(body -> answer.statusCode() == 200 ? (String) null
                         : "the server answered HTTP " + answer.statusCode()))
                 .recover(failure -> {
@@ -250,19 +244,10 @@ public class SparkConnectProxy {
             return;
         }
         response.setStatusCode(200)
-                .putHeader("content-type", GRPC_CONTENT_TYPE)
+                .putHeader("content-type", GrpcContentType.VALUE)
                 .putHeader("grpc-status", String.valueOf(status))
                 .putHeader("grpc-message", percentEncoded(message))
                 .end();
-    }
-
-    static boolean grpc(String contentType) {
-        if (contentType == null) {
-            return false;
-        }
-        String type = contentType.toLowerCase(Locale.ROOT);
-        return type.equals(GRPC_CONTENT_TYPE) || type.startsWith(GRPC_CONTENT_TYPE + "+")
-                || type.startsWith(GRPC_CONTENT_TYPE + ";");
     }
 
     // gRPC's grpc-message: UTF-8, its bytes outside printable ASCII, and '%', percent-encoded.

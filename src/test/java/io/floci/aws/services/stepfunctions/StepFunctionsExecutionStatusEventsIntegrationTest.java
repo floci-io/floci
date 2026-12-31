@@ -1,12 +1,17 @@
 package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.testing.KmsTestKeys;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.StepFunctionsExecutions;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -15,6 +20,7 @@ import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -36,6 +42,12 @@ class StepFunctionsExecutionStatusEventsIntegrationTest {
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
     private static final String DETAIL_TYPE = "Step Functions Execution Status Change";
     private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
+
+    @Inject
+    KmsService kmsService;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -89,6 +101,73 @@ class StepFunctionsExecutionStatusEventsIntegrationTest {
         JsonNode failed = events.get(1).path("detail");
         assertEquals("Job.Broken", failed.path("error").asString());
         assertEquals("boom", failed.path("cause").asString());
+    }
+
+    /**
+     * The guide: "Execution Input, Output, Error, and Cause will not be included for execution status change events
+     * for workflows that are encrypted using your customer managed AWS KMS key."
+     */
+    @Test
+    void anExecutionUnderACustomerManagedKeyLeavesItsDataOutOfItsEvents() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String alias = "alias/status-events-" + suffix;
+        KmsTestKeys.aliasedKey(kmsService, cleanup, alias);
+        String smArn = createStateMachine("status-events-key-" + suffix, "STANDARD", """
+                {"StartAt": "F", "States": {"F": {"Type": "Fail", "Error": "Job.Broken", "Cause": "boom"}}}
+                """, """
+                {"type": "CUSTOMER_MANAGED_KMS_KEY", "kmsKeyId": "%s"}""".formatted(alias));
+        String queueUrl = routeEventsTo("status-events-key-" + suffix, smArn);
+
+        StepFunctionsExecutions.waitForTerminalState(startExecution(smArn, "{\\\"job\\\":1}"));
+
+        List<JsonNode> events = receiveEvents(queueUrl, 2);
+        assertEquals(List.of("RUNNING", "FAILED"), statuses(events));
+        for (JsonNode event : events) {
+            JsonNode detail = event.path("detail");
+            assertTrue(detail.path("input").isNull());
+            assertFalse(detail.path("inputDetails").path("included").asBoolean(true));
+            assertTrue(detail.path("error").isNull());
+            assertTrue(detail.path("cause").isNull());
+        }
+    }
+
+    /** An execution keeps the key its state machine had when it started, events included. */
+    @Test
+    void aKeyTakenOffTheStateMachineDuringARunStillKeepsItsDataOut() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String alias = "alias/status-events-run-" + suffix;
+        KmsTestKeys.aliasedKey(kmsService, cleanup, alias);
+        String definition = """
+                {"StartAt": "W", "States": {"W": {"Type": "Wait", "Seconds": 30, "End": true}}}
+                """;
+        String smArn = createStateMachine("status-events-run-" + suffix, "STANDARD", definition, """
+                {"type": "CUSTOMER_MANAGED_KMS_KEY", "kmsKeyId": "%s"}""".formatted(alias));
+        String queueUrl = routeEventsTo("status-events-run-" + suffix, smArn);
+        String execArn = startExecution(smArn, "{}");
+        given()
+                .header("X-Amz-Target", "AWSStepFunctions.UpdateStateMachine")
+                .contentType(SFN_CONTENT_TYPE)
+                .body("""
+                        {"stateMachineArn": "%s", "definition": %s,
+                         "encryptionConfiguration": {"type": "AWS_OWNED_KEY"}}
+                        """.formatted(smArn, quote(definition.strip())))
+                .when().post("/")
+                .then().statusCode(200);
+
+        given()
+                .header("X-Amz-Target", "AWSStepFunctions.StopExecution")
+                .contentType(SFN_CONTENT_TYPE)
+                .body("""
+                        {"executionArn": "%s", "error": "Halted", "cause": "by test"}
+                        """.formatted(execArn))
+                .when().post("/")
+                .then().statusCode(200);
+
+        List<JsonNode> events = receiveEvents(queueUrl, 2);
+        assertEquals(List.of("RUNNING", "ABORTED"), statuses(events));
+        JsonNode aborted = events.get(1).path("detail");
+        assertTrue(aborted.path("error").isNull());
+        assertTrue(aborted.path("cause").isNull());
     }
 
     @Test
@@ -213,12 +292,18 @@ class StepFunctionsExecutionStatusEventsIntegrationTest {
     }
 
     private static String createStateMachine(String name, String type, String definition) {
+        return createStateMachine(name, type, definition, null);
+    }
+
+    /** {@code encryption} is the request's {@code encryptionConfiguration} as JSON, left out when null. */
+    private static String createStateMachine(String name, String type, String definition, String encryption) {
+        String encrypted = encryption == null ? "" : ", \"encryptionConfiguration\": " + encryption;
         Response resp = given()
                 .header("X-Amz-Target", "AWSStepFunctions.CreateStateMachine")
                 .contentType(SFN_CONTENT_TYPE)
                 .body("""
-                        {"name": "%s", "type": "%s", "roleArn": "%s", "definition": %s}
-                        """.formatted(name, type, ROLE_ARN, quote(definition.strip())))
+                        {"name": "%s", "type": "%s", "roleArn": "%s", "definition": %s%s}
+                        """.formatted(name, type, ROLE_ARN, quote(definition.strip()), encrypted))
                 .when().post("/");
         resp.then().statusCode(200);
         return resp.jsonPath().getString("stateMachineArn");

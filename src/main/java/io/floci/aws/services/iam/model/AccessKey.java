@@ -14,6 +14,7 @@ public class AccessKey {
     private String userName;
     private String status; // Active | Inactive
     private Instant createDate;
+    private AccessKeyLastUsed lastUsed;
 
     public AccessKey() {}
 
@@ -39,4 +40,7 @@ public class AccessKey {
 
     public Instant getCreateDate() { return createDate; }
     public void setCreateDate(Instant createDate) { this.createDate = createDate; }
+
+    public AccessKeyLastUsed getLastUsed() { return lastUsed; }
+    public void setLastUsed(AccessKeyLastUsed lastUsed) { this.lastUsed = lastUsed; }
 }

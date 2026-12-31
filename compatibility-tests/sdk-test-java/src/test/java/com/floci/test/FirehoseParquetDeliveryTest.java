@@ -372,11 +372,10 @@ class FirehoseParquetDeliveryTest {
             List<String> sparse = rows.stream().filter(row -> "MISSING_FIELDS".equals(row.get(0)))
                     .findFirst().orElseThrow();
             assertThat(sparse).as("no column may be dropped for a sparse record").hasSize(5);
-            // Real Athena omits VarCharValue for a null cell, which the SDK maps to
-            // null; Floci returns an empty string, so both spellings are accepted.
+            // Athena omits VarCharValue for a null cell, which the SDK maps to null.
             assertThat(sparse.subList(1, sparse.size()))
                     .as("members absent from the record must be null, not dropped")
-                    .allSatisfy(value -> assertThat(value).isNullOrEmpty());
+                    .allSatisfy(value -> assertThat(value).isNull());
         }
     }
 

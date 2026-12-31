@@ -5,11 +5,12 @@ import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Checks a wire-format AttributeValue the way AWS does before a request runs.
@@ -26,6 +27,8 @@ final class DynamoDbAttributeValueValidator {
 
     static final String FALSE_NULL = INVALID + "Null attribute value types must have the value of true";
 
+    static final String NULL_VALUE = "The supplied Item contains a null AttributeValue";
+
     // Rust's Debug format also escapes these Other_Grapheme_Extend characters.
     private static final Set<Integer> SPACING_GRAPHEME_EXTENDERS = Set.of(
             0x09BE, 0x09D7, 0x0B3E, 0x0B57, 0x0BBE, 0x0BD7, 0x0CC2, 0x0CD5, 0x0CD6, 0x0D3E, 0x0D57,
@@ -33,24 +36,6 @@ final class DynamoDbAttributeValueValidator {
             0x114BD, 0x115AF, 0x11930, 0x1D165, 0x1D16E, 0x1D16F, 0x1D170, 0x1D171, 0x1D172);
 
     private DynamoDbAttributeValueValidator() {}
-
-    // DynamoDB reads the values of a request member in order and refuses the first one it cannot store.
-    static void requireStorable(JsonNode values, String prefix) {
-        String problem = firstProblem(values);
-        if (problem != null) {
-            throw validationEx(prefix + problem);
-        }
-    }
-
-    private static String firstProblem(JsonNode values) {
-        for (JsonNode value : values) {
-            String problem = problemOf(value);
-            if (problem != null) {
-                return problem;
-            }
-        }
-        return null;
-    }
 
     // DynamoDB reads a NULL flag written as a string in any case.
     static boolean hasFalseNull(JsonNode value) {
@@ -61,7 +46,7 @@ final class DynamoDbAttributeValueValidator {
         return flag.isString() ? !"true".equalsIgnoreCase(flag.stringValue(null)) : !JsonNodes.asBoolean(flag, false);
     }
 
-    private static String problemOf(JsonNode value) {
+    private static String ownProblem(JsonNode value) {
         if (hasFalseNull(value)) {
             return FALSE_NULL;
         }
@@ -79,22 +64,83 @@ final class DynamoDbAttributeValueValidator {
                 }
             }
         }
-        String problem = firstProblem(value.path("L"));
-        return problem != null ? problem : firstProblem(value.path("M"));
+        return null;
     }
 
-    // A number set is read in full before its members are compared by value.
+    static void requireAttributesInReadOrder(JsonNode attributes) {
+        requireAttributesInReadOrder(attributes, MAX_NESTING_LEVELS);
+    }
+
+    // DynamoDB checks each attribute in full before the next one.
+    private static void requireAttributesInReadOrder(JsonNode attributes, int levels) {
+        NativeDynamoDbJsonHandler.inReadOrder(attributes).forEach((name, value) -> {
+            requireNamedValue(name, value);
+            requireName(name);
+            requireStorableInReadOrder(value, levels);
+        });
+    }
+
+    static void requireNamedValue(String name, JsonNode value) {
+        if (value.isNull()) {
+            throw validationEx(NULL_VALUE + ": " + name + " is null");
+        }
+    }
+
+    static void requireValue(JsonNode value) {
+        if (value.isNull()) {
+            throw validationEx(NULL_VALUE);
+        }
+    }
+
+    static void requireName(String name) {
+        if (name.isEmpty()) {
+            throw validationEx(EMPTY_ATTRIBUTE_NAME);
+        }
+    }
+
+    static void requireStorableInReadOrder(JsonNode value) {
+        requireStorableInReadOrder(value, MAX_NESTING_LEVELS);
+    }
+
+    // DynamoDB lets an expression or condition value nest one level deeper than an item attribute.
+    static void requireReadableInReadOrder(JsonNode value) {
+        requireStorableInReadOrder(value, MAX_NESTING_LEVELS + 1);
+    }
+
+    // DynamoDB reads a value from start to end and refuses the first fault it meets.
+    private static void requireStorableInReadOrder(JsonNode value, int levels) {
+        requireValue(value);
+        if (levels < 1) {
+            throw validationEx(NESTED_BEYOND_LIMIT);
+        }
+        String problem = ownProblem(value);
+        if (problem != null) {
+            throw validationEx(problem);
+        }
+        switch (typeOf(value)) {
+            case "L" -> value.get("L").forEach(element -> requireStorableInReadOrder(element, levels - 1));
+            case "M" -> requireAttributesInReadOrder(value.get("M"), levels - 1);
+            default -> { }
+        }
+    }
+
+    // A number set without a null is read in full before its members are compared by value.
     private static String setProblem(String setType, JsonNode members) {
         if (members.isEmpty()) {
             return emptySetProblem(setType);
         }
         if ("NS".equals(setType)) {
+            if (holdsNull(members)) {
+                DynamoDbNumberUtils.requireNumberSetInReadOrder(members);
+            }
             for (JsonNode member : members) {
                 String problem = member.isString() ? DynamoDbNumberUtils.itemNumberProblem(JsonNodes.asText(member)) : null;
                 if (problem != null) {
                     return problem;
                 }
             }
+        } else if (holdsNull(members)) {
+            return nullMemberProblem(setType);
         }
         List<JsonNode> held = DynamoDbSetOrder.orderAtFirstRepeat(setType, members);
         if (held == null) {
@@ -114,6 +160,28 @@ final class DynamoDbAttributeValueValidator {
             case "NS" -> "An number set  may not be empty";
             case "BS" -> "Binary sets should not be empty";
             default -> "An string set  may not be empty";
+        };
+    }
+
+    static void requireNoNullMember(String setType, JsonNode members) {
+        members.forEach(member -> requireNotNullMember(setType, member));
+    }
+
+    static void requireNotNullMember(String setType, JsonNode member) {
+        if (member.isNull()) {
+            throw validationEx(nullMemberProblem(setType));
+        }
+    }
+
+    private static boolean holdsNull(JsonNode members) {
+        return members.valueStream().anyMatch(JsonNode::isNull);
+    }
+
+    private static String nullMemberProblem(String setType) {
+        return INVALID + switch (setType) {
+            case "NS" -> "Numeric sets may not contain null";
+            case "BS" -> "Binary sets may not contain null or empty values";
+            default -> "An string set may not have a null string as a member";
         };
     }
 
@@ -158,11 +226,15 @@ final class DynamoDbAttributeValueValidator {
         requireOneType(value);
     }
 
+    static List<String> typesOf(JsonNode value) {
+        return TYPES.stream().filter(value::has).toList();
+    }
+
     static String typeOf(JsonNode value) {
         if (!value.isObject()) {
             throw serializationEx("Unexpected value type in payload");
         }
-        List<String> types = TYPES.stream().filter(value::has).toList();
+        List<String> types = typesOf(value);
         if (types.isEmpty()) {
             throw validationEx("Supplied AttributeValue is empty, must contain exactly one of the supported datatypes");
         }
@@ -175,32 +247,19 @@ final class DynamoDbAttributeValueValidator {
 
     // AWS counts a top-level attribute as level 1 and allows a leaf down to level 32.
     static void requireNestingWithinLimit(JsonNode attributes) {
-        requireNestingWithinLimit(attributes, true);
-    }
-
-    // Batch and transact writes report the limit without the validation envelope.
-    static void requireNestingWithinLimit(JsonNode attributes, boolean inValidationEnvelope) {
-        requireNestingWithin(attributes, MAX_NESTING_LEVELS, inValidationEnvelope);
-    }
-
-    // DynamoDB lets an expression or condition value nest one level deeper than an item attribute.
-    static void requireValueNestingWithinLimit(JsonNode values, boolean inValidationEnvelope) {
-        requireNestingWithin(values, MAX_NESTING_LEVELS + 1, inValidationEnvelope);
-    }
-
-    private static void requireNestingWithin(JsonNode attributes, int maxLevels, boolean inValidationEnvelope) {
-        if (!nestingWithin(attributes, maxLevels)) {
-            throw validationEx((inValidationEnvelope ? "1 validation error detected: " : "")
-                    + "Nesting Levels have exceeded supported limits: "
-                    + "Attributes in the item have nested levels beyond supported limit");
+        if (!nestingWithinLimit(attributes)) {
+            throw validationEx(NESTED_BEYOND_LIMIT);
         }
     }
 
     static final String NESTING_EXCEEDED = "Nesting Levels have exceeded supported limits";
 
+    private static final String NESTED_BEYOND_LIMIT = NESTING_EXCEEDED
+            + ": Attributes in the item have nested levels beyond supported limit";
+
     static void requireParameterLevelWithinLimit(int level) {
         if (MAX_NESTING_LEVELS + 1 < level) {
-            throw validationEx(NESTING_EXCEEDED + ": Attributes in the item have nested levels beyond supported limit");
+            throw validationEx(NESTED_BEYOND_LIMIT);
         }
     }
 
@@ -222,56 +281,37 @@ final class DynamoDbAttributeValueValidator {
 
     static final String EMPTY_ATTRIBUTE_NAME = "Empty attribute name";
 
-    static void requireNonEmptyNames(JsonNode attributes) {
-        if (attributes != null && attributes.has("")) {
-            throw validationEx(EMPTY_ATTRIBUTE_NAME);
-        }
+    // A number fault, a fault of a number set and a repeated set member come without the start key.
+    static boolean olderValidatorNamesStartKey(String problem) {
+        return problem.startsWith("Supplied AttributeValue ") || problem.startsWith(NULL_VALUE)
+                || List.of(FALSE_NULL, EMPTY_ATTRIBUTE_NAME, NESTED_BEYOND_LIMIT, emptySetProblem("SS"),
+                        emptySetProblem("BS"), nullMemberProblem("SS"), nullMemberProblem("BS")).contains(problem);
     }
 
-    static void requireNonEmptyMemberNames(JsonNode values) {
-        if (values == null) {
-            return;
+    // DynamoDB's newer validator gives up on a value that is anything but one type it knows.
+    static boolean needsOlderValidator(JsonNode value) {
+        if (!value.isObject()) {
+            return value.isNull();
         }
-        for (JsonNode value : values) {
-            if (hasEmptyMemberName(value)) {
-                throw validationEx(EMPTY_ATTRIBUTE_NAME);
-            }
-        }
-    }
-
-    private static boolean hasEmptyMemberName(JsonNode value) {
-        JsonNode members = value.path("M");
-        if (members.has("")) {
-            return true;
-        }
-        for (JsonNode member : members) {
-            if (hasEmptyMemberName(member)) {
-                return true;
-            }
-        }
-        for (JsonNode element : value.path("L")) {
-            if (hasEmptyMemberName(element)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    static boolean hasUnknownMember(JsonNode value) {
-        if (value.properties().stream().anyMatch(member -> !TYPES.contains(member.getKey()))) {
+        if (value.size() != 1 || isUnknown(value.properties().iterator().next())) {
             return true;
         }
         for (JsonNode member : value.path("M")) {
-            if (hasUnknownMember(member)) {
+            if (needsOlderValidator(member)) {
                 return true;
             }
         }
         for (JsonNode element : value.path("L")) {
-            if (hasUnknownMember(element)) {
+            if (needsOlderValidator(element)) {
                 return true;
             }
         }
-        return false;
+        return Stream.of("SS", "NS", "BS").anyMatch(setType -> holdsNull(value.path(setType)));
+    }
+
+    // DynamoDB reads a null member as one it does not know.
+    private static boolean isUnknown(Map.Entry<String, JsonNode> member) {
+        return member.getValue().isNull() || !TYPES.contains(member.getKey());
     }
 
     private static int depthOf(JsonNode value) {
@@ -297,12 +337,11 @@ final class DynamoDbAttributeValueValidator {
         }
     }
 
-    // A PartiQL parameter takes a member set to null as absent.
-    static JsonNode dropNullMembers(JsonNode value) {
+    static JsonNode dropUnknownMembers(JsonNode value) {
         if (value instanceof ObjectNode object) {
-            object.properties().removeIf(member -> member.getValue().isNull());
-            object.path("M").forEach(DynamoDbAttributeValueValidator::dropNullMembers);
-            object.path("L").forEach(DynamoDbAttributeValueValidator::dropNullMembers);
+            object.properties().removeIf(DynamoDbAttributeValueValidator::isUnknown);
+            object.path("M").forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
+            object.path("L").forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
         }
         return value;
     }
@@ -315,7 +354,8 @@ final class DynamoDbAttributeValueValidator {
             requireBase64Text(value.get("B"));
         }
         if (value.has("BS")) {
-            value.get("BS").forEach(DynamoDbAttributeValueValidator::requireBase64Text);
+            value.get("BS").valueStream().filter(member -> !member.isNull())
+                    .forEach(DynamoDbAttributeValueValidator::requireBase64Text);
         }
         if (value.has("L")) {
             value.get("L").forEach(DynamoDbAttributeValueValidator::requireBase64);
@@ -325,20 +365,51 @@ final class DynamoDbAttributeValueValidator {
         }
     }
 
-    // AWS checks the length before the alphabet, and names only the length.
     private static void requireBase64Text(JsonNode encoded) {
         if (!encoded.isString()) {
             throw serializationEx("only base-64-encoded strings are convertible to bytes");
         }
-        String text = JsonNodes.asText(encoded);
+        requireBase64Text(JsonNodes.asText(encoded));
+    }
+
+    // AWS checks the length before the alphabet, and names only the length.
+    static String requireBase64Text(String text) {
+        if (text.length() == 1) {
+            throw serializationEx("Buffer is too short for base64 encoding");
+        }
         if (text.length() % 4 != 0) {
             throw serializationEx("Base64 encoded length is expected a multiple of 4 bytes but found: " + text.length());
         }
-        try {
-            Base64.getDecoder().decode(text);
-        } catch (IllegalArgumentException e) {
-            throw serializationEx("Unexpected value type in payload");
+        int padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
+        int last = 0;
+        for (int i = 0; i < text.length() - padding; i++) {
+            last = base64Value(text.charAt(i));
+            if (last < 0) {
+                throw serializationEx("Unexpected value type in payload");
+            }
         }
+        if ((last & (padding == 2 ? 0b1111 : padding == 1 ? 0b11 : 0)) != 0) {
+            // "dectected" is DynamoDB's own spelling.
+            throw serializationEx("Invalid last non-pad Base64 character dectected");
+        }
+        return text;
+    }
+
+    static String padBase64Text(String text) {
+        return requireBase64Text(text + "=".repeat((4 - text.length() % 4) % 4));
+    }
+
+    private static int base64Value(char c) {
+        if ('A' <= c && c <= 'Z') {
+            return c - 'A';
+        }
+        if ('a' <= c && c <= 'z') {
+            return c - 'a' + 26;
+        }
+        if ('0' <= c && c <= '9') {
+            return c - '0' + 52;
+        }
+        return c == '+' ? 62 : c == '/' ? 63 : -1;
     }
 
     private static AwsException validationEx(String message) {

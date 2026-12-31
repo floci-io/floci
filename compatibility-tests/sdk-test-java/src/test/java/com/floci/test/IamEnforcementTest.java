@@ -441,8 +441,8 @@ class IamEnforcementTest {
 
     @Test
     @Order(9)
-    @DisplayName("AWS JSON 1.0 SQS authorization denial returns HTTP 400")
-    void json10AccessDeniedReturns400() {
+    @DisplayName("AWS JSON 1.0 SQS authorization denial returns HTTP 403")
+    void sqsAccessDeniedReturns403() {
         assumeEnforcementEnabled();
         try (SqsClient sqs = SqsClient.builder()
                 .endpointOverride(TestFixtures.endpoint())
@@ -451,7 +451,7 @@ class IamEnforcementTest {
                 .build()) {
             assertThatThrownBy(sqs::listQueues)
                     .isInstanceOfSatisfying(SqsException.class, error -> {
-                        assertThat(error.statusCode()).isEqualTo(400);
+                        assertThat(error.statusCode()).isEqualTo(403);
                         assertThat(error.awsErrorDetails().errorCode()).isEqualTo("AccessDeniedException");
                     });
         }

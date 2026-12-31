@@ -5,11 +5,13 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.athena.AthenaClient;
 import software.amazon.awssdk.services.athena.model.*;
+import software.amazon.awssdk.services.athena.model.Tag; // Athena's, not the Tag JUnit's wildcard brings in
 import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.s3.S3Client;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -161,8 +163,8 @@ class AthenaTest {
 
     @Test
     @Order(7)
-    @DisplayName("getTableMetadata must unmarshal timestamps successfully")
-    void getTableMetadataTimestampsCanBeUnmarshalledBySdk() {
+    @DisplayName("Table metadata unmarshals its timestamps, and AttributesToGet leaves the rest of it out")
+    void tableMetadataIsReadWholeOrByAttribute() {
         GlueClient glue = TestFixtures.glueClient();
         String dbName = "athena_ts_test_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
         String tableName = "orders";
@@ -196,6 +198,11 @@ class AthenaTest {
             assertThat(response.tableMetadata().lastAccessTime())
                     .as("lastAccessTime must be parseable by the AWS SDK")
                     .isNotNull();
+
+            assertThat(athena.listTableMetadata(r -> r.catalogName("AwsDataCatalog").databaseName(dbName)
+                    .attributesToGet(TableAttributes.NAME, TableAttributes.TABLE_TYPE)).tableMetadataList())
+                    .containsExactly(TableMetadata.builder()
+                            .name(tableName).tableType("EXTERNAL_TABLE").parameters(Map.of()).build());
         } finally {
             try {
                 glue.deleteTable(r -> r.databaseName(dbName).name(tableName));
@@ -219,7 +226,7 @@ class AthenaTest {
                 StartQueryExecutionResponse started = athena.startQueryExecution(
                         StartQueryExecutionRequest.builder()
                                 .queryString("CREATE DATABASE IF NOT EXISTS " + dbName
-                                        + " LOCATION '" + location + "'")
+                                        + " COMMENT 'Returned orders' LOCATION '" + location + "'")
                                 .workGroup("primary")
                                 .build());
 
@@ -232,7 +239,8 @@ class AthenaTest {
                 QueryExecution execution = athena.getQueryExecution(r -> r
                         .queryExecutionId(started.queryExecutionId())).queryExecution();
                 assertThat(execution.statementType()).isEqualTo(StatementType.DDL);
-                assertThat(execution.resultConfiguration()).isNull();
+                assertThat(execution.resultConfiguration().outputLocation())
+                        .endsWith("/" + started.queryExecutionId() + ".txt");
 
                 GetQueryResultsResponse results = athena.getQueryResults(r -> r
                         .queryExecutionId(started.queryExecutionId()));
@@ -241,6 +249,14 @@ class AthenaTest {
 
                 assertThat(glue.getDatabase(r -> r.name(dbName)).database().locationUri())
                         .isEqualTo(location);
+                Database database = athena.getDatabase(r -> r.catalogName("AwsDataCatalog").databaseName(dbName))
+                        .database();
+                assertThat(database.name()).isEqualTo(dbName);
+                assertThat(database.description()).isEqualTo("Returned orders");
+                assertThat(athena.listDatabasesPaginator(r -> r.catalogName("AwsDataCatalog").maxResults(1)).stream()
+                        .flatMap(page -> page.databaseList().stream()))
+                        .contains(database)
+                        .doesNotHaveDuplicates();
             } finally {
                 try {
                     glue.deleteDatabase(r -> r.name(dbName));
@@ -362,10 +378,10 @@ class AthenaTest {
     @Order(10)
     @DisplayName("listTagsForResource returns the tags set on workgroup creation")
     void listTagsForResourceReturnsTagsSetOnCreation() {
-        String groupName = "sdk-tags-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String groupName = TestFixtures.uniqueName("sdk-tags");
         athena.createWorkGroup(CreateWorkGroupRequest.builder()
                 .name(groupName)
-                .tags(software.amazon.awssdk.services.athena.model.Tag.builder()
+                .tags(Tag.builder()
                         .key("env").value("prod").build())
                 .build());
 
@@ -383,7 +399,7 @@ class AthenaTest {
     @Order(11)
     @DisplayName("updateWorkGroup round-trips changes through the Athena SDK")
     void updateWorkGroupRoundTripsThroughSdk() {
-        String groupName = "sdk-update-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        String groupName = TestFixtures.uniqueName("sdk-update");
         athena.createWorkGroup(CreateWorkGroupRequest.builder()
                 .name(groupName)
                 .description("before")
@@ -421,9 +437,8 @@ class AthenaTest {
     @Order(12)
     @DisplayName("a query in a work group that enforces its configuration writes its result there")
     void aQueryWritesItsResultToTheLocationItsWorkGroupEnforces() throws InterruptedException {
-        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
-        String groupName = "sdk-enforced-" + suffix;
-        String bucket = "sdk-athena-wg-" + suffix;
+        String groupName = TestFixtures.uniqueName("sdk-enforced");
+        String bucket = TestFixtures.uniqueName("sdk-athena-wg");
         try (S3Client s3 = TestFixtures.s3Client()) {
             s3.createBucket(r -> r.bucket(bucket));
             try {
@@ -473,5 +488,227 @@ class AthenaTest {
                 }
             }
         }
+    }
+
+    @Test
+    @Order(13)
+    @DisplayName("to_iso8601 writes a zoned timestamp with the wall time and offset of its zone")
+    void toIso8601WritesAZonedTimestampInItsZone() throws InterruptedException {
+        ResultSet results = resultsOf("SELECT "
+                + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 17:22:50.946', 'Asia/Tokyo')) AS named, "
+                + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 17:22:50.946', '+09:00')) AS by_offset, "
+                + "to_iso8601(from_iso8601_timestamp('2026-12-02T17:22:50.946+09:00')) AS parsed, "
+                + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 08:22:50.946', 'UTC')) AS utc");
+
+        assertThat(results.rows()).hasSize(2);
+        assertThat(results.rows().get(0).data()).extracting(Datum::varCharValue)
+                .containsExactly("named", "by_offset", "parsed", "utc");
+        assertThat(results.rows().get(1).data()).extracting(Datum::varCharValue)
+                .containsExactly("2026-12-02T17:22:50.946+09:00", "2026-12-02T17:22:50.946+09:00",
+                        "2026-12-02T17:22:50.946+09:00", "2026-12-02T08:22:50.946Z");
+    }
+
+    @Test
+    @Order(14)
+    @DisplayName("a named query round-trips through create, list, update and delete")
+    void namedQueryRoundTripsThroughSdk() {
+        String groupName = TestFixtures.uniqueName("sdk-named");
+        athena.createWorkGroup(CreateWorkGroupRequest.builder().name(groupName).build());
+        try {
+            String id = athena.createNamedQuery(CreateNamedQueryRequest.builder()
+                    .name("daily")
+                    .database("default")
+                    .queryString("SELECT 1")
+                    .workGroup(groupName)
+                    .build()).namedQueryId();
+
+            assertThat(athena.listNamedQueries(r -> r.workGroup(groupName)).namedQueryIds())
+                    .containsExactly(id);
+            assertThat(athena.batchGetNamedQuery(r -> r.namedQueryIds(id)).namedQueries())
+                    .extracting(NamedQuery::namedQueryId)
+                    .containsExactly(id);
+
+            athena.updateNamedQuery(r -> r.namedQueryId(id).name("renamed").queryString("SELECT 2"));
+
+            NamedQuery namedQuery = athena.getNamedQuery(r -> r.namedQueryId(id)).namedQuery();
+            assertThat(namedQuery.name()).isEqualTo("renamed");
+            assertThat(namedQuery.queryString()).isEqualTo("SELECT 2");
+            assertThat(namedQuery.workGroup()).isEqualTo(groupName);
+
+            athena.deleteNamedQuery(r -> r.namedQueryId(id));
+
+            assertThat(athena.listNamedQueries(r -> r.workGroup(groupName)).namedQueryIds()).isEmpty();
+        } finally {
+            athena.deleteWorkGroup(r -> r.workGroup(groupName).recursiveDeleteOption(true));
+        }
+    }
+
+    @Test
+    @Order(15)
+    @DisplayName("untagResource removes every tag key it names")
+    void untagResourceRemovesEveryKeyItNames() {
+        String groupName = TestFixtures.uniqueName("sdk-untag");
+        String arn = TestFixtures.arn("athena", "000000000000", "workgroup/" + groupName);
+        athena.createWorkGroup(CreateWorkGroupRequest.builder().name(groupName).build());
+        try {
+            athena.tagResource(r -> r.resourceARN(arn).tags(
+                    Tag.builder().key("team").value("data").build(),
+                    Tag.builder().key("stage").value("dev").build(),
+                    Tag.builder().key("owner").value("Alice").build()));
+
+            athena.untagResource(r -> r.resourceARN(arn).tagKeys("team", "stage"));
+
+            assertThat(athena.listTagsForResource(r -> r.resourceARN(arn)).tags())
+                    .extracting(Tag::key)
+                    .containsExactly("owner");
+        } finally {
+            athena.deleteWorkGroup(r -> r.workGroup(groupName));
+        }
+    }
+
+    @Test
+    @Order(16)
+    @DisplayName("listWorkGroups pages through MaxResults and NextToken")
+    void listWorkGroupsPagesThroughMaxResultsAndNextToken() {
+        String first = TestFixtures.uniqueName("sdk-page");
+        String second = TestFixtures.uniqueName("sdk-page");
+        athena.createWorkGroup(CreateWorkGroupRequest.builder().name(first).build());
+        athena.createWorkGroup(CreateWorkGroupRequest.builder().name(second).build());
+        try {
+            ListWorkGroupsResponse page = athena.listWorkGroups(r -> r.maxResults(1));
+
+            assertThat(page.workGroups()).hasSize(1);
+            assertThat(page.nextToken()).isNotBlank();
+
+            List<ListWorkGroupsResponse> pages = athena.listWorkGroupsPaginator(r -> r.maxResults(1)).stream()
+                    .toList();
+            // A request that carries NextToken keeps the page size too.
+            assertThat(pages).allSatisfy(response -> assertThat(response.workGroups()).hasSizeLessThanOrEqualTo(1));
+
+            List<String> names = pages.stream()
+                    .flatMap(response -> response.workGroups().stream())
+                    .map(WorkGroupSummary::name)
+                    .toList();
+            assertThat(names).contains(first, second).doesNotHaveDuplicates();
+        } finally {
+            athena.deleteWorkGroup(r -> r.workGroup(first));
+            athena.deleteWorkGroup(r -> r.workGroup(second));
+        }
+    }
+
+    @Test
+    @Order(17)
+    @DisplayName("a data catalog round-trips through create, list, update and delete")
+    void dataCatalogRoundTripsThroughSdk() {
+        String name = TestFixtures.uniqueName("sdk-catalog");
+        Map<String, String> parameters = Map.of("metadata-function",
+                TestFixtures.arn("lambda", "000000000000", "function:catalog"));
+        athena.createDataCatalog(r -> r.name(name).type(DataCatalogType.HIVE).parameters(parameters));
+        try {
+            assertThat(athena.listDataCatalogsPaginator(r -> {}).stream()
+                    .flatMap(response -> response.dataCatalogsSummary().stream())
+                    .map(DataCatalogSummary::catalogName))
+                    .contains(name);
+
+            athena.updateDataCatalog(r -> r.name(name).type(DataCatalogType.HIVE)
+                    .description("updated").parameters(parameters));
+
+            DataCatalog catalog = athena.getDataCatalog(r -> r.name(name)).dataCatalog();
+            assertThat(catalog.type()).isEqualTo(DataCatalogType.HIVE);
+            assertThat(catalog.description()).isEqualTo("updated");
+        } finally {
+            athena.deleteDataCatalog(r -> r.name(name));
+        }
+
+        assertThatThrownBy(() -> athena.getDataCatalog(r -> r.name(name)))
+                .isInstanceOf(InvalidRequestException.class);
+    }
+
+    @Test
+    @Order(18)
+    @DisplayName("a query in a DuckDB work group runs as DuckDB SQL and returns DuckDB's names, types and values")
+    void aDuckDbWorkGroupRunsItsQueriesAsDuckDbSql() throws InterruptedException {
+        String groupName = TestFixtures.uniqueName("sdk-duckdb");
+        athena.createWorkGroup(r -> r.name(groupName)
+                .configuration(c -> c.engineVersion(v -> v.selectedEngineVersion("DuckDB"))));
+        try {
+            // Engine version 3 counts no whole day between the two values.
+            String id = athena.startQueryExecution(StartQueryExecutionRequest.builder()
+                    .queryString("SELECT date_diff('day', TIMESTAMP '2026-12-02 23:00:00', "
+                            + "TIMESTAMP '2026-12-03 01:00:00') AS d, TIMESTAMP '2026-12-02 10:00:00' AS ts, 1 + 1")
+                    .workGroup(groupName)
+                    .resultConfiguration(ResultConfiguration.builder()
+                            .outputLocation("s3://floci-athena-results/sdk-tests/")
+                            .build())
+                    .build()).queryExecutionId();
+
+            QueryExecutionStatus status = TestFixtures.awaitAthenaQueryTerminal(athena, id, Duration.ofSeconds(60));
+            assertThat(status.state())
+                    .as("Athena query did not succeed: %s", status.stateChangeReason())
+                    .isEqualTo(QueryExecutionState.SUCCEEDED);
+            EngineVersion engineVersion =
+                    athena.getQueryExecution(r -> r.queryExecutionId(id)).queryExecution().engineVersion();
+            assertThat(engineVersion.selectedEngineVersion()).isEqualTo("DuckDB");
+            assertThat(engineVersion.effectiveEngineVersion()).isEqualTo("DuckDB");
+
+            ResultSet results = athena.getQueryResults(r -> r.queryExecutionId(id)).resultSet();
+            assertThat(results.resultSetMetadata().columnInfo()).extracting(ColumnInfo::name)
+                    .containsExactly("d", "ts", "(1 + 1)");
+            assertThat(results.resultSetMetadata().columnInfo()).extracting(ColumnInfo::type)
+                    .containsExactly("BIGINT", "TIMESTAMP", "INTEGER");
+            assertThat(results.rows()).hasSize(2);
+            assertThat(results.rows().get(1).data()).extracting(Datum::varCharValue)
+                    .containsExactly("1", "2026-12-02 10:00:00", "2");
+        } finally {
+            athena.deleteWorkGroup(r -> r.workGroup(groupName).recursiveDeleteOption(true));
+        }
+    }
+
+    @Test
+    @Order(19)
+    @DisplayName("regexp_like selects a boolean and filters rows, and is NULL for a NULL argument")
+    void regexpLikeMatchesAnywhereInTheString() throws InterruptedException {
+        ResultSet results = resultsOf("SELECT name, regexp_like(name, '^[a-z]+$') AS matches "
+                + "FROM (VALUES (1, 'plan'), (2, 'plan 9'), (3, NULL), (4, 'order')) AS t (id, name) "
+                + "WHERE name IS NULL OR regexp_like(name, 'la') ORDER BY id");
+
+        assertThat(results.resultSetMetadata().columnInfo()).extracting(ColumnInfo::type)
+                .containsExactly("varchar", "boolean");
+        assertThat(results.rows()).hasSize(4);
+        assertThat(results.rows().get(1).data()).extracting(Datum::varCharValue).containsExactly("plan", "true");
+        assertThat(results.rows().get(2).data()).extracting(Datum::varCharValue).containsExactly("plan 9", "false");
+        assertThat(results.rows().get(3).data()).extracting(Datum::varCharValue).containsExactly(null, null);
+    }
+
+    @Test
+    @Order(20)
+    @DisplayName("regexp_replace replaces every match, fills in groups, and removes the matches without a replacement")
+    void regexpReplaceReplacesEveryMatch() throws InterruptedException {
+        ResultSet results = resultsOf("SELECT regexp_replace(s, '(\\d+)([ab]) ', '3c$2 ') AS replaced, "
+                + "regexp_replace(s, '\\d+[ab] ') AS removed "
+                + "FROM (VALUES (1, '1a 2b 14m'), (2, NULL)) AS t (id, s) ORDER BY id");
+
+        assertThat(results.resultSetMetadata().columnInfo()).extracting(ColumnInfo::type)
+                .containsExactly("varchar", "varchar");
+        assertThat(results.rows()).hasSize(3);
+        assertThat(results.rows().get(1).data()).extracting(Datum::varCharValue).containsExactly("3ca 3cb 14m", "14m");
+        assertThat(results.rows().get(2).data()).extracting(Datum::varCharValue).containsExactly(null, null);
+    }
+
+    /** The results of {@code sql} in the primary work group, which has to succeed. */
+    private static ResultSet resultsOf(String sql) throws InterruptedException {
+        String id = athena.startQueryExecution(StartQueryExecutionRequest.builder()
+                .queryString(sql)
+                .workGroup("primary")
+                .resultConfiguration(ResultConfiguration.builder()
+                        .outputLocation("s3://floci-athena-results/sdk-tests/")
+                        .build())
+                .build()).queryExecutionId();
+
+        QueryExecutionStatus status = TestFixtures.awaitAthenaQueryTerminal(athena, id, Duration.ofSeconds(60));
+        assertThat(status.state())
+                .as("Athena query did not succeed: %s", status.stateChangeReason())
+                .isEqualTo(QueryExecutionState.SUCCEEDED);
+        return athena.getQueryResults(r -> r.queryExecutionId(id)).resultSet();
     }
 }

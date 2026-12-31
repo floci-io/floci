@@ -9,6 +9,11 @@
     <module name="SuppressionFilter">
         <property name="file" value="${config_loc}/suppressions.xml"/>
     </module>
+    <!-- AGENTS.md bans wildcard imports in src/main only. Tests and compatibility-tests keep theirs. -->
+    <module name="SuppressionSingleFilter">
+        <property name="id" value="NoStarImport"/>
+        <property name="files" value="^(?!.*[\\/]src[\\/]main[\\/]).*$|[\\/]compatibility-tests[\\/]"/>
+    </module>
     <module name="TreeWalker">
         <!-- IntelliJ layout: other imports, javax, java, then static imports. -->
         <module name="ImportOrder">
@@ -25,6 +30,9 @@
             <property name="message" value="^'java\..*' should be separated from previous imports\.$"/>
             <property name="query"
                       value="//IMPORT[preceding-sibling::IMPORT[1]//IDENT[@text='javax' and not(preceding-sibling::*)]]"/>
+        </module>
+        <module name="AvoidStarImport">
+            <property name="id" value="NoStarImport"/>
         </module>
         <!-- Reviewers need the concrete type, such as LinkedHashMap versus Map.
              Record pattern components (case Node(var left, var right)) are allowed. -->

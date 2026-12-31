@@ -14,7 +14,8 @@ SCHEMA = {
         "Target": {"type": "object", "required": ["Id"], "properties": {
             "Id": {"type": "string"},
             "Retry": {"$ref": "#/definitions/Retry"},
-            "Labels": {"type": "array", "items": {"type": "string"}},
+            "Labels": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5,
+                       "uniqueItems": True, "insertionOrder": False},
             "Headers": {"type": "object", "patternProperties": {"^.+$": {"type": "string"}}},
             "Body": {"type": ["string", "object"]},
             "Children": {"type": "array", "items": {"$ref": "#/definitions/Target"}},
@@ -55,7 +56,8 @@ def test_each_schema_type_becomes_a_shape(monkeypatch):
         "Id": "String", "Retry": "AWS::Test::Thing/Retry", "Labels": "AWS::Test::Thing/Target.Labels",
         "Headers": "AWS::Test::Thing/Target.Headers", "Body": "Json", "Children": "AWS::Test::Thing/Target.Children"},
         "required": ["Id"]}
-    assert shapes["AWS::Test::Thing/Target.Labels"] == {"type": "list", "member": "String"}
+    assert shapes["AWS::Test::Thing/Target.Labels"] == {
+        "type": "list", "member": "String", "minItems": 1, "maxItems": 5, "uniqueItems": True}
     assert shapes["AWS::Test::Thing/Target.Headers"] == {"type": "map", "value": "String"}
     assert shapes["AWS::Test::Thing/Target.Children"] == {"type": "list", "member": "AWS::Test::Thing/Target"}
     assert shapes["AWS::Test::Thing/Retry"] == {"type": "structure", "members": {
@@ -66,8 +68,22 @@ def test_each_schema_type_becomes_a_shape(monkeypatch):
         assert shapes[name] == {"type": kind}
 
 
-def test_the_vendored_file_is_well_formed():
-    assert r.validate(json.loads(r.OUTPUT.read_text(encoding="utf-8"))) == []
+def test_the_rendered_document_reads_back_with_a_line_per_shape(monkeypatch):
+    monkeypatch.setattr(r, "RESOURCE_TYPES", ["AWS::Test::Thing"])
+    document = r.build({"AWS::Test::Thing": SCHEMA}, "schemas test")
+
+    text = r.render(document)
+
+    assert json.loads(text) == document
+    assert '\n    "AWS::Test::Thing.Targets": {"type": "list", "member": "AWS::Test::Thing/Target"},\n' in text
+
+
+def test_the_vendored_file_is_well_formed_and_as_rendered():
+    text = r.OUTPUT.read_text(encoding="utf-8")
+    document = json.loads(text)
+
+    assert r.validate(document) == []
+    assert r.render(document) == text
 
 
 def test_ses_event_destination_shape_preserves_nested_schema_constraints():
@@ -94,6 +110,7 @@ def test_validate_names_a_missing_shape_and_a_broken_anchor():
     doc["shapes"]["AWS::Events::Rule/RetryPolicy"]["members"]["MaximumRetryAttempts"] = "String"
     doc["shapes"]["AWS::Events::Rule/Target"]["members"]["Gone"] = "AWS::Events::Rule/Gone"
     doc["shapes"]["AWS::ECS::TaskDefinition/Tmpfs"]["required"] = ["Size", "Absent"]
+    del doc["shapes"]["AWS::CloudWatch::ResourceMetricsConfiguration.MetricSelections"]["maxItems"]
 
     problems = r.validate(doc)
 
@@ -101,6 +118,8 @@ def test_validate_names_a_missing_shape_and_a_broken_anchor():
     assert any("AWS::Events::Rule/RetryPolicy.MaximumRetryAttempts" in problem for problem in problems)
     assert any("requires 'Absent', which it does not declare" in problem for problem in problems)
     assert any("AWS::ECS::TaskDefinition/Tmpfs to require ['Size']" in problem for problem in problems)
+    assert any("AWS::CloudWatch::ResourceMetricsConfiguration.MetricSelections to be a list" in problem
+               for problem in problems)
 
 
 def test_verify_reports_a_schema_aws_has_changed(tmp_path, monkeypatch):

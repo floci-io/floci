@@ -4,14 +4,20 @@ import io.floci.aws.services.appsync.graphql.AppSyncErrorFormatter;
 import io.floci.aws.services.appsync.graphql.SchemaCreationWorker;
 import io.floci.aws.services.appsync.graphql.SchemaRegistry;
 import io.floci.aws.testing.AppSyncRequests;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.DynamoDbTableFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.appsync.AppSyncClient;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 
 import java.util.List;
 import java.util.Map;
@@ -241,6 +247,51 @@ class AppSyncExecutionIntegrationTest {
     }
 
     @Test
+    void vtlVersionControlsHowGetItemHandlesAMissingItemAndADataSourceError() {
+        startSchema(apiId, "type Query { legacy: String current: String }");
+        AppSyncRequests.awaitSchemaSuccess(apiId, AUTH);
+        String table = "Items-" + UUID.randomUUID();
+        try (AppSyncClient appSync = AwsTestClients.create(AppSyncClient.builder(), "test", Region.US_EAST_1);
+             DynamoDbClient dynamoDb = AwsTestClients.create(DynamoDbClient.builder(), "test", Region.US_EAST_1)) {
+            DynamoDbTableFixtures.createKeyedTable(dynamoDb, table);
+            try {
+                appSync.createDataSource(r -> r.apiId(apiId).name("Items").type("AMAZON_DYNAMODB")
+                        .serviceRoleArn("arn:aws:iam::000000000000:role/ReadItems")
+                        .dynamodbConfig(d -> d.tableName(table).awsRegion("us-east-1")));
+                Map.of("legacy", "2017-02-28", "current", "2018-05-29").forEach((field, version) ->
+                        appSync.createResolver(r -> r.apiId(apiId).typeName("Query").fieldName(field)
+                                .dataSourceName("Items").requestMappingTemplate("""
+                                        {"version":"%s","operation":"GetItem","key":{"pk":{"S":"missing"}}}
+                                        """.formatted(version)).responseMappingTemplate("\"response ran\"")));
+
+                queryBothVersions()
+                        .body("data", hasKey("legacy"))
+                        .body("data.legacy", nullValue())
+                        .body("data.current", equalTo("response ran"))
+                        .body("errors", nullValue());
+            } finally {
+                dynamoDb.deleteTable(r -> r.tableName(table));
+            }
+
+            queryBothVersions()
+                    .body("data.legacy", nullValue())
+                    .body("data.current", equalTo("response ran"))
+                    .body("errors", hasSize(1))
+                    .body("errors[0].path", contains("legacy"))
+                    .body("errors[0].errorType", equalTo("ResourceNotFoundException"))
+                    .body("errors[0].data", equalTo("response ran"));
+        }
+    }
+
+    private ValidatableResponse queryBothVersions() {
+        return given().header("x-api-key", apiKey)
+                .contentType("application/json")
+                .body("{\"query\":\"{ legacy current }\"}")
+                .post("/v1/apis/" + apiId + "/graphql")
+                .then().statusCode(200);
+    }
+
+    @Test
     void variablesAndOperationNameExecuteSelectedOp() {
         String multiApi = createApi("multi-" + UUID.randomUUID().toString().substring(0, 8));
         String multiKey = createApiKey(multiApi);
@@ -262,6 +313,30 @@ class AppSyncExecutionIntegrationTest {
         .then()
             .statusCode(200)
             .body("data.hello", nullValue());
+    }
+
+    @Test
+    void aVariableSentAsNullExecutes() {
+        String nullApi = createApi("null-" + UUID.randomUUID().toString().substring(0, 8));
+        String nullKey = createApiKey(nullApi);
+        startSchema(nullApi, "type Query { hello(limit: Int): String }");
+        AppSyncRequests.awaitSchemaSuccess(nullApi, AUTH);
+
+        given()
+            .header("x-api-key", nullKey)
+            .contentType("application/json")
+            .body("""
+                {
+                  "query": "query Hello($limit: Int) { hello(limit: $limit) }",
+                  "variables": {"limit": null}
+                }
+                """)
+        .when()
+            .post("/v1/apis/" + nullApi + "/graphql")
+        .then()
+            .statusCode(200)
+            .body("data.hello", nullValue())
+            .body("errors", nullValue());
     }
 
     @Test

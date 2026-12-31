@@ -1,7 +1,8 @@
 package io.floci.aws.config;
 
-import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.tls.CertificateMetadata;
 import io.quarkus.tls.CertificateUpdatedEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -13,6 +14,7 @@ import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -112,6 +114,14 @@ class TlsCertificateManagerTest extends TlsCertificateManagerFixture {
     }
 
     @Test
+    void hostsGivenTogetherAreAddedWithOneReissue() throws Exception {
+        manager().ensureHosts(Arrays.asList(NEW_HOST, "public.example.com", null, "b.dev.localhost.floci.io"));
+
+        assertEquals(List.of(NEW_HOST, "b.dev.localhost.floci.io"), readMetadata().getLearnedHostnames());
+        verify(defaultTls, times(1)).reload();
+    }
+
+    @Test
     void learnedHostsSurviveANewManagerInstance() throws Exception {
         manager().ensureHost(NEW_HOST);
 
@@ -206,7 +216,7 @@ class TlsCertificateManagerTest extends TlsCertificateManagerFixture {
     @Test
     void servesTheNamesOfAUserProvidedCertificate() throws Exception {
         Path userCert = tempDir.resolve("user.crt");
-        Files.writeString(userCert, ca.issueServerCertificate("floci", List.of("floci", "10.0.0.5"), KeyAlgorithm.RSA_2048, null)
+        Files.writeString(userCert, ca.issueServerCertificate("floci", List.of("floci", "10.0.0.5"), TlsKeyAlgorithm.RSA_2048, null)
                 .certificatePem());
         when(config.tls().certPath()).thenReturn(Optional.of(userCert.toString()));
         TlsCertificateManager m = manager();

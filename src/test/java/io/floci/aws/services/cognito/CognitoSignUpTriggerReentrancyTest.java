@@ -4,7 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
@@ -18,6 +17,7 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -80,7 +80,7 @@ class CognitoSignUpTriggerReentrancyTest {
         InMemoryStorageFactory storageFactory = new InMemoryStorageFactory("000000000000");
         EmulatorConfig config = new SmallRyeConfigBuilder().withMapping(EmulatorConfig.class)
                 .build().getConfigMapping(EmulatorConfig.class);
-        sns = new SnsService(storageFactory, config, regionResolver, null, null, null, MAPPER, null);
+        sns = new SnsService(storageFactory, config, regionResolver, null, null, null, MAPPER, null, null);
         codes = new VerificationCodeService(storageFactory, Clock.systemUTC());
         service = serviceWithSns(sns);
         callbackExecutor = Executors.newSingleThreadExecutor();
@@ -494,7 +494,7 @@ class CognitoSignUpTriggerReentrancyTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void deliveryFailureRollsBackOriginalUserEvenWhenCallbackChangesSub(boolean deleteSub) throws Exception {
+    void deliveryFailureRollsBackOriginalUserEvenWhenCallbackChangesAttributes(boolean delete) throws Exception {
         service = serviceWithSns(failingSms());
         UserPool pool = pool(Map.of("CustomMessage", FUNCTION));
         UserPoolClient client = client(pool);
@@ -504,17 +504,17 @@ class CognitoSignUpTriggerReentrancyTest {
                 eq(InvocationType.RequestResponse))).thenAnswer(invocation -> {
                     callback(() -> {
                         service.adminAddUserToGroup(pool.getId(), "members", "alice");
-                        if (deleteSub) {
-                            service.adminDeleteUserAttributes(pool.getId(), "alice", List.of("sub"));
+                        if (delete) {
+                            service.adminDeleteUserAttributes(pool.getId(), "alice", List.of("name"));
                         } else {
-                            service.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("sub", "changed"));
+                            service.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("name", "changed"));
                         }
                     }, callbackFailure);
                     return response(Map.of());
                 });
 
         AwsException failure = assertThrows(AwsException.class, () -> service.signUp(client.getClientId(),
-                "alice", "Perm1234!", Map.of("phone_number", PHONE), Map.of(), Map.of()));
+                "alice", "Perm1234!", Map.of("phone_number", PHONE, "name", "first"), Map.of(), Map.of()));
 
         assertEquals("CodeDeliveryFailureException", failure.getErrorCode());
         assertNull(callbackFailure.get());

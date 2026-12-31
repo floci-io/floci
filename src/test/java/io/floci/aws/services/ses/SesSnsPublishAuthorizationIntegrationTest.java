@@ -357,6 +357,8 @@ class SesSnsPublishAuthorizationIntegrationTest {
                 "{\"QueueUrl\":\"" + queueUrl + "\",\"AttributeNames\":[\"QueueArn\"]}")
                 .statusCode(200)
                 .extract().jsonPath().getString("Attributes.QueueArn");
+        EnforcementFixtures.setQueuePolicy(baseUri.getPort(), EnforcementFixtures.auth(account, "sqs"), queueUrl,
+                EnforcementFixtures.snsDeliveryPolicy(topicArn));
         sns(account, "Subscribe", Map.of("TopicArn", topicArn, "Protocol", "sqs", "Endpoint", queueArn))
                 .statusCode(200);
         return topicArn;

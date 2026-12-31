@@ -3,8 +3,8 @@ package io.floci.aws.services.controltower;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.controltower.model.LandingZone;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -23,11 +23,11 @@ class ControlTowerStoredResourceArnsTest {
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final InMemoryStorage<String, LandingZone> rawLandingZones = new InMemoryStorage<>();
-    private final ControlTowerService landingZones = new ControlTowerService(
-            new AccountAwareStorageBackend<>(rawLandingZones, null, ACCOUNT),
-            AccountAwareStorageBackend.inMemory(ACCOUNT));
     private final ControlTowerControlService controls =
             new ControlTowerControlService(AccountAwareStorageBackend.inMemory(ACCOUNT));
+    private final ControlTowerService landingZones = new ControlTowerService(
+            new AccountAwareStorageBackend<>(rawLandingZones, null, ACCOUNT),
+            AccountAwareStorageBackend.inMemory(ACCOUNT), controls);
     private final ControlTowerStoredResourceArns stored =
             new ControlTowerStoredResourceArns(new RegionResolver(REGION, ACCOUNT), landingZones, controls);
 

@@ -1,9 +1,7 @@
 package io.floci.aws.services.redshift;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.redshift.model.TableRestoreStatus;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -20,7 +18,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -33,9 +30,7 @@ class RedshiftTableRestoreQueryTest {
     @BeforeEach
     void setUp() {
         tableRestores = mock(RedshiftTableRestoreService.class);
-        handler = new RedshiftQueryHandler(mock(RedshiftService.class), new RedshiftCredentialBroker(),
-                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(RedshiftIamDbUserResolver.class),
-                mock(RegionResolver.class), null, null, null, null, tableRestores);
+        handler = new RedshiftQueryHandlerBuilder().tableRestores(tableRestores).build();
     }
 
     private static TableRestoreStatus status(String state) {

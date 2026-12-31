@@ -398,6 +398,56 @@ class ProvisionContextTest {
     }
 
     @Test
+    void resolveRequiredReturnsTheValueAndRefusesAnAbsentOrBlankOne() {
+        JsonNode props = props("{\"Name\":\"orders\",\"Blank\":\" \",\"Null\":null}");
+
+        assertEquals("orders", context(null).resolveRequired(props, "Name", "AWS::Test::Thing"));
+        for (String name : List.of("Blank", "Null", "Absent")) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> context(null).resolveRequired(props, name, "AWS::Test::Thing"));
+            assertEquals("ValidationError", refused.getErrorCode());
+            assertEquals("AWS::Test::Thing requires " + name, refused.getMessage());
+        }
+        assertThrows(AwsException.class, () -> context(null).resolveRequired(null, "Name", "AWS::Test::Thing"));
+    }
+
+    @Test
+    void resolveStringMapKeepsTemplateOrderAndLeavesOutWhatNoValueStandsFor() {
+        ProvisionContext ctx = ProvisionContexts.standalone(null, null);
+        JsonNode props = props("""
+                {"Context": {"zeta": "z", "alpha": 1, "gone": {"Ref": "AWS::NoValue"}, "flag": true},
+                 "Whole": {"Ref": "AWS::NoValue"},
+                 "Empty": {},
+                 "Null": null}
+                """);
+
+        Map<String, String> context = ctx.resolveStringMap(props, "Context", "AWS::Test::Thing");
+
+        assertEquals(List.of("zeta", "alpha", "flag"), List.copyOf(context.keySet()));
+        assertEquals(Map.of("zeta", "z", "alpha", "1", "flag", "true"), context);
+        assertEquals(Map.of(), ctx.resolveStringMap(props, "Empty", "AWS::Test::Thing"));
+        assertNull(ctx.resolveStringMap(props, "Whole", "AWS::Test::Thing"));
+        assertNull(ctx.resolveStringMap(props, "Null", "AWS::Test::Thing"));
+        assertNull(ctx.resolveStringMap(props, "Absent", "AWS::Test::Thing"));
+        assertNull(ctx.resolveStringMap(null, "Context", "AWS::Test::Thing"));
+    }
+
+    @Test
+    void resolveStringMapRefusesAnythingButAMapOfScalars() {
+        ProvisionContext ctx = ProvisionContexts.standalone(null, null);
+        JsonNode props = props("""
+                {"List": ["a"], "Text": "a", "Nested": {"a": {"b": "c"}}, "NullMember": {"a": null}}
+                """);
+
+        for (String name : List.of("List", "Text", "Nested", "NullMember")) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> ctx.resolveStringMap(props, name, "AWS::Test::Thing"));
+            assertEquals("ValidationError", refused.getErrorCode());
+            assertEquals("AWS::Test::Thing " + name + " must be a map of strings", refused.getMessage());
+        }
+    }
+
+    @Test
     void resolveTagsKeepsTemplateOrderAndDefaultsAMissingValue() {
         Map<String, String> tags = context(null).resolveTags(
                 props("""

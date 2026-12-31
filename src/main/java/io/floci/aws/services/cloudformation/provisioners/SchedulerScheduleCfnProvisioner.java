@@ -5,7 +5,10 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
+import io.floci.aws.services.scheduler.EcsTargetShape;
 import io.floci.aws.services.scheduler.SchedulerService;
+import io.floci.aws.services.scheduler.model.AwsVpcConfiguration;
+import io.floci.aws.services.scheduler.model.EcsParameters;
 import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
@@ -169,8 +172,10 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
             throw validation("requires ScheduleExpression");
         }
         request.setScheduleExpression(expression);
-        request.setFlexibleTimeWindow(requiredObject(props, "FlexibleTimeWindow", FlexibleTimeWindow.class, ctx));
-        request.setTarget(requiredObject(props, "Target", Target.class, ctx));
+        request.setFlexibleTimeWindow(requiredObject(props, "FlexibleTimeWindow", FlexibleTimeWindow.class, ctx,
+                UnaryOperator.identity()));
+        request.setTarget(requiredObject(props, "Target", Target.class, ctx,
+                target -> EcsTargetShape.toApi(target, Set.of("Base", "Weight"))));
         request.setDescription(optional(props, "Description", ctx));
         request.setScheduleExpressionTimezone(optional(props, "ScheduleExpressionTimezone", ctx));
         String state = optional(props, "State", ctx);
@@ -184,13 +189,14 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         return request;
     }
 
-    private static <T> T requiredObject(JsonNode props, String property, Class<T> type, ProvisionContext ctx) {
+    private static <T> T requiredObject(JsonNode props, String property, Class<T> type, ProvisionContext ctx,
+                                        UnaryOperator<JsonNode> toApi) {
         JsonNode resolved = props == null ? null : ctx.engine().resolveNodeOmittingNoValue(props.get(property));
         if (resolved == null || !resolved.isObject()) {
             throw validation("requires an object for " + property);
         }
         try {
-            return MAPPER.treeToValue(resolved, type);
+            return MAPPER.treeToValue(toApi.apply(resolved), type);
         } catch (JacksonException e) {
             throw validation("has invalid or unsupported " + property + " properties: " + e.getOriginalMessage());
         }
@@ -230,13 +236,38 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         request.setScheduleExpression(schedule.getScheduleExpression());
         request.setScheduleExpressionTimezone(schedule.getScheduleExpressionTimezone());
         request.setFlexibleTimeWindow(schedule.getFlexibleTimeWindow());
-        request.setTarget(schedule.getTarget());
+        request.setTarget(MAPPER.convertValue(schedule.getTarget(), Target.class));
         request.setDescription(schedule.getDescription());
         request.setState(schedule.getState());
         request.setActionAfterCompletion(schedule.getActionAfterCompletion());
         request.setKmsKeyArn(schedule.getKmsKeyArn());
         request.setStartDate(schedule.getStartDate());
         request.setEndDate(schedule.getEndDate());
+        return withoutLegacyForms(request);
+    }
+
+    /**
+     * Earlier versions stored missing security groups as an empty list, took a blank timezone as UTC and kept the
+     * template's names in the lists of an ECS target.
+     */
+    private static ScheduleRequest withoutLegacyForms(ScheduleRequest request) {
+        String timezone = request.getScheduleExpressionTimezone();
+        if (timezone != null && timezone.isBlank()) {
+            request.setScheduleExpressionTimezone(null);
+        }
+        EcsParameters ecs = request.getTarget() == null ? null : request.getTarget().getEcsParameters();
+        if (ecs == null) {
+            return request;
+        }
+        ecs.setCapacityProviderStrategy(EcsTargetShape.toApi(ecs.getCapacityProviderStrategy()));
+        ecs.setPlacementConstraints(EcsTargetShape.toApi(ecs.getPlacementConstraints()));
+        ecs.setPlacementStrategy(EcsTargetShape.toApi(ecs.getPlacementStrategy()));
+        if (ecs.getNetworkConfiguration() != null) {
+            AwsVpcConfiguration vpc = ecs.getNetworkConfiguration().getAwsvpcConfiguration();
+            if (vpc != null && vpc.getSecurityGroups() != null && vpc.getSecurityGroups().isEmpty()) {
+                vpc.setSecurityGroups(null);
+            }
+        }
         return request;
     }
 
@@ -395,13 +426,12 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
                     }
                     priorValues.put(entry.getKey(), entry.getValue().stringValue(null));
                 });
-                String expectedStubArn = CfnResourceDispatcher.STUB_ARN_PREFIX + resource.getLogicalId();
-                boolean priorStub = CfnResourceDispatcher.isStub(priorId.stringValue(null), priorValues)
-                        && expectedStubArn.equals(priorValues.get("Arn"));
+                boolean ownStubArn = resource.getLogicalId().equals(
+                        CfnResourceDispatcher.stubLogicalId(priorValues.get("Arn")));
+                boolean priorStub = ownStubArn && CfnResourceDispatcher.isStub(priorId.stringValue(null), priorValues);
                 if (!priorStub && priorId.stringValue(null).startsWith("default/")) {
                     String candidate = priorId.stringValue(null).substring("default/".length());
-                    if (CfnResourceDispatcher.isStub(candidate, priorValues)
-                            && expectedStubArn.equals(priorValues.get("Arn"))) {
+                    if (ownStubArn && CfnResourceDispatcher.isStub(candidate, priorValues)) {
                         legacyStubAddress = priorId.stringValue(null);
                         legacyStubId = candidate;
                         priorStub = true;
@@ -512,7 +542,8 @@ public class SchedulerScheduleCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot != null) {
             try {
                 ScheduleRequest request = MAPPER.treeToValue(snapshot.get("request"), ScheduleRequest.class);
-                schedulerService.updateSchedule(request, JsonNodes.asText(snapshot.path("region")));
+                schedulerService.updateSchedule(withoutLegacyForms(request),
+                        JsonNodes.asText(snapshot.path("region")));
                 resource.getAttributes().remove(SNAPSHOT_ATTR);
             } catch (RuntimeException restoreFailure) {
                 if (cleanupFailure != null && cleanupFailure != restoreFailure) {

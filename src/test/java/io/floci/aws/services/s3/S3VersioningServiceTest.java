@@ -2,9 +2,9 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.s3.model.CopyObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -347,7 +347,8 @@ class S3VersioningServiceTest {
         service.putObject("versioned-bucket", "key",
                 "newer null".getBytes(StandardCharsets.UTF_8), "text/plain", null);
         Instant tied = Instant.parse("2026-10-21T00:00:00Z");
-        objectStore.get("versioned-bucket/key#v#" + older.getVersionId()).orElseThrow().setLastModified(tied);
+        objectStore.get(S3Service.versionedKey("versioned-bucket", "key", older.getVersionId())).orElseThrow()
+                .setLastModified(tied);
         objectStore.get("versioned-bucket/key").orElseThrow().setLastModified(tied);
         service.putBucketVersioning("versioned-bucket", "Enabled");
         S3Object current = service.putObject("versioned-bucket", "key",
@@ -916,4 +917,63 @@ class S3VersioningServiceTest {
         }
     }
 
+    @Test
+    void aKeyContainingTheVersionSeparatorListsLikeAnyOtherKey() {
+        s3Service.putObject("versioned-bucket", "notes#v#1.txt", body("notes"), "text/plain", null);
+        s3Service.putObject("versioned-bucket", "plain.txt", body("plain"), "text/plain", null);
+
+        assertEquals(List.of("notes#v#1.txt", "plain.txt"),
+                s3Service.listObjectsWithPrefixes("versioned-bucket", null, null, 1000).objects().stream()
+                        .map(S3Object::getKey).toList());
+        assertEquals(List.of("notes#v#1.txt", "plain.txt"),
+                s3Service.listObjectVersions("versioned-bucket", null, 1000, null).versions().stream()
+                        .map(S3Object::getKey).toList());
+    }
+
+    @Test
+    void anObjectNamedLikeAVersionOfAnotherKeyLeavesThatVersionAndTheBucketDeletable() {
+        s3Service.putBucketVersioning("versioned-bucket", "Enabled");
+        String original = s3Service.putObject("versioned-bucket", "k", body("k"), "text/plain", null).getVersionId();
+        String marker = s3Service.deleteObject("versioned-bucket", "k").getVersionId();
+        s3Service.putBucketVersioning("versioned-bucket", "Suspended");
+        String namedLikeTheMarker = "k#v#" + marker;
+        s3Service.putObject("versioned-bucket", namedLikeTheMarker, body("other"), "text/plain", null);
+
+        List<S3Object> versions = s3Service.listObjectVersions("versioned-bucket", null, 1000, null).versions();
+        assertEquals(List.of("k/" + marker, "k/" + original, namedLikeTheMarker + "/null"),
+                versions.stream().map(v -> v.getKey() + "/" + v.getVersionId()).toList());
+        assertTrue(versions.get(0).isDeleteMarker());
+        for (S3Object version : versions) {
+            s3Service.deleteObject("versioned-bucket", version.getKey(),
+                    version.getVersionId() == null ? "null" : version.getVersionId());
+        }
+
+        assertTrue(s3Service.listObjectVersions("versioned-bucket", null, 1000, null).versions().isEmpty());
+        s3Service.deleteBucket("versioned-bucket");
+    }
+
+    @Test
+    void aPrefixRunningIntoTheVersionSeparatorListsNoVersionOfAShorterKey() {
+        s3Service.putBucketVersioning("versioned-bucket", "Enabled");
+        s3Service.putObject("versioned-bucket", "a", body("first"), "text/plain", null);
+        s3Service.putObject("versioned-bucket", "a", body("second"), "text/plain", null);
+        String longer = s3Service.putObject("versioned-bucket", "a#v#b", body("longer"), "text/plain", null)
+                .getVersionId();
+
+        assertEquals(List.of("a#v#b/" + longer),
+                s3Service.listObjectVersions("versioned-bucket", "a#v#", 1000, null).versions().stream()
+                        .map(v -> v.getKey() + "/" + v.getVersionId()).toList());
+    }
+
+    @Test
+    void aKeyInTheVersionNamespaceIsRefused() {
+        AwsException refused = assertThrows(AwsException.class, () -> s3Service.putObject("versioned-bucket",
+                "\0version/k#v#1", body("hidden"), "text/plain", null));
+        assertEquals("InvalidArgument", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+    }
+
+    private static byte[] body(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
 }

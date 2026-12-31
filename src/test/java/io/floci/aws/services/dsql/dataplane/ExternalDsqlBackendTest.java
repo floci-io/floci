@@ -1,9 +1,7 @@
 package io.floci.aws.services.dsql.dataplane;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
-import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.TrustingPostgres;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
@@ -61,11 +59,9 @@ class ExternalDsqlBackendTest {
 
     @Test
     void externalModeNeverTouchesDocker() {
-        ContainerBuilder builder = mock(ContainerBuilder.class);
-        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
-        ContainerDetector detector = mock(ContainerDetector.class);
+        TrustingPostgres docker = mock(TrustingPostgres.class);
         EmulatorConfig config = unreachableExternalServer();
-        DsqlDatabases databases = new DsqlDatabases(new DockerDsqlBackend(builder, lifecycle, detector, config),
+        DsqlDatabases databases = new DsqlDatabases(new DockerDsqlBackend(docker, config),
                 new ExternalDsqlBackend(config, Duration.ZERO), config);
         DsqlCluster cluster = cluster();
 
@@ -75,7 +71,7 @@ class ExternalDsqlBackendTest {
         assertThrows(RuntimeException.class, () -> databases.stop(cluster, true));
         databases.stop(cluster, false);
 
-        verifyNoInteractions(builder, lifecycle, detector);
+        verifyNoInteractions(docker);
     }
 
     @Test

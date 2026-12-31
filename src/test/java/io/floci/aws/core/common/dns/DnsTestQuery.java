@@ -1,7 +1,8 @@
 package io.floci.aws.core.common.dns;
 
 import com.github.dockerjava.api.DockerClient;
-import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.core.dns.DnsRecord;
+import io.floci.core.docker.ContainerExec;
 import io.vertx.core.datagram.DatagramSocket;
 import software.amazon.awssdk.services.route53.Route53Client;
 import software.amazon.awssdk.services.route53.model.AliasTarget;
@@ -16,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HexFormat;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -52,6 +54,14 @@ final class DnsTestQuery {
 
     static int rcode(byte[] answer) {
         return ByteBuffer.wrap(answer).getShort(2) & 15;
+    }
+
+    /** A NOERROR response to an A query for {@code name} that holds one answer, {@code address}, as its last record. */
+    static void assertAddress(byte[] response, String address, String name) {
+        assertEquals(0, rcode(response), name);
+        assertEquals(1, ByteBuffer.wrap(response).getShort(6), name);
+        assertArrayEquals(new DnsRecord.Address(1, address).data(),
+                Arrays.copyOfRange(response, response.length - 4, response.length), name);
     }
 
     static ResourceRecordSet alias(String name, String type, String target, String zone,

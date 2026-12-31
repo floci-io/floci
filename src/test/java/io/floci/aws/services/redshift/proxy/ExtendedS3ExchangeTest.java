@@ -96,7 +96,7 @@ class ExtendedS3ExchangeTest {
         Thread backend = backendThread(() -> playEtlCopy(copied));
 
         ExtendedS3Exchange.execute(simClient, simBackend, executeFrame(), copy, s3, iamService,
-                null, List.of(), coordinator, ticket,
+                new RedshiftRoleCaller(null, List.of()), coordinator, ticket,
                 new CopyBackendSession(simBackend, response -> writeFrame(simClient.getOutputStream(),
                         response.type(), response.body())));
         joinBackend(backend);
@@ -123,7 +123,7 @@ class ExtendedS3ExchangeTest {
         Thread backend = backendThread(() -> new FakeCopyBackend(testBackend).serveUntilLoadComplete(copied));
 
         long accepted = CopyEtlLoader.execute(new CopyBackendSession(simBackend, response -> { }),
-                copy, s3, iamService, null, List.of(), false);
+                copy, s3, iamService, new RedshiftRoleCaller(null, List.of()), false);
         joinBackend(backend);
 
         assertEquals(1, accepted);
@@ -139,7 +139,7 @@ class ExtendedS3ExchangeTest {
         when(iamService.findRole("000000000000", "CopyRole")).thenReturn(Optional.of(role));
         when(iamService.resolvePrincipalContext(roleArn)).thenReturn(CallerContext.of(List.of(
                 "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\",\"Resource\":\"*\"}]}")));
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(s3.objectExists("b", "in/data")).thenReturn(true);
         when(s3.getObject("b", "in/data")).thenReturn(new S3Object("b", "in/data",
                 "1\n".getBytes(StandardCharsets.UTF_8), "text/plain"));
@@ -153,7 +153,7 @@ class ExtendedS3ExchangeTest {
         CopyBackendSession session = new CopyBackendSession(simBackend, response -> { });
 
         S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
-                () -> CopyEtlLoader.execute(session, copy, s3, iamService, null, List.of(), false));
+                () -> CopyEtlLoader.execute(session, copy, s3, iamService, new RedshiftRoleCaller(null, List.of()), false));
         session.finish(true);
         session.synchronize();
         joinBackend(backend);
@@ -178,7 +178,7 @@ class ExtendedS3ExchangeTest {
         Thread backend = backendThread(this::playCopyOut);
 
         ExtendedS3Exchange.execute(simClient, simBackend, executeFrame(), unload, s3, iamService,
-                null, List.of(), coordinator, ticket,
+                new RedshiftRoleCaller(null, List.of()), coordinator, ticket,
                 new CopyBackendSession(simBackend, response -> writeFrame(simClient.getOutputStream(),
                         response.type(), response.body())));
         joinBackend(backend);
@@ -225,7 +225,7 @@ class ExtendedS3ExchangeTest {
         });
 
         ExtendedS3Exchange.execute(simClient, simBackend, executeFrame(), unload, s3, iamService,
-                null, List.of(), coordinator, ticket,
+                new RedshiftRoleCaller(null, List.of()), coordinator, ticket,
                 new CopyBackendSession(simBackend, response -> {
                     throw new AssertionError("Unexpected asynchronous frame");
                 }), writer);
@@ -251,7 +251,7 @@ class ExtendedS3ExchangeTest {
         Thread backend = backendThread(() -> playEtlCopy(new ByteArrayOutputStream()));
 
         ExtendedS3Exchange.execute(simClient, simBackend, executeFrame(), copy, s3, iamService,
-                null, List.of(), coordinator, ticket, new CopyBackendSession(simBackend, response -> {
+                new RedshiftRoleCaller(null, List.of()), coordinator, ticket, new CopyBackendSession(simBackend, response -> {
                     throw new AssertionError("Unexpected asynchronous frame");
                 }));
         joinBackend(backend);

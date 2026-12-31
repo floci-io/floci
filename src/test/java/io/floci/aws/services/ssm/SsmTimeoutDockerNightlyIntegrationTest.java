@@ -2,13 +2,14 @@ package io.floci.aws.services.ssm;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -18,6 +19,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -140,9 +142,11 @@ class SsmTimeoutDockerNightlyIntegrationTest {
             Ec2Service ec2 = mock(Ec2Service.class);
             Instance instance = new Instance();
             instance.setDockerContainerId(container.containerId());
-            when(ec2.findInstanceById("i-timeout")).thenReturn(instance);
+            when(ec2.findInstanceForAccount("000000000000", "us-east-1", "i-timeout"))
+                    .thenReturn(Optional.of(instance));
             when(ec2.isInstanceContainerRunning("i-timeout")).thenReturn(true);
-            SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(docker, docker, ec2);
+            SsmDirectCommandExecutor executor = new SsmDirectCommandExecutor(docker, docker, ec2,
+                    new RegionResolver("us-east-1", "000000000000"));
             if (!descendantsOnly) {
                 for (int code : List.of(124, 137, 143)) {
                     SsmDirectCommandExecutor.ExecutionResult result = executor.executeIfSupported("i-timeout",

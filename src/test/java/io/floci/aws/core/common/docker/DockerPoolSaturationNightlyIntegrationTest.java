@@ -80,6 +80,7 @@ class DockerPoolSaturationNightlyIntegrationTest {
     /** The control plane's, long enough for a create, start or remove on a loaded runner. */
     private static final Duration CONTROL_TIMEOUT = Duration.ofSeconds(60);
     private static final Duration LEASE_TIMEOUT = Duration.ofSeconds(2);
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(30);
 
     private FlociDockerHttpClient streamingTransport;
     private DockerClient control;
@@ -96,11 +97,11 @@ class DockerPoolSaturationNightlyIntegrationTest {
         DefaultDockerClientConfig clientConfig = DefaultDockerClientConfig.createDefaultConfigBuilder()
                 .withDockerHost(host).build();
         control = DockerClientImpl.getInstance(clientConfig, DockerClientProducer.wrapForRole(
-                DockerClientProducer.newHttpClient(clientConfig, 16, CONTROL_TIMEOUT, LEASE_TIMEOUT), "control-plane",
-                CONTROL_TIMEOUT));
+                DockerClientProducer.newHttpClient(clientConfig, 16, CONNECT_TIMEOUT, CONTROL_TIMEOUT, LEASE_TIMEOUT),
+                "control-plane", CONTROL_TIMEOUT));
         // Two streams per container, the log follow and the wait, and not one connection more.
-        streamingTransport = DockerClientProducer.newHttpClient(clientConfig, 2 * CONTAINERS, RESPONSE_TIMEOUT,
-                LEASE_TIMEOUT);
+        streamingTransport = DockerClientProducer.newHttpClient(clientConfig, 2 * CONTAINERS, CONNECT_TIMEOUT,
+                RESPONSE_TIMEOUT, LEASE_TIMEOUT);
         streaming = DockerClientProducer.newDockerClient(clientConfig,
                 DockerClientProducer.wrapForRole(streamingTransport, "streaming", RESPONSE_TIMEOUT));
         dockerAvailable = DockerAvailability.answers(control);

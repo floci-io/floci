@@ -147,11 +147,11 @@ class BedrockAgentCoreHarnessControlIntegrationTest {
                 """.formatted(name, ROLE)).extract().path("harness.arn");
         String id = arn.substring(arn.indexOf("harness/") + "harness/".length());
 
-        given().get("/tags/" + arn).then().statusCode(200).body("tags.team", equalTo("data"));
+        given().get("/tags/{arn}", arn).then().statusCode(200).body("tags.team", equalTo("data"));
         given().contentType(ContentType.JSON).body("{\"tags\": {\"env\": \"local\"}}")
-                .post("/tags/" + arn).then().statusCode(204);
-        given().delete("/tags/" + arn + "?tagKeys=team").then().statusCode(204);
-        given().get("/tags/" + arn).then().statusCode(200)
+                .post("/tags/{arn}", arn).then().statusCode(204);
+        given().queryParam("tagKeys", "team").delete("/tags/{arn}", arn).then().statusCode(204);
+        given().get("/tags/{arn}", arn).then().statusCode(200)
                 .body("tags.env", equalTo("local")).body("tags.team", nullValue());
 
         given().contentType(ContentType.JSON)

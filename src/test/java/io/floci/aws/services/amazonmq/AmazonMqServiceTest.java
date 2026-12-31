@@ -19,7 +19,11 @@ import org.mockito.Mockito;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletionException;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.*;
@@ -49,6 +53,18 @@ class AmazonMqServiceTest {
         return new CreateBrokerParams(name, "RABBITMQ", null, "SINGLE_INSTANCE",
                 "mq.t3.micro", false, false,
                 List.of(new MqUser("admin", "AdminPass123", true, null)), null);
+    }
+
+    @Test
+    void createBrokerRefusesMoreTagsThanABrokerTakes() {
+        Map<String, String> tags = IntStream.rangeClosed(1, 51).boxed()
+                .collect(Collectors.toMap(i -> "key-" + i, i -> "value"));
+        CreateBrokerParams params = new CreateBrokerParams("tagged", "RABBITMQ", null, "SINGLE_INSTANCE",
+                "mq.t3.micro", false, false, List.of(new MqUser("admin", "AdminPass123", true, null)), tags);
+
+        assertEquals("A broker can have at most 50 tags.",
+                assertThrows(AwsException.class, () -> service.createBroker(params)).getMessage());
+        assertTrue(service.listBrokers().isEmpty());
     }
 
     @Test
@@ -103,6 +119,38 @@ class AmazonMqServiceTest {
     void createBrokerRejectsDuplicateName() {
         service.createBroker(rabbitParams("orders"));
         assertThrows(AwsException.class, () -> service.createBroker(rabbitParams("orders")));
+    }
+
+    /**
+     * IAM finds a broker its requests name by its id alone in the calling account's Region, and reads the tags of the
+     * broker an ARN names in the account the ARN names, only when the whole ARN is that broker's: another name, or an
+     * account or partition holding no such broker, names none.
+     */
+    @Test
+    void iamFindsABrokerByItsIdAndReadsTheTagsOfItsWholeArn() {
+        Broker broker = service.createBroker(new CreateBrokerParams("orders", "RABBITMQ", null, "SINGLE_INSTANCE",
+                "mq.t3.micro", false, false, List.of(new MqUser("admin", "AdminPass123", true, null)),
+                Map.of("team", "data")));
+        String arn = broker.getBrokerArn();
+
+        assertEquals(Optional.of(arn), service.brokerArn("us-east-1", broker.getBrokerId()));
+        assertEquals(Optional.empty(), service.brokerArn("us-west-2", broker.getBrokerId()));
+        assertEquals(Optional.empty(), service.brokerArn("us-east-1", "b-missing"));
+
+        assertEquals(Map.of("team", "data"), service.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags(arn.replace(":broker:orders:", ":broker:other:")));
+        assertEquals(Map.of(), service.storedTags(arn.replace(ACCOUNT, "111111111111")));
+        Broker foreign = new Broker();
+        foreign.setBrokerId(broker.getBrokerId());
+        foreign.setBrokerArn(arn.replace(ACCOUNT, "111111111111"));
+        foreign.setTags(Map.of("team", "ops"));
+        brokers.putForAccount("111111111111", AmazonMqService.brokerKey("us-east-1", broker.getBrokerId()), foreign);
+        assertEquals(Map.of("team", "ops"), service.storedTags(foreign.getBrokerArn()));
+        assertEquals(Optional.of(arn), service.brokerArn("us-east-1", broker.getBrokerId()));
+        assertEquals(Map.of(), service.storedTags(arn.replace("arn:aws:", "arn:aws-cn:")));
+        assertEquals(Map.of(), service.storedTags("arn:aws:mq:us-east-1:" + ACCOUNT + ":configuration:c-1"));
+        assertEquals(Map.of(), service.storedTags("arn:aws:kafka:us-east-1:" + ACCOUNT + ":cluster/orders/c-1"));
+        assertEquals(Map.of(), service.storedTags(service.createBroker(rabbitParams("untagged")).getBrokerArn()));
     }
 
     @Test
@@ -686,7 +734,8 @@ class AmazonMqServiceTest {
         when(config.services()).thenReturn(servicesConfig);
         when(servicesConfig.amazonmq()).thenReturn(mqConfig);
         when(mqConfig.mock()).thenReturn(mock);
-        return new AmazonMqService(storageFactory, config, regionResolver, rabbitMqManager);
+        return new AmazonMqService(storageFactory, config, regionResolver, rabbitMqManager,
+                Mockito.mock(AmazonMqConfigurationService.class));
     }
 
     private void inRegion(String region) {

@@ -61,9 +61,13 @@ public class DbInstance {
     /** MonitoringInterval documents 0 as its default. */
     private int monitoringInterval;
     private String monitoringRoleArn;
+    private String databaseInsightsMode;
     private boolean performanceInsightsEnabled;
+    private transient volatile Object telemetryRevision = new Object();
     /** PerformanceInsightsRetentionPeriod documents 7 days as its default. */
     private int performanceInsightsRetentionPeriod = 7;
+    /** Absent unless the request named a key: the one Performance Insights data is encrypted with. */
+    private String performanceInsightsKmsKeyId;
     /** EngineLifecycleSupport documents open-source-rds-extended-support as its default. */
     private String engineLifecycleSupport = DbInstanceSettings.ENGINE_LIFECYCLE_SUPPORT_ENABLED;
     private List<String> enabledCloudwatchLogsExports = new ArrayList<>();
@@ -373,14 +377,27 @@ public class DbInstance {
     public String getMonitoringRoleArn() { return monitoringRoleArn; }
     public void setMonitoringRoleArn(String monitoringRoleArn) { this.monitoringRoleArn = monitoringRoleArn; }
 
+    public String getDatabaseInsightsMode() { return databaseInsightsMode; }
+    public void setDatabaseInsightsMode(String databaseInsightsMode) { this.databaseInsightsMode = databaseInsightsMode; }
+
     public boolean isPerformanceInsightsEnabled() { return performanceInsightsEnabled; }
     public void setPerformanceInsightsEnabled(boolean performanceInsightsEnabled) {
-        this.performanceInsightsEnabled = performanceInsightsEnabled;
+        if (this.performanceInsightsEnabled != performanceInsightsEnabled) {
+            this.performanceInsightsEnabled = performanceInsightsEnabled;
+            telemetryRevision = new Object();
+        }
     }
+
+    public Object telemetryRevision() { return telemetryRevision; }
 
     public int getPerformanceInsightsRetentionPeriod() { return performanceInsightsRetentionPeriod; }
     public void setPerformanceInsightsRetentionPeriod(int performanceInsightsRetentionPeriod) {
         this.performanceInsightsRetentionPeriod = performanceInsightsRetentionPeriod;
+    }
+
+    public String getPerformanceInsightsKmsKeyId() { return performanceInsightsKmsKeyId; }
+    public void setPerformanceInsightsKmsKeyId(String performanceInsightsKmsKeyId) {
+        this.performanceInsightsKmsKeyId = performanceInsightsKmsKeyId;
     }
 
     public String getEngineLifecycleSupport() { return engineLifecycleSupport; }

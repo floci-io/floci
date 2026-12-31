@@ -56,7 +56,7 @@ class RedshiftDataSessionIntegrationTest {
         Driver.load();
         String url = "jdbc:h2:mem:" + UUID.randomUUID();
         when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
-        when(resolver.resolve(any(), any())).thenAnswer(invocation -> {
+        when(resolver.resolve(any(), any(), any())).thenAnswer(invocation -> {
             JsonNode request = invocation.getArgument(0);
             String region = invocation.getArgument(1);
             boolean serverless = request.has("WorkgroupName");

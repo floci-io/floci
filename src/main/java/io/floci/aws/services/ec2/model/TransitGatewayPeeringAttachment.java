@@ -57,6 +57,12 @@ public class TransitGatewayPeeringAttachment {
         private String transitGatewayId;
         private String ownerId;
         private String region;
+        /**
+         * The route table of this side's gateway the attachment is associated with, null when none: each side
+         * associates it with a table of its own gateway, which routes what arrives over the peering. Stored only, as
+         * the {@code PeeringTgwInfo} shape has no such member.
+         */
+        private String associationRouteTableId;
 
         public TgwInfo() {}
 
@@ -74,5 +80,10 @@ public class TransitGatewayPeeringAttachment {
 
         public String getRegion() { return region; }
         public void setRegion(String region) { this.region = region; }
+
+        public String getAssociationRouteTableId() { return associationRouteTableId; }
+        public void setAssociationRouteTableId(String associationRouteTableId) {
+            this.associationRouteTableId = associationRouteTableId;
+        }
     }
 }

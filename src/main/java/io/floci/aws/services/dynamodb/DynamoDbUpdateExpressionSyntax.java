@@ -4,8 +4,12 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.Token;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.TokenType;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -24,25 +28,29 @@ final class DynamoDbUpdateExpressionSyntax {
     private static final Map<String, String> ADD_OR_DELETE_OPERAND_TYPE_NAMES = Map.of(
             "S", "STRING", "N", "NUMBER", "B", "Binary", "BOOL", "BOOL", "NULL", "NULL", "L", "LIST", "M", "MAP");
 
-    private sealed interface Operand permits PathOperand, ValueOperand, Call, Sum, Group {}
+    sealed interface Operand permits PathOperand, ValueOperand, Call, Sum, Equality, Group {}
 
-    private record PathOperand(List<Token> names, List<Token> elements) implements Operand {}
+    record PathOperand(List<Token> names, List<Token> elements) implements Operand {}
 
-    private record ValueOperand(Token placeholder) implements Operand {}
+    record ValueOperand(Token placeholder) implements Operand {}
 
-    private record Call(Token function, List<Operand> arguments) implements Operand {}
+    record Call(Token function, List<Operand> arguments) implements Operand {}
 
-    private record Sum(Operand left, Token sign, Operand right) implements Operand {}
+    record Sum(Operand left, Token sign, Operand right) implements Operand {}
 
-    private record Group(Operand inner) implements Operand {}
+    /** Only a PartiQL statement compares two operands. */
+    record Equality(Operand left, Operand right) implements Operand {}
 
-    private record Action(String section, PathOperand target, Operand value) {}
+    record Group(Operand inner) implements Operand {}
+
+    record Action(String section, PathOperand target, Operand value) {}
 
     private final String expression;
     private final List<Token> tokens;
     private final List<Action> actions = new ArrayList<>();
     private final Set<String> sectionsSeen = new HashSet<>();
     private boolean repeatedSection;
+    private boolean fromStatement = true;
     private final JsonNode names;
     private final JsonNode values;
     private int pos;
@@ -56,8 +64,115 @@ final class DynamoDbUpdateExpressionSyntax {
 
     static void check(String expression, JsonNode names, JsonNode values) {
         DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, names, values);
+        syntax.fromStatement = false;
         syntax.readSections();
         syntax.checkActions();
+    }
+
+    static ArrayNode resolvedActions(String expression, JsonNode names, JsonNode values) {
+        DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, names, values);
+        syntax.readSections();
+        List<ArrayNode> resolved = new ArrayList<>();
+        for (Action action : syntax.actions) {
+            resolved.add(DynamoDbTransactionFingerprint.array(action.section(), syntax.resolved(action.target()),
+                    action.value() == null ? JsonNodeFactory.instance.nullNode() : syntax.resolved(action.value())));
+        }
+        resolved.sort(Comparator.comparing(ArrayNode::toString));
+        ArrayNode result = JsonNodeFactory.instance.arrayNode();
+        resolved.forEach(result::add);
+        return result;
+    }
+
+    record KnownAssignment(String attribute, String type, String reportedType, JsonNode value) {}
+
+    static List<KnownAssignment> knownAssignments(String expression, JsonNode names, JsonNode values) {
+        List<KnownAssignment> known = new ArrayList<>();
+        try {
+            DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, names, values);
+            syntax.readSections();
+            for (Action action : syntax.actions) {
+                KnownAssignment assignment = syntax.knownAssignment(action);
+                if (assignment != null) {
+                    known.add(assignment);
+                }
+            }
+        } catch (AwsException ignored) {
+            // The update itself reports an invalid expression or value.
+            return List.of();
+        }
+        return known;
+    }
+
+    private KnownAssignment knownAssignment(Action action) {
+        if (action.value() == null || action.target().elements().size() != 1
+                || !"SET".equals(action.section()) && !"ADD".equals(action.section())) {
+            return null;
+        }
+        Token name = action.target().names().getFirst();
+        String attribute = ExpressionEvaluator.resolveAttributeName(name.value(), names);
+        Operand operand = action.value();
+        while (operand instanceof Group group) {
+            operand = group.inner();
+        }
+        return switch (operand) {
+            case ValueOperand value when values != null && values.has(value.placeholder().value()) -> {
+                JsonNode node = values.get(value.placeholder().value());
+                String type = DynamoDbAttributeValueValidator.typeOf(node);
+                yield new KnownAssignment(attribute, type, type, node);
+            }
+            case Call call when "list_append".equals(call.function().value()) ->
+                    new KnownAssignment(attribute, "L", "L", null);
+            case Sum ignored -> new KnownAssignment(attribute, "N", "{N,HD,DOUBLE,FLOAT}", null);
+            case Equality ignored -> new KnownAssignment(attribute, "BOOL", "BOOL", null);
+            default -> null;
+        };
+    }
+
+    private ArrayNode resolved(Operand operand) {
+        return switch (operand) {
+            case PathOperand path -> resolvedPath(path);
+            case ValueOperand value -> DynamoDbTransactionFingerprint.array("value",
+                    DynamoDbTransactionFingerprint.placeholderValue(value.placeholder().value(), values));
+            case Call call -> {
+                ArrayNode arguments = JsonNodeFactory.instance.arrayNode();
+                for (Operand argument : call.arguments()) {
+                    arguments.add(resolved(argument));
+                }
+                yield DynamoDbTransactionFingerprint.array("call",
+                        JsonNodeFactory.instance.textNode(call.function().value()), arguments);
+            }
+            case Sum sum -> DynamoDbTransactionFingerprint.array("sum",
+                    JsonNodeFactory.instance.textNode(sum.sign().value()), resolved(sum.left()), resolved(sum.right()));
+            case Equality equality -> DynamoDbTransactionFingerprint.array("equality",
+                    resolved(equality.left()), resolved(equality.right()));
+            case Group group -> resolved(group.inner());
+        };
+    }
+
+    private ArrayNode resolvedPath(PathOperand path) {
+        ArrayNode node = DynamoDbTransactionFingerprint.array("path");
+        for (Token element : path.elements()) {
+            switch (element.type()) {
+                case NUMBER -> node.add(new BigInteger(element.value()));
+                case NAME_REF -> node.add(ExpressionEvaluator.resolveAttributeName(element.value(), names));
+                default -> node.add(element.value());
+            }
+        }
+        return node;
+    }
+
+    static List<Action> actions(String expression) {
+        DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, null, null);
+        syntax.readSections();
+        return syntax.actions;
+    }
+
+    static long listIndex(Token index) {
+        BigInteger value = new BigInteger(index.value());
+        if (value.bitLength() >= Integer.SIZE) {
+            throw invalid("List index is not within the allowable range; index: [" + index.value() + "]");
+        }
+        return value.longValue();
     }
 
     static void checkPaths(String expression, JsonNode names) {
@@ -99,14 +214,17 @@ final class DynamoDbUpdateExpressionSyntax {
     // DynamoDB allows a sum (a + b or a - b) only as the whole value, alone or in parentheses.
     private Operand readValue() {
         Operand first = readOperand(true);
+        if (fromStatement && accept(TokenType.EQ)) {
+            return new Equality(first, readOperand(true));
+        }
         if (!isSign(peek())) {
             return first;
         }
-        if (first instanceof Group group && group.inner() instanceof Sum) {
+        if (!fromStatement && first instanceof Group group && group.inner() instanceof Sum) {
             throw syntaxError();
         }
         Token sign = tokens.get(pos++);
-        return new Sum(first, sign, readOperand(false));
+        return new Sum(first, sign, readOperand(fromStatement));
     }
 
     // DynamoDB refuses redundant parentheses as soon as it closes them, before any later syntax error.
@@ -131,7 +249,7 @@ final class DynamoDbUpdateExpressionSyntax {
             pos += 2;
             List<Operand> arguments = new ArrayList<>();
             do {
-                arguments.add(readOperand(false));
+                arguments.add(readOperand(fromStatement));
             } while (accept(TokenType.COMMA));
             expect(TokenType.RPAREN);
             return new Call(token, arguments);
@@ -209,6 +327,10 @@ final class DynamoDbUpdateExpressionSyntax {
                 checkOperand(sum.right(), true);
                 requireOperandTypes(sum.sign().value(), "N", sum.left(), sum.right());
             }
+            case Equality equality -> {
+                checkOperand(equality.left(), true);
+                checkOperand(equality.right(), true);
+            }
             case Call call -> {
                 for (Operand argument : call.arguments()) {
                     checkOperand(argument, true);
@@ -219,13 +341,15 @@ final class DynamoDbUpdateExpressionSyntax {
     }
 
     private void checkPath(PathOperand path) {
-        for (Token name : path.names()) {
-            if (name.type() == TokenType.NAME_REF) {
-                if (names == null || !names.has(name.value())) {
-                    throw ExpressionEvaluator.undefinedName(EXPRESSION_TYPE, name.value());
+        for (Token element : path.elements()) {
+            if (element.type() == TokenType.NUMBER) {
+                listIndex(element);
+            } else if (element.type() == TokenType.NAME_REF) {
+                if (names == null || !names.has(element.value())) {
+                    throw ExpressionEvaluator.undefinedName(EXPRESSION_TYPE, element.value());
                 }
-            } else if (DynamoDbReservedWords.isReserved(name.value())) {
-                throw DynamoDbReservedWords.reservedWord(EXPRESSION_TYPE, name.value());
+            } else if (DynamoDbReservedWords.isReserved(element.value())) {
+                throw DynamoDbReservedWords.reservedWord(EXPRESSION_TYPE, element.value());
             }
         }
     }

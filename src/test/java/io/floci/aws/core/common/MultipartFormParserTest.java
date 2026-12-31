@@ -9,8 +9,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -21,6 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class MultipartFormParserTest {
 
     private static final String BOUNDARY = "boundary123";
+    private static final MultipartFormParser.FileChoice CONTENT = MultipartFormParser.FileChoice.lastOf("content",
+            Set.of());
 
     @TempDir
     Path tempDir;
@@ -76,6 +80,22 @@ class MultipartFormParserTest {
         assertArrayEqualsExactly(binary, form.file().get().content());
     }
 
+    /**
+     * A part ends only where its boundary starts a line, after a CRLF, as RFC 2046 delimits it, so the boundary string
+     * elsewhere inside a file is the file's own content, and a file ending in a CRLF keeps it.
+     */
+    @Test
+    void parseKeepsABoundaryStringThatStartsNoLineAsContent() {
+        String content = "a--" + BOUNDARY + "--b\r\nc --" + BOUNDARY + "\r\nd\r\n";
+        byte[] body = multipart(file("file", "object.txt", "text/plain", content), field("key", "object.txt"));
+
+        MultipartFormParser.ParsedForm form = MultipartFormParser.parse(body, BOUNDARY);
+
+        assertTrue(form.file().isPresent());
+        assertEquals(content, new String(form.file().get().content(), StandardCharsets.UTF_8));
+        assertEquals("object.txt", form.fields().get("key"));
+    }
+
     @Test
     void parseOnAnEmptyOrMalformedBodyReturnsNoFieldsAndNoFile() {
         MultipartFormParser.ParsedForm form = MultipartFormParser.parse(new byte[0], BOUNDARY);
@@ -94,7 +114,8 @@ class MultipartFormParserTest {
         Path staged = stage(body);
         Path destination = tempDir.resolve("extracted");
 
-        MultipartFormParser.ExtractedForm form = MultipartFormParser.extractFilePart(staged, BOUNDARY, destination);
+        MultipartFormParser.ExtractedForm form = MultipartFormParser.extractFilePart(staged, BOUNDARY, destination,
+                CONTENT);
 
         assertEquals("requests", form.fields().get("name"));
         assertEquals("2.34.2", form.fields().get("version"));
@@ -113,7 +134,8 @@ class MultipartFormParserTest {
         Path staged = stage(body);
         Path destination = tempDir.resolve("extracted");
 
-        MultipartFormParser.ExtractedForm form = MultipartFormParser.extractFilePart(staged, BOUNDARY, destination);
+        MultipartFormParser.ExtractedForm form = MultipartFormParser.extractFilePart(staged, BOUNDARY, destination,
+                CONTENT);
 
         assertEquals("value", form.fields().get("key"));
         assertTrue(form.file().isEmpty());
@@ -127,7 +149,8 @@ class MultipartFormParserTest {
         Path staged = stage(body);
         Path destination = tempDir.resolve("extracted");
 
-        MultipartFormParser.ExtractedForm form = MultipartFormParser.extractFilePart(staged, BOUNDARY, destination);
+        MultipartFormParser.ExtractedForm form = MultipartFormParser.extractFilePart(staged, BOUNDARY, destination,
+                CONTENT);
 
         assertTrue(form.file().isPresent());
         assertArrayEquals(binary, Files.readAllBytes(destination));
@@ -138,7 +161,8 @@ class MultipartFormParserTest {
         Path staged = stage(new byte[0]);
         Path destination = tempDir.resolve("extracted");
 
-        MultipartFormParser.ExtractedForm form = MultipartFormParser.extractFilePart(staged, BOUNDARY, destination);
+        MultipartFormParser.ExtractedForm form = MultipartFormParser.extractFilePart(staged, BOUNDARY, destination,
+                CONTENT);
 
         assertTrue(form.fields().isEmpty());
         assertTrue(form.file().isEmpty());
@@ -151,7 +175,8 @@ class MultipartFormParserTest {
         Path staged = stage(malformed);
         Path destination = tempDir.resolve("extracted");
 
-        assertThrows(IOException.class, () -> MultipartFormParser.extractFilePart(staged, BOUNDARY, destination));
+        assertThrows(IOException.class, () -> MultipartFormParser.extractFilePart(staged, BOUNDARY, destination,
+                MultipartFormParser.FileChoice.firstOfAnyField()));
     }
 
     /**
@@ -180,7 +205,7 @@ class MultipartFormParserTest {
             Path destination = tempDir.resolve("extracted-" + offset);
 
             MultipartFormParser.ExtractedForm form = MultipartFormParser.extractFilePart(staged, BOUNDARY,
-                    destination);
+                    destination, CONTENT);
 
             assertEquals(oracle.fields().get("name"), form.fields().get("name"), "offset " + offset);
             assertArrayEquals(oracle.file().orElseThrow().content(), Files.readAllBytes(destination),
@@ -225,7 +250,7 @@ class MultipartFormParserTest {
             Path destination = tempDir.resolve("extracted-offset-" + offset);
 
             MultipartFormParser.ExtractedForm form = MultipartFormParser.extractFilePart(staged, BOUNDARY,
-                    destination);
+                    destination, CONTENT);
 
             assertEquals("pkg", form.fields().get("name"), "offset " + offset);
             assertArrayEquals(content, Files.readAllBytes(destination), "offset " + offset);
@@ -236,6 +261,96 @@ class MultipartFormParserTest {
         Path staged = Files.createTempFile(tempDir, "staged", ".bin");
         Files.write(staged, content);
         return staged;
+    }
+
+    /**
+     * A form reader's single-value lookup returns a field's last part, so of the file parts the last
+     * {@code content} one is kept, a later file part of another field passed over.
+     */
+    @Test
+    void extractFilePartKeepsTheLastFilePartOfTheFieldItIsAskedFor() throws IOException {
+        Path staged = stage(multipart(
+                file("content", "first-1.0.tar.gz", "application/octet-stream", "first"),
+                file("content", "second-1.0.tar.gz", "application/octet-stream", "second"),
+                file("other", "third-1.0.tar.gz", "application/octet-stream", "third"),
+                field("name", "second")));
+        Path destination = tempDir.resolve("extracted");
+
+        MultipartFormParser.ExtractedForm form = MultipartFormParser.extractFilePart(staged, BOUNDARY, destination,
+                CONTENT);
+
+        assertEquals("second-1.0.tar.gz", form.file().orElseThrow().filename());
+        assertEquals("second", Files.readString(destination, StandardCharsets.UTF_8));
+        assertEquals(Map.of("name", "second"), form.fields());
+    }
+
+    /**
+     * A part ends only where its boundary starts a line, after a CRLF, as RFC 2046 delimits it and pypiserver's form
+     * parser reads it, so the boundary string elsewhere inside a file is the file's own content.
+     */
+    @Test
+    void extractFilePartKeepsABoundaryStringThatStartsNoLineAsContent() throws IOException {
+        String content = "a--" + BOUNDARY + "--b\r\nc --" + BOUNDARY + "\r\nd";
+        Path staged = stage(multipart(file("content", "pkg-1.0.tar.gz", "application/octet-stream", content),
+                field("name", "pkg")));
+        Path destination = tempDir.resolve("extracted");
+
+        MultipartFormParser.ExtractedForm form = MultipartFormParser.extractFilePart(staged, BOUNDARY, destination,
+                CONTENT);
+
+        assertEquals(content, Files.readString(destination, StandardCharsets.UTF_8));
+        assertEquals("pkg", form.fields().get("name"));
+    }
+
+    /** nuget.org's server and BaGetter read a push from the first file part, whatever its field. */
+    @Test
+    void extractFilePartKeepsTheFirstFilePartOfAnyFieldWhenAskedTo() throws IOException {
+        Path staged = stage(multipart(
+                file("package", "first.nupkg", "application/octet-stream", "first"),
+                file("package", "second.nupkg", "application/octet-stream", "second")));
+        Path destination = tempDir.resolve("extracted");
+
+        MultipartFormParser.ExtractedForm form = MultipartFormParser.extractFilePart(staged, BOUNDARY, destination,
+                MultipartFormParser.FileChoice.firstOfAnyField());
+
+        assertEquals("first.nupkg", form.file().orElseThrow().filename());
+        assertEquals("first", Files.readString(destination, StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void extractFilePartHoldsTheLastFilePartOfASmallFieldInMemory() throws IOException {
+        Path staged = stage(multipart(
+                file("gpg_signature", "old.tar.gz.asc", "application/octet-stream", "old signature"),
+                file("content", "pkg-1.0.tar.gz", "application/octet-stream", "package"),
+                file("gpg_signature", "pkg-1.0.tar.gz.asc", "application/octet-stream", "signature")));
+        Path destination = tempDir.resolve("extracted");
+
+        MultipartFormParser.ExtractedForm form = MultipartFormParser.extractFilePart(staged, BOUNDARY, destination,
+                MultipartFormParser.FileChoice.lastOf("content", Set.of("gpg_signature")));
+
+        MultipartFormParser.FilePart signature = form.smallFiles().get("gpg_signature");
+        assertEquals("pkg-1.0.tar.gz.asc", signature.filename());
+        assertEquals("signature", new String(signature.content(), StandardCharsets.UTF_8));
+        assertEquals("package", Files.readString(destination, StandardCharsets.UTF_8));
+    }
+
+    /**
+     * {@code name} is read as a whole parameter in any case, never out of a {@code filename} written before it,
+     * and a quoted {@code ;} does not end a value.
+     */
+    @Test
+    void aDispositionParameterIsMatchedByItsWholeNameInAnyCase() throws IOException {
+        String part = "Content-Disposition: form-data; filename=\"pkg;1.0.tar.gz\"; NAME=\"content\"\r\n\r\nbytes";
+        Path staged = stage(multipart(part.getBytes(StandardCharsets.UTF_8)));
+        Path destination = tempDir.resolve("extracted");
+
+        MultipartFormParser.ExtractedForm form = MultipartFormParser.extractFilePart(staged, BOUNDARY, destination,
+                CONTENT);
+
+        assertEquals("content", form.file().orElseThrow().fieldName());
+        assertEquals("pkg;1.0.tar.gz", form.file().orElseThrow().filename());
+        assertEquals("content", MultipartFormParser.parse(Files.readAllBytes(staged), BOUNDARY).file().orElseThrow()
+                .fieldName());
     }
 
     private static void assertArrayEqualsExactly(byte[] expected, byte[] actual) {

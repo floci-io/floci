@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2.net;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -80,5 +81,18 @@ class Cidr4Test {
         assertEquals("10.0.1.255", subnet.addressAt(255).orElseThrow());
         assertEquals(Optional.empty(), subnet.addressAt(256));
         assertEquals(Optional.empty(), subnet.addressAt(-1));
+    }
+
+    @Test
+    void mostSpecificPicksTheLongestPrefixHoldingTheAddress() {
+        long address = Cidr4.parse("10.0.1.20/32").orElseThrow().network();
+        List<String> routes = List.of("0.0.0.0/0", "10.0.0.0/16", "10.0.1.0/24", "10.0.2.0/24", "not-a-cidr");
+        assertEquals(Optional.of("10.0.1.0/24"), Cidr4.mostSpecific(routes, route -> route, address));
+        // Of equally specific destinations the first is kept, as a route table keeps one route per destination.
+        assertEquals(Optional.of("first"), Cidr4.mostSpecific(List.of("first", "second"), route -> "10.0.0.0/8",
+                address));
+        long elsewhere = Cidr4.parse("192.168.0.1/32").orElseThrow().network();
+        assertEquals(Optional.empty(), Cidr4.mostSpecific(List.of("10.0.0.0/8", "not-a-cidr"), route -> route,
+                elsewhere));
     }
 }

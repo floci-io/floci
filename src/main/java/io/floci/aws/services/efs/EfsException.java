@@ -35,6 +35,14 @@ public class EfsException extends AwsException {
         return new EfsException(Status.CONFLICT, "MountTargetConflict", message);
     }
 
+    public static EfsException subnetNotFound(String subnetId) {
+        return new EfsException(Status.BAD_REQUEST, "SubnetNotFound", "The subnet ID '" + subnetId + "' does not exist.");
+    }
+
+    public static EfsException availabilityZonesMismatch(String message) {
+        return new EfsException(Status.BAD_REQUEST, "AvailabilityZonesMismatch", message);
+    }
+
     public static EfsException accessPointAlreadyExists(String token, String accessPointId) {
         return new EfsException(Status.CONFLICT, "AccessPointAlreadyExists", "Access point with client token " + token + " already exists.", Map.of("AccessPointId", accessPointId));
     }
@@ -47,6 +55,28 @@ public class EfsException extends AwsException {
         return new EfsException(Status.NOT_FOUND, "PolicyNotFound", "Policy for file system " + fileSystemId + " does not exist.");
     }
     
+    public static EfsException replicationAlreadyExists(String message) {
+        return new EfsException(Status.CONFLICT, "ReplicationAlreadyExists", message);
+    }
+
+    public static EfsException replicationNotFound(String fileSystemId) {
+        return new EfsException(Status.NOT_FOUND, "ReplicationNotFound",
+                "File system " + fileSystemId + " does not have a replication configuration.");
+    }
+
+    public static EfsException conflict(String message) {
+        return new EfsException(Status.CONFLICT, "ConflictException", message);
+    }
+
+    public static EfsException incorrectLifeCycleState(String fileSystemId, String state) {
+        return new EfsException(Status.CONFLICT, "IncorrectFileSystemLifeCycleState",
+                "File system " + fileSystemId + " is in the " + state + " state, not available.");
+    }
+
+    public static EfsException validation(String message) {
+        return new EfsException(Status.BAD_REQUEST, "ValidationException", message);
+    }
+
     public static EfsException badRequest(String message) {
         return new EfsException(Status.BAD_REQUEST, "BadRequest", message);
     }

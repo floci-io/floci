@@ -3,6 +3,7 @@ package io.floci.aws.core.common.docker;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.core.docker.DockerHostResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -26,13 +27,19 @@ import java.util.Optional;
  *       Lambda PUTs its result to</li>
  *   <li>{@code FlociDuckClient}, for the S3 endpoint the DuckDB sidecar calls</li>
  *   <li>{@code EksPodIdentityWebhook}, for the {@code AWS_ENDPOINT_URL} of EKS pods, through
- *       {@link #baseUrl(boolean)} without the embedded DNS server, which a pod does not always resolve through</li>
+ *       {@link #baseUrl(boolean)}: without the embedded DNS server when the Docker host is an IP address, and with
+ *       it, when it is a name, for a cluster whose pods resolve through that server</li>
  *   <li>{@code EksClusterManager}, for the URL the k3s API server calls the Pod Identity admission webhook
  *       on, through {@link #httpsBaseUrl(boolean)}</li>
+ *   <li>{@code ContainerLauncher}, for the https {@code AWS_ENDPOINT_URL} of a Lambda function on a managed
+ *       runtime, through {@link #httpsBaseUrl(boolean)}</li>
  * </ul>
  *
  * <p>Lambda pods on Kubernetes do not use it: {@code KubernetesFlociAddressResolver} builds their
  * endpoint without the embedded DNS server.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci/issues/12918">#12918</a>.
  */
 @ApplicationScoped
 public class ContainerReachableEndpoint {
@@ -112,6 +119,9 @@ public class ContainerReachableEndpoint {
      * name a user-provided certificate was not issued for.
      */
     public Optional<String> httpsBaseUrl(boolean useEmbeddedDns) {
+        if (!config.tls().enabled()) {
+            return Optional.empty();
+        }
         String host = host(useEmbeddedDns);
         return tlsCertificates.serves(host) ? Optional.of("https://" + host + ":" + port()) : Optional.empty();
     }

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.ClassFixturePort;
 import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -18,6 +19,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.services.ec2.Ec2QueryCalls.ec2;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,10 +30,11 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 /**
- * DryRun on the volume and tag calls the EBS CSI driver makes is answered with DryRunOperation and
- * HTTP 412 once the request has passed every check the real call makes, and it changes nothing: no
- * volume is created or deleted, no attachment made or ended, no tag written or removed, and no
- * backing device touched. The driver's controller sends a dry run CreateVolume each time it starts.
+ * DryRun on the volume and tag calls the EBS CSI driver makes is answered as AWS answers it (measured in
+ * us-east-1): with DryRunOperation and HTTP 412 once the request is well formed and names resources that exist,
+ * without the checks of their state the real call makes (a volume in use or attached), and it changes nothing:
+ * no volume is created or deleted, no attachment made or ended, no tag written or removed, and no backing device
+ * touched. The driver's controller sends a dry run CreateVolume each time it starts.
  *
  * <p>No case changes the fixture, so every case shares one, built once for the class. It is built before
  * the first case installs its mock block device manager, so each case's mock sees only that case's calls.
@@ -56,35 +59,39 @@ class Ec2VolumeDryRunIntegrationTest {
     /** Not attached, tagged team=storage. */
     private static String availableVolumeId;
 
-    /** The test port: RestAssured learns it only per test, and the fixture is built before the first one. */
-    private static int port;
+    /** RestAssured's port before {@link ClassFixturePort#pin}, put back once the class is done. */
+    private static int previousPort;
 
     @TestHTTPResource("/")
     URI baseUri;
 
     @BeforeAll
     void launchAnInstanceWithAnAttachedAndAnAvailableVolume() {
-        port = baseUri.getPort();
-        XmlPath launched = ec2("RunInstances", "ImageId", "ami-1234567890abcdef0", "InstanceType", "t3.micro",
+        previousPort = ClassFixturePort.pin(baseUri);
+        XmlPath launched = ec2(ACCOUNT, "RunInstances", "ImageId", "ami-1234567890abcdef0", "InstanceType", "t3.micro",
                 "MinCount", "1", "MaxCount", "1");
         instanceId = launched.getString("RunInstancesResponse.instancesSet.item.instanceId");
         zone = launched.getString("RunInstancesResponse.instancesSet.item.placement.availabilityZone");
         await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100)).untilAsserted(() ->
-                assertEquals("running", ec2("DescribeInstances", "InstanceId.1", instanceId)
+                assertEquals("running", ec2(ACCOUNT, "DescribeInstances", "InstanceId.1", instanceId)
                         .getString(INSTANCE + ".instanceState.name")));
 
         attachedVolumeId = createVolume();
-        ec2("AttachVolume", "VolumeId", attachedVolumeId, "InstanceId", instanceId, "Device", "/dev/xvdf");
+        ec2(ACCOUNT, "AttachVolume", "VolumeId", attachedVolumeId, "InstanceId", instanceId, "Device", "/dev/xvdf");
         availableVolumeId = createVolume();
-        ec2("CreateTags", "ResourceId.1", availableVolumeId, "Tag.1.Key", "team", "Tag.1.Value", "storage");
+        ec2(ACCOUNT, "CreateTags", "ResourceId.1", availableVolumeId, "Tag.1.Key", "team", "Tag.1.Value", "storage");
     }
 
     @AfterAll
     void deleteTheVolumesAndTerminateTheInstance() {
-        ec2("DetachVolume", "VolumeId", attachedVolumeId, "InstanceId", instanceId);
-        ec2("DeleteVolume", "VolumeId", attachedVolumeId);
-        ec2("DeleteVolume", "VolumeId", availableVolumeId);
-        ec2("TerminateInstances", "InstanceId.1", instanceId);
+        try {
+            ec2(ACCOUNT, "DetachVolume", "VolumeId", attachedVolumeId, "InstanceId", instanceId);
+            ec2(ACCOUNT, "DeleteVolume", "VolumeId", attachedVolumeId);
+            ec2(ACCOUNT, "DeleteVolume", "VolumeId", availableVolumeId);
+            ec2(ACCOUNT, "TerminateInstances", "InstanceId.1", instanceId);
+        } finally {
+            ClassFixturePort.restore(previousPort);
+        }
     }
 
     @ParameterizedTest
@@ -99,18 +106,20 @@ class Ec2VolumeDryRunIntegrationTest {
                         equalTo("Request would have succeeded, but DryRun flag is set."));
 
         assertEquals(before, volumes());
-        verify(blockDevices, never()).createVolume(anyString(), anyInt());
-        verify(blockDevices, never()).deleteVolume(anyString());
-        verify(blockDevices, never()).attachVolume(any(), any(), anyString());
-        verify(blockDevices, never()).detachVolume(any(), any(), anyString());
+        verifyNoBlockDeviceChange();
     }
 
-    /** A dry run the real call would refuse keeps the real call's error, and changes nothing either. */
+    /**
+     * A dry run the real call would refuse keeps the real call's error, and changes nothing either: a malformed
+     * request, or a volume or zone that doesn't exist, as AWS refuses them on a dry run (measured).
+     */
     @ParameterizedTest
     @CsvSource({
-            "delete-attached-volume, VolumeInUse",
             "delete-missing-volume, InvalidVolume.NotFound",
-            "attach-volume-in-use, VolumeInUse",
+            "delete-malformed-volume, InvalidParameterValue",
+            "create-volume-in-a-missing-zone, InvalidZone.NotFound",
+            "create-volume-in-a-bare-hyphen-zone, InvalidZone.NotFound",
+            "create-volume-in-a-non-ascii-zone, InvalidZone.NotFound",
             "detach-available-volume, InvalidVolume.NotAttached",
             "create-volume-with-reserved-tag, InvalidParameterValue",
             "tag-missing-volume, InvalidVolume.NotFound",
@@ -127,6 +136,60 @@ class Ec2VolumeDryRunIntegrationTest {
                 .body("Response.Errors.Error.Code", equalTo(errorCode));
 
         assertEquals(before, volumes());
+        verifyNoBlockDeviceChange();
+    }
+
+    /**
+     * A zone name of the Region's shape is not refused as a missing zone, whether or not Floci models it: AWS has
+     * zones past the three Floci models ({@code us-east-1f}), Local Zones ({@code us-east-1-bos-1a}) and Wavelength
+     * Zones in both forms AWS names them ({@code us-east-1-wl1-bos-wlz-1}, {@code eu-west-3-cmn-wlz-1a}).
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"f", "-bos-1a", "-wl1-bos-wlz-1", "-cmn-wlz-1a"})
+    void aDryRunCreateVolumeInAZoneNameOfTheRegionsShapeIsAnsweredWithDryRunOperation(String suffix) {
+        List<String> before = volumes();
+        String region = zone.substring(0, zone.length() - 1);
+
+        request("CreateVolume", "AvailabilityZone", region + suffix, "Size", "1").formParam("DryRun", "true")
+                .post("/").then()
+                .statusCode(412)
+                .body("Response.Errors.Error.Code", equalTo("DryRunOperation"));
+
+        assertEquals(before, volumes());
+        verifyNoBlockDeviceChange();
+    }
+
+    /**
+     * A dry run the real call would refuse for the state of a volume it names is answered with DryRunOperation
+     * all the same, as AWS answers it (measured): deleting an attached volume, attaching one in use. Nothing
+     * changes.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "delete-attached-volume, VolumeInUse",
+            "attach-volume-in-use, VolumeInUse"
+    })
+    void aDryRunTheRealCallWouldRefuseForAVolumesStateIsAnsweredWithDryRunOperation(String request,
+                                                                                   String realCallsError) {
+        List<String> before = volumes();
+
+        refused(request).formParam("DryRun", "true").post("/").then()
+                .statusCode(412)
+                .body("Response.Errors.Error.Code", equalTo("DryRunOperation"));
+        refused(request).post("/").then()
+                .statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo(realCallsError));
+
+        assertEquals(before, volumes());
+        verifyNoBlockDeviceChange();
+    }
+
+    /** No volume's backing device was created, deleted, attached or detached. */
+    private void verifyNoBlockDeviceChange() {
+        verify(blockDevices, never()).createVolume(anyString(), anyInt());
+        verify(blockDevices, never()).deleteVolume(anyString());
+        verify(blockDevices, never()).attachVolume(any(), any(), anyString());
+        verify(blockDevices, never()).detachVolume(any(), any(), anyString());
     }
 
     /** A DryRun value that is not a boolean is refused as one, and the request changes nothing. */
@@ -153,9 +216,10 @@ class Ec2VolumeDryRunIntegrationTest {
     /** A request for {@code action} that would succeed against the fixture. */
     private RequestSpecification dryRunnable(String action) {
         return switch (action) {
-            // Like the EBS CSI driver's IOPS limit probe, which tags its 4 GiB volume this way.
+            // Tagged as the EBS CSI driver tags its 4 GiB IOPS limit probe, with the most IOPS a 4 GiB io2 volume
+            // takes: the probe's own IOPS are refused, as AWS refuses them (Ec2CreateVolumeIopsThroughputTest).
             case "CreateVolume" -> request(action, "AvailabilityZone", zone, "VolumeType", "io2", "Size", "4",
-                    "Iops", "64000", "TagSpecification.1.ResourceType", "volume",
+                    "Iops", "4000", "TagSpecification.1.ResourceType", "volume",
                     "TagSpecification.1.Tag.1.Key", "CSIVolumeName",
                     "TagSpecification.1.Tag.1.Value", "IopsLimitDryRun");
             case "DeleteVolume" -> request(action, "VolumeId", availableVolumeId);
@@ -174,6 +238,13 @@ class Ec2VolumeDryRunIntegrationTest {
         return switch (request) {
             case "delete-attached-volume" -> request("DeleteVolume", "VolumeId", attachedVolumeId);
             case "delete-missing-volume" -> request("DeleteVolume", "VolumeId", MISSING_VOLUME);
+            case "delete-malformed-volume" -> request("DeleteVolume", "VolumeId", "vol-xyz");
+            case "create-volume-in-a-missing-zone" -> request("CreateVolume",
+                    "AvailabilityZone", zone.substring(0, zone.length() - 1) + "zz", "Size", "1");
+            case "create-volume-in-a-bare-hyphen-zone" -> request("CreateVolume",
+                    "AvailabilityZone", zone.substring(0, zone.length() - 1) + "-", "Size", "1");
+            case "create-volume-in-a-non-ascii-zone" -> request("CreateVolume",
+                    "AvailabilityZone", zone.substring(0, zone.length() - 1) + "\u00e9", "Size", "1");
             case "attach-volume-in-use" -> request("AttachVolume", "VolumeId", attachedVolumeId,
                     "InstanceId", instanceId, "Device", "/dev/xvdh");
             case "detach-available-volume" -> request("DetachVolume", "VolumeId", availableVolumeId);
@@ -190,7 +261,7 @@ class Ec2VolumeDryRunIntegrationTest {
 
     /** Every volume of the account with its state, attachments and tags, ordered by volume id. */
     private List<String> volumes() {
-        XmlPath described = ec2("DescribeVolumes");
+        XmlPath described = ec2(ACCOUNT, "DescribeVolumes");
         List<String> volumes = new ArrayList<>();
         for (String volumeId : described.getList(VOLUME + ".volumeId", String.class)) {
             String volume = VOLUME + ".find { it.volumeId == '" + volumeId + "' }";
@@ -205,15 +276,11 @@ class Ec2VolumeDryRunIntegrationTest {
     }
 
     private static String createVolume() {
-        return ec2("CreateVolume", "AvailabilityZone", zone, "Size", "1")
+        return ec2(ACCOUNT, "CreateVolume", "AvailabilityZone", zone, "Size", "1")
                 .getString("CreateVolumeResponse.volumeId");
     }
 
-    private static XmlPath ec2(String action, String... params) {
-        return request(action, params).post("/").then().statusCode(200).extract().xmlPath();
-    }
-
     private static RequestSpecification request(String action, String... params) {
-        return QueryRequests.request(ACCOUNT, "ec2", action, params).port(port);
+        return QueryRequests.request(ACCOUNT, "ec2", action, params);
     }
 }

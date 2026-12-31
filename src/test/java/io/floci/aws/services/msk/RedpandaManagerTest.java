@@ -8,16 +8,17 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.msk.model.MskCluster;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -32,6 +34,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -39,11 +42,13 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -91,7 +96,7 @@ class RedpandaManagerTest {
 
         lenient().when(config.services()).thenReturn(services);
         lenient().when(services.msk()).thenReturn(msk);
-        lenient().when(services.dockerNetwork()).thenReturn(Optional.empty());
+        lenient().when(docker.network()).thenReturn(Optional.empty());
         lenient().when(msk.defaultImage()).thenReturn("redpandadata/redpanda:v26.3.1");
         lenient().when(msk.kafkaHostPortBase()).thenReturn(9300);
         lenient().when(msk.kafkaHostPortMax()).thenReturn(9399);
@@ -127,7 +132,8 @@ class RedpandaManagerTest {
     @Test
     void aPersistedVolumeNameIsMountedVerbatim() {
         when(lifecycleManager.createAndStart(any())).thenReturn(
-                new ContainerInfo("container-1", Map.of(KAFKA_PORT, new EndpointInfo("h", KAFKA_PORT))));
+                new ContainerInfo("container-1",
+                        Map.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT, new EndpointInfo("h", KAFKA_PORT))));
         when(config.storage().hostPersistentPath()).thenReturn("");
         MskCluster cluster = newCluster();
         cluster.setDockerVolumeName("floci-aws-msk-abc123");
@@ -145,7 +151,8 @@ class RedpandaManagerTest {
         // data lives in the legacy-prefixed volume. Mounting the current name would silently
         // start an empty broker and strand every topic.
         when(lifecycleManager.createAndStart(any())).thenReturn(
-                new ContainerInfo("container-2", Map.of(KAFKA_PORT, new EndpointInfo("h", KAFKA_PORT))));
+                new ContainerInfo("container-2",
+                        Map.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT, new EndpointInfo("h", KAFKA_PORT))));
         when(config.storage().hostPersistentPath()).thenReturn("");
         MskCluster cluster = newCluster();
         cluster.setDockerVolumeName(null);
@@ -384,7 +391,7 @@ class RedpandaManagerTest {
 
     @Test
     void adminBaseUrlResolvesFromThePersistedContainerIdOnTheBrokersNetworkAfterRestart() {
-        when(config.services().dockerNetwork()).thenReturn(Optional.of("floci-net"));
+        when(config.docker().network()).thenReturn(Optional.of("floci-net"));
         when(lifecycleManager.resolveEndpoint("container-460", RedpandaManager.ADMIN_PORT, "floci-net"))
                 .thenReturn(new EndpointInfo("172.18.0.9", RedpandaManager.ADMIN_PORT));
 
@@ -412,13 +419,15 @@ class RedpandaManagerTest {
                         + "which would abandon its pass over the remaining clusters");
     }
 
+    // Catches: a natively run broker advertising only the host's address, which a sibling container (a scraper's
+    // Kafka exporter) cannot follow after bootstrapping.
     @Test
-    void nativeModeAdvertisesPreAllocatedLocalhostAddress() {
+    void nativeModeAdvertisesTheInternalListenerBesideThePreAllocatedLocalhostAddress() {
         when(containerDetector.isRunningInContainer()).thenReturn(false);
         when(portAllocator.allocate(9300, 9399)).thenReturn(54321);
 
         ContainerInfo info = new ContainerInfo("container-123",
-                Map.of(KAFKA_PORT, new EndpointInfo("localhost", 54321)));
+                Map.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT, new EndpointInfo("localhost", 54321)));
         when(lifecycleManager.createAndStart(any())).thenReturn(info);
 
         ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
@@ -428,11 +437,43 @@ class RedpandaManagerTest {
         verify(lifecycleManager).createAndStart(specCaptor.capture());
         ContainerSpec spec = specCaptor.getValue();
 
+        assertEquals("internal://0.0.0.0:9092,host://0.0.0.0:9093",
+                spec.cmd().get(spec.cmd().indexOf("--kafka-addr") + 1));
         int flagIndex = spec.cmd().indexOf("--advertise-kafka-addr");
         assertTrue(flagIndex >= 0, "cmd should contain --advertise-kafka-addr");
-        assertEquals("localhost:54321", spec.cmd().get(flagIndex + 1));
+        assertEquals("internal://floci-aws-msk-abc123:9092,host://localhost:54321", spec.cmd().get(flagIndex + 1));
 
-        assertEquals(Integer.valueOf(54321), spec.portBindings().get(KAFKA_PORT));
+        assertEquals(Integer.valueOf(54321), spec.portBindings().get(RedpandaManager.KAFKA_HOST_LISTENER_PORT));
+        assertFalse(spec.portBindings().containsKey(KAFKA_PORT), "the internal listener stays on the Docker network");
+        assertTrue(spec.exposedPorts().contains(KAFKA_PORT));
+        // The default bridge has no DNS for it: rpk in the broker follows the internal listener's metadata there.
+        assertTrue(spec.extraHosts().contains("floci-aws-msk-abc123:127.0.0.1"), String.valueOf(spec.extraHosts()));
+    }
+
+    // Catches: a broker published on one specific address advertising localhost, where its port does not answer,
+    // so a client that bootstrapped fine is sent somewhere it cannot connect.
+    @Test
+    void aBrokerPublishedOnOneAddressAdvertisesThatAddress() {
+        when(lifecycleManager.defaultPublishedHostIp()).thenReturn("192.168.1.20");
+        when(portAllocator.allocate(9300, 9399)).thenReturn(54321).thenReturn(9301);
+        ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
+
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("native",
+                Map.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT, new EndpointInfo("192.168.1.20", 54321))));
+        manager.startContainer(newCluster());
+        when(containerDetector.isRunningInContainer()).thenReturn(true);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("in-container",
+                Map.of(KAFKA_PORT, new EndpointInfo("172.18.0.5", KAFKA_PORT))));
+        manager.startContainer(newCluster());
+
+        verify(lifecycleManager, times(2)).createAndStart(specCaptor.capture());
+        List<String> nativeCmd = specCaptor.getAllValues().get(0).cmd();
+        List<String> containerCmd = specCaptor.getAllValues().get(1).cmd();
+        assertEquals("internal://floci-aws-msk-abc123:9092,host://192.168.1.20:54321",
+                nativeCmd.get(nativeCmd.indexOf("--advertise-kafka-addr") + 1));
+        assertEquals("internal://floci-aws-msk-abc123:9092,host://192.168.1.20:9301",
+                containerCmd.get(containerCmd.indexOf("--advertise-kafka-addr") + 1));
     }
 
     @Test
@@ -635,7 +676,7 @@ class RedpandaManagerTest {
         when(portAllocator.allocate(9300, 9399)).thenReturn(54321);
 
         ContainerInfo info = new ContainerInfo("container-789",
-                Map.of(KAFKA_PORT, new EndpointInfo("localhost", 54321)));
+                Map.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT, new EndpointInfo("localhost", 54321)));
         when(lifecycleManager.createAndStart(any())).thenReturn(info);
 
         ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
@@ -659,7 +700,7 @@ class RedpandaManagerTest {
         MskCluster cluster = newCluster();
         cluster.setResourceRegion(null);
         ContainerInfo info = new ContainerInfo("container-legacy",
-                Map.of(KAFKA_PORT, new EndpointInfo("localhost", 54321)));
+                Map.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT, new EndpointInfo("localhost", 54321)));
         when(lifecycleManager.createAndStart(any())).thenReturn(info);
 
         ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
@@ -679,7 +720,7 @@ class RedpandaManagerTest {
         MskCluster cluster = newCluster();
         cluster.setResourceRegion("us-east-1");
         ContainerInfo info = new ContainerInfo("container-scoped",
-                Map.of(KAFKA_PORT, new EndpointInfo("localhost", 54321)));
+                Map.of(RedpandaManager.KAFKA_HOST_LISTENER_PORT, new EndpointInfo("localhost", 54321)));
         when(lifecycleManager.createAndStart(any())).thenReturn(info);
 
         ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
@@ -690,6 +731,36 @@ class RedpandaManagerTest {
                 .toString().contains("000000000000"));
         assertTrue(Path.of(specCaptor.getValue().binds().get(0).getPath()).toAbsolutePath()
                 .toString().contains("us-east-1"));
+    }
+
+    // Catches: a sibling container sent to a broker name its network does not resolve, with no address to map it to.
+    @Test
+    void aSiblingReachesTheBrokerByTheNameItAdvertisesAtItsAddressOnFlocisNetwork() {
+        MskCluster cluster = newCluster();
+        cluster.setContainerId("container-1");
+        when(lifecycleManager.resolveContainerNetworkIp(eq("container-1"), any())).thenReturn("172.17.0.4");
+
+        RedpandaManager.SiblingBroker broker = manager.siblingBroker(cluster).orElseThrow();
+
+        assertEquals("floci-aws-msk-abc123:9092", broker.bootstrap());
+        assertEquals("172.17.0.4", broker.address());
+        cluster.setContainerId(null);
+        assertTrue(manager.siblingBroker(cluster).isEmpty(), "no broker runs, so there is nothing to reach");
+    }
+
+    // Catches: a stopped or removed broker answered with a blank address, which a hosts entry cannot hold, and a Docker
+    // failure taken for a broker that does not run.
+    @Test
+    void aStoppedOrRemovedBrokerIsNoneWhileDockerFailuresPropagate() {
+        MskCluster cluster = newCluster();
+        cluster.setContainerId("container-1");
+        when(lifecycleManager.resolveContainerNetworkIp(eq("container-1"), any())).thenReturn("")
+                .thenThrow(new NotFoundException("No such container: container-1"))
+                .thenThrow(new IllegalStateException("Docker does not answer"));
+
+        assertTrue(manager.siblingBroker(cluster).isEmpty(), "a stopped container has no address");
+        assertTrue(manager.siblingBroker(cluster).isEmpty(), "a removed container runs no broker");
+        assertThrows(IllegalStateException.class, () -> manager.siblingBroker(cluster));
     }
 
     @Test
@@ -704,5 +775,77 @@ class RedpandaManagerTest {
 
         verify(lifecycleManager).stopAndRemove("container-id", null);
         verify(portAllocator).release(54321);
+    }
+
+    @Test
+    void aMonitoredClusterAlsoWaitsForItsNodeExporterImage() {
+        EmulatorConfig.MskServiceConfig msk = config.services().msk();
+        when(msk.nodeExporterImage()).thenReturn("prom/node-exporter:v1.13.1");
+        lenient().when(lifecycleManager.needsImagePull("prom/node-exporter:v1.13.1")).thenReturn(true);
+        MskCluster cluster = newCluster();
+        assertFalse(manager.needsImagePull(cluster));
+
+        cluster.setOpenMonitoring(MskBrokerAddressesTest.nodeExporterInBroker());
+
+        assertTrue(manager.needsImagePull(cluster));
+        manager.pullImages(cluster);
+        verify(lifecycleManager).pullImage("prom/node-exporter:v1.13.1");
+    }
+
+    // Catches: a node exporter on its own network, where the broker's address does not reach it, on another port than
+    // MSK's open monitoring serves it on, or labelled so it is taken for the broker.
+    @Test
+    void theNodeExporterAnswersOnTheBrokersAddressOnOpenMonitoringsPort() {
+        EmulatorConfig.MskServiceConfig msk = config.services().msk();
+        when(msk.nodeExporterImage()).thenReturn("prom/node-exporter:v1.13.1");
+        when(lifecycleManager.createAndStart(any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("exporter-1", Map.of()));
+        MskCluster cluster = newCluster();
+        cluster.setContainerId("broker-1");
+
+        assertEquals("exporter-1", manager.startNodeExporter(cluster));
+
+        ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
+        verify(lifecycleManager).createAndStart(specCaptor.capture());
+        ContainerSpec spec = specCaptor.getValue();
+        assertEquals("prom/node-exporter:v1.13.1", spec.image());
+        assertEquals("container:broker-1", spec.networkMode());
+        assertEquals(List.of("--web.listen-address=:11002"), spec.cmd());
+        assertEquals("node-exporter", spec.labels().get(ContainerStorageHelper.COMPONENT_LABEL));
+        verify(lifecycleManager).removeIfExists("floci-aws-msk-abc123-node-exporter");
+    }
+
+    // Catches: a broker removed from under the node exporter sharing its network namespace, or the exporter left behind.
+    @Test
+    void stopContainerRemovesTheNodeExporterBeforeTheBroker() {
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        MskCluster cluster = newCluster();
+        cluster.setContainerId("broker-1");
+        cluster.setNodeExporterContainerId("exporter-1");
+        cluster.setBootstrapBrokers("localhost:54321");
+
+        manager.stopContainer(cluster);
+
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).stopAndRemove("exporter-1", null);
+        order.verify(lifecycleManager).stopAndRemove("broker-1", null);
+        assertNull(cluster.getNodeExporterContainerId());
+    }
+
+    // Catches: a listing taken from another field than the one rpk prints the name in, or output that is no JSON list,
+    // or a list with an entry naming nothing, read as a broker with nothing (or less) in it, which would leave what the
+    // missing entry names undecided by the policy.
+    @Test
+    void whatRpkListsIsReadByTheFieldNamingEachEntry() {
+        assertEquals(Optional.of(List.of("__consumer_offsets", "orders")), RedpandaManager.names(
+                JacksonConfig.jsonMapper(), "[{\"name\":\"__consumer_offsets\",\"partitions\":3,\"replicas\":1},"
+                        + "{\"name\":\"orders\",\"partitions\":1,\"replicas\":1}]", "name"));
+        assertEquals(Optional.of(List.of("payments-g1")), RedpandaManager.names(JacksonConfig.jsonMapper(),
+                "[{\"broker\":0,\"group\":\"payments-g1\",\"state\":\"Empty\",\"type\":\"classic\"}]", "group"));
+        assertEquals(Optional.of(List.of()), RedpandaManager.names(JacksonConfig.jsonMapper(), "[]", "group"));
+        for (String output : List.of("", "unable to connect", "{\"name\":\"orders\"}", "null",
+                "[{\"name\":\"orders\"},{\"partitions\":1}]", "[{\"name\":\"orders\"},{\"name\":7}]", "[\"orders\"]")) {
+            assertEquals(Optional.empty(), RedpandaManager.names(JacksonConfig.jsonMapper(), output, "name"), output);
+        }
     }
 }

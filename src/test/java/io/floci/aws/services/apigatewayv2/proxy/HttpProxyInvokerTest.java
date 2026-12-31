@@ -538,6 +538,20 @@ class HttpProxyInvokerTest {
     }
 
     @Test
+    void rejectsAMappedHeaderWhoseNameIsNotAToken() {
+        Integration integration = httpProxyIntegration("http://127.0.0.1:" + backendPort + "/ok",
+                Map.of("overwrite:header.X Note", "$request.querystring.note"));
+        RequestContext ctx = ctxFor("GET", "/wallet/x", "x", Map.of(), Map.of("note", "ok"), null, Map.of());
+
+        ProxyResult result = new HttpProxyInvoker().invoke(integration, ctx);
+
+        assertEquals(502, result.statusCode());
+        assertEquals("{\"message\":\"Bad Gateway: invalid request header name\"}",
+                new String(result.body(), StandardCharsets.UTF_8));
+        assertNull(received.get());
+    }
+
+    @Test
     void rejectsAMappedBodyFieldCarryingAControlCharacterToAnAddressTarget() {
         Integration integration = httpProxyIntegration("http://127.0.0.1:" + backendPort + "/ok",
                 Map.of("overwrite:header.x-note", "$request.body.note"));

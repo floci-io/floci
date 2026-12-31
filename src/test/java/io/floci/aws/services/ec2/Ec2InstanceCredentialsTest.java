@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.services.ec2.Ec2InstanceCredentials.RoleDelivery;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
@@ -45,6 +46,20 @@ class Ec2InstanceCredentialsTest {
     }
 
     @Test
+    void eachMetadataServiceVersionGetsCredentialsOfItsOwn() {
+        Fixture fixture = fixture();
+        SessionCredential v2 = fixture.get(NOW);
+        SessionCredential v1 = fixture.credentials.get(fixture.instance, "worker", RoleDelivery.IMDS_V1, NOW)
+                .orElseThrow();
+        assertNotEquals(v2.getAccessKeyId(), v1.getAccessKeyId());
+        assertEquals("2.0", v2.getEc2RoleDelivery());
+        assertEquals("1.0", v1.getEc2RoleDelivery());
+        assertSame(v2, fixture.get(NOW.plusSeconds(60)));
+        assertSame(v1, fixture.credentials.get(fixture.instance, "worker", RoleDelivery.IMDS_V1,
+                NOW.plusSeconds(60)).orElseThrow());
+    }
+
+    @Test
     void unregisterRevokesEveryGenerationAndPreventsLateIssuance() {
         Fixture fixture = fixture();
         SessionCredential first = fixture.get(NOW);
@@ -54,7 +69,7 @@ class Ec2InstanceCredentialsTest {
         verify(fixture.iam).unregisterSession(ACCOUNT, first.getAccessKeyId());
         verify(fixture.iam).unregisterSession(ACCOUNT, second.getAccessKeyId());
         fixture.instance.setIamInstanceProfileArn(PROFILE);
-        assertTrue(fixture.credentials.get(fixture.instance, "worker", NOW).isEmpty());
+        assertTrue(fixture.credentials.get(fixture.instance, "worker", RoleDelivery.IMDS_V2, NOW).isEmpty());
     }
 
     @Test
@@ -66,18 +81,18 @@ class Ec2InstanceCredentialsTest {
         assertNotEquals(first.getAccessKeyId(), second.getAccessKeyId());
         verify(fixture.iam).unregisterSession(ACCOUNT, first.getAccessKeyId());
         when(fixture.iam.findInstanceProfile(ACCOUNT, "profile")).thenReturn(Optional.empty());
-        assertTrue(fixture.credentials.get(fixture.instance, "worker", NOW.plusSeconds(2)).isEmpty());
+        assertTrue(fixture.credentials.get(fixture.instance, "worker", RoleDelivery.IMDS_V2, NOW.plusSeconds(2)).isEmpty());
         verify(fixture.iam).unregisterSession(ACCOUNT, second.getAccessKeyId());
     }
 
     @Test
     void wrongRoleMissingProfileAndMismatchedProfileArnDoNotIssueCredentials() {
         Fixture fixture = fixture();
-        assertTrue(fixture.credentials.get(fixture.instance, "other", NOW).isEmpty());
+        assertTrue(fixture.credentials.get(fixture.instance, "other", RoleDelivery.IMDS_V2, NOW).isEmpty());
         fixture.instance.setIamInstanceProfileArn(PROFILE.replace("path/", "other/"));
-        assertTrue(fixture.credentials.get(fixture.instance, "worker", NOW).isEmpty());
+        assertTrue(fixture.credentials.get(fixture.instance, "worker", RoleDelivery.IMDS_V2, NOW).isEmpty());
         fixture.instance.setIamInstanceProfileArn(null);
-        assertTrue(fixture.credentials.get(fixture.instance, "worker", NOW).isEmpty());
+        assertTrue(fixture.credentials.get(fixture.instance, "worker", RoleDelivery.IMDS_V2, NOW).isEmpty());
         verify(fixture.iam, never()).registerEc2InstanceSession(any());
     }
 
@@ -97,10 +112,10 @@ class Ec2InstanceCredentialsTest {
             other.setInstanceId("i-second");
             other.setIamInstanceProfileArn(PROFILE);
             fixture.credentials.register(other);
-            SessionCredential second = fixture.credentials.get(other, "worker", NOW).orElseThrow();
+            SessionCredential second = fixture.credentials.get(other, "worker", RoleDelivery.IMDS_V2, NOW).orElseThrow();
             assertNotEquals(first.getAccessKeyId(), second.getAccessKeyId());
             fixture.credentials.unregister(fixture.instance);
-            assertSame(second, fixture.credentials.get(other, "worker", NOW).orElseThrow());
+            assertSame(second, fixture.credentials.get(other, "worker", RoleDelivery.IMDS_V2, NOW).orElseThrow());
             fixture.credentials.clear();
             verify(fixture.iam).unregisterSession(ACCOUNT, second.getAccessKeyId());
         }
@@ -125,7 +140,7 @@ class Ec2InstanceCredentialsTest {
 
     private record Fixture(IamService iam, IamRole role, Instance instance, Ec2InstanceCredentials credentials) {
         SessionCredential get(Instant now) {
-            return credentials.get(instance, "worker", now).orElseThrow();
+            return credentials.get(instance, "worker", RoleDelivery.IMDS_V2, now).orElseThrow();
         }
     }
 }

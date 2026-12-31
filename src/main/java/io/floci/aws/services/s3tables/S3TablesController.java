@@ -1,6 +1,8 @@
 package io.floci.aws.services.s3tables;
 
 import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
@@ -20,6 +22,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -51,10 +54,17 @@ public class S3TablesController {
 
     @GET
     @Path("/buckets")
-    public Response listTableBuckets(@Context HttpHeaders headers, @QueryParam("prefix") String prefix) {
-        List<Map<String, Object>> buckets = service.listTableBuckets(prefix, region(headers)).stream()
-                .map(this::bucketRepresentation).toList();
-        return Response.ok(Map.of("tableBuckets", buckets)).build();
+    public Response listTableBuckets(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                     @QueryParam("prefix") String prefix) {
+        PaginatedResult<TableBucket> page = service.listTableBuckets(prefix,
+                Pagination.parseQueryMaxResults(uriInfo, "maxBuckets", "maxBuckets", "BadRequestException"),
+                Pagination.rawQueryToken(uriInfo, "continuationToken"),
+                region(headers));
+        List<Map<String, Object>> buckets = page.items().stream().map(this::bucketRepresentation).toList();
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("tableBuckets", buckets);
+        putIfNotNull(response, "continuationToken", page.nextToken());
+        return Response.ok(response).build();
     }
 
     @GET
@@ -69,6 +79,24 @@ public class S3TablesController {
                                              @Encoded @PathParam("tableBucketARN") String tableBucketArn) {
         return Response.ok(Map.of("encryptionConfiguration",
                 service.getTableBucketEncryption(decode(tableBucketArn), region(headers)))).build();
+    }
+
+    @PUT
+    @Path("/buckets/{tableBucketARN}/encryption")
+    public Response putTableBucketEncryption(@Context HttpHeaders headers,
+                                             @Encoded @PathParam("tableBucketARN") String tableBucketArn,
+                                             Map<String, Object> request) {
+        service.putTableBucketEncryption(decode(tableBucketArn),
+                request == null ? null : request.get("encryptionConfiguration"), region(headers));
+        return Response.ok().build();
+    }
+
+    @DELETE
+    @Path("/buckets/{tableBucketARN}/encryption")
+    public Response deleteTableBucketEncryption(@Context HttpHeaders headers,
+                                                @Encoded @PathParam("tableBucketARN") String tableBucketArn) {
+        service.deleteTableBucketEncryption(decode(tableBucketArn), region(headers));
+        return Response.noContent().build();
     }
 
     @DELETE
@@ -159,12 +187,20 @@ public class S3TablesController {
 
     @GET
     @Path("/namespaces/{tableBucketARN}")
-    public Response listNamespaces(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
+    public Response listNamespaces(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                   @Encoded @PathParam("tableBucketARN") String tableBucketArn,
                                    @QueryParam("prefix") String prefix) {
         String arn = decode(tableBucketArn);
-        List<Map<String, Object>> namespaces = service.listNamespaces(arn, prefix, region(headers)).stream()
+        PaginatedResult<Namespace> page = service.listNamespaces(arn, prefix,
+                Pagination.parseQueryMaxResults(uriInfo, "maxNamespaces", "maxNamespaces", "BadRequestException"),
+                Pagination.rawQueryToken(uriInfo, "continuationToken"),
+                region(headers));
+        List<Map<String, Object>> namespaces = page.items().stream()
                 .map(namespace -> namespaceSummary(arn, namespace)).toList();
-        return Response.ok(Map.of("namespaces", namespaces)).build();
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("namespaces", namespaces);
+        putIfNotNull(response, "continuationToken", page.nextToken());
+        return Response.ok(response).build();
     }
 
     @GET
@@ -210,10 +246,17 @@ public class S3TablesController {
     @GET
     @Path("/tables/{tableBucketARN}")
     public Response listTables(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
-                               @QueryParam("namespace") String namespace, @QueryParam("prefix") String prefix) {
-        List<Map<String, Object>> tables = service.listTables(decode(tableBucketArn), namespace, prefix, region(headers)).stream()
-                .map(this::tableRepresentation).toList();
-        return Response.ok(Map.of("tables", tables)).build();
+                               @QueryParam("namespace") String namespace, @QueryParam("prefix") String prefix,
+                               @QueryParam("continuationToken") String continuationToken,
+                               @QueryParam("maxTables") String maxTables) {
+        PaginatedResult<S3Table> page = service.listTables(decode(tableBucketArn), namespace, prefix,
+                Pagination.parseMaxResults(maxTables, "maxTables", "BadRequestException"), continuationToken,
+                region(headers));
+        List<Map<String, Object>> tables = page.items().stream().map(this::tableRepresentation).toList();
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("tables", tables);
+        putIfNotNull(response, "continuationToken", page.nextToken());
+        return Response.ok(response).build();
     }
 
     @DELETE
@@ -255,6 +298,14 @@ public class S3TablesController {
         response.put("namespace", List.of(table.getNamespace()));
         response.put("tableARN", table.getArn());
         return Response.ok(response).build();
+    }
+
+    @GET
+    @Path("/tables/{tableBucketARN}/{namespace}/{name}/encryption")
+    public Response getTableEncryption(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
+                                       @PathParam("namespace") String namespace, @PathParam("name") String name) {
+        return Response.ok(Map.of("encryptionConfiguration",
+                service.getTableEncryption(decode(tableBucketArn), namespace, name, region(headers)))).build();
     }
 
     @PUT

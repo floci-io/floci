@@ -236,12 +236,12 @@ class EventBridgeRedshiftDataTargetTest {
 
         try (MockedStatic<RequestScopes> scopes =
                      mockStatic(RequestScopes.class, withSettings().mockMaker(MockMakers.INLINE))) {
-            scopes.when(() -> RequestScopes.callAs(eq("999999999999"), eq("us-east-1"), any(Supplier.class)))
+            scopes.when(() -> RequestScopes.callAsService(eq("999999999999"), eq("us-east-1"), any(Supplier.class)))
                     .thenAnswer(invocation -> invocation.<Supplier<?>>getArgument(2).get());
 
             scopedInvoker.invokeTarget(target, EVENT, "us-east-1");
 
-            scopes.verify(() -> RequestScopes.callAs(eq("999999999999"), eq("us-east-1"), any(Supplier.class)));
+            scopes.verify(() -> RequestScopes.callAsService(eq("999999999999"), eq("us-east-1"), any(Supplier.class)));
         }
     }
 

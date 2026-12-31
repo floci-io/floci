@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3.S3Service;
@@ -10,11 +11,15 @@ import io.floci.aws.services.s3.model.FilterRule;
 import io.floci.aws.services.s3.model.LambdaNotification;
 import io.floci.aws.services.s3.model.NotificationConfiguration;
 import io.floci.aws.services.s3.model.QueueNotification;
+import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
 import io.floci.aws.services.s3.model.TopicNotification;
+import io.floci.aws.services.s3.model.WebsiteConfiguration;
+import io.floci.aws.services.s3.model.WebsiteRoutingRule;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -88,6 +93,117 @@ class S3CfnProvisionerTest {
         StackResource r = resource("Bucket", "AWS::S3::Bucket");
         provisioner.provision(r, props(json), ctx);
         return r;
+    }
+
+    @Test
+    void loggingDefaultsToTheSourceBucketAndEscapesThePrefix() {
+        provisionBucket("""
+                {"BucketName":"source","LoggingConfiguration":{"LogFilePrefix":"logs/&<",
+                  "TargetObjectKeyFormat":{"PartitionedPrefix":{}}}}
+                """);
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketLogging(eq("source"), xml.capture());
+        assertEquals("source", XmlParser.extractFirst(xml.getValue(), "TargetBucket", null));
+        assertEquals("logs/&<", XmlParser.extractFirst(xml.getValue(), "TargetPrefix", null));
+        assertEquals("EventTime", XmlParser.extractFirst(xml.getValue(), "PartitionDateSource", null));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"7", "true"})
+    void loggingPrefixUsesTheResolvedScalarText(String scalar) {
+        provisionBucket("{\"BucketName\":\"source\",\"LoggingConfiguration\":{\"LogFilePrefix\":" + scalar + "}}");
+        ArgumentCaptor<String> xml = ArgumentCaptor.forClass(String.class);
+        verify(s3).putBucketLogging(eq("source"), xml.capture());
+        assertEquals(scalar, XmlParser.extractFirst(xml.getValue(), "TargetPrefix", null));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {}                                                    | 0
+            {"SimplePrefix":{},"PartitionedPrefix":{}}             | 2
+            {"PartitionedPrefix":{"PartitionDateSource":"Other"}} | 0
+            """)
+    void loggingKeyFormatMustMatchExactlyOneSchema(String format, int matches) {
+        String template = "{\"LoggingConfiguration\":{\"TargetObjectKeyFormat\":" + format + "}}";
+        AwsException failure = assertThrows(AwsException.class, () -> provisionBucket(template));
+        assertEquals("InvalidRequest", failure.getErrorCode());
+        assertEquals("Model validation failed (#/LoggingConfiguration/TargetObjectKeyFormat: #: "
+                + matches + " subschemas matched instead of one)", failure.getMessage());
+        verify(s3, never()).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketLogging(anyString(), anyString());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"TargetObjectKeyFormat":{"SimplePrefix":{"unexpected":true}}} | extraneous key
+            {"LogFilePrefix":{}} | expected type: String
+            {"DestinationBucketName":[]} | expected type: String
+            """)
+    void malformedLoggingDoesNotCreateOrChangeABucket(String logging, String reason) {
+        AwsException failure = assertThrows(AwsException.class, () -> provisionBucket(
+                "{\"BucketName\":\"source\",\"LoggingConfiguration\":" + logging + "}"));
+        assertTrue(failure.getMessage().contains(reason), failure.getMessage());
+        verify(s3, never()).createBucket(anyString(), anyString());
+        verify(s3, never()).putBucketLogging(anyString(), anyString());
+    }
+
+    @Test
+    void websiteConfigurationReachesTheBucketWithEveryMember() {
+        provisionBucket("""
+                {"BucketName":"source","WebsiteConfiguration":{"IndexDocument":"index.html","ErrorDocument":"a&b.html",
+                  "RoutingRules":[
+                    {"RoutingRuleCondition":{"KeyPrefixEquals":"docs/"},"RedirectRule":{"ReplaceKeyPrefixWith":""}},
+                    {"RoutingRuleCondition":{"HttpErrorCodeReturnedEquals":404},"RedirectRule":{"Protocol":"https",
+                      "HostName":"example.com","ReplaceKeyWith":"missing.html","HttpRedirectCode":302}}]}}
+                """);
+
+        WebsiteConfiguration website = websitePutOn("source");
+        assertEquals("index.html", website.getIndexDocument());
+        assertEquals("a&b.html", website.getErrorDocument());
+        assertEquals(List.of(
+                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("docs/", null),
+                        new WebsiteRoutingRule.Redirect(null, null, "", null, null)),
+                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition(null, "404"),
+                        new WebsiteRoutingRule.Redirect("https", "example.com", null, "missing.html", "302"))),
+                website.getRoutingRules());
+    }
+
+    @Test
+    void redirectAllRequestsReachesTheBucket() {
+        provisionBucket("""
+                {"BucketName":"source","WebsiteConfiguration":{"RedirectAllRequestsTo":{"HostName":"example.com",
+                  "Protocol":"https"}}}
+                """);
+
+        RedirectAllRequestsTo redirect = websitePutOn("source").getRedirectAllRequestsTo();
+        assertEquals("example.com", redirect.getHostName());
+        assertEquals("https", redirect.getProtocol());
+    }
+
+    private WebsiteConfiguration websitePutOn(String bucket) {
+        ArgumentCaptor<WebsiteConfiguration> website = ArgumentCaptor.forClass(WebsiteConfiguration.class);
+        verify(s3).putBucketWebsite(eq(bucket), website.capture());
+        return website.getValue();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {}                                                                       | A value for IndexDocument Suffix must be provided if RedirectAllRequestsTo is empty
+            {"IndexDocument":"a/index.html"}                                         | The IndexDocument Suffix is not well formed
+            {"IndexDocument":["index.html"]}                                         | Model validation failed (#/WebsiteConfiguration/IndexDocument: expected type: String, found: JSONArray)
+            {"IndexDocument":"i","Suffix":"x"}                                       | Model validation failed (#/WebsiteConfiguration: extraneous key [Suffix] is not permitted)
+            {"RedirectAllRequestsTo":{"Protocol":"https"}}                           | Model validation failed (#/WebsiteConfiguration/RedirectAllRequestsTo: required key [HostName] not found)
+            {"IndexDocument":"i","RoutingRules":{}}                                  | Model validation failed (#/WebsiteConfiguration/RoutingRules: expected type: JSONArray, found: JSONObject)
+            {"IndexDocument":"i","RoutingRules":[{}]}                                | Model validation failed (#/WebsiteConfiguration/RoutingRules/0: required key [RedirectRule] not found)
+            {"IndexDocument":"i","RoutingRules":[{"RedirectRule":{"Protocol":"ftp"}}]} | Model validation failed (#/WebsiteConfiguration/RoutingRules/0/RedirectRule/Protocol: ftp is not a valid enum value)
+            {"IndexDocument":"i","RoutingRules":[{"RedirectRule":{"HttpRedirectCode":"200"}}]} | The provided HTTP redirect code (200) is not valid. Valid codes are 3XX except 300.
+            """)
+    void invalidWebsiteConfigurationFailsBeforeCreatingTheBucket(String website, String message) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisionBucket("{\"BucketName\":\"my-bucket\",\"WebsiteConfiguration\":" + website + "}"));
+
+        assertEquals(message, error.getMessage());
+        verify(s3, never()).createBucket(anyString(), anyString());
     }
 
     @ParameterizedTest

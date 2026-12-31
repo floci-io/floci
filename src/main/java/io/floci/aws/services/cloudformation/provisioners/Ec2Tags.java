@@ -20,13 +20,10 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Tag reconciliation shared by the EC2 provisioners ({@code Ec2InstanceCfnProvisioner},
- * {@code Ec2SecurityGroupCfnProvisioner}, {@code Ec2VpcCfnProvisioner} and
- * {@code Ec2FlowLogCfnProvisioner}) and by the EKS, KMS, IAM role, CodeDeploy, Verified Permissions
- * and EMR ones. They drive it from the desired tags they resolved, most via
- * {@link ProvisionContext#resolveTags}; the reconcile itself is identical: an update changes only
- * the keys the stack owns, recorded by {@link #recordKeys}, and keeps a tag added outside the stack,
- * as AWS does.
+ * Reconciles a resource's tags with the ones its template declares. An update changes only the keys the stack owns,
+ * recorded by {@link #recordKeys}, and keeps a tag added outside the stack, as AWS does. The methods that take an
+ * {@link Ec2Service} read and write the tags EC2 holds. The others call no service, so a provisioner of another service
+ * uses them around its own tag calls.
  */
 final class Ec2Tags {
 
@@ -66,8 +63,15 @@ final class Ec2Tags {
      */
     static boolean reconcileOwned(Ec2Service ec2Service, String region, String resourceId, Set<String> owned,
                                   Map<String, String> desired) {
+        // Validated here too, so a reserved key is refused before the resource is read.
+        validatedTags(desired);
+        return reconcileOwned(ec2Service, region, resourceId, owned, desired, current(ec2Service, region, resourceId));
+    }
+
+    /** As above, for a caller that already read {@code current} with {@link #current}, so it is read once. */
+    static boolean reconcileOwned(Ec2Service ec2Service, String region, String resourceId, Set<String> owned,
+                                  Map<String, String> desired, Map<String, String> current) {
         List<Tag> add = validatedTags(desired);
-        Map<String, String> current = current(ec2Service, region, resourceId);
         boolean changed = changesOwnedTags(owned, desired, current);
         List<Tag> remove = new ArrayList<>();
         for (String key : owned) {
@@ -153,14 +157,19 @@ final class Ec2Tags {
      */
     static void restoreOwned(Ec2Service ec2Service, String region, String resourceId, StackResource r,
                              String recordAttr, JsonNode snapshot) {
-        Set<String> touched = new LinkedHashSet<>();
-        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
         Map<String, String> priorTags = new LinkedHashMap<>();
         // EC2 accepts a tag with no value; asText() would turn the saved null into the text "null".
         snapshot.path("tags").properties().forEach(f -> priorTags.put(f.getKey(),
                 f.getValue().isNull() ? null : JsonNodes.asText(f.getValue())));
-        reconcileOwned(ec2Service, region, resourceId, touched, priorTags);
+        reconcileOwned(ec2Service, region, resourceId, touchedKeys(snapshot), priorTags);
         restoreRecord(r, recordAttr, snapshot);
+    }
+
+    /** The keys a {@link #snapshotOwned} snapshot says its update touched; empty when it has none. */
+    static Set<String> touchedKeys(JsonNode snapshot) {
+        Set<String> touched = new LinkedHashSet<>();
+        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
+        return touched;
     }
 
     /** Puts back the ownership record a snapshot carries in {@code tagKeys}, or its absence. */

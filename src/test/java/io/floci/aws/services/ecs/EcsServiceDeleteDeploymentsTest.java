@@ -5,6 +5,7 @@ import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.ServiceDeployment;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -15,6 +16,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -82,6 +84,32 @@ class EcsServiceDeleteDeploymentsTest {
         assertEquals(first.getServiceArn(), second.getServiceArn(), "the recreated service reuses the ARN");
         assertEquals(List.of(), second.getSourceServiceRevisionArns(),
                 "the new deployment does not roll from the deleted service's revision");
+    }
+
+    @Test
+    void stateResetDropsDeploymentsAndRevisions() {
+        InMemoryStorageFactory storage = new InMemoryStorageFactory(EcsServiceFixtures.ACCOUNT);
+        EcsService service = EcsServiceFixtures.builder().storageFactory(storage).build();
+        service.createCluster(CLUSTER, REGION);
+        registerTaskDef(service);
+        service.createService(CLUSTER, "reset", "del-fam", 0, LaunchType.FARGATE, List.of(), null, REGION);
+        ServiceDeployment old = onlyDeployment(service, "reset");
+
+        // What POST /_floci/state/reset does: wipe every store, then clear() each service.
+        storage.clearAll();
+        service.clear();
+
+        service.createCluster(CLUSTER, REGION);
+        registerTaskDef(service);
+        service.createService(CLUSTER, "reset", "del-fam", 0, LaunchType.FARGATE, List.of(), null, REGION);
+        service.reconcileServices();
+
+        ServiceDeployment fresh = onlyDeployment(service, "reset");
+        assertEquals(old.getServiceArn(), fresh.getServiceArn(), "the recreated service reuses the ARN");
+        assertNotEquals(old.getServiceDeploymentArn(), fresh.getServiceDeploymentArn(),
+                "the recreated service does not list the pre-reset deployment");
+        assertEquals(List.of(), service.describeServiceRevisions(List.of(old.getTargetServiceRevisionArn())),
+                "the pre-reset revision no longer resolves");
     }
 
     @Test

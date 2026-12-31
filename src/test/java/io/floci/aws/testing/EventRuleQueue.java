@@ -8,6 +8,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 
@@ -42,10 +43,31 @@ public final class EventRuleQueue implements AutoCloseable {
         return route("AKID", region, name, pattern);
     }
 
+    /**
+     * The same route to a queue created with {@code queueAttributes}, whose target carries
+     * {@code messageGroupId} when it is not null, as a FIFO queue needs.
+     */
+    public static EventRuleQueue route(String region, String name, String pattern,
+                                       Map<String, String> queueAttributes, String messageGroupId) {
+        return route("AKID", region, name, pattern, queueAttributes, messageGroupId);
+    }
+
     /** The same route in the selected {@code account}, including reads and cleanup. */
     public static EventRuleQueue route(String account, String region, String name, String pattern) {
-        String url = call(account, region, "sqs", "AmazonSQS.CreateQueue", SQS_CONTENT_TYPE,
-                MAPPER.createObjectNode().put("QueueName", name)).jsonPath().getString("QueueUrl");
+        return route(account, region, name, pattern, Map.of(), null);
+    }
+
+    private static EventRuleQueue route(String account, String region, String name, String pattern,
+                                        Map<String, String> queueAttributes, String messageGroupId) {
+        ObjectNode create = MAPPER.createObjectNode().put("QueueName", name);
+        if (!queueAttributes.isEmpty()) {
+            ObjectNode attributes = create.putObject("Attributes");
+            for (Map.Entry<String, String> attribute : queueAttributes.entrySet()) {
+                attributes.put(attribute.getKey(), attribute.getValue());
+            }
+        }
+        String url = call(account, region, "sqs", "AmazonSQS.CreateQueue", SQS_CONTENT_TYPE, create)
+                .jsonPath().getString("QueueUrl");
         EventRuleQueue queue = new EventRuleQueue(account, region, name, url);
         try {
             ObjectNode attributes = MAPPER.createObjectNode().put("QueueUrl", url);
@@ -55,7 +77,10 @@ public final class EventRuleQueue implements AutoCloseable {
             call(account, region, "events", "AWSEvents.PutRule", EVENTS_CONTENT_TYPE,
                     MAPPER.createObjectNode().put("Name", name).put("EventPattern", pattern));
             ObjectNode targets = MAPPER.createObjectNode().put("Rule", name);
-            targets.putArray("Targets").addObject().put("Id", TARGET_ID).put("Arn", arn);
+            ObjectNode target = targets.putArray("Targets").addObject().put("Id", TARGET_ID).put("Arn", arn);
+            if (messageGroupId != null) {
+                target.putObject("SqsParameters").put("MessageGroupId", messageGroupId);
+            }
             call(account, region, "events", "AWSEvents.PutTargets", EVENTS_CONTENT_TYPE, targets);
             return queue;
         } catch (RuntimeException | AssertionError failure) {
@@ -89,6 +114,14 @@ public final class EventRuleQueue implements AutoCloseable {
                         .put("QueueUrl", url).put("ReceiptHandle", message.path("ReceiptHandle").asString()));
             }
         }
+    }
+
+    /** The value SQS reports for the queue attribute {@code attributeName}. */
+    public String queueAttribute(String attributeName) {
+        ObjectNode request = MAPPER.createObjectNode().put("QueueUrl", url);
+        request.putArray("AttributeNames").add(attributeName);
+        return call(account, region, "sqs", "AmazonSQS.GetQueueAttributes", SQS_CONTENT_TYPE, request)
+                .jsonPath().getString("Attributes." + attributeName);
     }
 
     /** Removes the rule's target, the rule and the queue. */

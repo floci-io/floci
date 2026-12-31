@@ -1,25 +1,31 @@
 package io.floci.aws.services.translate;
 import io.floci.aws.core.common.AiMockConfigLoader;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.translate.model.Terminology;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 /**
- * Dummy response builder for Amazon Translate. Stateless: no machine translation is
- * performed. {@code TranslateText} and {@code TranslateDocument} echo their input back
- * as the "translated" payload; {@code ListLanguages} returns a fixed catalog. Input
+ * Dummy response builder for Amazon Translate: no machine translation is performed.
+ * {@code TranslateText} and {@code TranslateDocument} echo their input back as the "translated"
+ * payload, with the terms of the request's custom terminology ({@link TerminologyService})
+ * replaced; {@code ListLanguages} returns a fixed catalog. Input
  * validation (required fields, known language codes, Text/document size limits, and the
  * English-pivot rule for documents) still follows real Translate behavior, since that is
  * protocol compatibility rather than translation logic.
@@ -33,6 +39,7 @@ import java.util.Set;
  */
 @ApplicationScoped
 public class TranslateService {
+    private static final Logger LOG = Logger.getLogger(TranslateService.class);
     private static final String SERVICE_KEY = "translate";
     /** TranslateText input cap: real Translate rejects Text longer than 10,000 UTF-8 bytes. */
     private static final int MAX_TEXT_BYTES = 10_000;
@@ -46,10 +53,11 @@ public class TranslateService {
     private static final int MAX_DOCUMENT_CONTENT_CHARS = ((MAX_DOCUMENT_BYTES + 2) / 3) * 4;
     /** Longest request value echoed verbatim into an error message. */
     private static final int ERROR_VALUE_PREVIEW_CHARS = 64;
+    private static final String HTML = "text/html";
+    private static final String WORD = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     /** ContentType values real Translate accepts for TranslateDocument. */
     private static final Set<String> SUPPORTED_CONTENT_TYPES = Set.of(
-            "text/plain", "text/html",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+            "text/plain", HTML, WORD);
     /**
      * DisplayLanguageCode enum accepted by ListLanguages. Matches the AWS API model; the
      * returned {@code LanguageName}s are always English here regardless of this value
@@ -65,17 +73,21 @@ public class TranslateService {
     private static final Map<String, String> SUPPORTED_LANGUAGES = buildSupportedLanguages();
     private final ObjectMapper objectMapper;
     private final AiMockConfigLoader mockConfigLoader;
+    private final TerminologyService terminologies;
     @Inject
-    public TranslateService(ObjectMapper objectMapper, AiMockConfigLoader mockConfigLoader) {
+    public TranslateService(ObjectMapper objectMapper, AiMockConfigLoader mockConfigLoader,
+                            TerminologyService terminologies) {
         this.objectMapper = objectMapper;
         this.mockConfigLoader = mockConfigLoader;
+        this.terminologies = terminologies;
     }
     /**
      * TranslateText: echoes {@code Text} back as {@code TranslatedText}. A source code of
      * {@code auto} is reported back as {@code en} (the stub's fixed "detected" language).
      * Response shape: https://docs.aws.amazon.com/translate/latest/APIReference/API_TranslateText.html
      */
-    public Response translateText(String text, String sourceLanguageCode, String targetLanguageCode) {
+    public Response translateText(String text, List<String> terminologyNames, String sourceLanguageCode,
+                                  String targetLanguageCode, String region) {
         requireField(text, "Text");
         // length() (chars) is a lower bound on UTF-8 byte count, so the cheap check
         // short-circuits before getBytes() allocates for a pathologically large Text.
@@ -87,25 +99,29 @@ public class TranslateService {
         }
         String resolvedSource = validateSourceLanguage(sourceLanguageCode);
         validateTargetLanguage(targetLanguageCode);
+        Terminology terminology = terminology(terminologyNames, region);
         Optional<JsonNode> mock = mockConfigLoader.lookup(SERVICE_KEY, text, "TranslateText");
         if (mock.isPresent()) {
             return Response.ok(mock.get()).build();
         }
         ObjectNode root = objectMapper.createObjectNode();
-        root.put("TranslatedText", text);
+        TerminologyMatcher.Applied applied = terminology == null ? null
+                : terminologies.matcher(terminology, resolvedSource, targetLanguageCode).apply(text);
+        root.put("TranslatedText", applied == null ? text : applied.text());
         root.put("SourceLanguageCode", resolvedSource);
         root.put("TargetLanguageCode", targetLanguageCode);
+        putApplied(root, terminology, applied);
         return Response.ok(root).build();
     }
     /**
-     * TranslateDocument: echoes the document bytes back unchanged as the translated
-     * document. Content is validated as base64 and size-checked, but never decoded for
-     * translation. Real Translate only translates between English and another language, so
+     * TranslateDocument: echoes the document back as the translated document, with the terms of
+     * the request's terminology replaced in plain text and between the tags of HTML. A Word
+     * document, and one that is not UTF-8, comes back unchanged. Real Translate only translates between English and another language, so
      * one of the two language codes must resolve to {@code en}.
      * Response shape: https://docs.aws.amazon.com/translate/latest/APIReference/API_TranslateDocument.html
      */
-    public Response translateDocument(String content, String contentType,
-                                      String sourceLanguageCode, String targetLanguageCode) {
+    public Response translateDocument(String content, String contentType, List<String> terminologyNames,
+                                      String sourceLanguageCode, String targetLanguageCode, String region) {
         requireField(content, "Document.Content");
         requireField(contentType, "Document.ContentType");
         if (!SUPPORTED_CONTENT_TYPES.contains(contentType)) {
@@ -138,11 +154,20 @@ public class TranslateService {
                     "The document size (" + decoded.length + " bytes) exceeds the maximum "
                             + "supported size of " + MAX_DOCUMENT_BYTES + " bytes.", 400);
         }
+        Terminology terminology = terminology(terminologyNames, region);
+        String text = terminology == null || contentType.equals(WORD) ? null : utf8(decoded);
+        TerminologyMatcher.Applied applied = null;
+        if (text != null) {
+            TerminologyMatcher matcher = terminologies.matcher(terminology, resolvedSource, targetLanguageCode);
+            applied = contentType.equals(HTML) ? matcher.applyToHtml(text) : matcher.apply(text);
+        }
         ObjectNode root = objectMapper.createObjectNode();
-        // json-1.1 marshals a blob as its base64 string; echo the caller's bytes verbatim.
-        root.putObject("TranslatedDocument").put("Content", content);
+        // json-1.1 marshals a blob as its base64 string; an unchanged document is echoed verbatim.
+        root.putObject("TranslatedDocument").put("Content", applied == null || applied.terms().isEmpty() ? content
+                : Base64.getEncoder().encodeToString(applied.text().getBytes(StandardCharsets.UTF_8)));
         root.put("SourceLanguageCode", resolvedSource);
         root.put("TargetLanguageCode", targetLanguageCode);
+        putApplied(root, terminology, applied);
         return Response.ok(root).build();
     }
     /**
@@ -168,6 +193,36 @@ public class TranslateService {
         return Response.ok(root).build();
     }
     // Private helpers
+    /** The terminology a translation names, null when it names none. A translation takes one at most. */
+    private Terminology terminology(List<String> names, String region) {
+        if (names.size() > 1) {
+            throw new AwsException("InvalidRequestException",
+                    "INVALID_REQUEST: The provided input has multiple Custom Terminologies. "
+                            + "Only 1 Custom Terminology can be used in a job.", 400);
+        }
+        return names.isEmpty() ? null : terminologies.getTerminology(names.getFirst(), region);
+    }
+
+    private static void putApplied(ObjectNode root, Terminology terminology, TerminologyMatcher.Applied applied) {
+        if (applied == null || applied.terms().isEmpty()) {
+            return;
+        }
+        ObjectNode node = root.putArray("AppliedTerminologies").addObject();
+        node.put("Name", terminology.name());
+        ArrayNode terms = node.putArray("Terms");
+        applied.terms().forEach(term -> terms.addObject().put("SourceText", term.source())
+                .put("TargetText", term.target()));
+    }
+
+    private static String utf8(byte[] document) {
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(document)).toString();
+        } catch (CharacterCodingException e) {
+            LOG.debugv("A document that is not UTF-8 is returned without its terminology applied");
+            return null;
+        }
+    }
+
     private void requireField(String value, String fieldName) {
         if (value == null || value.isEmpty()) {
             throw new AwsException("InvalidRequestException",

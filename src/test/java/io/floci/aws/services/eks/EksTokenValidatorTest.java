@@ -10,7 +10,14 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -20,6 +27,45 @@ class EksTokenValidatorTest {
     private static final String CLUSTER_NAME = "demo";
     private static final String ACCESS_KEY_ID = "AKIDEKSTEST";
     private static final String SECRET_ACCESS_KEY = "eks-secret-key";
+
+    /** A malformed token is refused without its contents in the log, even at DEBUG. */
+    @Test
+    void aMalformedTokenIsLoggedWithoutItsContents() throws Exception {
+        String secret = "SESSIONTOKENSECRET";
+        String request = "https://sts.us-east-1.amazonaws.com/?Action=GetCallerIdentity&X-Amz-Security-Token="
+                + secret + " not a URI";
+        String token = "k8s-aws-v1." + Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(request.getBytes(StandardCharsets.UTF_8));
+        List<String> logged = new CopyOnWriteArrayList<>();
+        Logger logger = Logger.getLogger(EksTokenValidator.class.getName());
+        Level level = logger.getLevel();
+        Handler capture = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                logged.add(record.getMessage() + " " + Arrays.toString(record.getParameters()));
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        capture.setLevel(Level.ALL);
+        logger.setLevel(Level.ALL);
+        logger.addHandler(capture);
+        try {
+            assertFalse(validator().validate(token, CLUSTER_NAME));
+        } finally {
+            logger.removeHandler(capture);
+            logger.setLevel(level);
+        }
+
+        assertFalse(logged.isEmpty(), "the refusal is logged");
+        assertTrue(logged.stream().noneMatch(line -> line.contains(secret)), logged.toString());
+    }
 
     @Test
     void validateAcceptsSignedGetCallerIdentityRequest() throws Exception {

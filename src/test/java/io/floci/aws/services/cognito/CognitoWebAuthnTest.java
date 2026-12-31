@@ -4,14 +4,15 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.WebAuthnConfiguration;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -27,6 +28,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -108,6 +110,30 @@ class CognitoWebAuthnTest {
         assertEquals("NotAuthorizedException", assertThrows(AwsException.class,
                 () -> service.respondToAuthChallenge(client.getClientId(), "WEB_AUTHN", session, answer))
                 .getErrorCode());
+    }
+
+    @Test
+    void aPasskeyAnswerRefusedForItsHashLeavesTheSessionForTheRightOne() throws Exception {
+        String accessToken = accessToken();
+        WebAuthnTestAuthenticator authenticator = WebAuthnTestAuthenticator.es256(ORIGIN);
+        service.completeWebAuthnRegistration(accessToken, authenticator.register(creationOptions(accessToken), "none"));
+        UserPoolClient server = service.createUserPoolClient(pool.getId(), "server", true, false, List.of(), List.of());
+        server.setExplicitAuthFlows(List.of("ALLOW_USER_AUTH"));
+        String clientId = server.getClientId();
+        String hash = secretHash(clientId, server.getClientSecret(), USERNAME);
+        Map<String, Object> challenge = service.initiateAuth(clientId, "USER_AUTH",
+                Map.of("USERNAME", USERNAME, "PREFERRED_CHALLENGE", "WEB_AUTHN", "SECRET_HASH", hash));
+        String session = (String) challenge.get("Session");
+        String credential = authenticator.authenticate(
+                challengeParameters(challenge).get("CREDENTIAL_REQUEST_OPTIONS"));
+
+        AwsRefusals.assertRefused("NotAuthorizedException", "Unable to verify secret hash for client " + clientId,
+                () -> service.respondToAuthChallenge(clientId, "WEB_AUTHN", session, Map.of("USERNAME", USERNAME,
+                        "CREDENTIAL", credential, "SECRET_HASH", secretHash(clientId, "wrong", USERNAME))));
+
+        assertNotNull(service.respondToAuthChallenge(clientId, "WEB_AUTHN", session,
+                Map.of("USERNAME", USERNAME, "CREDENTIAL", credential, "SECRET_HASH", hash))
+                .get("AuthenticationResult"));
     }
 
     @Test

@@ -1,12 +1,15 @@
 package io.floci.aws.services.mwaa.proxy;
 
-import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.core.docker.ContainerExec;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.VertxOptions;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
+import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.RequestOptions;
@@ -19,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -40,9 +44,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @ResourceLock(ParallelLocks.PORTS)
 class MwaaWebProxyCliOffloadTest {
 
-    private static final MwaaWebProxy.AirflowAccount NO_ACCOUNT = new MwaaWebProxy.AirflowAccount("admin", "unused");
+    private static final MwaaWebProxy.AirflowAccount NO_ACCOUNT = new MwaaWebProxy.AirflowAccount("admin", "unused", "2.10.5");
 
     private Vertx vertx;
+    // A field, not a local: since Vert.x 5 a Cleaner can close a client nothing references mid-request.
+    private HttpClient client;
 
     @AfterEach
     void tearDown() throws Exception {
@@ -51,9 +57,15 @@ class MwaaWebProxyCliOffloadTest {
         }
     }
 
+    /** Starts this test's Vert.x with {@code options} and the client its requests share. */
+    private void startVertx(VertxOptions options) {
+        vertx = Vertx.vertx(options);
+        client = vertx.createHttpClient();
+    }
+
     @Test
     void slowCliExecutionDoesNotStallConcurrentProxyTraffic() throws Exception {
-        vertx = Vertx.vertx(new VertxOptions().setEventLoopPoolSize(1));
+        startVertx(new VertxOptions().setEventLoopPoolSize(1));
 
         HttpServer backend = vertx.createHttpServer()
                 .requestHandler(req -> req.response().setStatusCode(200).end("backend-ok"))
@@ -71,13 +83,12 @@ class MwaaWebProxyCliOffloadTest {
         };
 
         MwaaWebProxy proxy = new MwaaWebProxy("env1", vertx, "127.0.0.1", backend.actualPort(),
-                (environmentName, token) -> true, slowExecutor, (environmentName, token) -> false, NO_ACCOUNT);
+                (environmentName, token) -> true, slowExecutor, (environmentName, token) -> Optional.empty(),
+                NO_ACCOUNT, null);
         int proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort);
 
         try {
-            HttpClient client = vertx.createHttpClient();
-
             CompletableFuture<ProxyResponse> cliResponseFuture = client.request(new RequestOptions()
                             .setHost("127.0.0.1")
                             .setPort(proxyPort)
@@ -86,10 +97,8 @@ class MwaaWebProxyCliOffloadTest {
                     .compose(request -> {
                         request.putHeader("Authorization", "Bearer test-token");
                         request.putHeader("Content-Type", "text/plain");
-                        return request.send(Buffer.buffer("dags list"));
+                        return ClientAnswers.answer(request, "dags list", MwaaWebProxyCliOffloadTest::read);
                     })
-                    .compose(response -> response.body()
-                            .map(body -> new ProxyResponse(response.statusCode(), body.toString())))
                     .toCompletionStage().toCompletableFuture();
 
             assertTrue(cliStarted.await(2, TimeUnit.SECONDS), "CLI executor was never invoked");
@@ -103,9 +112,7 @@ class MwaaWebProxyCliOffloadTest {
                             .setPort(proxyPort)
                             .setMethod(HttpMethod.GET)
                             .setURI("/"))
-                    .compose(request -> request.send())
-                    .compose(response -> response.body()
-                            .map(body -> new ProxyResponse(response.statusCode(), body.toString())))
+                    .compose(request -> ClientAnswers.answer(request, MwaaWebProxyCliOffloadTest::read))
                     .toCompletionStage().toCompletableFuture()
                     .get(3, TimeUnit.SECONDS);
 
@@ -131,7 +138,7 @@ class MwaaWebProxyCliOffloadTest {
     @Test
     void burstOfSlowCliCallsLeavesTheSharedWorkerPoolFree() throws Exception {
         int sharedWorkers = 2;
-        vertx = Vertx.vertx(new VertxOptions().setEventLoopPoolSize(1).setWorkerPoolSize(sharedWorkers));
+        startVertx(new VertxOptions().setEventLoopPoolSize(1).setWorkerPoolSize(sharedWorkers));
 
         CountDownLatch cliStarted = new CountDownLatch(sharedWorkers);
         CountDownLatch releaseCli = new CountDownLatch(1);
@@ -143,12 +150,12 @@ class MwaaWebProxyCliOffloadTest {
             return new ContainerExec.Result(0, "", "", false);
         };
         MwaaWebProxy proxy = new MwaaWebProxy("env1", vertx, "127.0.0.1", 1,
-                (environmentName, token) -> true, slowExecutor, (environmentName, token) -> false, NO_ACCOUNT);
+                (environmentName, token) -> true, slowExecutor, (environmentName, token) -> Optional.empty(),
+                NO_ACCOUNT, null);
         int proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort);
 
         try {
-            HttpClient client = vertx.createHttpClient();
             List<CompletableFuture<Integer>> cliCalls = new ArrayList<>();
             for (int i = 0; i < sharedWorkers * 2; i++) {
                 cliCalls.add(client.request(new RequestOptions()
@@ -184,18 +191,18 @@ class MwaaWebProxyCliOffloadTest {
 
     @Test
     void cliExecutorFailureStillReturnsFiveHundredWithTheErrorMessage() throws Exception {
-        vertx = Vertx.vertx(new VertxOptions().setEventLoopPoolSize(1));
+        startVertx(new VertxOptions().setEventLoopPoolSize(1));
 
         MwaaWebProxy.CliExecutor failingExecutor = command -> {
             throw new IllegalStateException("exec timed out in container abc123");
         };
         MwaaWebProxy proxy = new MwaaWebProxy("env1", vertx, "127.0.0.1", 1,
-                (environmentName, token) -> true, failingExecutor, (environmentName, token) -> false, NO_ACCOUNT);
+                (environmentName, token) -> true, failingExecutor, (environmentName, token) -> Optional.empty(),
+                NO_ACCOUNT, null);
         int proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort);
 
         try {
-            HttpClient client = vertx.createHttpClient();
             ProxyResponse response = client.request(new RequestOptions()
                             .setHost("127.0.0.1")
                             .setPort(proxyPort)
@@ -204,9 +211,8 @@ class MwaaWebProxyCliOffloadTest {
                     .compose(request -> {
                         request.putHeader("Authorization", "Bearer test-token");
                         request.putHeader("Content-Type", "text/plain");
-                        return request.send(Buffer.buffer("dags list"));
+                        return ClientAnswers.answer(request, "dags list", MwaaWebProxyCliOffloadTest::read);
                     })
-                    .compose(resp -> resp.body().map(body -> new ProxyResponse(resp.statusCode(), body.toString())))
                     .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
 
             assertEquals(500, response.statusCode());
@@ -215,6 +221,10 @@ class MwaaWebProxyCliOffloadTest {
         } finally {
             proxy.stop();
         }
+    }
+
+    private static Future<ProxyResponse> read(HttpClientResponse response) {
+        return response.body().map(body -> new ProxyResponse(response.statusCode(), body.toString()));
     }
 
     private record ProxyResponse(int statusCode, String body) {

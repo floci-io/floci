@@ -39,6 +39,7 @@ class PolicyValidationServiceTest {
         "{\"Statement\":{\"Action\":\"s3:GetObject\",\"NotAction\":\"s3:PutObject\"}}|UNSUPPORTED_ELEMENT_COMBINATION",
         "{\"Statement\":{\"Principal\":\"*\"}}|UNSUPPORTED_PRINCIPAL",
         "{\"Statement\":{\"Other\":true}}|INVALID_POLICY_ELEMENT",
+        "{\"Other\":true,\"Statement\":{}}|INVALID_POLICY_ELEMENT",
         "{\"Statement\":{\"Sid\":\"\"}}|EMPTY_SID_VALUE",
         "{\"Version\":\"2020-01-01\",\"Statement\":{}}|INVALID_VERSION",
         "{\"Statement\":{\"Condition\":[]}}|DATA_TYPE_MISMATCH"
@@ -51,7 +52,7 @@ class PolicyValidationServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"BinaryEquals", "ForAnyValue:BinaryEqualsIfExists", "ForAllValues:StringEqualsIfExists"})
-    void sharedIamNamesRemainValidSyntaxEvenWhenAnOperatorIsNotEvaluated(String operator) {
+    void sharedIamOperatorNamesWithTheirModifiersAreValidSyntax(String operator) {
         JsonNode result = validate("""
                 {"Version":"2012-10-17","Statement":{"Effect":"Allow","Action":"s3:GetObject","Resource":"*",
                   "Condition":{"%s":{"aws:PrincipalTag/team":"YQ=="}}}}
@@ -133,6 +134,27 @@ class PolicyValidationServiceTest {
         JsonNode finding = StreamSupport.stream(validate(policy).path("findings").spliterator(), false)
                 .filter(item -> "INVALID_EFFECT".equals(item.path("issueCode").asString())).findFirst().orElseThrow();
         assertEquals(3, finding.at("/locations/0/span/start/line").asInt());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sts:AssumeRole", "STS:assumerolewithsaml", "sts:AssumeRoleWithWebIdentity",
+            "sts:TagSession", "sts:SetSourceIdentity", "sts:SetContext"})
+    void aPolicyOfAnActionOnARoleIsATrustPolicyWhichNamesNoResource(String action) {
+        assertTrue(trustFindings(action).path("findings").isEmpty(), () -> trustFindings(action).toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sts:AssumeRoot", "sts:GetFederationToken", "sts:NoSuchAction", "s3:GetObject"})
+    void aPolicyOfNoActionOnARoleIsNoTrustPolicy(String action) {
+        assertTrue(StreamSupport.stream(trustFindings(action).path("findings").spliterator(), false)
+                .anyMatch(finding -> "MISSING_RESOURCE".equals(finding.path("issueCode").asString())),
+                () -> trustFindings(action).toString());
+    }
+
+    private JsonNode trustFindings(String action) {
+        return service.validate(mapper.createObjectNode().put("policyType", "RESOURCE_POLICY").put("policyDocument", """
+                {"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":{"AWS":"123456789012"},"Action":"%s"}}
+                """.formatted(action)), null, null);
     }
 
     @ParameterizedTest
@@ -248,6 +270,16 @@ class PolicyValidationServiceTest {
                 .put("policyType", "IDENTITY_POLICY").put("policyDocument", policy), 1, null);
         assertEquals(1, result.path("findings").size());
         assertTrue(objects.get() < 2000, () -> "Created " + objects.get() + " JSON objects for one finding page");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1001})
+    void pageSizeRangeKeepsItsValidationError(int maxResults) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.validate(mapper.createObjectNode(), maxResults, null));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("maxResults must be between 1 and 1000.", error.getMessage());
     }
 
     private ObjectNode validate(String policy) {

@@ -1,0 +1,16 @@
+instanceType,vcpu,memoryMib,maxNetworkInterfaces,ipv4AddressesPerInterface,encryptionInTransitSupported,currentGeneration,architecture,manufacturer
+# Virtual sizes of c8gn, from AWS's published specifications rather than an API capture:
+# vCPUs, memory, network interfaces and IPv4 addresses per interface from
+# https://docs.aws.amazon.com/ec2/latest/instancetypes/co.html, the interfaces of each network card from
+# https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ena-queues.html, and encryption in transit from the
+# Nitro v6 hypervisor. maxNetworkInterfaces lists each network card's limit in card order, separated by ';'.
+c8gn.12xlarge,48,98304,12,30,true,true,arm64,AWS
+c8gn.16xlarge,64,131072,16,50,true,true,arm64,AWS
+c8gn.24xlarge,96,196608,24,50,true,true,arm64,AWS
+c8gn.2xlarge,8,16384,4,15,true,true,arm64,AWS
+c8gn.48xlarge,192,393216,12;12,50,true,true,arm64,AWS
+c8gn.4xlarge,16,32768,8,30,true,true,arm64,AWS
+c8gn.8xlarge,32,65536,10,30,true,true,arm64,AWS
+c8gn.large,2,4096,3,10,true,true,arm64,AWS
+c8gn.medium,1,2048,2,4,true,true,arm64,AWS
+c8gn.xlarge,4,8192,4,15,true,true,arm64,AWS

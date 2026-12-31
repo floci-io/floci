@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The catalog of every AWS partition, read once from the vendored {@code aws/partitions.json}.
@@ -98,6 +99,17 @@ public final class AwsPartitions {
     }
 
     /**
+     * The SigV4 signing names that cover {@code endpointPrefix} where the two differ, the reverse of
+     * {@link #endpointPrefixes}: {@code appconfigdata} is signed {@code appconfig}. Empty when they do not.
+     */
+    static Set<String> signingNames(String endpointPrefix) {
+        return Holder.CATALOG.endpointPrefixesBySigningName().entrySet().stream()
+                .filter(entry -> entry.getValue().contains(endpointPrefix))
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toUnmodifiableSet());
+    }
+
+    /**
      * True when at least one published partition lists the service {@code signingName} signs
      * for. {@code endpoints.json} does not cover every service (the newer ones ship only an
      * endpoint ruleset), so a false answer means the data says nothing about the service, not
@@ -152,7 +164,7 @@ public final class AwsPartitions {
 
     /**
      * {@code label} with a {@code <partition>-global} pseudo-region replaced by that partition's
-     * implicit global region ({@code aws-cn-global} becomes {@code cn-north-1}); any other label
+     * implicit global region ({@code aws-cn-global} becomes {@code cn-northwest-1}); any other label
      * is returned trimmed and lower-cased, and null stays null.
      */
     public static String normalizeRegion(String label) {

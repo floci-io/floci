@@ -45,6 +45,13 @@ the selected versions and labels.
 `DescribeParameters` includes the stored parameter's `ARN` in each metadata entry, matching
 `GetParameter`. This applies to filtered and paginated results as well.
 
+`DescribeParameters` and `GetParameterHistory` report `LastModifiedUser`, the ARN of the caller whose
+`PutParameter` wrote the version, as `GetCallerIdentity` names it: an IAM user, a role session's
+`assumed-role` ARN, or the account root for credentials no IAM identity holds. Each history entry keeps
+its own writer, and a refused overwrite leaves the current one. Versions Floci wrote itself, such as
+CloudFormation's `AWS::SSM::Parameter` and key pair parameters, and versions stored by older Floci
+versions, have no `LastModifiedUser`.
+
 Retained flat-name parameters from older Floci versions expose canonical
 `parameter/<name>` ARNs on reads without a `PutParameter` overwrite. Normalization
 preserves the ARN's partition, region and account, along with the parameter's value,
@@ -91,8 +98,8 @@ without a label filter continue to return the latest version of each parameter.
 | `DescribeInstanceInformation` | List registered SSM managed instances |
 | `SendCommand` | Create command invocations for target instances |
 | `GetCommandInvocation` | Return a command invocation result |
-| `ListCommands` | List command records |
-| `ListCommandInvocations` | List command invocation records |
+| `ListCommands` | List command records, narrowed by `Filters` (`InvokedAfter`, `InvokedBefore`, `Status`, `ExecutionStage`, `DocumentName`) |
+| `ListCommandInvocations` | List command invocation records, narrowed by the same `Filters` except `ExecutionStage`, which answers `InvalidFilterKey` as on AWS |
 | `CancelCommand` | Cancel pending or in-progress command invocations |
 
 ### Session Manager
@@ -118,15 +125,56 @@ without a label filter continue to return the latest version of each parameter.
 | `ModifyDocumentPermission` | Share a document with other accounts, or stop sharing it |
 | `DescribeDocumentPermission` | List the accounts a document is shared with |
 
-### Associations
+Floci also serves AWS-managed documents, which a client references without creating them. `DescribeDocument`
+and `GetDocument` answer them, `ListDocuments` lists them under `Owner` `Amazon`, and `CreateDocument` refuses
+their names with `InvalidDocumentName`.
+
+| AWS-managed document | Type | Behaviour |
+|---|---|---|
+| `AWS-UpdateSSMAgent` | `Command` | The document State Manager associates to update the agent. When applied to matching managed instances, Floci upgrades (or downgrades when `allowDowngrade=true`) each instance's `AgentVersion`, records execution targets and compliance status, and marks disallowed downgrades `Failed` / `NON_COMPLIANT`. |
+
+With IAM enforcement on, creating an Automation runbook whose content names its `assumeRole` as a role ARN also needs
+`iam:PassRole` on that role for `ssm.amazonaws.com`, as AWS checks it at creation. The content is read as JSON, or as
+YAML when `DocumentFormat` is `YAML`. A runbook
+parameter there, such as `{{ AutomationAssumeRole }}`, names no role until the automation starts, so creating the
+runbook checks none. Floci does not run automations yet, but with IAM enforcement on a `StartAutomationExecution`
+request is checked first: for a runbook AWS owns, such as `AWS-RestartEC2Instance`, it needs `iam:PassRole` for
+`ssm.amazonaws.com` on the role the request gives the runbook's role parameter, as the Automation Runbook Reference
+describes it. A role ARN written with `{{global:ACCOUNT_ID}}` in place of the account is checked in the account the
+request is made in.
+
+### Associations and Compliance
 
 | Action | Description |
 |---|---|
-| `CreateAssociation` | Associate a document with an instance or with targets. Floci does not run it, so the association reports `Success` at once |
-| `DescribeAssociation` | Get an association by ID, or by document name and instance |
-| `UpdateAssociation` | Change an association's name, document version, targets, parameters or schedule, and raise its version |
-| `DeleteAssociation` | Delete an association by ID, or by document name and instance |
+| `CreateAssociation` | Associate a document with an instance or with targets (`InstanceIds`, `tag:<key>`, `tag-key`) and evaluate matching managed instances immediately unless `ApplyOnlyAtCronInterval` is `true` |
+| `DescribeAssociation` | Get an association by ID, or by document name and instance, including `Overview` counts and execution timestamps |
+| `UpdateAssociation` | Change an association's name, document version, targets, parameters or schedule, raise its version, and re-evaluate unless `ApplyOnlyAtCronInterval` is `true` |
+| `DeleteAssociation` | Delete an association by ID, or by document name and instance, along with its execution history |
 | `ListAssociations` | List associations, filtered by `AssociationFilterList` |
+| `StartAssociationsOnce` | Run one or more existing associations immediately on demand |
+| `DescribeAssociationExecutions` | List recorded executions for an association, with `ExecutionId`, `Status` and `CreatedTime` filters |
+| `DescribeAssociationExecutionTargets` | List per-instance target results for an association execution |
+| `DescribeInstanceAssociationsStatus` | List the latest association execution status for a managed instance |
+| `ListComplianceItems` | List `Association` compliance items (`COMPLIANT` / `NON_COMPLIANT`) derived from the latest execution targets |
+| `ListResourceComplianceSummaries` | Aggregate compliance counts and severities per managed instance |
+
+`CreateAssociation` resolves `Name` against the AWS-managed documents as well as the caller's own, so an
+association to `AWS-UpdateSSMAgent` needs no document of its own. Only a managed `Command` document takes that
+path; a managed session document still answers `InvalidDocument`. Per-node State Manager execution, `MaxErrors`
+enforcement, and compliance reporting are simulated for `AWS-UpdateSSMAgent` associations (other documents remain
+control-plane only without fabricating per-node compliance). Both `rate(...)` and `cron(...)` schedules are
+evaluated from persisted association state (surviving restarts); `ApplyOnlyAtCronInterval` requires a `cron(...)`
+expression. Each instance's latest `AssociationStatus` and `AssociationOverview` are reflected in
+`DescribeInstanceInformation` and recomputed when an association is deleted.
+
+With IAM enforcement on, `CreateAssociation`, `UpdateAssociationStatus`, `DescribeInstanceAssociationsStatus`,
+`DescribeEffectiveInstanceAssociations` and `DescribeInstancePatches` also require permission on the node `InstanceId`
+names, and `CreateAssociationBatch` on each entry's: the EC2 instance of an `i-` ID, the managed node of an `mi-` one.
+The nodes in `Targets` are not checked: as AWS's page
+[Working with associations using IAM](https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-state-manager-iam.html)
+says, "the policy is enforced if the request uses the `InstanceId` parameter". An `InstanceId` of neither form names no
+node; AWS refuses it with a `ValidationException`, which Floci does not answer.
 
 ### Service settings and maintenance windows
 
@@ -138,8 +186,19 @@ without a label filter continue to return the latest version of each parameter.
 | `DescribeMaintenanceWindows` | Always returns an empty list; maintenance windows are not modeled |
 
 The service settings Floci knows are `/ssm/documents/console/public-sharing-permission`,
-`/ssm/parameter-store/default-parameter-tier`, `/ssm/parameter-store/high-throughput-enabled` and
-`/ssm/managed-instance/activation-tier`. Any other setting ID is refused with `ServiceSettingNotFound`.
+`/ssm/parameter-store/default-parameter-tier`, `/ssm/parameter-store/high-throughput-enabled`,
+`/ssm/managed-instance/activation-tier` and the Default Host Management Configuration's
+`/ssm/managed-instance/default-ec2-instance-management-role`, which reads `$None` until a role is named. With IAM
+enforcement on, naming that role also needs `iam:PassRole` on it. `SettingId` takes either the bare ID or the setting's ARN
+(`arn:<partition>:ssm:<region>:<account>:servicesetting/ssm/...`), as the Terraform
+`aws_ssm_service_setting` resource sends it. An unknown setting ID is refused with
+`ServiceSettingNotFound`. An ARN is refused with `ValidationException`, as AWS does, when it is
+malformed, its resource does not start with `servicesetting`, or it names a partition, service,
+region or account other than the request's.
+With IAM enforcement on, a setting call is checked against the setting's ARN, `servicesetting/ssm/...`, whether
+`SettingId` gives the bare ID or the ARN, and a tag call naming an OpsMetadata object by its `ResourceId` against
+`opsmetadata/<id>`, with or without the ID's leading `/`: botocore's documented example ARN of each drops the ID's
+leading `/`.
 
 ### ec2messages Agent Protocol
 
@@ -181,12 +240,39 @@ aws --endpoint-url "$FLOCI_ENDPOINT" --region us-east-1 ssm start-session \
 	--target "$INSTANCE_ID"
 ```
 
-With IAM enforcement on, `ssm:StartSession` requires permission on both the target EC2 instance
-and the session document. `ssm:GetConnectionStatus` requires permission on the target EC2 instance.
+With IAM enforcement on, `ssm:StartSession` requires permission on both the target and the session document, and
+`ssm:GetConnectionStatus` on the target: the EC2 instance of an `i-` target, the managed node of an `mi-` one, the
+prefixes the guide tells them apart by. A target of neither, such as an ECS container's, is not checked.
 If the caller omits `DocumentName`, grant access to `document/SSM-SessionManagerRunShell` in the
 caller's account and request region, even when the document has yet to be created. Grant the other
 Session Manager actions the caller uses. For a client that signs its stream upgrade, grant
 `ssmmessages:OpenDataChannel` on the session ARN.
+
+### Limit users to their own sessions
+
+Floci tags each session it starts as AWS does. `aws:ssmmessages:target-id` holds the instance ID, and
+`aws:ssmmessages:session-id` holds the `aws:userid` of the caller that started the session. A policy can use either
+tag to choose the sessions a user can resume, join and end:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["ssm:TerminateSession", "ssm:ResumeSession", "ssmmessages:OpenDataChannel"],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {"ssm:resourceTag/aws:ssmmessages:session-id": "${aws:userid}"}
+      }
+    }
+  ]
+}
+```
+
+AWS applies the tags only when the ID holds Unicode letters, digits, spaces and `_ . : / = + - @ \`. A role session
+name can also hold a comma, and a session started under such a name has no tags. A session stored by an earlier
+version of Floci has none either.
 
 ### Session documents and transport
 
@@ -216,7 +302,7 @@ documents, KMS session encryption, and S3 or CloudWatch session logging are outs
 
 ## Run Command Execution
 
-`SendCommand` supports the `AWS-RunShellScript` document. For EC2 instances launched by Floci in real Docker mode, Floci creates the command invocation, returns the command response, and then runs the script asynchronously inside the target instance container. Callers observe completion through `GetCommandInvocation`. `stdout`, `stderr`, response code, start time, and end time are recorded on the invocation.
+`SendCommand` supports the `AWS-RunShellScript` document. For EC2 instances launched by Floci in real Docker mode, Floci creates the command invocation, returns the command response, and then runs the script asynchronously inside the target instance container, with that container's privileges: unprivileged unless the operator allows privileged instances ([EC2: Instance Execution Model](ec2.md#instance-execution-model)). Callers observe completion through `GetCommandInvocation`. `stdout`, `stderr`, response code, start time, and end time are recorded on the invocation.
 
 For public `SendCommand`, set `TimeoutSeconds` to a delivery/start allowance from 30 to
 2,592,000 seconds. The default is 3,600 seconds. Floci does not automatically expire
@@ -224,7 +310,33 @@ commands waiting for an agent, so a command that is never delivered can remain p
 indefinitely. The document's execution allowance and internal CodeDeploy hook budgets
 are separate.
 
-If the target is not a Floci EC2 container, or if the document is not supported for direct execution, Floci falls back to the SSM agent polling flow. In that mode, `SendCommand` queues an ec2messages payload and the invocation completes after an agent calls `SendReply`.
+If the target is not a Floci EC2 container in the Region of the request, or if the document is not supported for direct execution, Floci falls back to the SSM agent polling flow. In that mode, `SendCommand` queues an ec2messages payload and the invocation completes after an agent calls `SendReply`. A command for an instance of another Region stays pending, because the instance's agent asks for commands in its own Region.
+
+With IAM enforcement on, `ssm:SendCommand` requires permission on the document and on every instance or managed node in
+`InstanceIds`. A policy can name an instance by its ARN or by a tag, as in the
+[Run Command guide](https://docs.aws.amazon.com/systems-manager/latest/userguide/run-command-setting-up.html):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ssm:*:*:document/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ec2:*:*:instance/*",
+      "Condition": {"StringLike": {"ssm:resourceTag/Finance": ["WebServers"]}}
+    }
+  ]
+}
+```
+
+A command for an ID that is neither an instance's (`i-`) nor a managed node's (`mi-`) is then refused with
+`ValidationException`, as on AWS. Without enforcement such an ID is accepted.
 
 Background execution retains the issuing account and region. Agent queues and message correlations
 use that same account, region and instance identity; polling or completing a message from another
@@ -254,7 +366,23 @@ Missing or empty `commands`, malformed shell parameter wire shapes and invalid e
 are refused before command creation
 with `InvalidParameters`/HTTP400. This is Floci's chosen mapping; exact AWS error wording and
 empty-list normalization were not observed live. Other document parameters and delivery-timeout
-coercion/upper-bound handling are not a complete document-schema implementation.
+coercion/upper-bound handling are not a complete document-schema implementation. A parameter
+value that is not a list, such as `"executionTimeout": "5"`, is refused earlier by the request
+check below, with `SerializationException`.
+
+## Request bodies
+
+Every request body of an operation Floci serves is checked against botocore's Systems Manager
+request shapes, vendored by `tools/aws/regen_ssm_shapes.py`, before it is read; an operation Floci
+does not serve is answered with `UnsupportedOperation` whatever its body holds. A boolean member
+given anything but a JSON boolean or the text `true` or `false` in any case, such as
+`"Overwrite": 1` or `"Recursive": 1`, is refused with `SerializationException`, so it cannot
+overwrite a parameter or walk a path as `true` while its condition key, such as `ssm:Overwrite` or
+`ssm:Recursive`, carries no value. `"WithDecryption": "TRUE"` decrypts, and asks for `kms:Decrypt`,
+as `true` does. A structure, list or map of the wrong kind is refused the same way, so
+`"AccountIdsToAdd": "444444444444"` gets `Expected list or null`. Systems Manager's own wording for
+this error has not been measured; Floci answers as KMS's JSON deserializer was measured to,
+`NUMBER_VALUE can not be converted to a Boolean` for a number.
 
 ## Configuration
 
@@ -342,7 +470,13 @@ The answer is a `SecureString` with the secret's value and ARN and `Version` 0, 
 echoed as `Selector`. As on AWS, `WithDecryption` must be true, and a missing secret is
 `ParameterNotFound`; `GetParameters` lists a reference it cannot answer in `InvalidParameters`.
 With IAM enforcement on, the caller also needs `secretsmanager:GetSecretValue` on the secret,
-and a refusal fails the whole call with a `ValidationException`, as it does on AWS.
+and a refusal fails the whole call with a `ValidationException`, as it does on AWS. The user
+guide says "If you reference a Secrets Manager secret in a Parameter Store parameter, and you
+don't have permission to access that secret, then the reference fails", and the Amazon ECS
+developer guide lists `secretsmanager:GetSecretValue` as "Required if [...] your Systems Manager
+Parameter Store parameter is referencing a Secrets Manager secret".
+`tools/aws/fetch_ssm_secret_references.py` vendors both pages, with the reserved path and the
+two operations that read a reference, and the IAM tables take the check from them.
 
 ```bash
 aws ssm get-parameter --name /aws/reference/secretsmanager/my-app/api-key --with-decryption
@@ -393,7 +527,38 @@ AWS requires `Type` when a parameter is created. Floci differs here: a create wi
 parameter's ARN, as AWS does. A read without `WithDecryption` (`GetParameter`, `GetParameters`,
 `GetParametersByPath`, `GetParameterHistory`) returns that ciphertext, the same one on every read
 of a version, and KMS `Decrypt` with that context returns the plaintext. With `WithDecryption`
-the plaintext is returned.
+the plaintext is returned: Parameter Store has KMS decrypt the value, which is the key's use
+`GetKeyLastUsage` reports.
+
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, a read with `WithDecryption` needs the
+caller's `kms:Decrypt` on the key, whichever of the four reads it is. The AWS KMS developer guide:
+"When you use WithDecryption, Parameter Store calls the AWS KMS Decrypt operation on your behalf",
+and "To decrypt either type of SecureString parameter value, the user needs kms:Decrypt
+permission". The request is checked as one Parameter Store makes for the caller, with
+`kms:ViaService` naming Parameter Store's endpoint in the Region and
+`kms:EncryptionContext:PARAMETER_ARN` the parameter's ARN, against the caller's policies and the
+key's. A caller without it gets `AccessDeniedException` with status 400, as the Systems Manager
+user guide gives the error. The `aws/ssm` key needs no `kms:Decrypt` of a caller of its account: the
+user guide says it "grants Decrypt permission to all IAM principals in the AWS account", and its key
+policy holds the statement the KMS developer guide gives an AWS managed key, letting them use it
+through Parameter Store ([KMS](kms.md#aws-managed-keys)). An explicit Deny in the caller's policies
+still refuses the read, and a caller of another account is refused. A key KMS refuses to use, disabled
+or pending deletion, fails the read with `InvalidKeyId` and KMS's message ("Parameter Store
+returns an InvalidKeyId exception with a detailed error message from AWS KMS"), and
+`GetParameters` lists such a parameter in
+`InvalidParameters` instead: "A SecureString whose KMS key is disabled or deleted is listed in
+InvalidParameters instead". Which reads need what, when, and the context
+come from the generated table's `forwarded` entries ([IAM](iam.md)), from the developer guide's
+Parameter Store page (`tools/aws/fetch_ssm_kms_permissions.py` vendors its sentences).
+
+An [API Gateway](api-gateway.md) `AWS` integration reading a parameter is checked the same way, as the
+role its `credentials` name, or as the request's signer where they pass the caller through: the role
+or the signer needs `kms:Decrypt` on the key, and `secretsmanager:GetSecretValue` on the secret a
+[Secrets Manager reference](#secrets-manager-references) names, decided with the keys the secret
+gives, its tags as `aws:ResourceTag` among them. The `aws/ssm` key is decided by its key policy, as
+for a signer: a role of its account needs no `kms:Decrypt` of its own, an explicit Deny in the
+role's policies refuses the read, and a role of another account is refused. An integration with no
+`credentials` is checked for neither.
 
 !!! note
     The encryption applies to what the API returns, not to storage: Floci saves each
@@ -402,7 +567,9 @@ the plaintext is returned.
 
     A `KeyId` that Floci's KMS cannot use, which AWS would refuse on `PutParameter`, is accepted,
     and such a parameter is returned unencrypted. So is a value over KMS's 4096-byte limit, and a
-    parameter version stored before Floci encrypted `SecureString` values.
+    parameter version stored before Floci encrypted `SecureString` values. A read with
+    `WithDecryption` returns such a value as stored where KMS holds no key by that `KeyId`; one KMS
+    holds but refuses, such as a disabled key, fails the read with `InvalidKeyId` as above.
 
     AWS encrypts every Advanced `SecureString` with the AWS Encryption SDK, so its value is the
     SDK's encrypted message. Floci encrypts an Advanced value up to 4096 bytes with a plain KMS

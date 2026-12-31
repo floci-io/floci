@@ -20,6 +20,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.bedrockruntime.backend.BedrockValidationErrors.invalid;
+
 /**
  * Translates between the Bedrock Runtime Converse wire shape and the OpenAI
  * Chat Completions wire shape used by Ollama, OpenRouter, LiteLLM, vLLM, etc.
@@ -27,6 +29,7 @@ import java.util.stream.Stream;
 final class BedrockOpenAiTranslator {
 
     private static final Logger LOG = Logger.getLogger(BedrockOpenAiTranslator.class);
+    private static final String UNSUPPORTED_CONTENT_BLOCK = "The proxy does not support this content block.";
 
     private BedrockOpenAiTranslator() {
     }
@@ -45,12 +48,11 @@ final class BedrockOpenAiTranslator {
         JsonNode system = bedrockRequest.path("system");
         if (system.isArray()) {
             for (JsonNode block : system) {
-                String text = JsonNodes.asText(block.path("text"), null);
-                if (text != null) {
-                    ObjectNode msg = openAiMessages.addObject();
-                    msg.put("role", "system");
-                    msg.put("content", text);
+                requireSingleMember(block);
+                if (block.has("cachePoint")) {
+                    continue;
                 }
+                openAiMessages.addObject().put("role", "system").put("content", promptText(block));
             }
         }
 
@@ -124,14 +126,13 @@ final class BedrockOpenAiTranslator {
             return;
         }
         if (!outputConfig.isObject()) {
-            throw new AwsException("ValidationException", "outputConfig must be an object.", 400);
+            throw invalid("outputConfig must be an object.");
         }
         // Effort is independent of textFormat, so effort-only requests must survive the return below.
         if (outputConfig.has("effort")) {
             JsonNode effort = outputConfig.path("effort");
             if (!effort.isString() || !List.of("low", "medium", "high", "xhigh", "max").contains(JsonNodes.asText(effort))) {
-                throw new AwsException("ValidationException",
-                        "outputConfig.effort must be low, medium, high, xhigh, or max.", 400);
+                throw invalid("outputConfig.effort must be low, medium, high, xhigh, or max.");
             }
             openAi.put("reasoning_effort", JsonNodes.asText(effort));
         }
@@ -148,9 +149,8 @@ final class BedrockOpenAiTranslator {
                 || !schemaString.isString()
                 || (definition.has("name") && !definition.path("name").isString())
                 || (definition.has("description") && !definition.path("description").isString())) {
-            throw new AwsException("ValidationException",
-                    "outputConfig.textFormat requires type json_schema and structure.jsonSchema with a schema string"
-                            + " and optional string name/description.", 400);
+            throw invalid("outputConfig.textFormat requires type json_schema and structure.jsonSchema with a schema string"
+                    + " and optional string name/description.");
         }
         JsonNode schema;
         try {
@@ -159,10 +159,10 @@ final class BedrockOpenAiTranslator {
                     .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                     .readTree(JsonNodes.asText(schemaString));
         } catch (JacksonException e) {
-            throw new AwsException("ValidationException", "Structured output schema must be a JSON object.", 400);
+            throw invalid("Structured output schema must be a JSON object.");
         }
         if (schema == null || !schema.isObject()) {
-            throw new AwsException("ValidationException", "Structured output schema must be a JSON object.", 400);
+            throw invalid("Structured output schema must be a JSON object.");
         }
         // OpenAI requires a name that Bedrock makes optional, so use a stable default.
         // Leave strict unset: its extra restrictions would reject schemas with optional properties.
@@ -181,6 +181,25 @@ final class BedrockOpenAiTranslator {
         return target.putObject("function").put("name", name);
     }
 
+    private static void requireSingleMember(JsonNode block) {
+        if (!block.isObject() || block.size() != 1) {
+            throw invalid(UNSUPPORTED_CONTENT_BLOCK);
+        }
+    }
+
+    private static String promptText(JsonNode block) {
+        if (block.has("guardContent")) {
+            JsonNode guard = block.path("guardContent");
+            requireSingleMember(guard);
+            block = guard.path("text");
+        }
+        JsonNode text = block.path("text");
+        if (!text.isString()) {
+            throw invalid(UNSUPPORTED_CONTENT_BLOCK);
+        }
+        return text.stringValue();
+    }
+
     /**
      * Text-only messages retain string content; messages with images use ordered
      * content parts. Tool uses stay on the message, while tool results become
@@ -196,6 +215,10 @@ final class BedrockOpenAiTranslator {
 
         if (content.isArray()) {
             for (JsonNode block : content) {
+                requireSingleMember(block);
+                if (block.has("cachePoint")) {
+                    continue;
+                }
                 if (block.has("toolResult")) {
                     JsonNode toolResult = block.path("toolResult");
                     ObjectNode toolMsg = openAiMessages.addObject();
@@ -205,16 +228,10 @@ final class BedrockOpenAiTranslator {
                     continue;
                 }
                 if (block.has("toolUse")) {
-                    JsonNode toolUse = block.path("toolUse");
                     if (toolCalls == null) {
                         toolCalls = mapper.createArrayNode();
                     }
-                    ObjectNode toolCall = toolCalls.addObject();
-                    toolCall.put("id", JsonNodes.asText(toolUse.path("toolUseId"), ""));
-                    toolCall.put("type", "function");
-                    ObjectNode function = toolCall.putObject("function");
-                    function.put("name", JsonNodes.asText(toolUse.path("name"), ""));
-                    function.put("arguments", toJsonString(mapper, toolUse.path("input")));
+                    toolCalls.add(toolCall(mapper, block.path("toolUse")));
                     continue;
                 }
                 if (block.has("image")) {
@@ -223,23 +240,21 @@ final class BedrockOpenAiTranslator {
                     hasImages = true;
                     continue;
                 }
-                String blockText = JsonNodes.asText(block.path("text"), null);
-                if (blockText != null) {
-                    parts.addObject().put("type", "text").put("text", blockText);
-                    if (text.length() > 0) {
-                        text.append('\n');
-                    }
-                    text.append(blockText);
+                String blockText = promptText(block);
+                parts.addObject().put("type", "text").put("text", blockText);
+                if (text.length() > 0) {
+                    text.append('\n');
                 }
+                text.append(blockText);
             }
         }
 
-        if (text.length() > 0 || hasImages || toolCalls != null) {
+        if (!parts.isEmpty() || toolCalls != null) {
             ObjectNode msg = openAiMessages.addObject();
             msg.put("role", role);
             if (hasImages) {
                 msg.set("content", parts);
-            } else if (text.length() > 0) {
+            } else if (!parts.isEmpty()) {
                 msg.put("content", text.toString());
             } else {
                 // OpenAI's spec treats content as optional when tool_calls is present; some
@@ -255,30 +270,53 @@ final class BedrockOpenAiTranslator {
     private static String imageDataUrl(JsonNode image) {
         String format = JsonNodes.asText(image.path("format"), "");
         if (!List.of("png", "jpeg", "gif", "webp").contains(format)) {
-            throw new AwsException("ValidationException", "Image format must be png, jpeg, gif, or webp.", 400);
+            throw invalid("Image format must be png, jpeg, gif, or webp.");
         }
         JsonNode source = image.path("source");
         JsonNode bytes = source.path("bytes");
         if (!source.isObject() || source.size() != 1 || !bytes.isString() || JsonNodes.asText(bytes).isEmpty()) {
-            throw new AwsException("ValidationException",
-                    "The proxy supports only inline image source.bytes; provide non-empty Base64 bytes, not S3 sources.",
-                    400);
+            throw invalid("The proxy supports only inline image source.bytes; provide non-empty Base64 bytes, not S3 sources.");
         }
         String encoded = JsonNodes.asText(bytes);
         try {
-            // Validate aligned quartets in bounded chunks instead of allocating the whole decoded image.
-            for (int offset = 0; offset < encoded.length();) {
-                int end = offset + Math.min(8192, encoded.length() - offset);
-                int decodedLength = Base64.getDecoder().decode(encoded.substring(offset, end)).length;
-                if (end < encoded.length() && decodedLength != (end - offset) / 4 * 3) {
-                    throw new IllegalArgumentException("Image padding must occur only at the end.");
-                }
-                offset = end;
-            }
+            checkBase64(encoded);
         } catch (IllegalArgumentException e) {
-            throw new AwsException("ValidationException", "Image source.bytes must contain valid Base64.", 400);
+            throw invalid("Image source.bytes must contain valid Base64.");
         }
         return "data:image/" + format + ";base64," + encoded;
+    }
+
+    /**
+     * Checks that {@code encoded} is standard Base64, padding only at the end. Aligned quartets are
+     * decoded in bounded chunks, so a large image is never held decoded in full. Callers choose
+     * the error they report; an empty string passes.
+     *
+     * @throws IllegalArgumentException when {@code encoded} is not valid Base64
+     */
+    static void checkBase64(String encoded) {
+        for (int offset = 0; offset < encoded.length();) {
+            int end = offset + Math.min(8192, encoded.length() - offset);
+            int decodedLength = Base64.getDecoder().decode(encoded.substring(offset, end)).length;
+            if (end < encoded.length() && decodedLength != (end - offset) / 4 * 3) {
+                throw new IllegalArgumentException("Image padding must occur only at the end.");
+            }
+            offset = end;
+        }
+    }
+
+    /**
+     * The OpenAI {@code tool_calls} entry for a Converse {@code toolUse} block: its id, a
+     * {@code function} type, the tool name, and the input serialized as the JSON string OpenAI
+     * expects in {@code arguments}. A missing id or name becomes an empty string.
+     */
+    static ObjectNode toolCall(ObjectMapper mapper, JsonNode toolUse) {
+        ObjectNode toolCall = mapper.createObjectNode();
+        toolCall.put("id", JsonNodes.asText(toolUse.path("toolUseId"), ""));
+        toolCall.put("type", "function");
+        ObjectNode function = toolCall.putObject("function");
+        function.put("name", JsonNodes.asText(toolUse.path("name"), ""));
+        function.put("arguments", toJsonString(mapper, toolUse.path("input")));
+        return toolCall;
     }
 
     private static String extractToolResultText(JsonNode toolResultContent) {
@@ -288,9 +326,7 @@ final class BedrockOpenAiTranslator {
         StringBuilder sb = new StringBuilder();
         for (JsonNode part : toolResultContent) {
             if (!part.isObject() || part.size() != 1 || (!part.has("text") && !part.has("json"))) {
-                throw new AwsException("ValidationException",
-                        "The proxy supports only text or json blocks in toolResult.content.",
-                        400);
+                throw invalid("The proxy supports only text or json blocks in toolResult.content.");
             }
             String text = JsonNodes.asText(part.path("text"), null);
             if (text == null && part.has("json")) {
@@ -509,7 +545,7 @@ final class BedrockOpenAiTranslator {
 
         ObjectNode deltaEvent = mapper.createObjectNode();
         deltaEvent.put("contentBlockIndex", blockIndex);
-        deltaEvent.putObject("delta").putObject("toolUse").put("input", acc.arguments.toString());
+        deltaEvent.putObject("delta").putObject("toolUse").put("input", acc.argumentsJson());
         AwsEventStreamWriter.writeEvent(mapper, out, "contentBlockDelta", deltaEvent);
 
         AwsEventStreamWriter.writeEvent(mapper, out, "contentBlockStop",
@@ -585,7 +621,7 @@ final class BedrockOpenAiTranslator {
             return false;
         }
         try {
-            return mapper.readTree(acc.arguments.toString()).isObject();
+            return mapper.readTree(acc.argumentsJson()).isObject();
         } catch (Exception e) {
             return false;
         }
@@ -595,6 +631,11 @@ final class BedrockOpenAiTranslator {
         String id;
         String name;
         final StringBuilder arguments = new StringBuilder();
+
+        /** A call with no arguments is an empty JSON object, as in the non-streaming path. */
+        String argumentsJson() {
+            return arguments.toString().isBlank() ? "{}" : arguments.toString();
+        }
     }
 
     private static String extractMessageText(JsonNode message) {

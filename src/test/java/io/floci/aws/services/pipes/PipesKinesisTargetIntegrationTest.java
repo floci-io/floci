@@ -3,7 +3,6 @@ package io.floci.aws.services.pipes;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
-import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -11,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.UUID;
 
+import static io.floci.aws.testing.KinesisRequests.kinesis;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -19,7 +19,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class PipesKinesisTargetIntegrationTest {
 
     private static final String SQS_CONTENT_TYPE = "application/x-www-form-urlencoded";
-    private static final String KINESIS_CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String ROLE = "arn:aws:iam::000000000000:role/pipe-role";
 
     @BeforeAll
@@ -110,22 +109,13 @@ class PipesKinesisTargetIntegrationTest {
         }
     }
 
-    private static Response kinesis(String action, String body) {
-        return given()
-                .header("X-Amz-Target", "Kinesis_20131202." + action)
-                .contentType(KINESIS_CONTENT_TYPE)
-                .body(body)
-            .when()
-                .post("/");
-    }
-
     private static JsonPath readFirstRecord(String streamName) {
         return PipesTargetWaits.awaitTarget("a record in stream " + streamName, () -> {
             String iterator = kinesis("GetShardIterator", "{\"StreamName\": \"" + streamName
                     + "\", \"ShardId\": \"shardId-000000000000\", \"ShardIteratorType\": \"TRIM_HORIZON\"}")
-                    .then().statusCode(200).extract().jsonPath().getString("ShardIterator");
+                    .statusCode(200).extract().jsonPath().getString("ShardIterator");
             return kinesis("GetRecords", "{\"ShardIterator\": \"" + iterator + "\"}")
-                    .then().statusCode(200).extract().jsonPath();
+                    .statusCode(200).extract().jsonPath();
         }, result -> !result.getList("Records").isEmpty());
     }
 

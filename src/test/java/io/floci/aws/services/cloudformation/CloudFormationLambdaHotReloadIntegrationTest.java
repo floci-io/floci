@@ -1,7 +1,9 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.ContainerBackedEc2Profile;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
@@ -16,9 +18,11 @@ import static org.hamcrest.Matchers.not;
  * CREATE_COMPLETE with the function bound to that host path, exactly as CreateFunction with the
  * same Code does. The provisioner used to probe S3 for the pair and fail the stack because no
  * such object exists. Control plane only: the bind mount is only consulted at invoke time, so
- * the test is Docker-free. The test profile enables hot-reload.
+ * the test is Docker-free. The test configuration enables hot-reload, and the profile allows
+ * {@code /home/ci/code}, since hot-reload refuses every path without an allow-list.
  */
 @QuarkusTest
+@TestProfile(ContainerBackedEc2Profile.class)
 class CloudFormationLambdaHotReloadIntegrationTest {
 
     private static final String CFN_AUTH =
@@ -29,7 +33,7 @@ class CloudFormationLambdaHotReloadIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-hot-reload-" + suffix;
         String fnName = "hot-reload-fn-" + suffix;
-        String hostPath = "/tmp/floci-cfn-hot-reload-" + suffix;
+        String hostPath = "/home/ci/code/cfn-hot-reload-" + suffix;
 
         createStack(stackName, template(fnName, hostPath));
 
@@ -69,6 +73,25 @@ class CloudFormationLambdaHotReloadIntegrationTest {
             .body(not(containsString("<StackStatus>CREATE_COMPLETE</StackStatus>")));
         assertThat(CfnStackWaits.failedResourceReason(stackName, CFN_AUTH),
                 containsString("Hot-reload S3Key must be an absolute path"));
+
+        given()
+            .when().get("/2015-03-31/functions/" + fnName)
+            .then()
+            .statusCode(404);
+    }
+
+    @Test
+    void aHostPathOutsideTheAllowListFailsTheStackWithLambdasOwnMessage() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "cfn-hot-reload-outside-" + suffix;
+        String fnName = "hot-reload-outside-fn-" + suffix;
+
+        createStack(stackName, template(fnName, "/etc"));
+
+        CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stackName, CFN_AUTH);
+        assertThat(state.status(), not("CREATE_COMPLETE"));
+        assertThat(CfnStackWaits.failedResourceReason(stackName, CFN_AUTH),
+                containsString("not under an allowed hot-reload mount prefix"));
 
         given()
             .when().get("/2015-03-31/functions/" + fnName)

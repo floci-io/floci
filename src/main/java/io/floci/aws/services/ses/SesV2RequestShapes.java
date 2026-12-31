@@ -4,6 +4,7 @@ import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.RequestShapeCheck.ByPosition;
 import tools.jackson.databind.JsonNode;
 
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -22,8 +23,8 @@ import java.util.Set;
  *
  * <p>AWS reads the body in order and reports the first bad member, without naming it. A map
  * container answers like a structure, except that a scalar for it is "Expected map or null". Only
- * the string, blob, list, structure and map messages have been probed, so a number, boolean or
- * timestamp member is still checked by its controller. The probes sent integers only: a
+ * the string, blob, double, list, structure and map messages have been probed, so an integer,
+ * boolean or timestamp member is still checked by its controller. The probes sent integers only: a
  * non-integral number is reported as {@code NUMBER_VALUE} too, although AWS may name it
  * differently.
  */
@@ -42,7 +43,10 @@ final class SesV2RequestShapes {
             false,
             null,
             null,
-            Set.of("string", "blob"));
+            Set.of("string", "blob", "double"),
+            Map.of(),
+            Map.of("double", "%s is not an expected Json type"),
+            false);
 
     private static final RequestShapeCheck.Operations OPERATIONS =
             new RequestShapeCheck.Operations(RESOURCE_NAME, "SES v2 request shapes", MESSAGES);

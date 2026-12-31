@@ -146,10 +146,18 @@ class GlueS3TablesCatalogIntegrationTest {
         glue("GetDatabases", "{\"CatalogId\":\"" + catalogId + "\"}").statusCode(200)
                 .body("DatabaseList.Name", equalTo(List.of("sales")))
                 .body("DatabaseList[0].CatalogId", equalTo(qualified));
+        glue("GetDatabases", "{\"CatalogId\":\"" + catalogId + "\",\"AttributesToGet\":[\"NAME\"]}").statusCode(200)
+                .body("DatabaseList", equalTo(List.of(Map.of("Name", "sales", "CatalogId", qualified,
+                        "CreateTableDefaultPermissions", List.of()))));
         glue("GetDatabase", "{\"CatalogId\":\"" + catalogId + "\",\"Name\":\"sales\"}").statusCode(200)
                 .body("Database.Name", equalTo("sales"));
         glue("GetTables", "{\"CatalogId\":\"" + catalogId + "\",\"DatabaseName\":\"sales\"}").statusCode(200)
                 .body("TableList.Name", equalTo(List.of("orders")));
+        glue("GetTables", "{\"CatalogId\":\"" + catalogId + "\",\"DatabaseName\":\"sales\","
+                + "\"AttributesToGet\":[\"NAME\",\"TABLE_TYPE\"]}").statusCode(200)
+                .body("TableList", equalTo(List.of(Map.of("Name", "orders", "DatabaseName", "sales",
+                        "CatalogId", qualified, "Retention", 0, "IsRegisteredWithLakeFormation", false,
+                        "TableType", "EXTERNAL_TABLE"))));
         glue("GetTable", "{\"CatalogId\":\"" + catalogId + "\",\"DatabaseName\":\"sales\",\"Name\":\"orders\"}")
                 .statusCode(200)
                 .body("Table.CatalogId", equalTo(qualified))
@@ -338,6 +346,32 @@ class GlueS3TablesCatalogIntegrationTest {
             glue("DeleteTable", "{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}");
             glue("DeleteDatabase", "{\"Name\":\"sales\"}");
             glue("DeleteDatabase", "{\"Name\":\"other\"}");
+        }
+    }
+
+    /**
+     * What follows an account's id and its colon is a catalog's path, as IAM reads it into the ARNs it checks, so an
+     * account's id there names no default catalog, and neither does a blank id: neither reads nor deletes the default
+     * catalog's table, which the account's id alone, or with nothing after its colon, still names.
+     */
+    @Test
+    void anAccountsIdAfterItsColonOrABlankIdNamesNoDefaultCatalog() {
+        glue("CreateDatabase", "{\"DatabaseInput\":{\"Name\":\"sales\"}}").statusCode(200);
+        glue("CreateTable", "{\"DatabaseName\":\"sales\",\"TableInput\":{\"Name\":\"orders\"}}")
+                .statusCode(200);
+        try {
+            for (String catalogId : List.of(ACCOUNT + ":" + ACCOUNT, " ")) {
+                String table = "{\"CatalogId\":\"" + catalogId + "\",\"DatabaseName\":\"sales\",\"Name\":\"orders\"}";
+                glue("GetTable", table).statusCode(400).body("__type", equalTo("EntityNotFoundException"));
+                glue("DeleteTable", table).statusCode(400).body("__type", equalTo("EntityNotFoundException"));
+            }
+            for (String catalogId : List.of(ACCOUNT, ACCOUNT + ":")) {
+                glue("GetTable", "{\"CatalogId\":\"" + catalogId + "\",\"DatabaseName\":\"sales\","
+                        + "\"Name\":\"orders\"}").statusCode(200).body("Table.Name", equalTo("orders"));
+            }
+        } finally {
+            glue("DeleteTable", "{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}");
+            glue("DeleteDatabase", "{\"Name\":\"sales\"}");
         }
     }
 

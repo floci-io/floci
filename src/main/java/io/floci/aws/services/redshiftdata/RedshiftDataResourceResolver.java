@@ -25,12 +25,14 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 
 @ApplicationScoped
 class RedshiftDataResourceResolver {
 
+    private static final int MAX_POSTGRES_IDENTIFIER_BYTES = 63;
     private static final Logger LOG = Logger.getLogger(RedshiftDataResourceResolver.class);
 
     private final RedshiftService redshiftService;
@@ -80,47 +82,72 @@ class RedshiftDataResourceResolver {
     }
 
     DatabaseTarget resolve(JsonNode request, String region) {
-        String database = requiredText(request, "Database");
+        return resolve(request, region, null);
+    }
+
+    /**
+     * The database a request reaches and who it runs there as. {@code principal} is the IAM identity an AWS
+     * service runs the request as, the role of an EventBridge, Pipes or Scheduler target, and {@code null} for
+     * a request the caller signed, which runs as the signing identity. Where AWS derives the database user from
+     * the IAM identity, that is the identity it is derived from.
+     */
+    DatabaseTarget resolve(JsonNode request, String region, String principal) {
+        String database = text(request, "Database");
+        if (database == null || database.isEmpty()) {
+            throw validation("Database is required.");
+        }
+        if (database.indexOf('\0') >= 0) {
+            throw validation("Database cannot contain a null character.");
+        }
+        if (!StandardCharsets.UTF_8.newEncoder().canEncode(database)) {
+            throw validation("Database must be valid UTF-8.");
+        }
         boolean needsProxy = needsProxy(request);
         if (hasText(request, "WorkgroupName")) {
-            return resolveWorkgroup(request, region, database, needsProxy);
+            return resolveWorkgroup(request, region, database, needsProxy, principal);
         }
 
         if (hasText(request, "SecretArn")) {
             return resolveViaSecret(request, region, database, needsProxy);
         }
-        return resolveViaDbUser(request, region, database, needsProxy);
+        return resolveCluster(request, region, database, needsProxy, principal);
     }
 
     /**
      * A workgroup is reached either with a secret holding credentials, or as an IAM identity whose
-     * database user AWS derives from the signing identity. Floci connects the IAM path as the
+     * database user AWS derives from the identity the request runs as. Floci connects the IAM path as the
      * namespace admin, the same stand-in GetClusterCredentialsWithIAM uses for a cluster.
      */
-    private DatabaseTarget resolveWorkgroup(JsonNode request, String region, String database, boolean needsProxy) {
+    private DatabaseTarget resolveWorkgroup(JsonNode request, String region, String database, boolean needsProxy,
+                                            String principal) {
         if (hasText(request, "ClusterIdentifier")) {
             throw validation("ClusterIdentifier and WorkgroupName cannot both be specified.");
         }
         RedshiftServerlessService.WorkgroupTarget workgroup =
                 serverlessService.getWorkgroupTarget(JsonNodes.asText(request.get("WorkgroupName")), region);
+        // CreateNamespace accepts an initial dbName up to 127 characters. Preserve its
+        // exact name, but reject overlong alternate names so PostgreSQL cannot truncate
+        // them to a different database.
+        if (!database.equals(workgroup.database())
+                && database.getBytes(StandardCharsets.UTF_8).length > MAX_POSTGRES_IDENTIFIER_BYTES) {
+            throw validation("Database cannot exceed 63 UTF-8 bytes.");
+        }
         String accountId = AwsArnUtils.parse(workgroup.arn()).accountId();
         String backendKey = accountId + ":" + RedshiftServerlessRuntime.backendId(region, workgroup.workgroupName());
         SpectrumSession spectrum = new SpectrumSession(accountId,
                 backendKey, database,
-                workgroup.iamRoleArns(), false);
-        if (!database.equals(workgroup.database())) {
-            throw validation("Database " + database + " does not exist in workgroup " + workgroup.workgroupName()
-                    + "; the only database is " + workgroup.database() + ".");
-        }
+                workgroup.iamRoleArns(), false, workgroup.arn(), null);
+        // The namespace's configured database is only its initial database. PostgreSQL
+        // validates the requested database when the connection opens.
         int proxyPort = workgroup.endpoint() != null ? workgroup.endpoint().getPort() : 0;
         boolean hasProxy = needsProxy && proxyPort > 0;
         String host = hasProxy ? "127.0.0.1" : workgroup.host();
         int port = hasProxy ? proxyPort : workgroup.port();
         if (!hasText(request, "SecretArn")) {
-            String iamUser = resolveIamDbUser();
+            String iamUser = resolveIamDbUser(principal);
             DbIdentity identity = new DbIdentity(iamUser, true, List.of());
             return new DatabaseTarget(workgroup.arn(), host, port, database,
-                    workgroup.masterUsername(), workgroup.masterPassword(), spectrum, null,
+                    workgroup.masterUsername(), workgroup.masterPassword(), spectrum.withDatabaseUser(iamUser), null,
                     iamUser, workgroup.workgroupName(), identity, backendKey);
         }
         String secretArn = JsonNodes.asText(request.get("SecretArn"));
@@ -130,12 +157,15 @@ class RedshiftDataResourceResolver {
             user = workgroup.masterUsername();
         }
         return new DatabaseTarget(workgroup.arn(), host, port, database,
-                user, creds.password(), spectrum, null, user, workgroup.workgroupName(), null, backendKey);
+                user, creds.password(), spectrum.withDatabaseUser(user), null, user, workgroup.workgroupName(), null, backendKey);
     }
 
-    private String resolveIamDbUser() {
+    private String resolveIamDbUser(String principal) {
         if (iamDbUserResolver == null) {
             return "IAMR:floci";
+        }
+        if (principal != null) {
+            return iamDbUserResolver.resolveDbUserForPrincipal(principal);
         }
         String accessKeyId = requestContext == null ? null : requestContext.getAccessKeyId();
         return iamDbUserResolver.resolveDbUserForAccessKey(accessKeyId);
@@ -184,10 +214,21 @@ class RedshiftDataResourceResolver {
         return target(clusterArn(clusterId, region), cluster, database, creds.username(), creds.password(), needsProxy);
     }
 
-    private DatabaseTarget resolveViaDbUser(JsonNode request, String region, String database, boolean needsProxy) {
+    /**
+     * A cluster is reached as the database user a request names, or, with neither a database user nor a
+     * secret, as an IAM identity whose database user AWS derives from it, the way GetClusterCredentialsWithIAM
+     * does: {@code IAM:<user>} or {@code IAMR:<role>}, created on first use.
+     */
+    private DatabaseTarget resolveCluster(JsonNode request, String region, String database, boolean needsProxy,
+                                          String principal) {
         String clusterId = requiredText(request, "ClusterIdentifier");
-        String dbUser = requiredText(request, "DbUser");
         Cluster cluster = cluster(clusterId);
+        if (!hasText(request, "DbUser")) {
+            String iamUser = resolveIamDbUser(principal);
+            return asDatabaseRole(clusterId, region, cluster, database, needsProxy, iamUser,
+                    new DbIdentity(iamUser, true, List.of()));
+        }
+        String dbUser = text(request, "DbUser");
 
         if (dbUser.equals(cluster.getMasterUsername())) {
             return target(clusterArn(clusterId, region), cluster, database, dbUser, cluster.getMasterPassword(), needsProxy);
@@ -196,14 +237,23 @@ class RedshiftDataResourceResolver {
                 .resolve(regionResolver.getAccountId(), clusterId, dbUser);
         if (liveCredential.isPresent()) {
             TempCredential cred = liveCredential.get();
-            DatabaseTarget backend = target(clusterArn(clusterId, region), cluster, database,
-                    cluster.getMasterUsername(), cluster.getMasterPassword(), needsProxy);
-            DbIdentity identity = new DbIdentity(cred.databaseRole(), cred.autoCreate(), cred.dbGroups());
-            String backendKey = regionResolver.getAccountId() + ":" + clusterId;
-            return new DatabaseTarget(backend.arn(), backend.host(), backend.port(), backend.database(), backend.user(),
-                    backend.password(), backend.spectrum(), cluster, dbUser, null, identity, backendKey);
+            return asDatabaseRole(clusterId, region, cluster, database, needsProxy, dbUser,
+                    new DbIdentity(cred.databaseRole(), cred.autoCreate(), cred.dbGroups()));
         }
         throw validation("DbUser " + dbUser + " has no active credentials; call GetClusterCredentials first.");
+    }
+
+    /**
+     * A cluster session that runs as {@code identity}'s PostgreSQL role, which Floci prepares through the
+     * cluster master before the session logs in as the role.
+     */
+    private DatabaseTarget asDatabaseRole(String clusterId, String region, Cluster cluster, String database,
+                                          boolean needsProxy, String auditUser, DbIdentity identity) {
+        DatabaseTarget backend = target(clusterArn(clusterId, region), cluster, database,
+                cluster.getMasterUsername(), cluster.getMasterPassword(), needsProxy);
+        String backendKey = regionResolver.getAccountId() + ":" + clusterId;
+        return new DatabaseTarget(backend.arn(), backend.host(), backend.port(), backend.database(), backend.user(),
+                backend.password(), backend.spectrum().withDatabaseUser(identity.role()), cluster, auditUser, null, identity, backendKey);
     }
 
     private Cluster cluster(String clusterId) {
@@ -225,7 +275,7 @@ class RedshiftDataResourceResolver {
         }
         String accountId = AwsArnUtils.parse(arn).accountId();
         SpectrumSession spectrum = new SpectrumSession(accountId, accountId + ":" + cluster.getClusterIdentifier(),
-                database, cluster.getIamRoleArns(), false);
+                database, cluster.getIamRoleArns(), false, arn, user);
         return new DatabaseTarget(arn, host, port, database, user, password, spectrum, cluster);
     }
 

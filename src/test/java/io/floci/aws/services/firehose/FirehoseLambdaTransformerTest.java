@@ -178,6 +178,31 @@ class FirehoseLambdaTransformerTest {
         return transformer.transform(stream, BUCKET, List.of(records), DELIVERY_TIME);
     }
 
+    // ── partition keys ───────────────────────────────────────────────────────
+
+    @Test
+    void partitionKeysStayWithTheirRecordsAcrossDroppedAndFailedOnes() {
+        replyWith(ids -> records(
+                okWithKeys(ids.get(0), "a", "{\"tenant\":\"t1\"}"),
+                outcome(ids.get(1), "Dropped"),
+                outcome(ids.get(2), "ProcessingFailed"),
+                okWithKeys(ids.get(3), "d", "{\"tenant\":\"t2\",\"ignored\":7}"),
+                ok(ids.get(4), "e")));
+
+        FirehoseLambdaTransformer.Outcome outcome = transform(stream(lambdaProcessor()),
+                record("1"), record("2"), record("3"), record("4"), record("5"));
+
+        assertEquals(List.of("a", "d", "e"), delivered(outcome));
+        assertEquals(List.of(Map.of("tenant", "t1"), Map.of("tenant", "t2"), Map.of()), outcome.partitionKeys());
+        assertEquals(1, outcome.droppedRecords());
+        assertEquals(1, outcome.failedRecords());
+    }
+
+    private static String okWithKeys(String recordId, String data, String partitionKeys) {
+        return "{\"recordId\":\"" + recordId + "\",\"result\":\"Ok\",\"data\":\"" + encode(data)
+                + "\",\"metadata\":{\"partitionKeys\":" + partitionKeys + "}}";
+    }
+
     // ── pass-through ─────────────────────────────────────────────────────────
 
     @Test

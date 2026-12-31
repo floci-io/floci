@@ -1,0 +1,72 @@
+{
+  "_source": {
+    "namespace": "cloudformation",
+    "pages": [
+      "https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_CreateStackSet.html",
+      "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-prereqs-self-managed.html",
+      "https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStackSet.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. The other member being the one of the resource another member of the request names, by that member's sentence (heldBy). A role a guide says the request passes where the member names none (absentRole), but not while another member holds the value its entry says has the service make the roles itself (absentUnless), read on an update from the resource the request names (heldBy)."
+  },
+  "members": [
+    {
+      "operation": "CreateStackSet",
+      "member": "AdministrationRoleARN",
+      "absentRole": "AWSCloudFormationStackSetAdministrationRole",
+      "absentPage": "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-prereqs-self-managed.html",
+      "absentSentence": "Even when you don't specify the AdministrationRoleARN parameter, the IAM principal calling CreateStackSet or UpdateStackSet must have iam:PassRole permission for the AWSCloudFormationStackSetAdministrationRole role.",
+      "absentUnless": {
+        "PermissionModel": [
+          "SERVICE_MANAGED"
+        ]
+      },
+      "absentUnlessSentence": "With service-managed permissions, StackSets automatically creates the IAM roles required to deploy to accounts managed by AWS Organizations.",
+      "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_CreateStackSet.html",
+      "description": "The Amazon Resource Name (ARN) of the IAM role to use to create this StackSet. Specify an IAM role only if you are using customized administrator roles to control which users or groups can manage specific StackSets within the same administrator account. For more information, see Grant self-managed permissions in the AWS CloudFormation User Guide . Valid only if the permissions model is SELF_MANAGED .",
+      "sentence": "Specify an IAM role only if you are using customized administrator roles to control which users or groups can manage specific StackSets within the same administrator account.",
+      "namesRole": true
+    },
+    {
+      "operation": "UpdateStackSet",
+      "member": "AdministrationRoleARN",
+      "heldBy": "StackSetName",
+      "heldByPage": "https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStackSet.html",
+      "heldBySentence": "You cannot modify PermissionModel if there are stack instances associated with your stack set.",
+      "absentRole": "AWSCloudFormationStackSetAdministrationRole",
+      "absentPage": "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-prereqs-self-managed.html",
+      "absentSentence": "Even when you don't specify the AdministrationRoleARN parameter, the IAM principal calling CreateStackSet or UpdateStackSet must have iam:PassRole permission for the AWSCloudFormationStackSetAdministrationRole role.",
+      "absentUnless": {
+        "PermissionModel": [
+          "SERVICE_MANAGED"
+        ]
+      },
+      "absentUnlessSentence": "With service-managed permissions, StackSets automatically creates the IAM roles required to deploy to accounts managed by AWS Organizations.",
+      "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStackSet.html",
+      "description": "[Self-managed permissions] The Amazon Resource Name (ARN) of the IAM role to use to update this StackSet. Specify an IAM role only if you are using customized administrator roles to control which users or groups can manage specific StackSets within the same administrator account. For more information, see Grant self-managed permissions in the AWS CloudFormation User Guide . If you specified a customized administrator role when you created the StackSet, you must specify a customized administrator role, even if it is the same customized administrator role used with this StackSet previously.",
+      "sentence": "Specify an IAM role only if you are using customized administrator roles to control which users or groups can manage specific StackSets within the same administrator account.",
+      "namesRole": true
+    },
+    {
+      "operation": "CreateStackSet",
+      "member": "ExecutionRoleName",
+      "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_CreateStackSet.html",
+      "description": "The name of the IAM execution role that CloudFormation uses for StackSet operations in your target accounts. [Self-managed permissions] If you do not specify an execution role, CloudFormation uses the AWSCloudFormationStackSetExecutionRole role for the StackSet operation. Specify an IAM role only if you are using customized execution roles to control which stack resources users and groups can include in their StackSets. [Service-managed permissions] Set this name when you use custom execution roles. The role that your custom execution role template provisions in your target accounts must have this same name, and the name must begin with stacksets-exec-custom- .",
+      "sentence": "The name of the IAM execution role that CloudFormation uses for StackSet operations in your target accounts.",
+      "guidePage": "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-prereqs-self-managed.html",
+      "guideSentence": "In each target account, create a service role named AWSCloudFormationStackSetExecutionRole that trusts the administrator account.",
+      "passesNone": true
+    },
+    {
+      "operation": "UpdateStackSet",
+      "member": "ExecutionRoleName",
+      "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStackSet.html",
+      "description": "The name of the IAM execution role that CloudFormation uses for StackSet operations in your target accounts. [Self-managed permissions] The name of the IAM execution role to use to update the stack set. If you do not specify an execution role, CloudFormation uses the AWSCloudFormationStackSetExecutionRole role for the StackSet operation. Specify an IAM role only if you are using customized execution roles to control which stack resources users and groups can include in their StackSets. If you specify a customized execution role, CloudFormation uses that role to update the stack. If you do not specify a customized execution role, CloudFormation performs the update using the role previously associated with the StackSet, so long as you have permissions to perform operations on the StackSet. [Service-managed permissions] Set this name when you use custom execution roles. The role that your custom execution role template provisions in your target accounts must have this same name, and the name must begin with stacksets-exec-custom- . You don't need to specify this parameter if an execution role name is already configured for the StackSet and you aren't changing it.",
+      "sentence": "The name of the IAM execution role that CloudFormation uses for StackSet operations in your target accounts.",
+      "guidePage": "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-prereqs-self-managed.html",
+      "guideSentence": "In each target account, create a service role named AWSCloudFormationStackSetExecutionRole that trusts the administrator account.",
+      "passesNone": true
+    }
+  ]
+}

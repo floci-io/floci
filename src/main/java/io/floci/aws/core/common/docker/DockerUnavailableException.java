@@ -1,5 +1,7 @@
 package io.floci.aws.core.common.docker;
 
+import io.floci.core.docker.DockerRetry;
+
 import java.io.IOException;
 
 /**
@@ -8,7 +10,7 @@ import java.io.IOException;
  * rather than waiting out its own timeouts. {@link DockerRetry#isTransientIo} never treats it as
  * transient, so no retry layer replays it.
  */
-public final class DockerUnavailableException extends IOException {
+public final class DockerUnavailableException extends IOException implements DockerRetry.NotRetryable {
 
     public DockerUnavailableException(String message) {
         super(message);

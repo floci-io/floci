@@ -29,6 +29,19 @@ public final class Ec2Requests {
                 .getString("CreateSecurityGroupResponse.groupId");
     }
 
+    /** Creates a VPC with {@code cidrBlock} in {@code accountId}; returns its id. */
+    public static String createVpc(String accountId, String cidrBlock) {
+        return QueryRequests.request(accountId, "ec2", "CreateVpc").formParam("CidrBlock", cidrBlock)
+                .post("/").then().statusCode(200).extract().path("CreateVpcResponse.vpc.vpcId");
+    }
+
+    /** Creates a subnet with {@code cidrBlock} in VPC {@code vpcId} of {@code accountId}; returns its id. */
+    public static String createSubnet(String accountId, String vpcId, String cidrBlock) {
+        return QueryRequests.request(accountId, "ec2", "CreateSubnet")
+                .formParam("VpcId", vpcId).formParam("CidrBlock", cidrBlock)
+                .post("/").then().statusCode(200).extract().path("CreateSubnetResponse.subnet.subnetId");
+    }
+
     public static RequestSpecification ec2(String action, String accountId, String region) {
         return given().header("Authorization",
                         "AWS4-HMAC-SHA256 Credential=" + accountId + "/20261016/" + region + "/ec2/aws4_request")

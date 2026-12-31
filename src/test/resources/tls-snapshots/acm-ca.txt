@@ -1,0 +1,19 @@
+version=3
+subject=CN=Some CA
+issuer=CN=Some CA
+signatureAlgorithm=SHA512withRSA 1.2.840.113549.1.1.13
+key=RSA 2048 e=65537
+validity=PT87600H
+extension=2.5.29.14
+extension=2.5.29.35
+extension=2.5.29.15 critical
+extension=2.5.29.19 critical
+keyUsage=0 2 5 6
+basicConstraints=2147483647
+extendedKeyUsage=null
+aki.keyIdentifier=true issuer=false serial=false
+meta.subject=CN=Some CA
+meta.issuer=CN=Some CA
+meta.signatureAlgorithm=SHA512WITHRSA
+meta.serialFormat=true
+meta.privateKeyPem=-----BEGIN RSA PRIVATE KEY-----

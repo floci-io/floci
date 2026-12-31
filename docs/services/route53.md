@@ -25,14 +25,22 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 | `ListHostedZonesByVPC` | `GET /2013-04-01/hostedzonesbyvpc?vpcid=…&vpcregion=…`. Paginates with `maxitems` / `nexttoken`. |
 | `GetHostedZoneCount` | `GET /2013-04-01/hostedzonecount` |
 | `ChangeResourceRecordSets` | `POST /2013-04-01/hostedzone/{Id}/rrset` |
-| `ListResourceRecordSets` | `GET /2013-04-01/hostedzone/{Id}/rrset` |
+| `ListResourceRecordSets` | `GET /2013-04-01/hostedzone/{Id}/rrset`. Paginates with `maxitems` and resumes with `name` / `type` / `identifier`; a page cut inside one name and type answers with `NextRecordIdentifier`. A `type` given without a `name`, or a `maxitems` below 1, is refused with `InvalidInput`. |
 | `GetChange` | `GET /2013-04-01/change/{Id}` |
 | `CreateHealthCheck` | `POST /2013-04-01/healthcheck` |
 | `GetHealthCheck` | `GET /2013-04-01/healthcheck/{HealthCheckId}` |
 | `DeleteHealthCheck` | `DELETE /2013-04-01/healthcheck/{HealthCheckId}` |
 | `ListHealthChecks` | `GET /2013-04-01/healthcheck` |
 | `UpdateHealthCheck` | `POST /2013-04-01/healthcheck/{HealthCheckId}` |
+| `GetHealthCheckCount` | `GET /2013-04-01/healthcheckcount` |
+| `CreateCidrCollection` | `POST /2013-04-01/cidrcollection`. A repeated name and `CallerReference` answers with the existing collection. |
+| `ChangeCidrCollection` | `POST /2013-04-01/cidrcollection/{CidrCollectionId}`. Makes up to 100 changes or none, against `CollectionVersion` when given. |
+| `DeleteCidrCollection` | `DELETE /2013-04-01/cidrcollection/{CidrCollectionId}`. Refuses a collection that holds a location or that a record set names. |
+| `ListCidrCollections` | `GET /2013-04-01/cidrcollection`. Paginates with `maxresults` / `nexttoken`. |
+| `ListCidrLocations` | `GET /2013-04-01/cidrcollection/{CidrCollectionId}`. Paginates with `maxresults` / `nexttoken`. |
+| `ListCidrBlocks` | `GET /2013-04-01/cidrcollection/{CidrCollectionId}/cidrblocks`. Filters by `location`; paginates with `maxresults` / `nexttoken`. |
 | `ListTagsForResource` | `GET /2013-04-01/tags/{ResourceType}/{ResourceId}` |
+| `ListTagsForResources` | `POST /2013-04-01/tags/{ResourceType}` |
 | `ChangeTagsForResource` | `POST /2013-04-01/tags/{ResourceType}/{ResourceId}` |
 | `GetAccountLimit` | `GET /2013-04-01/accountlimit/{Type}` |
 | `GetHealthCheckStatus` | `GET /2013-04-01/healthcheck/{HealthCheckId}/status` |
@@ -51,6 +59,8 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 - Hosted zone IDs are returned with the `/hostedzone/` prefix in XML responses (e.g. `/hostedzone/Z1PA6795UKMFR9`). The AWS SDK strips this prefix client-side.
 - Health check IDs are plain UUIDs without a prefix.
 - `CreateHealthCheck` with a `CallerReference` already in use returns that health check when the settings match, so an SDK retry succeeds, and fails with `HealthCheckAlreadyExists` when they differ. A deleted health check's reference can be reused at once; AWS keeps refusing it for some days.
+- A CIDR collection takes IPv4 blocks from /1 to /24 and IPv6 blocks from /1 to /48 without host bits. A block belongs to one location, and a location exists while it holds a block. AWS's default quotas of 5 collections per account and 1000 blocks per collection are not enforced.
+- A record set with a `CidrRoutingConfig` must name a `SetIdentifier`, an existing collection and one of its locations, or `*` for the default location. Record sets of the same name and type are either all routed by CIDR, through the same collection, or none is, and a private hosted zone takes none. Floci stores and lists these record sets, but its DNS server does not choose an answer by the client's address: it refuses such a query, as it does for every other routing policy.
 - Tags are supported for both `hostedzone` and `healthcheck` resource types.
 - A hosted zone is private when `CreateHostedZone` carries a `<VPC>` element; `HostedZoneConfig.PrivateZone` is response-only.
 - `AssociateVPCWithHostedZone` rejects public zones with `PublicZoneVPCAssociation`, and `DisassociateVPCFromHostedZone` rejects removing the last VPC with `LastVPCAssociation`.
@@ -78,7 +88,7 @@ The same embedded UDP server serves stored public `A`, `AAAA`, `TXT`, `NS`, and 
 
 For a Docker host client, publish UDP separately from HTTP on loopback, for example `-p 127.0.0.1:5353:53/udp`, then query `dig @127.0.0.1 -p 5353 example.com TXT`. Configure the equivalent loopback UDP binding explicitly when using a Testcontainers wrapper; its standard HTTP port mapping is insufficient.
 
-The longest matching public zone answers. Missing names return NXDOMAIN; existing names without the requested supported type return NOERROR with no answers. Both include the zone SOA with the smaller of its TTL and minimum field for negative caching. Changes and deletes affect DNS through the same stored record sets as the Route 53 API.
+The longest matching public zone answers. Missing names return NXDOMAIN; existing names without the requested supported type return NOERROR with no answers. Both include the zone SOA with the smaller of its TTL and minimum field for negative caching. Address queries under an emulator suffix are an exception, described below. Changes and deletes affect DNS through the same stored record sets as the Route 53 API.
 
 Simple public `A` aliases to stored Application Load Balancers resolve to the receiving DNS listener's IPv4 address with a 60-second TTL, including the loopback address when only the native host listener is enabled. The target DNS name and canonical hosted-zone ID must match exactly one stored load balancer, including when the zone and balancer have different owners. Names are case-insensitive and accept the load balancer's `dualstack.` prefix. An `AAAA` alias to a valid target returns NOERROR without addresses because this listener has no IPv6 address. Deleted, ambiguous, unsupported, and mismatched targets return REFUSED without recursive DNS, except under an emulator suffix as described below.
 
@@ -86,9 +96,13 @@ Simple public `A` aliases to a regional API Gateway custom domain resolve the sa
 
 A single simple ALB alias resolves with either `EvaluateTargetHealth` setting. Route 53 still answers when all records are unhealthy, so the setting does not change the answer when there is only one record.
 
-This provides DNS answers; routing an alias hostname through an ALB's HTTP or TLS listener is a separate data-plane capability. Other public alias target types, CNAME chasing, health-based or weighted record selection, and delegation referrals are not implemented. Queries for supported types that require these features, ambiguous duplicate public zones, or malformed stored records return REFUSED without claiming authority. An `A` or `AAAA` query that would be refused for a name under an emulator suffix such as `localhost.floci.io` gets the emulator-name answer instead: Floci's address for `A`, and NOERROR without addresses for `AAAA`. A query with more than one question, a class other than IN, or a non-standard opcode or flag stays REFUSED. A Cognito custom domain aliased to its CloudFront distribution in such a zone therefore resolves to Floci. Other query types retain the existing emulator-name and upstream resolution paths. Private-zone and VPC forwarding-rule precedence remains unchanged. UDP responses honor legacy/EDNS size limits and set truncation when necessary; TCP fallback is not implemented.
+This provides DNS answers; routing an alias hostname through an ALB's HTTP or TLS listener is a separate data-plane capability. Other public alias target types, CNAME chasing, health-based or weighted record selection, and delegation referrals are not implemented. Queries for supported types that require these features, ambiguous duplicate public zones, or malformed stored records return REFUSED without claiming authority. UDP responses honor legacy/EDNS size limits and set truncation when necessary; TCP fallback is not implemented.
+
+An `A` or `AAAA` query for a name under an emulator suffix (`localhost.floci.io`, `localhost.localstack.cloud`, `FLOCI_HOSTNAME`, a `FLOCI_DNS_EXTRA_SUFFIXES` suffix, or, with `FLOCI_DNS_SPOOF_AWS_ENDPOINTS`, every AWS partition's suffix such as `amazonaws.com`) gets the emulator-name answer whatever a public zone answers there: Floci's address for `A`, and NOERROR without addresses for `AAAA`. This holds for a zone named like the suffix, below it or above it, and for every answer the zone has for the name: its address records and aliases, NOERROR without data at its apex, at an empty non-terminal or at a name holding only other types, NXDOMAIN, and REFUSED. AWS does the same: a public zone named like an endpoint domain, such as `s3.eu-west-1.amazonaws.com`, changes no address answer under it. A name there that one of Floci's own services answers, such as an RDS endpoint served in its VPC, keeps that service's answer. An alias there gets Floci's answer too, whatever its target, a load balancer with [addresses in a VPC](elb.md#addresses-in-a-vpc) included: that load balancer's nodes are reached through its own DNS name, which Elastic Load Balancing answers before any public zone. A zone named `localhost.floci.io` therefore leaves Floci's own names resolvable, its own hostname included, and a Cognito custom domain aliased to its CloudFront distribution in such a zone resolves to Floci. On AWS, a client asking the zone's own name servers still gets the zone's records; Floci is both the resolver and those name servers, so a client asking Floci directly, such as `dig @127.0.0.1 -p 5353`, gets Floci's answer too. `TXT`, `NS`, and `SOA` queries keep the zone's answers, and a query with more than one question, a class other than IN, or a non-standard opcode or flag stays REFUSED. Other query types retain the existing emulator-name and upstream resolution paths. Private-zone and VPC forwarding-rule precedence remains unchanged.
 
 ## Default Nameservers
+
+For a public hosted zone, CloudFormation's `Fn::GetAtt` returns `NameServers` as a list of DNS names. A custom resource can use that list directly as a property. [CloudFormation hosted zone attributes](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-route53-hostedzone.html#aws-resource-route53-hostedzone-return-values)
 
 By default, new public zones without a reusable delegation set and new standalone reusable sets receive four nameservers shaped like `ns-2048.awsdns-64.com`. Floci derives their numbers from each resource ID and uses the `org`, `net`, `com`, and `co.uk` TLDs. An occasional server name can overlap between resources, as with Route 53. With no explicit nameserver overrides, private zones keep these names:
 

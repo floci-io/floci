@@ -16,6 +16,18 @@ Pass that number as the optional `LatestVersionNumber` on your next `CreateHoste
 call for the same profile. If another writer has since created a version, Floci rejects the write
 with `ConflictException` (HTTP 409).
 
+Hosted versions can carry an optional `VersionLabel`, unique within their configuration profile.
+Create and get return the label alongside the content. `ListHostedConfigurationVersions` accepts
+an exact label or a prefix ending in `*` and returns matching versions across pages.
+`StartDeployment` accepts a hosted version number or an exact label. Deployment details and summaries
+return the resolved version number and its optional label. When `GetLatestConfiguration` serves new
+content, its `Version-Label` header carries the stored label if one exists. Legacy `GetConfiguration`
+returns the deployed numeric selector in `Configuration-Version`, preserving leading zeroes.
+New deployments resolve labels at admission. Previously stored numeric selectors keep their original
+meaning if a matching label is added later. An older deployment that stored only a nonnumeric label
+has to be redeployed to establish its version. Deleting a hosted version frees its label for reuse.
+Existing deployments keep their original version number.
+
 ### Supported Operations
 
 - `CreateApplication`
@@ -26,22 +38,29 @@ with `ConflictException` (HTTP 409).
 - `CreateEnvironment`
 - `GetEnvironment`
 - `ListEnvironments`
+- `UpdateEnvironment`
 - `DeleteEnvironment`
 - `CreateConfigurationProfile`
 - `GetConfigurationProfile`
 - `ListConfigurationProfiles`
+- `UpdateConfigurationProfile`
+- `ValidateConfiguration`
 - `DeleteConfigurationProfile`
 - `CreateHostedConfigurationVersion`
 - `GetHostedConfigurationVersion`
+- `ListHostedConfigurationVersions`
 - `DeleteHostedConfigurationVersion`
 - `CreateDeploymentStrategy`
 - `GetDeploymentStrategy`
 - `ListDeploymentStrategies`
+- `UpdateDeploymentStrategy`
 - `DeleteDeploymentStrategy`
 - `StartDeployment`
 - `StopDeployment`
 - `GetDeployment`
 - `ListDeployments` (`GET /applications/{ApplicationId}/environments/{EnvironmentId}/deployments`)
+- `GetAccountSettings`
+- `UpdateAccountSettings`
 - `GetConfiguration` (deprecated by AWS in favor of the [data plane](#data-plane))
 
 `GetConfiguration` accepts application, environment and configuration profile names or IDs, and requires
@@ -63,11 +82,53 @@ such as one from an S3 or SSM source, returns `ResourceNotFoundException`.
 Floci does not evaluate the alarms or trigger automatic rollback. More than five monitors, or an `AlarmRoleArn`
 that is not an IAM role ARN, returns `BadRequestException`.
 
+The update operations change only what the request holds. `UpdateEnvironment` requires an `AlarmRoleArn` for each
+monitor, as AWS does. `UpdateConfigurationProfile` refuses a `Type`; an empty `Validators` list or an empty
+`KmsKeyIdentifier` clears what the profile has. A profile's `KmsKeyArn` is built from the identifier: Floci neither
+looks the key up nor encrypts the configuration with it. The predefined deployment strategies cannot be updated.
+
+### Validators
+
+A configuration profile keeps up to two `Validators`. `ValidateConfiguration` runs them over a hosted configuration
+version, and `StartDeployment` runs them before it deploys one: a refused version returns `BadRequestException` and
+starts no deployment. `StartDeployment` returns `ConflictException` when the version or the profile's validators change
+while they run. `CreateHostedConfigurationVersion` runs none, as on AWS.
+
+- `JSON_SCHEMA`: the content is checked against the schema as JSON Schema version 4, whichever version its `$schema`
+  names. A schema that refers to another document is refused. Content that is not JSON is checked as a string.
+- `LAMBDA`: the function is invoked with the event AWS documents (`applicationId`, `configurationProfileId`,
+  `configurationVersion`, the base64 `content` and `uri`). A function that fails or cannot be invoked refuses the
+  version. AWS's 15 second limit is not applied; the function's own timeout is. The function's resource policy is
+  not checked for `appconfig.amazonaws.com`, which AWS requires it to allow.
+
+Only hosted configurations are validated: for a profile with another location, `ValidateConfiguration` succeeds without
+running a validator. Feature flags are not checked against AWS's own schema.
+
+### Deletion protection
+
+`UpdateAccountSettings` turns deletion protection on and sets its period (15 to 1440 minutes, 60 by default) for the
+account in the Region. `DeleteEnvironment` and `DeleteConfigurationProfile` then refuse a resource that
+`GetLatestConfiguration` or `GetConfiguration` read through within the period, unless it was created in the past hour.
+`DeletionProtectionCheck` overrides the setting: `APPLY` always checks, including new resources, and `BYPASS` never
+does. `VendedMetrics` is kept and returned; Floci publishes no AppConfig metrics.
+
+`DeleteConfigurationProfile` refuses a profile that still has hosted configuration versions, whatever
+`DeletionProtectionCheck` says. Delete the versions first.
+
 Applications and environments keep their tags: the `Tags` given to `CreateApplication` or `CreateEnvironment`, and
 those `TagResource` and `UntagResource` change, are returned by `ListTagsForResource` and read by IAM for
 `aws:ResourceTag` conditions, not by the resource's own reads. `Tags` that are not a map of strings return
 `BadRequestException`. `TagResource` on a configuration profile, deployment strategy, extension or extension
 association ARN is accepted and not stored, and `ListTagsForResource` returns no tags for it.
+
+With [IAM enforcement](iam.md#iam-enforcement-mode) on, `GetDeployment` and `StopDeployment` are checked on the
+deployment's ARN, `application/<application id>/environment/<environment id>/deployment/<number>`, beside its
+application and environment, as the Service Reference gives it; a number written with leading zeroes names the same
+deployment. `GetHostedConfigurationVersion` and `DeleteHostedConfigurationVersion` are checked on the configuration
+profile, `application/<application id>/configurationprofile/<profile id>`, which the Service Reference also gives as
+the hosted version's ARN. The deprecated `GetConfiguration` is checked on the configuration profile it names, beside
+the application and the environment, whether the request names each by its name or its id.
+
 `StartDeployment` and `GetDeployment` return the deployed profile's name and location URI as
 `ConfigurationName` and `ConfigurationLocationUri`. Deployments stored by earlier Floci versions did not
 record them, so on those neither is set.
@@ -85,8 +146,11 @@ format and survive restart. Gradual per-client rollout and alarm evaluation are 
 
 `StopDeployment` with `AllowRevert=true` returns an in-progress deployment as `ROLLED_BACK`
 or a completed deployment as `REVERTED`, restoring the previous available configuration
-for that environment and profile. It rejects older deployments while a newer one is
-active, and rejects completed deployments outside their 72-hour revert window.
+for that environment and profile. Reverting a completed deployment preserves its original
+`CompletedAt` timestamp. Rolling back an in-progress deployment leaves `CompletedAt`
+unset. Both behaviors are visible in the stop, get and list responses.
+The operation rejects older deployments while a newer one is active, and rejects
+completed deployments outside their 72-hour revert window.
 If the previous hosted configuration version has been deleted, the stop is rejected
 with `BadRequestException` before changing the active version or stopping the deployment.
 Older persisted deployments without completion timestamps cannot be reverted because
@@ -122,10 +186,12 @@ Floci provisions these resource types:
 - `AWS::AppConfig::DeploymentStrategy`
 
 `Ref` returns the AppConfig ID of each, which `Fn::GetAtt` also returns as `ApplicationId`, `EnvironmentId`,
-`ConfigurationProfileId` and `Id`. A configuration profile's `KmsKeyArn` is not set.
+`ConfigurationProfileId` and `Id`. `Fn::GetAtt` also returns a configuration profile's `KmsKeyArn` when the profile
+has a `KmsKeyIdentifier`.
 
 An update that changes only mutable properties keeps the ID and changes the resource in place: the name and
-description of an application, environment or configuration profile, an environment's `Monitors`, an application's
+description of an application, environment or configuration profile, an environment's `Monitors`, a configuration
+profile's `KmsKeyIdentifier`, `RetrievalRoleArn` and `Validators`, an application's
 `Tags`, and a deployment strategy's description, duration, final bake time, growth factor and growth type. A property
 the template drops is cleared, or set back to its default (`FinalBakeTimeInMinutes` 0, `GrowthType` `LINEAR`). A
 change to a createOnly property (`ApplicationId` on an environment or configuration profile, `LocationUri` on a
@@ -138,8 +204,7 @@ type it was created with, as `UpdateConfigurationProfile` has no `Type` member.
 
 Deleting an environment deletes its deployments, and deleting a configuration profile deletes its hosted configuration
 versions. CloudFormation applies `Tags` to applications only, so `Tags` on the other three types are accepted and
-not stored; so are a configuration profile's `KmsKeyIdentifier`, `RetrievalRoleArn` and `Validators`,
-and `DeletionProtectionCheck`. `ReplicateTo: SSM_DOCUMENT` writes no SSM document.
+not stored; so is `DeletionProtectionCheck`: a stack's delete is not checked for deletion protection. `ReplicateTo: SSM_DOCUMENT` writes no SSM document.
 `AWS::AppConfig::HostedConfigurationVersion`, `Deployment`, `Extension` and `ExtensionAssociation` are not provisioned.
 
 A stack created before Floci provisioned these types holds stubs for them, and an update creates the real resource in

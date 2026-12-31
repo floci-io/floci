@@ -1,6 +1,6 @@
 package io.floci.aws.services.opensearch.model;
 
-import io.floci.aws.core.storage.StorageJson;
+import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import static io.floci.aws.testing.TestPatterns.UUID_V4_PATTERN;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -166,7 +167,7 @@ class StepFunctionsJsonataFunctionsIntegrationTest {
 
         String first = output.get("first").asString();
         String second = output.get("second").asString();
-        assertTrue(first.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"),
+        assertTrue(first.matches(UUID_V4_PATTERN),
                 "not a canonical v4 UUID: " + first);
         assertTrue(!first.equals(second), "two calls returned the same UUID: " + first);
     }

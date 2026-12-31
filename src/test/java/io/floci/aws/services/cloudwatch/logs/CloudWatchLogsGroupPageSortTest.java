@@ -1,10 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
-import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -17,7 +14,6 @@ import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
 
 class CloudWatchLogsGroupPageSortTest {
 
@@ -42,14 +38,10 @@ class CloudWatchLogsGroupPageSortTest {
                 return new ArrayList<>(groups);
             }
         };
-        RegionResolver resolver = new RegionResolver("us-east-1", "000000000000");
-        CloudWatchLogsService service = new CloudWatchLogsService(groupStore,
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                10_000, resolver);
-        ObjectMapper mapper = JacksonConfig.jsonMapper();
-        CloudWatchLogsHandler handler = new CloudWatchLogsHandler(service,
-                new CloudWatchLogsCrossAccountService(new InMemoryStorage<>(), new InMemoryStorage<>(), resolver, mapper),
-                new CloudWatchLogsMetricFilterService(service, mock(CloudWatchMetricsService.class), resolver), mapper);
+        CloudWatchLogsHandlerTestSupport.Fixture fixture = CloudWatchLogsHandlerTestSupport.create(groupStore);
+        CloudWatchLogsService service = fixture.service();
+        CloudWatchLogsHandler handler = fixture.handler();
+        ObjectMapper mapper = fixture.mapper();
         List<Integer> measurements = new ArrayList<>();
         for (int sample = 0; sample < 3; sample++) {
             nameReads.set(0);

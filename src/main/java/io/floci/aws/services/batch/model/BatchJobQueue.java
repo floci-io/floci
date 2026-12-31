@@ -22,6 +22,7 @@ public class BatchJobQueue {
     private String jobQueueType;
     private List<BatchComputeEnvironmentOrder> computeEnvironmentOrder = new ArrayList<>();
     private Map<String, String> tags = new HashMap<>();
+    private String schedulingPolicyArn;
     private long createdAt;
     private String region;
     private String accountId;
@@ -96,6 +97,14 @@ public class BatchJobQueue {
 
     public void setTags(Map<String, String> tags) {
         this.tags = tags != null ? tags : new HashMap<>();
+    }
+
+    public String getSchedulingPolicyArn() {
+        return schedulingPolicyArn;
+    }
+
+    public void setSchedulingPolicyArn(String schedulingPolicyArn) {
+        this.schedulingPolicyArn = schedulingPolicyArn;
     }
 
     public long getCreatedAt() {

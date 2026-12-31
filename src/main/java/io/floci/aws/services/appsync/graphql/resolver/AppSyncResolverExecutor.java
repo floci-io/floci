@@ -38,14 +38,15 @@ import java.util.Set;
  * {@code ctx.prev.result}, and finally the resolver's {@code response()} ("after"). {@code ctx.stash}
  * is threaded through all of it, which is how a before step passes work to the functions.
  *
- * <p>A data source that fails does not fail the field on its own. AppSync calls the stage's
+ * <p>When a data source fails under APPSYNC_JS or 2018-05-29 VTL, AppSync calls the stage's
  * {@code response()} handler with {@code ctx.error} set to {@code {message, type}} and
  * {@code ctx.result} null, and the handler decides: re-raise with {@code util.error} (or collect
  * with {@code util.appendError}), or return a value and <em>suppress</em> the error entirely. That
  * suppression is deliberate on AWS's part and is why resolvers are written with an explicit
  * {@code if (ctx.error)} branch: without one, a failed query silently returns whatever the handler
  * returned. A stage with no {@code response()} handler at all has nothing to make that decision, so
- * there the error fails the field.
+ * there the error fails the field. A 2017-02-28 VTL resolver skips the response template on
+ * a successful null result. On failure the template maps the data attached to the error.
  *
  * <p>Two things stop resolver execution early. {@code runtime.earlyReturn(value)} or VTL
  * {@code #return(value)} in a resolver template makes {@code value} the field's result immediately,
@@ -60,6 +61,8 @@ public class AppSyncResolverExecutor {
     private static final Logger LOG = Logger.getLogger(AppSyncResolverExecutor.class);
     private static final String REQUEST = "request";
     private static final String RESPONSE = "response";
+    private static final Set<DataSourceType> VTL_2017_DATA_SOURCES =
+            Set.of(DataSourceType.NONE, DataSourceType.AMAZON_DYNAMODB, DataSourceType.AWS_LAMBDA);
     private static final Set<String> NONE_VTL_REQUEST_MEMBERS = Set.of("version", "payload");
     private static final Set<String> LAMBDA_VTL_REQUEST_MEMBERS =
             Set.of("version", "operation", "payload", "invocationType");
@@ -203,12 +206,24 @@ public class AppSyncResolverExecutor {
             if (returned) {
                 return result(earlyReturnValue);
             }
-            Invocation invocation = stage.vtl()
-                    ? invokeDataSource(vtlDataSource,
-                            prepareVtlDataSourceRequest(stage, vtlDataSource, request), true)
-                    : invokeDataSource(resolver.getDataSourceName(), request);
+            Invocation invocation;
+            boolean legacyVtl = false;
+            if (stage.vtl()) {
+                VtlRequest prepared = prepareVtlDataSourceRequest(stage, vtlDataSource, request);
+                legacyVtl = prepared.legacy();
+                invocation = invokeDataSource(vtlDataSource, prepared.input(), true);
+            } else {
+                invocation = invokeDataSource(resolver.getDataSourceName(), request);
+            }
+            if (legacyVtl && invocation.result() == null && invocation.error() == null) {
+                return result(null);
+            }
             Object response = callHandler(stage, RESPONSE,
                     invocation.result(), invocation.error(), invocation.result());
+            if (legacyVtl && invocation.error() != null) {
+                JsEvaluation.JsError error = invocation.error();
+                throw resolverError(error.message(), error.type(), response, error.errorInfo());
+            }
             return result(returned ? earlyReturnValue : response);
         }
 
@@ -241,7 +256,7 @@ public class AppSyncResolverExecutor {
                                 "function " + function.getName()) : null;
                 Invocation invocation = functionStage.vtl()
                         ? invokeDataSource(vtlDataSource,
-                                prepareVtlDataSourceRequest(functionStage, vtlDataSource, request), true)
+                                prepareVtlDataSourceRequest(functionStage, vtlDataSource, request).input(), true)
                         : invokeDataSource(function.getDataSourceName(), request);
                 Object response = callHandler(functionStage, RESPONSE,
                         invocation.result(), invocation.error(), invocation.result());
@@ -356,12 +371,28 @@ public class AppSyncResolverExecutor {
             }
         }
 
-        private Object prepareVtlDataSourceRequest(Stage stage, DataSource dataSource, Object request) {
+        // A NONE request without a payload becomes null, so keep its version separately.
+        private record VtlRequest(Object input, boolean legacy) {}
+
+        private VtlRequest prepareVtlDataSourceRequest(Stage stage, DataSource dataSource, Object request) {
             if (!(request instanceof Map<?, ?> map)) {
                 throw mappingTemplateError("VTL request mapping template must render a JSON object");
             }
-            validateVtlRequestVersion(map);
-            return switch (dataSource.getType()) {
+            boolean legacy = false;
+            if (stage.function()) {
+                Map<Object, Object> functionRequest = new LinkedHashMap<>(map);
+                functionRequest.put("version", stage.functionVersion());
+                map = functionRequest;
+            } else {
+                Object version = map.get("version");
+                boolean supportsLegacy = VTL_2017_DATA_SOURCES.contains(dataSource.getType());
+                legacy = supportsLegacy && "2017-02-28".equals(version);
+                if (!legacy && !"2018-05-29".equals(version)) {
+                    String required = supportsLegacy ? "2017-02-28 or 2018-05-29" : "2018-05-29";
+                    throw mappingTemplateError("VTL request mapping template must use version " + required);
+                }
+            }
+            Object input = switch (dataSource.getType()) {
                 case NONE -> prepareVtlNoneRequest(map);
                 case AMAZON_DYNAMODB -> prepareVtlDynamoDbRequest(map);
                 case AWS_LAMBDA -> prepareVtlLambdaRequest(map);
@@ -370,6 +401,7 @@ public class AppSyncResolverExecutor {
                 default -> throw unsupportedVtlDataSource(dataSource.getType(), dataSource.getName(),
                         stage.function() ? "function" : "UNIT resolver");
             };
+            return new VtlRequest(input, legacy);
         }
 
         private void validateVtlFunctionVersion(Stage stage) {
@@ -608,13 +640,6 @@ public class AppSyncResolverExecutor {
             }
         }
 
-        private void validateVtlRequestVersion(Map<?, ?> map) {
-            Object version = map.get("version");
-            if (!"2018-05-29".equals(version)) {
-                throw mappingTemplateError("VTL request mapping template must use version 2018-05-29");
-            }
-        }
-
         private ResolverRaisedException mappingTemplateError(String message) {
             return resolverError(message, "MappingTemplate", null, null);
         }
@@ -682,9 +707,7 @@ public class AppSyncResolverExecutor {
 
         private Map<String, Object> requestContext() {
             Map<String, Object> request = new LinkedHashMap<>();
-            // The callback does not carry the client's headers, so ctx.request.headers is empty
-            // rather than wrong. authType it does, and a resolver keying off it behaves as on AWS.
-            request.put("headers", Map.of());
+            request.put("headers", invocation.requestHeaders());
             request.put("authType", invocation.authType());
             request.put("domainName", null);
             return request;

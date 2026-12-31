@@ -4,17 +4,15 @@ import io.floci.aws.core.common.XmlParser;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
-
-import static io.restassured.RestAssured.given;
 
 public final class CfnRequests {
     private CfnRequests() {}
 
     /** A CloudFormation Query request; a null {@code stackName} leaves {@code StackName} out. */
     public static RequestSpecification cfn(String action, String stackName) {
-        RequestSpecification request = given().contentType("application/x-www-form-urlencoded")
-                .formParam("Action", action);
+        RequestSpecification request = QueryRequests.formRequest().formParam("Action", action);
         return stackName == null ? request : request.formParam("StackName", stackName);
     }
 
@@ -48,11 +46,33 @@ public final class CfnRequests {
                 .extract().xmlPath().getString("**.find { it.name() == 'PhysicalResourceId' }");
     }
 
+    /**
+     * Creates the UPDATE change set {@code changeSet} to {@code template} and returns what it lists, by logical ID: the
+     * {@code Replacement} of a resource it modifies, the {@code Action} of one it adds or removes.
+     */
+    public static Map<String, String> previewUpdate(String stackName, String changeSet, String template) {
+        cfn("CreateChangeSet", stackName)
+                .formParam("ChangeSetName", changeSet)
+                .formParam("ChangeSetType", "UPDATE")
+                .formParam("TemplateBody", template)
+                .when().post("/").then().statusCode(200);
+        String described = cfn("DescribeChangeSet", stackName).formParam("ChangeSetName", changeSet)
+                .when().post("/").then().statusCode(200).extract().asString();
+        Map<String, String> changes = new LinkedHashMap<>();
+        for (Map<String, String> change : XmlParser.extractGroups(described, "ResourceChange")) {
+            changes.put(change.get("LogicalResourceId"),
+                    change.getOrDefault("Replacement", change.get("Action")));
+        }
+        return changes;
+    }
+
     /** Returns the parsed DescribeStacks response for {@code stackName}. */
     public static XmlPath describe(String stackName, String authorization) {
-        return cfn("DescribeStacks", stackName)
-                .header("Authorization", authorization)
-                .when().post("/")
+        RequestSpecification request = cfn("DescribeStacks", stackName);
+        if (authorization != null) {
+            request.header("Authorization", authorization);
+        }
+        return request.when().post("/")
                 .then().statusCode(200)
                 .extract().xmlPath();
     }

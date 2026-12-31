@@ -73,8 +73,8 @@ public class ProtocolClaimer {
         boolean post = "POST".equalsIgnoreCase(signals.method());
         String mediaType = baseMediaType(signals.contentType());
         String path = signals.path();
-        Matcher rpcV2Path = RPC_V2_PATH.matcher(path == null ? "" : path);
-        boolean rpcV2PathMatches = rpcV2Path.matches();
+        Matcher rpcV2Path = matchRpcV2Path(path);
+        boolean rpcV2PathMatches = rpcV2Path != null;
 
         String smithy = signals.smithyProtocol() == null ? null : signals.smithyProtocol().trim();
         if (smithy != null && !smithy.isEmpty()) {
@@ -198,7 +198,26 @@ public class ProtocolClaimer {
     }
 
     static boolean isRpcV2Path(String path) {
-        return path != null && RPC_V2_PATH.matcher(path).matches();
+        return matchRpcV2Path(path) != null;
+    }
+
+    /**
+     * The {@code X-Amz-Target} an RPC v2 path names its operation by: {@code /service/<name>/operation/<op>} is
+     * {@code <name>.<op>}, its service's Smithy shape name being its target prefix, which is how the RPC v2 endpoint
+     * dispatches a JSON service's operation. Null for any other path.
+     */
+    static String rpcV2Target(String path) {
+        Matcher rpcV2Path = matchRpcV2Path(path);
+        return rpcV2Path != null ? rpcV2Path.group(1) + "." + rpcV2Path.group(2) : null;
+    }
+
+    /** The matched RPC v2 path, or null for any other, which is told by a plain search before the regex runs. */
+    private static Matcher matchRpcV2Path(String path) {
+        if (path == null || !path.contains("/operation/")) {
+            return null;
+        }
+        Matcher matcher = RPC_V2_PATH.matcher(path);
+        return matcher.matches() ? matcher : null;
     }
 
     private boolean isQueryGet(ClaimSignals signals) {

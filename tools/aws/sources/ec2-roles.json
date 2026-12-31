@@ -1,0 +1,75 @@
+{
+  "_source": {
+    "namespace": "ec2",
+    "pages": [
+      "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_IamInstanceProfileSpecification.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2_instance-profiles.html",
+      "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_LaunchTemplateIamInstanceProfileSpecificationRequest.html",
+      "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateFlowLogs.html",
+      "https://docs.aws.amazon.com/vpc/latest/userguide/firehose-cross-account-delivery.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member naming an instance profile the rule does not read, whose role is the one passed (namesInstanceProfile)."
+  },
+  "members": [
+    {
+      "type": "IamInstanceProfileSpecification",
+      "member": "Arn",
+      "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_IamInstanceProfileSpecification.html",
+      "description": "The Amazon Resource Name (ARN) of the instance profile.",
+      "sentence": "The Amazon Resource Name (ARN) of the instance profile.",
+      "guidePage": "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2_instance-profiles.html",
+      "guideSentence": "Use an instance profile to pass an IAM role to an EC2 instance.",
+      "namesInstanceProfile": true
+    },
+    {
+      "type": "IamInstanceProfileSpecification",
+      "member": "Name",
+      "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_IamInstanceProfileSpecification.html",
+      "description": "The name of the instance profile.",
+      "sentence": "The name of the instance profile.",
+      "guidePage": "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2_instance-profiles.html",
+      "guideSentence": "Use an instance profile to pass an IAM role to an EC2 instance.",
+      "namesInstanceProfile": true
+    },
+    {
+      "type": "LaunchTemplateIamInstanceProfileSpecificationRequest",
+      "member": "Arn",
+      "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_LaunchTemplateIamInstanceProfileSpecificationRequest.html",
+      "description": "The Amazon Resource Name (ARN) of the instance profile.",
+      "sentence": "The Amazon Resource Name (ARN) of the instance profile.",
+      "guidePage": "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2_instance-profiles.html",
+      "guideSentence": "Use an instance profile to pass an IAM role to an EC2 instance.",
+      "namesInstanceProfile": true
+    },
+    {
+      "type": "LaunchTemplateIamInstanceProfileSpecificationRequest",
+      "member": "Name",
+      "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_LaunchTemplateIamInstanceProfileSpecificationRequest.html",
+      "description": "The name of the instance profile.",
+      "sentence": "The name of the instance profile.",
+      "guidePage": "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2_instance-profiles.html",
+      "guideSentence": "Use an instance profile to pass an IAM role to an EC2 instance.",
+      "namesInstanceProfile": true
+    },
+    {
+      "operation": "CreateFlowLogs",
+      "member": "DeliverCrossAccountRole",
+      "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateFlowLogs.html",
+      "description": "The ARN of the IAM role that allows Amazon EC2 to publish flow logs across accounts.",
+      "sentence": "The ARN of the IAM role that allows Amazon EC2 to publish flow logs across accounts.",
+      "guidePage": "https://docs.aws.amazon.com/vpc/latest/userguide/firehose-cross-account-delivery.html",
+      "guideSentence": "Ensure that this role has the following trust policy, which allows the role that you created in the source account to assume this role.",
+      "passesNone": true
+    },
+    {
+      "operation": "CreateFlowLogs",
+      "member": "DeliverLogsPermissionArn",
+      "page": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateFlowLogs.html",
+      "description": "The ARN of the IAM role that allows Amazon EC2 to publish flow logs to the log destination. This parameter is required if the destination type is cloud-watch-logs , or if the destination type is kinesis-data-firehose and the delivery stream and the resources to monitor are in different accounts.",
+      "sentence": "The ARN of the IAM role that allows Amazon EC2 to publish flow logs to the log destination.",
+      "namesRole": true
+    }
+  ]
+}

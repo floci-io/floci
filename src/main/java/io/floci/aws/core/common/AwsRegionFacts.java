@@ -65,13 +65,13 @@ public final class AwsRegionFacts {
 
     /**
      * The suffix of a distribution's generated domain name: {@code cloudfront.net}, and
-     * {@code cloudfront.cn} in {@code aws-cn}. Absent for the partitions without CloudFront.
+     * {@code cloudfront.cn} in {@code aws-cn}. Absent when the source data supplies no suffix.
      */
     public static Optional<String> cloudFrontDomainSuffix(String partition) {
         return partitionText(partition, "cloudfrontDomainSuffix");
     }
 
-    /** Published for {@code aws} and {@code aws-cn} only, where CloudFront exists. */
+    /** The Route 53 alias target zone for CloudFront distributions in this partition, when published. */
     public static Optional<String> cloudFrontHostedZoneId(String partition) {
         return partitionText(partition, "cloudfrontHostedZoneId");
     }

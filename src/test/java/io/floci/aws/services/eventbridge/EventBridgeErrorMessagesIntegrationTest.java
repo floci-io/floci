@@ -45,6 +45,9 @@ class EventBridgeErrorMessagesIntegrationTest {
         createBus("emsg-bus");
 
         refused("DescribeEventBus", "{\"Name\":\"emsg-nobus\"}", nf, "Event bus emsg-nobus does not exist.");
+        refused("ListRules", "{\"EventBusName\":\"emsg-nobus\"}", nf, "Event bus emsg-nobus does not exist.");
+        refused("ListRules", "{\"EventBusName\":\"" + BUS_ARN + "emsg-nobus\"}", nf,
+                "Event bus emsg-nobus does not exist.");
         refused("DescribeRule", "{\"Name\":\"emsg-norule\"}", nf,
                 "Rule emsg-norule does not exist on EventBus default.");
         refused("DescribeRule", "{\"Name\":\"emsg-norule\",\"EventBusName\":\"emsg-bus\"}", nf,
@@ -76,6 +79,8 @@ class EventBridgeErrorMessagesIntegrationTest {
         createBus("emsg-del-bus");
         ok("DeleteEventBus", "{\"Name\":\"emsg-del-bus\"}");
         refused("DescribeEventBus", "{\"Name\":\"emsg-del-bus\"}", "ResourceNotFoundException",
+                "Event bus emsg-del-bus does not exist.");
+        refused("ListRules", "{\"EventBusName\":\"emsg-del-bus\"}", "ResourceNotFoundException",
                 "Event bus emsg-del-bus does not exist.");
 
         createArchive("emsg-del-arch", "default");
@@ -158,8 +163,9 @@ class EventBridgeErrorMessagesIntegrationTest {
     void tagCallsOnMissingResourcesUseThePerKindWording() {
         String nf = "ResourceNotFoundException";
         String events = "arn:aws:events:us-east-1:000000000000:";
-        refused("ListTagsForResource", "{\"ResourceARN\":\"" + events + "archive/emsg-tag-arch\"}", nf,
-                "Resource not found: " + events + "archive/emsg-tag-arch");
+        // An archive is not a tag target, present or not, as measured on AWS (us-east-1).
+        refused("ListTagsForResource", "{\"ResourceARN\":\"" + events + "archive/emsg-tag-arch\"}",
+                "UnknownOperationException", "Operation is disabled in this region.");
         refused("TagResource", "{\"ResourceARN\":\"" + events + "rule/emsg-tag-bus/emsg-tag-rule\","
                 + "\"Tags\":[]}", nf, "Rule emsg-tag-rule does not exist on EventBus emsg-tag-bus.");
         refused("UntagResource", "{\"ResourceARN\":\"" + events + "event-bus/emsg-tag-bus\","

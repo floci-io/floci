@@ -589,9 +589,9 @@ class UsagePlanLimitsTest {
         JsonNode operations = mapper.readTree("[{\"op\":\"frobnicate\"},{\"op\":\"replace\"},"
                 + "{\"op\":\"ADD\"},{\"path\":\"/name\"},{\"op\":\"\"},{\"op\":\"copy\"},{\"op\":null},null]");
         assertEquals(List.of(opViolation("frobnicate", 1), opViolation("ADD", 3), opViolation("", 5)),
-                UsagePlanLimits.opViolations(operations));
-        assertEquals(List.of(), UsagePlanLimits.opViolations(mapper.readTree("[]")));
-        assertEquals(List.of(), UsagePlanLimits.opViolations(mapper.readTree("{}").path("patchOperations")));
+                UsagePlanLimits.opViolations(operations, "updateUsagePlanInput"));
+        assertEquals(List.of(), UsagePlanLimits.opViolations(mapper.readTree("[]"), "updateUsagePlanInput"));
+        assertEquals(List.of(), UsagePlanLimits.opViolations(mapper.readTree("{}").path("patchOperations"), "updateUsagePlanInput"));
     }
 
     private static String opViolation(String op, int index) {

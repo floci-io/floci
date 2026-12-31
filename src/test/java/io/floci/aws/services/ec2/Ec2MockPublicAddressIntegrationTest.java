@@ -94,12 +94,12 @@ class Ec2MockPublicAddressIntegrationTest {
         String instance;
         if ("fleet".equals(source)) {
             RequestSpecification fleet = request("CreateFleet", owner).formParam("Type", "instant")
-                    .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", template)
-                    .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.Version", "2")
+                    .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", template)
+                    .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "2")
                     .formParam("TargetCapacitySpecification.TotalTargetCapacity", 1)
                     .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand");
             if ("unset".equals(override)) {
-                fleet.formParam("LaunchTemplateConfig.1.Overrides.1.SubnetId", subnet);
+                fleet.formParam("LaunchTemplateConfigs.1.Overrides.1.SubnetId", subnet);
             }
             instance = fleet.post("/").then().statusCode(200)
                     .extract().path("CreateFleetResponse.fleetInstanceSet.item.instanceIds.item");
@@ -652,8 +652,8 @@ class Ec2MockPublicAddressIntegrationTest {
                 .post("/").then().statusCode(200)
                 .extract().path("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
         String instance = request("CreateFleet", owner).formParam("Type", "instant")
-                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", template)
-                .formParam("LaunchTemplateConfig.1.LaunchTemplateSpecification.Version", "1")
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", template)
+                .formParam("LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "1")
                 .formParam("TargetCapacitySpecification.TotalTargetCapacity", 1)
                 .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
                 .post("/").then().statusCode(200)

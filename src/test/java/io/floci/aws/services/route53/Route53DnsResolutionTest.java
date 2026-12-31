@@ -4,8 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
-import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.dns.SrvRecord;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
@@ -15,6 +15,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
@@ -28,6 +30,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import static io.floci.aws.testing.LocaleTestSupport.withTurkishLocale;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -56,8 +59,12 @@ class Route53DnsResolutionTest {
     void cleanupZones() {
         for (String zoneId : createdZoneIds) {
             try {
-                List<Map<String, Object>> deletes = route53Service.listResourceRecordSets(zoneId, null, null, 100).stream()
-                        .filter(rrs -> !"NS".equals(rrs.getType()) && !"SOA".equals(rrs.getType()))
+                List<ResourceRecordSet> sets = route53Service.listResourceRecordSets(zoneId, null, null, 100);
+                String apex = sets.stream().filter(rrs -> "SOA".equals(rrs.getType()))
+                        .map(ResourceRecordSet::getName).findFirst().orElse("");
+                List<Map<String, Object>> deletes = sets.stream()
+                        .filter(rrs -> !"SOA".equals(rrs.getType())
+                                && !("NS".equals(rrs.getType()) && apex.equalsIgnoreCase(rrs.getName())))
                         .map(rrs -> Map.<String, Object>of("action", "DELETE", "rrs", rrs))
                         .toList();
                 if (!deletes.isEmpty()) {
@@ -372,15 +379,15 @@ class Route53DnsResolutionTest {
     }
 
     @Test
+    @ResourceLock(Resources.LOCALE)
     void privateCnameToEmulatorSuffixUsesTheAdvertisedDnsAddress() {
         Mockito.when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("172.26.0.2"));
         String zone = uniqueZone();
         String zoneId = createPrivateZone(zone);
-        addRecord(zoneId, "service." + zone, "CNAME", "s3.localhost.floci.io");
+        addRecord(zoneId, "service." + zone, "CNAME", "S3.LOCALHOST.FLOCI.IO");
 
-        Optional<DnsAnswer> result = resolveFromVpc("service." + zone);
-        assertTrue(result.isPresent());
-        assertEquals(List.of("172.26.0.2"), result.get().addresses());
+        withTurkishLocale(() -> assertEquals(List.of("172.26.0.2"),
+                resolveFromVpc("service." + zone).orElseThrow().addresses()));
     }
 
     @Test
@@ -457,9 +464,9 @@ class Route53DnsResolutionTest {
         addRecord(id, name, "SRV", " \t65535\t 65535  65535\tTarget." + zone + ". \t", 0L);
         DnsAnswer answer = dnsRecordSource.resolve(name.toUpperCase() + ".", 33, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345")).orElseThrow();
         assertEquals(0, answer.ttlSeconds());
-        assertEquals(List.of(new DnsRecord.Srv(65535, 65535, 65535, "Target." + zone + ".")), answer.records());
+        assertEquals(List.of(new SrvRecord(65535, 65535, 65535, "Target." + zone + ".")), answer.records());
         addRecord(id, "_unavailable._tcp." + zone, "SRV", "0 0 0 .");
-        assertEquals(List.of(new DnsRecord.Srv(0, 0, 0, ".")),
+        assertEquals(List.of(new SrvRecord(0, 0, 0, ".")),
                 dnsRecordSource.resolve("_unavailable._tcp." + zone, 33, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345")).orElseThrow().records());
     }
 
@@ -479,7 +486,7 @@ class Route53DnsResolutionTest {
         DnsAnswer answer = dnsRecordSource.resolve(name, 33, new ClientVpc(config.defaultAccountId(), "us-east-1", "vpc-12345")).orElseThrow();
         assertEquals(0, answer.responseCode());
         assertEquals(expectedTtl, answer.ttlSeconds());
-        assertEquals(List.of(new DnsRecord.Srv(0, 0, 8080, "target." + zone)), answer.records());
+        assertEquals(List.of(new SrvRecord(0, 0, 8080, "target." + zone)), answer.records());
     }
 
     @ParameterizedTest
@@ -541,6 +548,29 @@ class Route53DnsResolutionTest {
     }
 
     @Test
+    void publicRecordSetsComeOnlyFromTheZoneTheDnsServerAnswersFrom() {
+        String zone = uniqueZone();
+        String zoneId = createPublicZone(zone);
+        addRecord(zoneId, "shop." + zone, "TXT", "\"proof\"");
+        addRecord(zoneId, "edge.sub." + zone, "TXT", "\"proof\"");
+        addRecord(zoneId, "sub." + zone, "NS", "ns1.example.net");
+
+        assertEquals(1, route53Service.publicRecordSets("shop." + zone, "TXT").size());
+        assertTrue(route53Service.isPublicZoneApex(zone));
+        assertTrue(route53Service.publicRecordSets("edge.sub." + zone, "TXT").isEmpty(),
+                "a name below a delegation is the delegated zone's to answer");
+        assertEquals(5, dnsRecordSource.resolveAuthoritative("edge.sub." + zone, 16, (ClientVpc) null)
+                .orElseThrow().responseCode());
+
+        createPublicZone(zone);
+        assertTrue(route53Service.publicRecordSets("shop." + zone, "TXT").isEmpty(),
+                "two zones of the same name leave no single authority");
+        assertFalse(route53Service.isPublicZoneApex(zone));
+        assertEquals(5, dnsRecordSource.resolveAuthoritative("shop." + zone, 16, (ClientVpc) null)
+                .orElseThrow().responseCode());
+    }
+
+    @Test
     void unknownCallerRetainsPrivateRecords() {
         String zone = uniqueZone();
         String id = createPrivateZone(zone);
@@ -587,6 +617,13 @@ class Route53DnsResolutionTest {
                 UUID.randomUUID().toString(),
                 "test private zone",
                 new VpcAssociation(vpcId, "us-east-1")).zone().getId();
+        createdZoneIds.add(id);
+        return id;
+    }
+
+    private String createPublicZone(String name) {
+        String id = route53Service.createHostedZone(name + ".", UUID.randomUUID().toString(), "public zone", null)
+                .zone().getId();
         createdZoneIds.add(id);
         return id;
     }

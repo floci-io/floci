@@ -1,7 +1,7 @@
 package io.floci.aws.services.acm;
 
 import io.floci.aws.core.common.Pem;
-import io.floci.aws.services.acm.CertificateGenerator.GeneratedCertificate;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator.GeneratedCertificate;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;

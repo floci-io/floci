@@ -72,9 +72,12 @@ final class ResponseHeadersPolicyValidator {
         Map<String, Object> cors = objectMap(value, "CorsConfig");
         requireBoolean(cors, "AccessControlAllowCredentials");
         requireBoolean(cors, "OriginOverride");
-        List<?> headers = requiredList(cors, "AccessControlAllowHeaders", false);
-        List<?> methods = requiredList(cors, "AccessControlAllowMethods", true);
-        List<?> origins = requiredList(cors, "AccessControlAllowOrigins", true);
+        List<?> headers = requiredList(cors, "AccessControlAllowHeaders",
+                "The parameter Allow Headers  needs to have at least one item.");
+        List<?> methods = requiredList(cors, "AccessControlAllowMethods",
+                "CorsConfig AccessControlAllowMethods cannot be empty.");
+        List<?> origins = requiredList(cors, "AccessControlAllowOrigins",
+                "CorsConfig AccessControlAllowOrigins cannot be empty.");
 
         validateCorsHeaderPatterns(headers, "AccessControlAllowHeaders entry", true);
         if (Boolean.parseBoolean(cors.get("AccessControlAllowCredentials").toString())) {
@@ -267,14 +270,14 @@ final class ResponseHeadersPolicyValidator {
                 || normalized.startsWith("x-edge-");
     }
 
-    private static List<?> requiredList(Map<String, Object> map, String key, boolean nonEmpty) {
+    private static List<?> requiredList(Map<String, Object> map, String key, String emptyMessage) {
         Object value = map.get(key);
         if (value == null) {
             throw invalid("CorsConfig " + key + " is required.");
         }
         List<?> list = objectList(value, key);
-        if (nonEmpty && list.isEmpty()) {
-            throw invalid("CorsConfig " + key + " cannot be empty.");
+        if (list.isEmpty()) {
+            throw invalid(emptyMessage);
         }
         return list;
     }

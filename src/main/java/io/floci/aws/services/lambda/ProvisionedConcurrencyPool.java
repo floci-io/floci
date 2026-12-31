@@ -5,17 +5,15 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SignedMarkers;
-import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.core.lifecycle.Resettable;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -42,7 +40,9 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.valuesInEveryAccount;
 
 /**
  * Owns initialized environments separately from the on-demand idle pool.
@@ -151,9 +151,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
     @PostConstruct
     void start() {
         synchronized (lock) {
-            List<Configuration> stored = storage instanceof AccountAwareStorageBackend<Configuration> aware
-                    ? aware.scanAllAccounts() : storage.scan(ignored -> true);
-            for (Configuration configuration : stored) {
+            for (Configuration configuration : valuesInEveryAccount(storage, key -> true)) {
                 allocations.put(configuration.key(), new Allocation(configuration));
             }
         }
@@ -193,8 +191,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
                 throw new AwsException("ResourceConflictException", "Lambda executor is stopping", 409);
             }
             if (hasPendingTeardown(target)) {
-                throw new AwsException("ResourceConflictException",
-                        "The previous provisioned allocation is still being removed", 409);
+                throw new ProvisionedAllocationRetiringException();
             }
             Allocation previous = allocations.get(target.key());
             long otherFunction = 0;
@@ -259,13 +256,13 @@ public class ProvisionedConcurrencyPool implements Resettable {
 
     public PaginatedResult<ListedConfiguration> list(String region, String name, String account,
                                                     String maxItems, String marker) {
-        List<String> errors = new ArrayList<>();
-        Integer limit = LambdaPagination.parseMaxItems(maxItems, 50, errors);
-        if (!errors.isEmpty()) {
-            throw SmithyValidationErrors.validationException(errors);
-        }
+        Integer limit = LambdaPagination.requireMaxItems(maxItems, 50);
         LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolveWithRegion(region, name, null);
         String owner = ref.account() == null ? account : ref.account();
+        if (ref.qualifier() != null && !owner.equals(account)) {
+            throw invalid("The function name of another account's function does not end in a version or alias here: "
+                    + name);
+        }
         String functionArn = AwsArnUtils.Arn.of("lambda", region, owner, "function:" + ref.name()).toString();
         functions.getForAccount(owner, region, ref.name())
                 .orElseThrow(() -> missing("Function not found: " + functionArn));
@@ -383,7 +380,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
                 Configuration value = entry.configuration;
                 if (value.functionArn().equals(functionArn)
                         && (qualifier == null || qualifier.equals(value.qualifier()))) {
-                    erase(value);
+                    deleteInAccount(storage, value.account(), value.key());
                     allocations.remove(value.key());
                     retired.addAll(retire(entry));
                 }
@@ -823,14 +820,6 @@ public class ProvisionedConcurrencyPool implements Resettable {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(fn.getFunctionArn());
         return new AwsArnUtils.Arn(arn.partition(), "lambda", arn.region(), arn.accountId(),
                 "function:" + fn.getFunctionName()).toString();
-    }
-
-    private void erase(Configuration value) {
-        if (storage instanceof AccountAwareStorageBackend<Configuration> aware) {
-            aware.deleteForAccount(value.account(), value.key());
-        } else {
-            storage.delete(value.key());
-        }
     }
 
     @Override

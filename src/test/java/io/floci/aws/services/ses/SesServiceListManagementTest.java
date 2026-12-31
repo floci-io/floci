@@ -2,15 +2,24 @@ package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.services.ses.model.BulkEmailEntry;
+import io.floci.aws.services.ses.model.BulkEmailEntryResult;
+import io.floci.aws.services.ses.model.ConfigurationSet;
+import io.floci.aws.services.ses.model.ConfigurationSetListManagementOptions;
 import io.floci.aws.services.ses.model.Contact;
+import io.floci.aws.services.ses.model.ContactListOptions;
 import io.floci.aws.services.ses.model.EmailContent;
+import io.floci.aws.services.ses.model.InsightsBounce;
 import io.floci.aws.services.ses.model.ListManagementOptions;
+import io.floci.aws.services.ses.model.MessageAttachment;
 import io.floci.aws.services.ses.model.MessageHeader;
+import io.floci.aws.services.ses.model.SendBulkEmailRequest;
 import io.floci.aws.services.ses.model.SendEmailRequest;
+import io.floci.aws.services.ses.model.SentEmail;
 import io.floci.aws.services.ses.model.Topic;
 import io.floci.aws.services.ses.model.TopicPreference;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -20,6 +29,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -49,11 +60,13 @@ class SesServiceListManagementTest {
     private SesService service;
     private SesContactService contacts;
     private InMemoryStorage<String, Contact> contactStore;
+    private InMemoryStorage<String, SentEmail> emailStore;
 
     @BeforeEach
     void setUp() {
         SesServiceTestBuilder builder = SesServiceTestBuilder.create().smtpRelay(smtpRelay);
         contactStore = builder.contactStore();
+        emailStore = builder.emailStore();
         service = builder.build();
         contacts = builder.contactService();
         builder.identityService().verifyEmailIdentity(FROM, REGION);
@@ -61,13 +74,13 @@ class SesServiceListManagementTest {
         // Sports defaults OPT_IN, Promos defaults OPT_OUT.
         contacts.createContactList(LIST, "desc", List.of(
                 new Topic("Sports", "Sports", "OPT_IN", "d"),
-                new Topic("Promos", "Promos", "OPT_OUT", "d")), List.of(), REGION);
-        contacts.createContact(LIST, "unsub@example.com", List.of(), true, null, REGION);
+                new Topic("Promos", "Promos", "OPT_OUT", "d")), List.of(), null, REGION);
+        contacts.createContact(LIST, "unsub@example.com", List.of(), true, null, null, REGION);
         contacts.createContact(LIST, "sportsout@example.com",
-                List.of(new TopicPreference("Sports", "OPT_OUT")), false, null, REGION);
+                List.of(new TopicPreference("Sports", "OPT_OUT")), false, null, null, REGION);
         contacts.createContact(LIST, "sportsin@example.com",
-                List.of(new TopicPreference("Sports", "OPT_IN")), false, null, REGION);
-        contacts.createContact(LIST, "noprefs@example.com", List.of(), false, null, REGION);
+                List.of(new TopicPreference("Sports", "OPT_IN")), false, null, null, REGION);
+        contacts.createContact(LIST, "noprefs@example.com", List.of(), false, null, null, REGION);
     }
 
     private void send(List<String> to, String topicName) {
@@ -121,6 +134,24 @@ class SesServiceListManagementTest {
     void topicDefaultOptIn_sendsContactWithNoExplicitPreference() {
         send(List.of("noprefs@example.com"), "Sports");
         assertEquals(List.of("noprefs@example.com"), capturedRelayTo());
+    }
+
+    @Test
+    void contactDefaultOptOut_isSuppressedWithoutATopic() {
+        contacts.createContact(LIST, "quiet@example.com",
+                List.of(new TopicPreference("Sports", "OPT_IN")), false, null, "OPT_OUT", REGION);
+        send(List.of("quiet@example.com", "noprefs@example.com"), null);
+        assertEquals(List.of("noprefs@example.com"), capturedRelayTo());
+        assertTrue(contact("quiet@example.com").optsOutByDefault());
+    }
+
+    @Test
+    void contactDefaultOptOut_isSuppressedOnATopicWithoutAnExplicitOptIn() {
+        contacts.createContact(LIST, "quiet@example.com", List.of(), false, null, "OPT_OUT", REGION);
+        contacts.createContact(LIST, "sportsonly@example.com",
+                List.of(new TopicPreference("Sports", "OPT_IN")), false, null, "OPT_OUT", REGION);
+        send(List.of("quiet@example.com", "sportsonly@example.com"), "Sports");
+        assertEquals(List.of("sportsonly@example.com"), capturedRelayTo());
     }
 
     @Test
@@ -186,6 +217,7 @@ class SesServiceListManagementTest {
         assertTrue(html.contains("http://localhost:4566/_aws/ses/unsubscribe?"), html);
         assertTrue(html.contains("contactList=" + LIST), html);
         assertTrue(html.contains("topic=Sports"), html);
+        assertTrue(html.contains("accountId=000000000000"), html);
         assertFalse(html.contains("{{amazonSESUnsubscribeUrl}}"), "placeholder must be replaced");
     }
 
@@ -215,6 +247,14 @@ class SesServiceListManagementTest {
     void unsubscribeContact_withoutTopic_setsUnsubscribeAll() {
         contacts.unsubscribeContact(LIST, "sportsin@example.com", null, REGION);
         assertTrue(contact("sportsin@example.com").isUnsubscribeAll());
+    }
+
+    @Test
+    void unsubscribeContact_keepsTheContactDefaultStatus() {
+        contacts.createContact(LIST, "quiet@example.com", List.of(), false, null, "OPT_OUT", REGION);
+        contacts.unsubscribeContact(LIST, "quiet@example.com", "Sports", REGION);
+        contacts.unsubscribeContact(LIST, "quiet@example.com", null, REGION);
+        assertTrue(contact("quiet@example.com").optsOutByDefault());
     }
 
     @Test
@@ -283,5 +323,133 @@ class SesServiceListManagementTest {
         String rendered = SesTemplateService.applyTemplateData("<p>{{amazonSESUnsubscribeUrl}} {{name}}</p>",
                 JacksonConfig.jsonMapper().createObjectNode().put("name", "Bob"));
         assertEquals("<p>{{amazonSESUnsubscribeUrl}} Bob</p>", rendered);
+    }
+
+    @Test
+    void configurationSetOptions_applyToSimpleRawAndBulkSends() {
+        configurationSet("cs-list", null);
+
+        sendWith("cs-list", null, "unsub@example.com");
+        service.sendEmail(SendEmailRequest.builder().source(FROM).toAddresses(List.of("unsub@example.com"))
+                .configurationSetName("cs-list").region(REGION)
+                .content(new EmailContent.Raw(Base64.getEncoder().encodeToString(
+                        ("From: " + FROM + "\r\nTo: unsub@example.com\r\nSubject: s\r\n\r\nbody")
+                                .getBytes(StandardCharsets.UTF_8)))).build());
+        List<BulkEmailEntryResult> bulk = service.sendBulkEmail(SendBulkEmailRequest.builder().source(FROM)
+                .configurationSetName("cs-list").region(REGION)
+                .defaultContent(new EmailContent.InlineTemplate("s", "body", null, null, List.of()))
+                .entries(List.of(new BulkEmailEntry(List.of("unsub@example.com"), null, null, null, null, null)))
+                .build());
+
+        assertEquals(List.of(BulkEmailEntryResult.Status.SUCCESS),
+                bulk.stream().map(BulkEmailEntryResult::getStatus).toList());
+        // A list opt-out is the PERMANENT/General bounce without a diagnostic code.
+        InsightsBounce listOptOut = new InsightsBounce("PERMANENT", "General", null);
+        List<SentEmail> sent = emailStore.scan(key -> true);
+        assertEquals(3, sent.size());
+        for (SentEmail email : sent) {
+            assertEquals(List.of(listOptOut), email.getInsights().get(0).events().stream()
+                    .filter(event -> "BOUNCE".equals(event.type())).map(event -> event.details().bounce()).toList());
+        }
+        verify(smtpRelay, never()).relay(any());
+        verify(smtpRelay, never()).relayRaw(any());
+    }
+
+    @Test
+    void sendOptions_winOverTheConfigurationSet() {
+        configurationSet("cs-promos", "Promos");
+
+        sendWith("cs-promos", new ListManagementOptions(LIST, "Sports"), "noprefs@example.com");
+
+        assertEquals(List.of("noprefs@example.com"), capturedRelay().to());
+    }
+
+    @Test
+    void noContactListOptions_leavesTheSendUnmanaged() {
+        ConfigurationSet set = new ConfigurationSet("cs-none");
+        set.setContactListOptions(new ContactListOptions(true, null));
+        service.createConfigurationSet(set, REGION);
+
+        sendWith("cs-none", null, "unsub@example.com");
+
+        assertEquals(List.of("unsub@example.com"), capturedRelay().to());
+    }
+
+    @Test
+    void disabledTopic_sendsToAnUnsubscribedContactWithoutAnUnsubscribeLink() {
+        contacts.deleteContactList(LIST, REGION);
+        Topic receipts = new Topic("Receipts", "Receipts", "OPT_OUT", "d");
+        receipts.setSubscriptionManagement("DISABLED");
+        contacts.createContactList(LIST, "desc", List.of(receipts), List.of(), null, REGION);
+        contacts.createContact(LIST, "unsub@example.com", List.of(), true, null, "OPT_OUT", REGION);
+        configurationSet("cs-receipts", "Receipts");
+
+        sendWith("cs-receipts", null, "unsub@example.com");
+
+        SmtpRelay.RelayMessage relayed = capturedRelay();
+        assertEquals(List.of("unsub@example.com"), relayed.to());
+        assertTrue(relayed.headers() == null || relayed.headers().isEmpty());
+    }
+
+    @Test
+    void refusedMessage_createsNoContact() {
+        configurationSet("cs-list", null);
+        byte[] blocked = "x".getBytes(StandardCharsets.UTF_8);
+        String mime = "From: " + FROM + "\r\nTo: new@example.com\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
+                + "Content-Type: application/octet-stream; name=\"run.exe\"\r\n"
+                + "Content-Disposition: attachment; filename=\"run.exe\"\r\n\r\nx";
+        List<EmailContent> refused = List.of(
+                new EmailContent.Simple("s", "body", null, List.of(), List.of(new MessageAttachment("run.exe",
+                        blocked, null, null, null, null, null))),
+                new EmailContent.Raw(Base64.getEncoder().encodeToString(mime.getBytes(StandardCharsets.UTF_8))));
+
+        for (EmailContent content : refused) {
+            SendEmailRequest request = SendEmailRequest.builder().source(FROM)
+                    .toAddresses(List.of("new@example.com")).configurationSetName("cs-list").region(REGION)
+                    .content(content).build();
+            AwsException e = assertThrows(AwsException.class, () -> service.sendEmail(request));
+            assertEquals("MessageRejected", e.getErrorCode());
+            assertTrue(contacts.listContacts(LIST, REGION).contacts().stream()
+                    .noneMatch(contact -> "new@example.com".equals(contact.getEmailAddress())));
+        }
+    }
+
+    @Test
+    void blockedAttachment_isReportedBeforeAnUnknownList_forOneRecipientAndForTwo() {
+        MessageAttachment blocked = new MessageAttachment("run.exe", "x".getBytes(StandardCharsets.UTF_8),
+                null, null, null, null, null);
+
+        for (List<String> to : List.of(List.of("a@example.com"), List.of("a@example.com", "b@example.com"))) {
+            SendEmailRequest request = SendEmailRequest.builder().source(FROM).toAddresses(to)
+                    .listManagement(new ListManagementOptions("ghost", "Sports")).region(REGION)
+                    .content(new EmailContent.Simple("s", "body", null, List.of(), List.of(blocked))).build();
+            AwsException e = assertThrows(AwsException.class, () -> service.sendEmail(request));
+            assertEquals("MessageRejected", e.getErrorCode());
+        }
+    }
+
+    @Test
+    void unknownListWithATopic_failsASingleRecipientSend() {
+        SendEmailRequest request = SendEmailRequest.builder().source(FROM).toAddresses(List.of("a@example.com"))
+                .listManagement(new ListManagementOptions("ghost", "Sports")).region(REGION)
+                .content(new EmailContent.Simple("s", "body", null, List.of())).build();
+
+        AwsException e = assertThrows(AwsException.class, () -> service.sendEmail(request));
+
+        assertEquals("NotFoundException", e.getErrorCode());
+        assertTrue(emailStore.scan(key -> true).isEmpty());
+    }
+
+    private void configurationSet(String name, String topicName) {
+        ConfigurationSet set = new ConfigurationSet(name);
+        set.setContactListOptions(new ContactListOptions(false,
+                new ConfigurationSetListManagementOptions(LIST, topicName)));
+        service.createConfigurationSet(set, REGION);
+    }
+
+    private void sendWith(String configurationSet, ListManagementOptions listManagement, String to) {
+        service.sendEmail(SendEmailRequest.builder().source(FROM).toAddresses(List.of(to))
+                .configurationSetName(configurationSet).listManagement(listManagement).region(REGION)
+                .content(new EmailContent.Simple("Subject", "body", null, List.of())).build());
     }
 }

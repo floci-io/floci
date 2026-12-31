@@ -8,7 +8,7 @@ backed by a real `rabbitmq:3-management` container, so AMQP clients and the Rabb
 management console work against the published endpoints.
 
 Only the **RabbitMQ** engine and the `SINGLE_INSTANCE` deployment mode are supported;
-`CreateBroker` rejects `ACTIVEMQ` and the multi-AZ deployment modes.
+`CreateBroker` rejects `ACTIVEMQ` and the multi-AZ deployment modes. Configurations are kept for both engines.
 
 Brokers are Regional, as on AWS: a broker is listed, described, rebooted and deleted only in the
 Region it was created in. Its name is unique in the account, across its Regions, so `CreateBroker`
@@ -19,11 +19,43 @@ refuses a name another Region of the account already uses with a `ConflictExcept
 | Action | Description |
 |---|---|
 | `CreateBroker` | Provisions a RabbitMQ container and seeds the admin user |
-| `DescribeBroker` | Get broker metadata, state, and connection endpoints; echoes the `CreateBroker` settings (security groups, subnets, maintenance window, storage type, authentication strategy, encryption options, and the configuration as `Configurations.Current`), and logs as a `LogsSummary` with the general log group |
+| `DescribeBroker` | Get broker metadata, state, and connection endpoints; echoes the `CreateBroker` settings (security groups, subnets, maintenance window, storage type, authentication strategy, encryption options, and the configuration and revision it took as `Configurations.Current`), and logs as a `LogsSummary` with the general log group |
 | `ListBrokers` | List all emulated brokers |
 | `DeleteBroker` | Stops and removes the RabbitMQ container |
 | `RebootBroker` | Reboots the broker |
 | `DescribeSharedResources` | Returns an empty `sharedResources` list for an existing broker (always empty, since Floci has no `UpdateBroker` to associate a resource share with the broker) |
+| `CreateConfiguration` | Creates a configuration for either engine, with a first revision holding the engine's defaults |
+| `DescribeConfiguration` | Get a configuration with its latest revision and tags |
+| `ListConfigurations` | List the configurations of the Region, 5 to 100 a page |
+| `UpdateConfiguration` | Adds a revision, after checking its data (see [Configurations](#configurations)) |
+| `DeleteConfiguration` | Deletes a configuration, unless a broker holds it |
+| `ListConfigurationRevisions` | List the revisions of a configuration, 5 to 100 a page |
+| `DescribeConfigurationRevision` | Get the data of one revision |
+| `CreateTags` | Adds tags to a broker or a configuration |
+| `DeleteTags` | Removes tags from a broker or a configuration |
+| `ListTags` | List the tags of a broker or a configuration |
+
+### Configurations
+
+Amazon MSK has the same `/v1/configurations` paths, so a request reaches Amazon MQ when it is signed for `mq`, as the
+AWS SDKs and CLI sign it.
+
+`CreateConfiguration` takes the engine versions Amazon MQ offers: ActiveMQ 5.19 and 5.18, and RabbitMQ 4.3, 4.2 and
+3.13, the newest by default. `UpdateConfiguration` checks the data for the engine and adds a revision, up to 300:
+
+- **ActiveMQ**: the data is XML with a `broker` root. As on AWS, elements and attributes the developer guide does not
+  permit are left out of the revision, each named in `Warnings`, and so are attribute values that are not static
+  (Spring expressions, placeholders and bean references). The rest is stored laid out anew. Where the guide lists no
+  attributes for an element, every attribute is kept, and where an element stands in the document is not checked.
+- **RabbitMQ**: the data is `key = value` lines with `#` comments. A line that is neither is refused with its number.
+  Sections (`{{m7g.large.3}}`) take the mode 1 or 3 and the resource limits the guide permits in them. The names and
+  values of settings are not checked.
+
+A broker names a configuration in `CreateBroker`, and takes its latest revision unless it names one. A configuration
+that does not exist, is for ActiveMQ, or has sections on a RabbitMQ 3 broker is refused, and one a broker holds cannot
+be deleted. The configuration is recorded only: the RabbitMQ container runs with its image's own settings. A broker
+created without a configuration reports none, where AWS creates a default one for it. The first revision of an ActiveMQ
+configuration holds an empty `broker` element, as AWS does not publish the default it starts one with.
 
 ### User management
 

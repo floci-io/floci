@@ -6,12 +6,14 @@ import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
-import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.DnsRecordSource;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.dns.SrvRecord;
+import io.floci.aws.core.common.dns.TxtRecord;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
+import io.floci.core.dns.DnsRecord;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -109,10 +111,8 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         String apex = Route53Service.normalizeName(zone.name()).toLowerCase(Locale.ROOT);
         // A delegation ends this zone's authority. Serving the parent's negative answer below
         // that cut, or flattening an unsupported CNAME/routing policy, would hide real records.
-        boolean delegated = zone.records().stream().anyMatch(record -> "NS".equals(record.getType())
-                && !Route53Service.normalizeName(record.getName()).equalsIgnoreCase(apex)
-                && DomainNames.isWithin(normalized, Route53Service.normalizeName(record.getName())));
-        if (delegated || zone.matchingRecords().stream().anyMatch(record -> "CNAME".equals(record.getType()))) {
+        if (Route53Service.isDelegated(zone, name)
+                || zone.matchingRecords().stream().anyMatch(record -> "CNAME".equals(record.getType()))) {
             return Optional.of(DnsAnswer.refused());
         }
         ResourceRecordSet soaSet = zone.records().stream()
@@ -133,7 +133,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
             case 1, 28 -> value -> new DnsRecord.Address(type, value);
             case 2 -> DnsRecord.Ns::new;
             case 6 -> DnsRecord.Soa::new;
-            default -> DnsRecord.Txt::new;
+            default -> TxtRecord::new;
         };
         DnsAnswer answer = buildPublicRecords(name, type, zone.matchingRecords().stream()
                 .filter(record -> record.getType().equals(recordType)).toList(),
@@ -212,7 +212,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         if (fields.length != 4) {
             throw new IllegalArgumentException("SRV record must contain priority, weight, port and target");
         }
-        return new DnsRecord.Srv(Integer.parseInt(fields[0]), Integer.parseInt(fields[1]),
+        return new SrvRecord(Integer.parseInt(fields[0]), Integer.parseInt(fields[1]),
                 Integer.parseInt(fields[2]), fields[3]);
     }
 
@@ -385,14 +385,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         if (name == null || name.isBlank()) {
             return false;
         }
-        String lower = name.toLowerCase();
-        for (String suffix : flociSuffixes) {
-            String s = suffix.toLowerCase();
-            if (DomainNames.isWithin(lower, s)) {
-                return true;
-            }
-        }
-        return false;
+        return DomainNames.isWithinAnyIgnoreCase(name, flociSuffixes);
     }
 
     /**

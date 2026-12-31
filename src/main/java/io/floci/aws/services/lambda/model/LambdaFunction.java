@@ -13,6 +13,9 @@ import java.util.Map;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class LambdaFunction {
 
+    public static final int MIN_MEMORY_MB = 128;
+    public static final int MAX_MEMORY_MB = 10240;
+
     private String functionName;
     private String functionArn;
     private String accountId;
@@ -21,19 +24,22 @@ public class LambdaFunction {
     private String handler;
     private String description;
     private int timeout = 3;
-    private int memorySize = 128;
+    private int memorySize = MIN_MEMORY_MB;
     private String state = "Active";
     private String stateReason;
     private String stateReasonCode;
     private long codeSizeBytes;
     private String packageType = "Zip";
     private String imageUri;
+    private String resolvedImageUri;
     private List<String> imageConfigCommand;
     private List<String> imageConfigEntryPoint;
     private String imageConfigWorkingDirectory;
     private String codeLocalPath;
     private String s3Bucket;
     private String s3Key;
+    /** The account whose bucket {@code s3Bucket} is, where another than the function's own deployed it from one. */
+    private String s3BucketAccountId;
     private Map<String, String> environment = new HashMap<>();
     private volatile Map<String, String> tags = new HashMap<>();
     private List<Map<String, Object>> policies = new ArrayList<>();
@@ -51,6 +57,8 @@ public class LambdaFunction {
     private LambdaUrlConfig urlConfig;
     private Integer reservedConcurrentExecutions;
     private String recursiveLoop;
+    private String updateRuntimeOn;
+    private String runtimeVersionArn;
     private List<String> architectures;
     private int ephemeralStorageSize = 512;
     private String tracingMode = "PassThrough";
@@ -130,6 +138,8 @@ public class LambdaFunction {
 
     public String getImageUri() { return imageUri; }
     public void setImageUri(String imageUri) { this.imageUri = imageUri; }
+    public String getResolvedImageUri() { return resolvedImageUri; }
+    public void setResolvedImageUri(String resolvedImageUri) { this.resolvedImageUri = resolvedImageUri; }
 
     public List<String> getImageConfigCommand() { return imageConfigCommand; }
     public void setImageConfigCommand(List<String> imageConfigCommand) { this.imageConfigCommand = imageConfigCommand; }
@@ -148,6 +158,9 @@ public class LambdaFunction {
 
     public String getS3Key() { return s3Key; }
     public void setS3Key(String s3Key) { this.s3Key = s3Key; }
+
+    public String getS3BucketAccountId() { return s3BucketAccountId; }
+    public void setS3BucketAccountId(String s3BucketAccountId) { this.s3BucketAccountId = s3BucketAccountId; }
 
     public Map<String, String> getEnvironment() { return environment; }
     public void setEnvironment(Map<String, String> environment) { this.environment = environment; }
@@ -175,6 +188,10 @@ public class LambdaFunction {
     public Integer getReservedConcurrentExecutions() { return reservedConcurrentExecutions; }
     public String getRecursiveLoop() { return recursiveLoop; }
     public void setRecursiveLoop(String recursiveLoop) { this.recursiveLoop = recursiveLoop; }
+    public String getUpdateRuntimeOn() { return updateRuntimeOn; }
+    public void setUpdateRuntimeOn(String updateRuntimeOn) { this.updateRuntimeOn = updateRuntimeOn; }
+    public String getRuntimeVersionArn() { return runtimeVersionArn; }
+    public void setRuntimeVersionArn(String runtimeVersionArn) { this.runtimeVersionArn = runtimeVersionArn; }
     public void setReservedConcurrentExecutions(Integer reservedConcurrentExecutions) { this.reservedConcurrentExecutions = reservedConcurrentExecutions; }
 
     public List<String> getArchitectures() { return architectures; }

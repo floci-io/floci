@@ -11,7 +11,6 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -43,7 +42,6 @@ public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisi
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(CfnRollback.CODE_SIGNING_CONFIG_UPDATE_SNAPSHOT_ATTR);
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         JsonNode properties = props == null ? MAPPER.missingNode() : props;
         String description = Objects.requireNonNullElse(ctx.resolveOptional(properties, "Description"), "");
         CodeSigningConfig.AllowedPublishers publishers = new CodeSigningConfig.AllowedPublishers();
@@ -66,7 +64,6 @@ public class LambdaCodeSigningConfigCfnProvisioner implements CfnResourceProvisi
         r.setPhysicalId(config.getCodeSigningConfigArn());
         r.getAttributes().put("CodeSigningConfigArn", config.getCodeSigningConfigArn());
         r.getAttributes().put("CodeSigningConfigId", config.getCodeSigningConfigId());
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     @Override

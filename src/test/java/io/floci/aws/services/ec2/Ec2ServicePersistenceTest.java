@@ -3,8 +3,6 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.ec2.model.Address;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
 import io.floci.aws.services.ec2.model.DhcpConfiguration;
@@ -33,6 +31,8 @@ import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
@@ -798,6 +798,23 @@ class Ec2ServicePersistenceTest {
         assertEquals(List.of(volumeId), XmlParser.extractAll(query(newService(dir), "DescribeVolumes"), "volumeId"));
     }
 
+    /** As for a volume: the endpoint's token and the request it came with are stored. */
+    @Test
+    void vpcEndpointClientTokenSurvivesRestart(@TempDir Path dir) {
+        Ec2Service first = newService(dir);
+        String vpcId = XmlParser.extractFirst(query(first, "CreateVpc", "CidrBlock", "10.0.0.0/16"), "vpcId", null);
+        String[] request = {"VpcId", vpcId, "ServiceName", "com.amazonaws.us-east-1.s3",
+                "ClientToken", "restart-token", "TagSpecification.1.ResourceType", "vpc-endpoint",
+                "TagSpecification.1.Tag.1.Key", "Name", "TagSpecification.1.Tag.1.Value", "s3"};
+        String endpointId = XmlParser.extractFirst(query(first, "CreateVpcEndpoint", request), "vpcEndpointId", null);
+
+        String retried = query(newService(dir), "CreateVpcEndpoint", request);
+
+        assertEquals(endpointId, XmlParser.extractFirst(retried, "vpcEndpointId", null), retried);
+        assertEquals(List.of(endpointId),
+                XmlParser.extractAll(query(newService(dir), "DescribeVpcEndpoints"), "vpcEndpointId"));
+    }
+
     /**
      * A volume store as Floci wrote it before a volume kept its KMS key: an encrypted volume
      * attached to an instance and an unencrypted one. Both load as they were stored, and
@@ -875,6 +892,48 @@ class Ec2ServicePersistenceTest {
         assertTrue(volumeIds.contains("vol-0bbbbbbbbbbbbbbbb"), described);
         assertTrue(XmlParser.extractAll(described, "encrypted").contains("true"), described);
         assertEquals(List.of(), XmlParser.extractAll(described, "kmsKeyId"), described);
+    }
+
+    /**
+     * Volumes stored before a gp2 volume held its baseline IOPS, and a gp3 one its 3000 IOPS and 125 MiB/s, hold 0:
+     * once Floci starts, each holds its type's baseline at its size, as a new one does, and a volume naming its own
+     * keeps them.
+     */
+    @Test
+    void volumesStoredWithoutTheirBaselineGetItOnStart(@TempDir Path dir) throws IOException {
+        String legacyJson = """
+                {
+                  "us-east-1::vol-0cccccccccccccccc" : {
+                    "volumeId" : "vol-0cccccccccccccccc", "volumeType" : "gp2", "size" : 40,
+                    "state" : "available", "availabilityZone" : "us-east-1a", "iops" : 0,
+                    "region" : "us-east-1", "tags" : [ ], "attachments" : [ ]
+                  },
+                  "us-east-1::vol-0dddddddddddddddd" : {
+                    "volumeId" : "vol-0dddddddddddddddd", "volumeType" : "gp3", "size" : 8,
+                    "state" : "available", "availabilityZone" : "us-east-1a", "iops" : 0,
+                    "region" : "us-east-1", "tags" : [ ], "attachments" : [ ]
+                  },
+                  "us-east-1::vol-0eeeeeeeeeeeeeeee" : {
+                    "volumeId" : "vol-0eeeeeeeeeeeeeeee", "volumeType" : "io1", "size" : 8,
+                    "state" : "available", "availabilityZone" : "us-east-1a", "iops" : 400,
+                    "region" : "us-east-1", "tags" : [ ], "attachments" : [ ]
+                  }
+                }
+                """;
+        Files.writeString(dir.resolve("ec2-volumes.json"), legacyJson);
+
+        Ec2Service restarted = newService(dir);
+        restarted.restoreMetadataRegistrations();
+
+        Map<String, Volume> restored = new HashMap<>();
+        for (Volume volume : restarted.describeVolumes(REGION, List.of(), Map.of())) {
+            restored.put(volume.getVolumeId(), volume);
+        }
+        assertEquals(120, restored.get("vol-0cccccccccccccccc").getIops());
+        assertEquals(3000, restored.get("vol-0dddddddddddddddd").getIops());
+        assertEquals(125, restored.get("vol-0dddddddddddddddd").getThroughput());
+        assertEquals(400, restored.get("vol-0eeeeeeeeeeeeeeee").getIops());
+        assertTrue(Files.readString(dir.resolve("ec2-volumes.json")).contains("\"iops\" : 120"));
     }
 
     private static String query(Ec2Service service, String action, String... params) {

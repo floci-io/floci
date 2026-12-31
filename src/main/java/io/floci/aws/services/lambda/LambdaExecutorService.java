@@ -4,7 +4,6 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DelayedTaskScheduler;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.LambdaInitException;
@@ -15,6 +14,7 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.PendingInvocation;
 import io.floci.aws.services.lambda.model.ResponseStreamListener;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
+import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -378,9 +378,7 @@ public class LambdaExecutorService implements Resettable {
             function = latest(resolveLambdaService(), event.fn());
         } catch (RuntimeException e) {
             LOG.warnv("Could not look up {0} for an async attempt: {1}", event.fn().getFunctionName(), e.getMessage());
-            route(event, previous != null ? previous : new InvokeResult(500, "Unhandled",
-                    buildErrorPayload("Error executing Lambda: " + e.getMessage(), "Lambda.UnknownError"),
-                    null, event.requestId()), attempt);
+            routePreviousOrUnknownError(event, previous, attempt, e);
             return;
         }
         LambdaConcurrencyLimiter.Permit permit;
@@ -408,11 +406,7 @@ public class LambdaExecutorService implements Resettable {
             return;
         } catch (RuntimeException e) {
             LOG.warnv("Error in async Lambda execution for {0}: {1}", event.fn().getFunctionName(), e.getMessage());
-            // Stops retrying, as upstream did: routes the previous attempt's result, or UnknownError when
-            // there is none, counting this attempt.
-            route(event, previous != null ? previous : new InvokeResult(500, "Unhandled",
-                    buildErrorPayload("Error executing Lambda: " + e.getMessage(), "Lambda.UnknownError"),
-                    null, event.requestId()), attempt);
+            routePreviousOrUnknownError(event, previous, attempt, e);
             return;
         }
         if ((result.getFunctionError() == null && result.getStatusCode() < 300) || attempt > event.maxRetries()) {
@@ -433,6 +427,16 @@ public class LambdaExecutorService implements Resettable {
                 ? () -> attempt(event, attempt, previous, throttledWaitMs)
                 : () -> route(event, previous, attempt - 1);
         retryScheduler.schedule(next, Math.max(0, Math.min(delayMs, remainingMs)));
+    }
+
+    /**
+     * Stops retrying, as upstream did, after an attempt fails outside the function: routes the previous
+     * attempt's result, or {@code Lambda.UnknownError} when there is none, counting this attempt.
+     */
+    private void routePreviousOrUnknownError(AsyncEvent event, InvokeResult previous, int attempt, RuntimeException e) {
+        route(event, previous != null ? previous : new InvokeResult(500, "Unhandled",
+                buildErrorPayload("Error executing Lambda: " + e.getMessage(), "Lambda.UnknownError"),
+                null, event.requestId()), attempt);
     }
 
     private void route(AsyncEvent event, InvokeResult result, int attempts) {

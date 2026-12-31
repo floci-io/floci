@@ -8,7 +8,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
-import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.GlueTableResolver;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Partition;
@@ -34,6 +33,9 @@ import java.io.InputStream;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.RoundingMode;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -85,7 +87,7 @@ public class ExternalTableMaterializer {
     public enum Outcome { NOT_EXTERNAL, CURRENT, LOADED }
 
     private final FlociDuckClient duckClient;
-    private final GlueService glueService;
+    private final ExternalGlueCatalog glueCatalog;
     private final S3Service s3Service;
     private final IamService iamService;
     private final EmulatorConfig config;
@@ -113,6 +115,10 @@ public class ExternalTableMaterializer {
 
     /** Partitions an uncommitted transaction loaded, valid only while the table's generation is unchanged. */
     private record PendingPartitions(LoadedPartitions state, String definitions, long generation) { }
+
+    /** Snapshot of one cached table entry, used to prune only unchanged stale destination entries on rename. */
+    record TableSnapshot(String fingerprint, String schemaSignature, LoadedPartitions loadedPartitions,
+                         long generation) { }
 
     public void finishCycle(BackendSql backend) {
         pendingLoads.remove(backend);
@@ -188,18 +194,19 @@ public class ExternalTableMaterializer {
         }
     }
 
-    public ExternalTableMaterializer(FlociDuckClient duckClient, GlueService glueService, S3Service s3Service,
-                                     IamService iamService, EmulatorConfig config,
-                                     LakeFormationAuthorizer lakeFormation) {
-        this(duckClient, glueService, s3Service, iamService, config, lakeFormation, new ExternalCatalogLocks());
+    ExternalTableMaterializer(FlociDuckClient duckClient, ExternalGlueCatalog glueCatalog, S3Service s3Service,
+                              IamService iamService, EmulatorConfig config,
+                              LakeFormationAuthorizer lakeFormation) {
+        this(duckClient, glueCatalog, s3Service, iamService, config, lakeFormation,
+                new ExternalCatalogLocks());
     }
 
     @Inject
-    public ExternalTableMaterializer(FlociDuckClient duckClient, GlueService glueService, S3Service s3Service,
+    public ExternalTableMaterializer(FlociDuckClient duckClient, ExternalGlueCatalog glueCatalog, S3Service s3Service,
                                      IamService iamService, EmulatorConfig config,
                                      LakeFormationAuthorizer lakeFormation, ExternalCatalogLocks catalogLocks) {
         this.duckClient = duckClient;
-        this.glueService = glueService;
+        this.glueCatalog = glueCatalog;
         this.s3Service = s3Service;
         this.iamService = iamService;
         this.config = config;
@@ -244,7 +251,8 @@ public class ExternalTableMaterializer {
                                         String tableName, String sql, List<String> parameters) {
         Table table;
         try {
-            table = RequestScopes.callAs(session.accountId(), () -> glueService.getTable(binding.glueDatabase(), tableName));
+            // the catalog role's access is checked here, ahead of the cache, so a revoke stops the next query
+            table = glueCatalog.getTable(binding, session.roleCaller(), tableName);
         } catch (AwsException exception) {
             if ("EntityNotFoundException".equals(exception.getErrorCode())) {
                 return Outcome.NOT_EXTERNAL;
@@ -253,7 +261,7 @@ public class ExternalTableMaterializer {
         }
         String label = binding.schemaName() + "." + tableName;
         // Checked ahead of the cache probe below, so a revoke takes effect on data already loaded.
-        authorizeLakeFormation(binding, session, table.getName(), label);
+        authorizeLakeFormation(binding, table.getName(), label);
         // DuckDB reads as the account, so the bound role's access is enforced here, ahead of the read,
         // with the same signed authorization COPY uses: identity policy and bucket policy.
         RedshiftRoleAccess.RoleSession roleSession = openRoleSession(binding, session);
@@ -261,7 +269,7 @@ public class ExternalTableMaterializer {
             Location location = Location.parse(table);
             authorizeIcebergMetadata(session.accountId(), binding, roleSession, table, location);
             IcebergPin pin = authorizeIcebergManifests(session.accountId(), binding, roleSession, table, location);
-            List<Partition> partitions = partitions(session.accountId(), binding, table);
+            List<Partition> partitions = partitions(session, binding, table);
             if (holdsPartitions(table, session, backend, partitions)) {
                 return ensurePartitions(backend, session, binding, roleSession, table, location, partitions, sql,
                         parameters);
@@ -492,12 +500,13 @@ public class ExternalTableMaterializer {
     }
 
     public void forget(String clusterKey, String databaseName, String schemaName, String tableName) {
-        forgetMatching(key -> key.equals(clusterKey + "|" + databaseName + "|" + schemaName + "|" + tableName));
+        String target = tableKey(clusterKey, databaseName, schemaName, tableName);
+        forgetMatching(key -> key.equals(target));
     }
 
     /** Reloads data after a catalog change without dropping the table's grants and dependent views. */
     public void invalidateTable(String clusterKey, String databaseName, String schemaName, String tableName) {
-        String key = clusterKey + "|" + databaseName + "|" + schemaName + "|" + tableName;
+        String key = tableKey(clusterKey, databaseName, schemaName, tableName);
         ReentrantLock lock = locks.computeIfAbsent(key, ignored -> new ReentrantLock());
         lock.lock();
         try {
@@ -539,21 +548,133 @@ public class ExternalTableMaterializer {
         String prefix = schemaPrefix(clusterKey, databaseName, schemaName);
         return Stream.concat(fingerprints.keySet().stream(), loadedPartitions.keySet().stream())
                 .filter(key -> key.startsWith(prefix))
-                .map(key -> key.substring(prefix.length())).collect(Collectors.toSet());
+                .map(key -> URLDecoder.decode(key.substring(prefix.length()), StandardCharsets.UTF_8))
+                .collect(Collectors.toSet());
     }
 
     public void forgetCluster(String clusterKey) {
-        forgetMatching(key -> key.startsWith(clusterKey + "|"));
+        String prefix = clusterPrefix(clusterKey);
+        forgetMatching(key -> key.startsWith(prefix));
+    }
+
+    Map<String, TableSnapshot> snapshotDatabase(String clusterKey, String databaseName) {
+        String prefix = databasePrefix(clusterKey, databaseName);
+        Map<String, TableSnapshot> snapshot = new HashMap<>();
+        locks.forEach((key, lock) -> {
+            if (key.startsWith(prefix)) {
+                lock.lock();
+                try {
+                    String fingerprint = fingerprints.get(key);
+                    String signature = schemaSignatures.get(key);
+                    LoadedPartitions partitions = loadedPartitions.get(key);
+                    if (fingerprint != null || signature != null || partitions != null) {
+                        snapshot.put(key, new TableSnapshot(fingerprint, signature, partitions, generation(key)));
+                    }
+                } finally {
+                    lock.unlock();
+                }
+            }
+        });
+        return snapshot;
+    }
+
+    /** Moves every cached table state of a renamed database to its new name, keeping schema signatures intact. */
+    public void renameDatabase(String clusterKey, String from, String to) {
+        renameDatabase(clusterKey, from, to, Map.of());
+    }
+
+    void renameDatabase(String clusterKey, String from, String to, Map<String, TableSnapshot> staleAtTarget) {
+        if (from.equals(to)) {
+            return;
+        }
+        String oldPrefix = databasePrefix(clusterKey, from);
+        String newPrefix = databasePrefix(clusterKey, to);
+        Set<String> movedNewKeys = new HashSet<>();
+        List<String> keys = locks.keySet().stream().filter(key -> key.startsWith(oldPrefix)).toList();
+        for (String oldKey : keys) {
+            String newKey = newPrefix + oldKey.substring(oldPrefix.length());
+            movedNewKeys.add(newKey);
+            ReentrantLock oldLock = locks.computeIfAbsent(oldKey, ignored -> new ReentrantLock());
+            ReentrantLock newLock = locks.computeIfAbsent(newKey, ignored -> new ReentrantLock());
+            ReentrantLock first = oldKey.compareTo(newKey) < 0 ? oldLock : newLock;
+            ReentrantLock second = first == oldLock ? newLock : oldLock;
+            first.lock();
+            try {
+                second.lock();
+                try {
+                    moveEntry(fingerprints, oldKey, newKey);
+                    moveEntry(schemaSignatures, oldKey, newKey);
+                    moveEntry(loadedPartitions, oldKey, newKey);
+                    moveEntry(latestLoads, oldKey, newKey);
+                    pendingLoads.values().forEach(loads -> loads.remove(oldKey));
+                    pendingPartitions.values().forEach(staged -> staged.remove(oldKey));
+                    generations.merge(oldKey, 1L, Long::sum);
+                    generations.merge(newKey, 1L, Long::sum);
+                } finally {
+                    second.unlock();
+                }
+            } finally {
+                first.unlock();
+            }
+        }
+        if (staleAtTarget != null && !staleAtTarget.isEmpty()) {
+            staleAtTarget.forEach((staleKey, expected) -> {
+                if (movedNewKeys.contains(staleKey)) {
+                    return;
+                }
+                ReentrantLock lock = locks.computeIfAbsent(staleKey, ignored -> new ReentrantLock());
+                lock.lock();
+                try {
+                    if (Objects.equals(fingerprints.get(staleKey), expected.fingerprint())
+                            && Objects.equals(schemaSignatures.get(staleKey), expected.schemaSignature())
+                            && Objects.equals(loadedPartitions.get(staleKey), expected.loadedPartitions())
+                            && generation(staleKey) == expected.generation()) {
+                        fingerprints.remove(staleKey);
+                        dropHeld(staleKey);
+                        schemaSignatures.remove(staleKey);
+                        latestLoads.remove(staleKey);
+                        pendingLoads.values().forEach(loads -> loads.remove(staleKey));
+                    }
+                } finally {
+                    lock.unlock();
+                }
+            });
+        }
+    }
+
+    private static <V> void moveEntry(Map<String, V> map, String oldKey, String newKey) {
+        V value = map.remove(oldKey);
+        if (value != null) {
+            map.put(newKey, value);
+        } else {
+            map.remove(newKey);
+        }
+    }
+
+    private static String encodeKeyPart(String component) {
+        return URLEncoder.encode(component, StandardCharsets.UTF_8);
+    }
+
+    private static String clusterPrefix(String clusterKey) {
+        return encodeKeyPart(clusterKey) + "|";
+    }
+
+    private static String databasePrefix(String clusterKey, String databaseName) {
+        return clusterPrefix(clusterKey) + encodeKeyPart(databaseName) + "|";
     }
 
     private static String schemaPrefix(String clusterKey, String databaseName, String schemaName) {
-        return clusterKey + "|" + databaseName + "|" + schemaName + "|";
+        return databasePrefix(clusterKey, databaseName) + encodeKeyPart(schemaName) + "|";
+    }
+
+    private static String tableKey(String clusterKey, String databaseName, String schemaName, String tableName) {
+        return schemaPrefix(clusterKey, databaseName, schemaName) + encodeKeyPart(tableName);
     }
 
     private RedshiftRoleAccess.RoleSession openRoleSession(ExternalSchemaBinding binding, SpectrumSession session) {
         try {
-            return RedshiftRoleAccess.resolveRoleSession(binding.iamRoleArn(), iamService, session.accountId(),
-                    session.iamRoleArns(), RedshiftRoleAccess.STREAMING_ROLE_SESSION_TTL);
+            return RedshiftRoleAccess.resolveRoleSession(binding.iamRoleArn(), iamService, session.roleCaller(),
+                    RedshiftRoleAccess.STREAMING_ROLE_SESSION_TTL);
         } catch (S3CopySimulator.S3TransferException exception) {
             throw new SpectrumSqlException(exception.sqlState(), exception.getMessage());
         }
@@ -601,12 +722,13 @@ public class ExternalTableMaterializer {
         }
     }
 
-    private void authorizeLakeFormation(ExternalSchemaBinding binding, SpectrumSession session, String glueTable,
-                                        String label) {
+    private void authorizeLakeFormation(ExternalSchemaBinding binding, String glueTable, String label) {
         if (!config.services().redshift().spectrumLakeFormationEnforcement()) {
             return;
         }
-        if (!lakeFormation.canSelect(session.accountId(), binding.iamRoleArn(), binding.glueDatabase(), glueTable)) {
+        // The catalog role authorizes to the Data Catalog. A chain matches no grant: AWS takes none with Lake Formation.
+        if (!lakeFormation.canSelect(binding.catalogAccountId(), binding.catalogAccessRoleArn(),
+                binding.glueDatabase(), glueTable)) {
             throw new SpectrumSqlException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "Insufficient Lake Formation permission(s) on external table \"" + label + "\"");
         }
@@ -764,15 +886,14 @@ public class ExternalTableMaterializer {
     }
 
     private String cacheKey(SpectrumSession session, ExternalSchemaBinding binding, String tableName) {
-        return session.clusterKey() + "|" + session.databaseName() + "|" + binding.schemaName() + "|" + tableName;
+        return tableKey(session.clusterKey(), session.databaseName(), binding.schemaName(), tableName);
     }
 
-    private List<Partition> partitions(String accountId, ExternalSchemaBinding binding, Table table) {
+    private List<Partition> partitions(SpectrumSession session, ExternalSchemaBinding binding, Table table) {
         if (GlueTableResolver.isIcebergTable(table)) {
             return List.of();
         }
-        List<Partition> partitions = RequestScopes.callAs(accountId,
-                () -> glueService.getPartitions(binding.glueDatabase(), table.getName()));
+        List<Partition> partitions = glueCatalog.getPartitions(binding, session.roleCaller(), table.getName());
         return partitions == null ? List.of() : partitions;
     }
 

@@ -28,6 +28,9 @@ import java.util.Map;
  *
  * <p>All methods silently return empty collections on malformed input so that
  * callers receive the same result they would have from a non-matching regex.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci/issues/12918">#12918</a>.
  */
 public final class XmlParser {
 
@@ -248,10 +251,24 @@ public final class XmlParser {
         public KeyVersion(String key, String versionId) {
             this(key, versionId, null);
         }
+
+        /**
+         * The value of the {@code <Object>} block's element {@code name}, as botocore's model names the members of an
+         * entry ({@code Key}, {@code VersionId}, {@code ETag}); null where the block carries none. An element this
+         * record does not keep is refused.
+         */
+        public String element(String name) {
+            return switch (name) {
+                case "Key" -> key;
+                case "VersionId" -> versionId;
+                case "ETag" -> eTag;
+                default -> throw new IllegalArgumentException("A DeleteObjects entry keeps no " + name + " element");
+            };
+        }
     }
 
     /**
-     * Extracts {@code (Key, VersionId, ETag)} entries from an S3 {@code DeleteObjects} request body,
+     * Extracts {@code (Key, VersionId, ETag)} entries from a parsed S3 {@code DeleteObjects} request body,
      * one entry per {@code <Object>} block.
      *
      * <p>Unlike {@link #extractAll(String, String)}, which flattens every {@code <Key>} across
@@ -264,47 +281,35 @@ public final class XmlParser {
      * conditional-delete precondition, checked like an {@code If-Match} header on DeleteObject.
      *
      * <pre>{@code
-     * List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(body);
+     * List<XmlParser.KeyVersion> entries =
+     *         XmlParser.extractDeleteObjectEntries(XmlParser.parseDocumentElementTree(body));
      * }</pre>
      */
-    public static List<KeyVersion> extractDeleteObjectEntries(String xml) {
+    public static List<KeyVersion> extractDeleteObjectEntries(XmlElement document) {
         List<KeyVersion> result = new ArrayList<>();
-        if (xml == null || xml.isEmpty()) {
+        if (document == null) {
             return result;
         }
-        try {
-            XMLStreamReader r = FACTORY.createXMLStreamReader(new StringReader(xml));
-            boolean inObject = false;
+        for (XmlElement object : document.children()) {
+            if (!"Object".equals(object.name())) {
+                continue;
+            }
             String key = null;
             String versionId = null;
             String eTag = null;
-            while (r.hasNext()) {
-                int event = r.next();
-                if (event == XMLStreamConstants.START_ELEMENT) {
-                    String local = r.getLocalName();
-                    if ("Object".equals(local)) {
-                        inObject = true;
-                        key = null;
-                        versionId = null;
-                        eTag = null;
-                    } else if (inObject && "Key".equals(local)) {
-                        key = r.getElementText();
-                    } else if (inObject && "VersionId".equals(local)) {
-                        versionId = r.getElementText();
-                    } else if (inObject && "ETag".equals(local)) {
-                        eTag = r.getElementText();
+            for (XmlElement member : object.children()) {
+                switch (member.name()) {
+                    case "Key" -> key = member.rawText();
+                    case "VersionId" -> versionId = member.rawText();
+                    case "ETag" -> eTag = member.rawText();
+                    default -> {
+                        // S3DeleteRefusals refuses those S3 doesn't take.
                     }
-                } else if (event == XMLStreamConstants.END_ELEMENT
-                        && inObject && "Object".equals(r.getLocalName())) {
-                    if (key != null) {
-                        result.add(new KeyVersion(key, versionId, eTag));
-                    }
-                    inObject = false;
                 }
             }
-            r.close();
-        } catch (Exception e) {
-            LOG.debugv("Ignoring malformed XML during parse: {0}", e.getMessage());
+            if (key != null) {
+                result.add(new KeyVersion(key, versionId, eTag));
+            }
         }
         return result;
     }
@@ -532,7 +537,8 @@ public final class XmlParser {
             } finally {
                 r.close();
             }
-        } catch (XMLStreamException e) {
+        } catch (XMLStreamException | RuntimeException e) {
+            // The parser may read an element's text only when asked for it, and reports an error in it unchecked.
             LOG.debugv("Ignoring malformed XML document: {0}", e.getMessage());
             return null;
         }

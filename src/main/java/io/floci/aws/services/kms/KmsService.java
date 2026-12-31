@@ -2,9 +2,15 @@ package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.ElapsedConditionKeys;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ParameterWindows;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -13,33 +19,60 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.WriteProfile;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kms.keytype.KmsKeyType;
 import io.floci.aws.services.kms.keytype.KmsKeyTypes;
 import io.floci.aws.services.kms.model.KmsAlias;
 import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.kms.model.KmsImportParameters;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.services.kms.model.KmsKeyLastUse;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsKeyUsage;
 import io.floci.aws.services.kms.model.KmsMessageType;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.*;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.services.kms.model.KmsMessageType.RAW;
@@ -54,6 +87,7 @@ public class KmsService implements ResourceProvider {
     private static final String EXTERNAL_ORIGIN = "EXTERNAL";
     private static final String PENDING_IMPORT = "PendingImport";
     private static final String PENDING_DELETION = "PendingDeletion";
+    private static final String PENDING_REPLICA_DELETION = "PendingReplicaDeletion";
     private static final String MULTI_REGION_PRIMARY = "PRIMARY";
     private static final String MULTI_REGION_REPLICA = "REPLICA";
     private static final String KEY_MATERIAL_EXPIRES = "KEY_MATERIAL_EXPIRES";
@@ -65,9 +99,12 @@ public class KmsService implements ResourceProvider {
     private final StorageBackend<String, KmsKey> keyStore;
     private final StorageBackend<String, KmsAlias> aliasStore;
     private final StorageBackend<String, KmsGrant> grantStore;
+    // Each key's last use, by the key's storage key; every tracked cryptographic operation writes one.
+    private final StorageBackend<String, KmsKeyLastUse> usageStore;
     private final RegionResolver regionResolver;
     private final SecureRandom secureRandom;
     private final KmsKeyTypes keyTypes;
+    private final Predicate<String> principalExists;
     // Guards the check-generate-put sequence in ensureBackingKeyMaterial so two concurrent
     // first uses of the same legacy key cannot each mint a different backing key.
     // Hold from resolving a stored key through publishing its changes. Rotation publishes a
@@ -77,47 +114,81 @@ public class KmsService implements ResourceProvider {
     // Guards the scan-and-mint sequence in ensureAwsManagedKeys so two concurrent first reads of
     // a region's alias namespace cannot each mint a key for the same alias/aws/* name.
     private final Object awsManagedKeyLock = new Object();
-    private final Object aliasCreateLock = new Object();
+    // Guards each alias write from reading the alias through storing it, so an UpdateAlias or DeleteAlias finds the
+    // alias where its check found it when it writes, and CreateAlias finds no alias of the name.
+    private final Object aliasWriteLock = new Object();
 
     @Inject
-    public KmsService(StorageFactory storageFactory, RegionResolver regionResolver) {
+    public KmsService(StorageFactory storageFactory, RegionResolver regionResolver, IamService iamService) {
         this(storageFactory.create("kms", "kms-keys.json",
                         new TypeReference<>() {}),
                 storageFactory.create("kms", "kms-aliases.json",
                         new TypeReference<>() {}),
                 storageFactory.create("kms", "kms-grants.json",
                         new TypeReference<>() {}),
-                regionResolver);
+                usageStore(storageFactory),
+                regionResolver, new SecureRandom(),
+                arn -> iamService.matchHeldPrincipalArn(arn) == IamService.PrincipalArnMatch.EXACT);
+    }
+
+    public KmsService(StorageFactory storageFactory, RegionResolver regionResolver) {
+        this(storageFactory.create("kms", "kms-keys.json", new TypeReference<>() {}),
+                storageFactory.create("kms", "kms-aliases.json", new TypeReference<>() {}),
+                storageFactory.create("kms", "kms-grants.json", new TypeReference<>() {}),
+                usageStore(storageFactory), regionResolver, new SecureRandom(), arn -> false);
     }
 
     KmsService(StorageBackend<String, KmsKey> keyStore,
                StorageBackend<String, KmsAlias> aliasStore,
                StorageBackend<String, KmsGrant> grantStore,
+               StorageBackend<String, KmsKeyLastUse> usageStore,
                RegionResolver regionResolver) {
-        this(keyStore, aliasStore, grantStore, regionResolver, new SecureRandom());
+        this(keyStore, aliasStore, grantStore, usageStore, regionResolver, new SecureRandom());
     }
 
     KmsService(StorageBackend<String, KmsKey> keyStore,
                StorageBackend<String, KmsAlias> aliasStore,
                StorageBackend<String, KmsGrant> grantStore,
+               StorageBackend<String, KmsKeyLastUse> usageStore,
                RegionResolver regionResolver,
                SecureRandom secureRandom) {
+        this(keyStore, aliasStore, grantStore, usageStore, regionResolver, secureRandom, arn -> false);
+    }
+
+    KmsService(StorageBackend<String, KmsKey> keyStore,
+               StorageBackend<String, KmsAlias> aliasStore,
+               StorageBackend<String, KmsGrant> grantStore,
+               StorageBackend<String, KmsKeyLastUse> usageStore,
+               RegionResolver regionResolver, SecureRandom secureRandom, Predicate<String> principalExists) {
         this.keyStore = keyStore;
         this.aliasStore = aliasStore;
         this.grantStore = grantStore;
+        this.usageStore = usageStore;
         this.regionResolver = regionResolver;
         this.secureRandom = secureRandom;
         this.keyTypes = new KmsKeyTypes(secureRandom);
+        this.principalExists = principalExists;
+    }
+
+    /**
+     * Each key's last use. Every tracked cryptographic operation writes one, so under persistent mode the store is
+     * journaled.
+     */
+    private static StorageBackend<String, KmsKeyLastUse> usageStore(StorageFactory storageFactory) {
+        return storageFactory.create("kms", "kms-key-usage.json", new TypeReference<>() {}, WriteProfile.APPEND_HEAVY);
     }
 
     public byte[] generateRandom(int numberOfBytes) {
-        if (numberOfBytes < 1) {
+        KmsRequestShapes.Range range = KmsRequestShapes.range("GenerateRandom", "NumberOfBytes");
+        if (numberOfBytes < range.min()) {
             throw SmithyValidationErrors.validationException("Value '" + numberOfBytes
-                    + "' at 'numberOfBytes' failed to satisfy constraint: Member must have value greater than or equal to 1");
+                    + "' at 'numberOfBytes' failed to satisfy constraint: Member must have value greater than or "
+                    + "equal to " + range.min());
         }
-        if (1024 < numberOfBytes) {
+        if (range.max() < numberOfBytes) {
             throw SmithyValidationErrors.validationException("Value '" + numberOfBytes
-                    + "' at 'numberOfBytes' failed to satisfy constraint: Member must have value less than or equal to 1024");
+                    + "' at 'numberOfBytes' failed to satisfy constraint: Member must have value less than or equal to "
+                    + range.max());
         }
         byte[] bytes = new byte[numberOfBytes];
         secureRandom.nextBytes(bytes);
@@ -125,10 +196,11 @@ public class KmsService implements ResourceProvider {
     }
 
     private String buildDefaultKeyPolicy() {
-        String account = regionResolver.getAccountId();
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"Enable IAM User Permissions\"," +
-               "\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + regionResolver.buildGlobalArn("iam", account, "root") + "\"}," +
-               "\"Action\":\"kms:*\",\"Resource\":\"*\"}]}";
+        return buildDefaultKeyPolicy(regionResolver.getAccountId());
+    }
+
+    private String buildDefaultKeyPolicy(String account) {
+        return KmsRequestShapes.defaultKeyPolicy(regionResolver.getPartition(), account);
     }
 
     public KmsKey createKey(String description, String region) {
@@ -150,6 +222,7 @@ public class KmsService implements ResourceProvider {
 
     public KmsKey createKey(String description, String keyUsage, String keySpec, String policy,
                             Map<String, String> tags, String origin, boolean multiRegion, String region) {
+        KmsPolicyPrincipals.requireExisting(policy, principalExists);
         String keyId = resolveKeyId(tags, multiRegion);
         if (keyStore.get(region + "::" + keyId).isPresent()) {
             throw new AwsException("AlreadyExistsException", "Key already exists", 400);
@@ -165,6 +238,7 @@ public class KmsService implements ResourceProvider {
         validateKeyUsageForSpec(effectiveUsage, effectiveSpec);
 
         KmsKey key = new KmsKey();
+        key.setTrackingStartDate(key.getCreationDate());
         key.setKeyId(keyId);
         key.setArn(arn);
         key.setDescription(description == null ? "" : description);
@@ -314,6 +388,7 @@ public class KmsService implements ResourceProvider {
 
     public KmsKey replicateKey(String keyId, String description, String policy,
                                Map<String, String> tags, String replicaRegion, String primaryRegion) {
+        KmsPolicyPrincipals.requireExisting(policy, principalExists);
         if (replicaRegion == null || replicaRegion.isBlank()) {
             throw new AwsException("ValidationException", "ReplicaRegion is required.", 400);
         }
@@ -321,10 +396,9 @@ public class KmsService implements ResourceProvider {
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey primary = resolveKey(keyId, storedKeyId, primaryRegion);
             if (!primary.isMultiRegion() || !MULTI_REGION_PRIMARY.equals(primary.getMultiRegionKeyType())) {
-                throw new AwsException("UnsupportedOperationException",
-                        primary.getArn() + " is not a multi-Region primary key.", 400);
+                throw notMultiRegion(primary, "primary");
             }
-            requireKeyCanBeReplicated(primary);
+            requireEnabledWithMaterial(primary);
             if (!AwsRegions.partitionFor(primaryRegion).equals(AwsRegions.partitionFor(replicaRegion))) {
                 throw new AwsException("UnsupportedOperationException",
                         "The replica region must be in the same AWS partition as the primary key.", 400);
@@ -337,6 +411,7 @@ public class KmsService implements ResourceProvider {
             }
 
             KmsKey replica = new KmsKey();
+            replica.setTrackingStartDate(replica.getCreationDate());
             replica.setKeyId(primary.getKeyId());
             replica.setArn(regionResolver.buildArn("kms", replicaRegion, "key/" + primary.getKeyId()));
             replica.setDescription(description == null ? "" : description);
@@ -346,6 +421,8 @@ public class KmsService implements ResourceProvider {
             replica.getTags().putAll(ReservedTags.stripReservedTags(tags));
             replica.setOrigin(primary.getOrigin());
             replica.setKeyRotationEnabled(primary.isKeyRotationEnabled());
+            replica.setRotationPeriodInDays(primary.getRotationPeriodInDays());
+            replica.setRotationEnabledDate(primary.getRotationEnabledDate());
             replica.setMultiRegion(true);
             replica.setMultiRegionKeyType(MULTI_REGION_REPLICA);
             replica.setMultiRegionPrimaryRegion(primaryRegion);
@@ -370,7 +447,47 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    private static void requireKeyCanBeReplicated(KmsKey key) {
+    /**
+     * Makes the replica in {@code newPrimaryRegion} the primary key, the primary one of its replicas, and every other
+     * replica a replica of the new one, in one atomic write. The keys are never seen in AWS's transient Updating state.
+     */
+    public void updatePrimaryRegion(String keyId, String newPrimaryRegion, String region) {
+        String storedKeyId = resolveStoredKeyId(keyId, region);
+        synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
+            KmsKey primary = resolveKey(keyId, storedKeyId, region);
+            if (!MULTI_REGION_PRIMARY.equals(primary.getMultiRegionKeyType())) {
+                throw notMultiRegion(primary, "primary");
+            }
+            requireEnabledWithMaterial(primary);
+            KmsKey replica = resolveKey(storedKeyId, newPrimaryRegion);
+            if (!MULTI_REGION_REPLICA.equals(replica.getMultiRegionKeyType())) {
+                throw notMultiRegion(replica, "replica");
+            }
+            requireEnabledWithMaterial(replica);
+
+            Map<String, KmsKey> updates = new LinkedHashMap<>();
+            for (KmsKey related : listAllMultiRegionKeys(storedKeyId)) {
+                KmsKey updated = new KmsKey(related);
+                String relatedRegion = AwsArnUtils.parse(updated.getArn()).region();
+                boolean becomesPrimary = newPrimaryRegion.equals(relatedRegion);
+                updated.setMultiRegionKeyType(becomesPrimary ? MULTI_REGION_PRIMARY : MULTI_REGION_REPLICA);
+                updated.setMultiRegionPrimaryRegion(newPrimaryRegion);
+                if (becomesPrimary) {
+                    updated.setOnDemandRotationCount(primary.getOnDemandRotationCount());
+                }
+                updates.put(relatedRegion + "::" + storedKeyId, updated);
+            }
+            keyStore.putAllAtomically(updates);
+            LOG.infov("Moved the primary of KMS key {0} from {1} to {2}", storedKeyId, region, newPrimaryRegion);
+        }
+    }
+
+    private static AwsException notMultiRegion(KmsKey key, String type) {
+        return new AwsException("UnsupportedOperationException",
+                key.getArn() + " is not a multi-Region " + type + " key.", 400);
+    }
+
+    private static void requireEnabledWithMaterial(KmsKey key) {
         requireNotPendingDeletion(key);
         requireImportedKeyMaterial(key);
         if (!key.isEnabled()) {
@@ -400,7 +517,7 @@ public class KmsService implements ResourceProvider {
             "Decrypt", "Encrypt", "GenerateDataKey", "GenerateDataKeyWithoutPlaintext",
             "ReEncryptFrom", "ReEncryptTo", "Sign", "Verify", "GetPublicKey", "CreateGrant",
             "RetireGrant", "DescribeKey", "GenerateDataKeyPair", "GenerateDataKeyPairWithoutPlaintext",
-            "GenerateMac", "VerifyMac", "DeriveSharedSecret"));
+            "GenerateMac", "VerifyMac", "DeriveSharedSecret", "Encapsulate", "Decapsulate"));
 
     /** GrantNameType pattern/length from the KMS model (kms/2014-11-01/service-2.json). */
     private static final Pattern GRANT_NAME_PATTERN =
@@ -647,11 +764,13 @@ public class KmsService implements ResourceProvider {
                     "Either GrantToken or both KeyId and GrantId must be provided", 400);
         }
 
-        // Token-based retirement: scan all grants in the region for matching token
+        // Token-based retirement: scan all grants in the region for matching token. A token no grant of the region
+        // has, whether KMS never gave it or gave it for a grant already retired or revoked, is refused as
+        // InvalidGrantTokenException with no message member, as AWS refuses a token it never gave, a dry run
+        // included (measured).
         if (hasToken) {
             KmsGrant found = findGrantByToken(grantToken, region)
-                    .orElseThrow(() -> new AwsException("NotFoundException",
-                            "Grant not found for the given grant token", 400));
+                    .orElseThrow(() -> new AwsException("InvalidGrantTokenException", null, 400));
 
             // Cross-verify GrantId if provided
             if (grantId != null && !grantId.isBlank() && !grantId.equals(found.getGrantId())) {
@@ -736,13 +855,18 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    // LimitType in the model is [1..1000]; the ListKeys docs allow up to 1000, ListAliases up to 100.
-    static final int MAX_LIST_KEYS_LIMIT = 1000;
+    // These actions document smaller page sizes than the model's shared LimitType allows.
     static final int MAX_LIST_ALIASES_LIMIT = 100;
+    private static final int MAX_LIST_RESOURCE_TAGS_LIMIT = 50;
+
+    /** The largest Limit the model's range gives {@code operation}. */
+    private static int largestLimit(String operation) {
+        return Math.toIntExact(KmsRequestShapes.range(operation, "Limit").max());
+    }
 
     public Page<KmsKey> listKeys(String region, String marker, Integer limit) {
         return page(listKeys(region), KmsKey::getKeyId,
-                "ListKeys\n" + regionResolver.getAccountId() + "\n" + region, marker, limit, MAX_LIST_KEYS_LIMIT);
+                "ListKeys\n" + regionResolver.getAccountId() + "\n" + region, marker, limit, largestLimit("ListKeys"));
     }
 
     public Page<KmsAlias> listAliases(String keyId, String region, String marker, Integer limit) {
@@ -754,7 +878,7 @@ public class KmsService implements ResourceProvider {
                 marker, limit, MAX_LIST_ALIASES_LIMIT);
     }
 
-    /** Signs each ListKeys/ListAliases Marker, so only a marker this service issued is accepted. */
+    /** Signs each listing's Marker, so only a marker this service issued is accepted. */
     private final SignedMarkers listMarkers = new SignedMarkers();
 
     /**
@@ -766,8 +890,8 @@ public class KmsService implements ResourceProvider {
      * [1..max]; without a Limit the whole remainder is returned, so callers that never page see
      * every entry.
      */
-    private <T> Page<T> page(List<T> items, Function<T, String> id, String context,
-                             String marker, Integer limit, int max) {
+    <T> Page<T> page(List<T> items, Function<T, String> id, String context,
+                     String marker, Integer limit, int max) {
         String scope = context + "\n";
         List<T> sorted = items.stream().sorted(Comparator.comparing(id)).toList();
         int startIndex = 0;
@@ -809,35 +933,63 @@ public class KmsService implements ResourceProvider {
         return result;
     }
 
+    /**
+     * The waiting period a ScheduleKeyDeletion uses for the {@code days} it asks for: in the range the model gives and
+     * of the days the API reference says KMS takes within it, and the days it says KMS reads when the request gives
+     * none (null). A period a CloudFormation stack declares is refused the same way.
+     */
+    public static int pendingWindowInDays(Integer days) {
+        ParameterWindows.Window window = KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays");
+        if (days == null) {
+            return Math.toIntExact(window.defaultValue());
+        }
+        KmsRequestShapes.range("ScheduleKeyDeletion", "PendingWindowInDays").require("pendingWindowInDays", days);
+        if (days < window.min() || window.max() < days) {
+            throw new AwsException("ValidationException",
+                    "PendingWindowInDays must be between " + window.min() + " and " + window.max(), 400);
+        }
+        return days;
+    }
+
     public void scheduleKeyDeletion(String keyId, int pendingWindowInDays, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey key = resolveKey(keyId, storedKeyId, region);
             requireCustomerManaged(key, "kms:ScheduleKeyDeletion");
             requireNotPendingDeletion(key);
-            key.setKeyState("PendingDeletion");
-            key.setDeletionDate(Instant.now().plusSeconds((long) pendingWindowInDays * 86400).getEpochSecond());
+            if (hasReplicas(key)) {
+                key.setKeyState(PENDING_REPLICA_DELETION);
+                key.setPendingDeletionWindowInDays(pendingWindowInDays);
+            } else {
+                key.setKeyState(PENDING_DELETION);
+                key.setDeletionDate(Instant.now().plusSeconds((long) pendingWindowInDays * 86400).getEpochSecond());
+            }
             keyStore.put(region + "::" + key.getKeyId(), key);
         }
     }
 
+    private boolean hasReplicas(KmsKey key) {
+        return MULTI_REGION_PRIMARY.equals(key.getMultiRegionKeyType())
+                && listAllMultiRegionKeys(key.getKeyId()).stream()
+                        .anyMatch(related -> MULTI_REGION_REPLICA.equals(related.getMultiRegionKeyType()));
+    }
+
     /**
-     * A key whose material was never imported, or was deleted or expired while it sat pending
-     * deletion, has nothing to come back to: it returns to PendingImport rather than to a usable
-     * state that no cryptographic operation could actually serve.
+     * Leaves the key disabled until EnableKey. One whose material was never imported, or was deleted or expired while
+     * it sat pending deletion, returns to PendingImport.
      */
     public void cancelKeyDeletion(String keyId, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey key = resolveKey(keyId, storedKeyId, region);
             requireCustomerManaged(key, "kms:CancelKeyDeletion");
-            if (lacksImportedKeyMaterial(key)) {
-                key.setKeyState(PENDING_IMPORT);
-                key.setEnabled(false);
-            } else {
-                key.setKeyState("Enabled");
+            if (!isPendingDeletion(key)) {
+                throw new AwsException("KMSInvalidStateException", key.getArn() + " is not pending deletion.", 400);
             }
+            key.setKeyState(lacksImportedKeyMaterial(key) ? PENDING_IMPORT : "Disabled");
+            key.setEnabled(false);
             key.setDeletionDate(0);
+            key.setPendingDeletionWindowInDays(null);
             keyStore.put(region + "::" + key.getKeyId(), key);
         }
     }
@@ -847,11 +999,62 @@ public class KmsService implements ResourceProvider {
     }
 
     public Map<String, Object> getKeyPolicy(String keyId, String region) {
+        return getKeyPolicy(keyId, KmsRequestShapes.policyNames("GetKeyPolicy").defaultName(), region);
+    }
+
+    /**
+     * The key policy {@code policyName} names on the key. A key holds the one policy a request giving no name reads,
+     * the default; Floci shares no key through RAM, so no key has the other policy the model names, and asking for it
+     * is answered as the developer guide says GetKeyPolicy answers a key with no such policy.
+     */
+    public Map<String, Object> getKeyPolicy(String keyId, String policyName, String region) {
         KmsKey key = resolveKey(keyId, region);
+        if (!KmsRequestShapes.policyNames("GetKeyPolicy").defaultName().equals(policyName)) {
+            throw new AwsException("NotFoundException", "No such policy exists", 400);
+        }
         Map<String, Object> result = new HashMap<>();
-        result.put("Policy", key.getPolicy());
-        result.put("PolicyName", "default");
+        result.put("Policy", policyOf(key, regionResolver.getAccountId(), region));
+        result.put("PolicyName", policyName);
         return result;
+    }
+
+    /**
+     * The key policy of {@code key}, held in the account and Region given. An AWS managed key's is the one
+     * {@link #awsManagedKeyPolicy} gives its reserved alias, whatever was stored for it before, since no caller can
+     * change it.
+     */
+    private String policyOf(KmsKey key, String account, String region) {
+        if (!AWS_KEY_MANAGER.equals(key.getKeyManager())) {
+            return key.getPolicy();
+        }
+        return AccountAwareStorageBackend.readAllInAccount(aliasStore, account,
+                        storageKey -> storageKey.startsWith(region + "::" + AwsManagedKeys.RESERVED_ALIAS_PREFIX))
+                .stream().filter(alias -> key.getKeyId().equals(alias.getTargetKeyId())).findFirst()
+                .map(alias -> awsManagedKeyPolicy(alias.getAliasName(), account, region)).orElse(key.getPolicy());
+    }
+
+    /**
+     * The key policy of the AWS managed key {@code aliasName} names in the account and Region: the default key policy,
+     * and the statement the developer guide says is in the key policy of an AWS managed key
+     * ({@link KmsRequestShapes#managedKeyPolicy}), letting every principal of the account use the key through the
+     * service its alias names, where the guide's table gives that service a ViaService name: the service's endpoint in
+     * the Region, as a request the service forwards names it.
+     */
+    String awsManagedKeyPolicy(String aliasName, String account, String region) {
+        String policy = buildDefaultKeyPolicy(account);
+        KmsRequestShapes.ManagedKeyPolicy managed = KmsRequestShapes.managedKeyPolicy();
+        String named = aliasName.startsWith("alias/") ? aliasName.substring("alias/".length()) : aliasName;
+        String service = named.startsWith(managed.aliasPrefix())
+                ? managed.viaServices().get(named.substring(managed.aliasPrefix().length())) : null;
+        if (service == null) {
+            return policy;
+        }
+        String via = AwsPartitions.forRegionOrCommercial(region).regionalHostname(service, region);
+        ObjectMapper json = JacksonConfig.jsonMapper();
+        ObjectNode document = (ObjectNode) json.readTree(policy);
+        document.withArray("Statement").add(json.readTree(json.writeValueAsString(managed.statement())
+                .replace("${Account}", account).replace("${ViaService}", via)));
+        return json.writeValueAsString(document);
     }
 
     public void putKeyPolicy(String keyId, String policy, String region) {
@@ -859,6 +1062,7 @@ public class KmsService implements ResourceProvider {
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey key = resolveKey(keyId, storedKeyId, region);
             requireCustomerManaged(key, "kms:PutKeyPolicy");
+            KmsPolicyPrincipals.requireExisting(policy, principalExists);
             key.setPolicy(policy);
             keyStore.put(region + "::" + key.getKeyId(), key);
             LOG.infov("Updated key policy for KMS key: {0} in {1}", key.getKeyId(), region);
@@ -915,8 +1119,10 @@ public class KmsService implements ResourceProvider {
                     + "' at 'includeKeyMaterial' failed to satisfy constraint: Member must satisfy enum value set: "
                     + "[ALL_KEY_MATERIAL, ROTATIONS_ONLY]");
         }
-        if (limit != null && (limit < 1 || limit > MAX_LIST_KEYS_LIMIT)) {
-            throw SmithyValidationErrors.validationException("Limit must be between 1 and 1000.");
+        KmsRequestShapes.Range limits = KmsRequestShapes.range("ListKeyRotations", "Limit");
+        if (limit != null && (limit < limits.min() || limit > limits.max())) {
+            throw SmithyValidationErrors.validationException(
+                    "Limit must be between " + limits.min() + " and " + limits.max() + ".");
         }
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
@@ -945,20 +1151,56 @@ public class KmsService implements ResourceProvider {
             }
             return page(rotations, KeyRotation::cursor,
                     "ListKeyRotations\n" + key.getArn() + "\n" + include, marker,
-                    limit == null ? 100 : limit, MAX_LIST_KEYS_LIMIT);
+                    limit == null ? 100 : limit, largestLimit("ListKeyRotations"));
         }
     }
 
-    public boolean getKeyRotationStatus(String keyId, String region) {
+    /**
+     * What GetKeyRotationStatus reports. The period and next rotation date (epoch milliseconds) are null while
+     * automatic rotation is off, as AWS leaves both out of the response then.
+     */
+    public record KeyRotationStatus(String keyArn, boolean enabled, Integer rotationPeriodInDays,
+                                    Long nextRotationDate) {
+    }
+
+    public KeyRotationStatus getKeyRotationStatus(String keyId, String region) {
         KmsKey key = resolveKey(keyId, region);
         if (KmsKeyUsage.ENCRYPT_DECRYPT != key.getKeyUsage()
-                || KmsKeySpec.SYMMETRIC_DEFAULT != key.getKeySpec()) {
-            return false;
+                || KmsKeySpec.SYMMETRIC_DEFAULT != key.getKeySpec()
+                || !key.isKeyRotationEnabled()) {
+            return new KeyRotationStatus(key.getArn(), false, null, null);
         }
-        return key.isKeyRotationEnabled();
+        // An AWS managed key, or a key stored before the period was recorded, rotates yearly from its creation.
+        int period = key.getRotationPeriodInDays() == null
+                ? DEFAULT_ROTATION_PERIOD_DAYS : key.getRotationPeriodInDays();
+        return new KeyRotationStatus(key.getArn(), true, period,
+                nextRotationDate(rotationAnchor(key), period, Instant.now()));
     }
 
-    public void enableKeyRotation(String keyId, String region) {
+    private static long rotationAnchor(KmsKey key) {
+        return key.getRotationEnabledDate() > 0
+                ? key.getRotationEnabledDate() : Instant.ofEpochSecond(key.getCreationDate()).toEpochMilli();
+    }
+
+    // The first whole period after the anchor that is still ahead, as AWS would have rotated at each one before it.
+    static long nextRotationDate(long anchor, int periodInDays, Instant now) {
+        long period = Duration.ofDays(periodInDays).toMillis();
+        long elapsedPeriods = Math.max(0, now.toEpochMilli() - anchor) / period;
+        return anchor + (elapsedPeriods + 1) * period;
+    }
+
+    /**
+     * Refuses a period outside the range EnableKeyRotation takes; null, a request without one, is taken. A period a
+     * CloudFormation stack declares is refused the same way.
+     */
+    public static void requireRotationPeriodInRange(Integer rotationPeriodInDays) {
+        if (rotationPeriodInDays != null) {
+            KmsRequestShapes.range("EnableKeyRotation", "RotationPeriodInDays")
+                    .require("rotationPeriodInDays", rotationPeriodInDays);
+        }
+    }
+
+    public void enableKeyRotation(String keyId, Integer rotationPeriodInDays, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey key = resolveKey(keyId, storedKeyId, region);
@@ -966,8 +1208,12 @@ public class KmsService implements ResourceProvider {
             validateRotationOrigin(key);
             validateKeyIsUsableForCryptoOperations(key);
             validateRotationKeySpec(key);
+            key.setRotationEnabledDate(key.isKeyRotationEnabled()
+                    ? rotationAnchor(key) : Instant.now().toEpochMilli());
             key.setKeyRotationEnabled(true);
-            keyStore.put(region + "::" + key.getKeyId(), key);
+            key.setRotationPeriodInDays(rotationPeriodInDays == null
+                    ? DEFAULT_ROTATION_PERIOD_DAYS : rotationPeriodInDays);
+            saveRotationSettings(key, region);
             LOG.infov("Enabled key rotation for KMS key: {0} in {1}", key.getKeyId(), region);
         }
     }
@@ -980,7 +1226,9 @@ public class KmsService implements ResourceProvider {
             validateRotationOrigin(key);
             validateKeyIsUsableForCryptoOperations(key);
             key.setKeyRotationEnabled(false);
-            keyStore.put(region + "::" + key.getKeyId(), key);
+            key.setRotationPeriodInDays(null);
+            key.setRotationEnabledDate(0);
+            saveRotationSettings(key, region);
             LOG.infov("Disabled key rotation for KMS key: {0} in {1}", key.getKeyId(), region);
         }
     }
@@ -1013,7 +1261,9 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    private static final int ON_DEMAND_ROTATION_LIMIT = 25;
+    /** The rotation period of a key whose rotation is enabled without one. */
+    public static final int DEFAULT_ROTATION_PERIOD_DAYS = 365;
+
     public String rotateKeyOnDemand(String keyId, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
@@ -1029,7 +1279,7 @@ public class KmsService implements ResourceProvider {
                 throw new AwsException("KMSInvalidStateException",
                         "No available key material pending rotation for the key: " + key.getArn() + ".", 400);
             }
-            if (key.getOnDemandRotationCount() >= ON_DEMAND_ROTATION_LIMIT) {
+            if (key.getOnDemandRotationCount() >= KmsRequestShapes.quota("RotateKeyOnDemand").value()) {
                 throw new AwsException("LimitExceededException",
                         "On-demand rotation quota for KMS key " + key.getKeyId() + " is exceeded.", 400);
             }
@@ -1039,29 +1289,42 @@ public class KmsService implements ResourceProvider {
             // decrypting.
             keyTypes.symmetric().addBackingKey(rotated);
             rotated.getBackingKeyRotationDates().put(rotated.getCurrentBackingKeyId(), Instant.now().toEpochMilli());
-            if (MULTI_REGION_PRIMARY.equals(rotated.getMultiRegionKeyType())) {
-                publishMultiRegionRotation(rotated);
-            } else {
-                keyStore.put(region + "::" + rotated.getKeyId(), rotated);
-            }
+            saveWithReplicas(rotated, region, replica -> {
+                replica.setBackingKeys(new HashMap<>(rotated.getBackingKeys()));
+                replica.setCurrentBackingKeyId(rotated.getCurrentBackingKeyId());
+                replica.setBackingKeyRotationDates(new HashMap<>(rotated.getBackingKeyRotationDates()));
+            });
             return rotated.getKeyId();
         }
     }
 
-    private void publishMultiRegionRotation(KmsKey primary) {
+    // Automatic rotation is set on a multi-Region primary and applies to its replicas, so they report the same status.
+    private void saveRotationSettings(KmsKey key, String region) {
+        saveWithReplicas(key, region, replica -> {
+            replica.setKeyRotationEnabled(key.isKeyRotationEnabled());
+            replica.setRotationPeriodInDays(key.getRotationPeriodInDays());
+            replica.setRotationEnabledDate(key.getRotationEnabledDate());
+        });
+    }
+
+    /**
+     * Stores {@code key}. When it is a multi-Region primary, also stores a copy of each of its replicas with
+     * {@code copyToReplica} applied, in the same atomic write.
+     */
+    private void saveWithReplicas(KmsKey key, String region, Consumer<KmsKey> copyToReplica) {
+        if (!MULTI_REGION_PRIMARY.equals(key.getMultiRegionKeyType())) {
+            keyStore.put(region + "::" + key.getKeyId(), key);
+            return;
+        }
         Map<String, KmsKey> updates = new LinkedHashMap<>();
-        String primaryRegion = AwsArnUtils.parse(primary.getArn()).region();
-        updates.put(primaryRegion + "::" + primary.getKeyId(), primary);
-        for (KmsKey candidate : listAllMultiRegionKeys(primary.getKeyId())) {
+        updates.put(region + "::" + key.getKeyId(), key);
+        for (KmsKey candidate : listAllMultiRegionKeys(key.getKeyId())) {
             if (!MULTI_REGION_REPLICA.equals(candidate.getMultiRegionKeyType())) {
                 continue;
             }
             KmsKey replica = new KmsKey(candidate);
-            replica.setBackingKeys(new HashMap<>(primary.getBackingKeys()));
-            replica.setCurrentBackingKeyId(primary.getCurrentBackingKeyId());
-            replica.setBackingKeyRotationDates(new HashMap<>(primary.getBackingKeyRotationDates()));
-            String replicaRegion = AwsArnUtils.parse(replica.getArn()).region();
-            updates.put(replicaRegion + "::" + replica.getKeyId(), replica);
+            copyToReplica.accept(replica);
+            updates.put(AwsArnUtils.parse(replica.getArn()).region() + "::" + replica.getKeyId(), replica);
         }
         keyStore.putAllAtomically(updates);
     }
@@ -1210,7 +1473,7 @@ public class KmsService implements ResourceProvider {
                 && KEY_MATERIAL_EXPIRES.equals(key.getExpirationModel())
                 && key.getValidTo() > 0;
         boolean holdsMaterial = !PENDING_IMPORT.equals(key.getKeyState())
-                && !PENDING_DELETION.equals(key.getKeyState());
+                && !isPendingDeletion(key);
         if (!expires || !holdsMaterial || key.getValidTo() > Instant.now().getEpochSecond()) {
             return key;
         }
@@ -1233,7 +1496,7 @@ public class KmsService implements ResourceProvider {
             key.setExpirationModel(null);
             key.setValidTo(0);
             key.setImportParameters(null);
-            if (PENDING_DELETION.equals(key.getKeyState())) {
+            if (isPendingDeletion(key)) {
                 return;
             }
             key.setEnabled(false);
@@ -1395,9 +1658,16 @@ public class KmsService implements ResourceProvider {
                 key.getArn() + " origin is " + key.getOrigin() + " which is not valid for this operation.", 400);
     }
 
+    /** Whether the key's deletion is scheduled, which for a multi-Region primary may still wait on its replicas. */
+    public static boolean isPendingDeletion(KmsKey key) {
+        return PENDING_DELETION.equals(key.getKeyState()) || PENDING_REPLICA_DELETION.equals(key.getKeyState());
+    }
+
     private static void requireNotPendingDeletion(KmsKey key) {
-        if (PENDING_DELETION.equals(key.getKeyState())) {
-            throw new AwsException("KMSInvalidStateException", key.getArn() + " is pending deletion.", 400);
+        if (isPendingDeletion(key)) {
+            throw new AwsException("KMSInvalidStateException", key.getArn()
+                    + (PENDING_DELETION.equals(key.getKeyState()) ? " is pending deletion."
+                            : " is pending replica deletion."), 400);
         }
     }
 
@@ -1450,46 +1720,75 @@ public class KmsService implements ResourceProvider {
      * reserved) counts as missing and is re-pointed.
      */
     private void ensureAwsManagedKeys(String region) {
+        ensureAwsManagedKeys(regionResolver.getAccountId(), region);
+    }
+
+    /**
+     * As {@link #ensureAwsManagedKeys(String)}, in {@code account}, the caller's or another's: every account has its
+     * AWS managed keys, so the key another account's resource is encrypted under, or the one a browser POST's form
+     * credential's account writes under, is there to be read whether a request of that account read it before or
+     * not. Nothing is minted for another account in a store that keeps no accounts apart, which holds the caller's
+     * alone.
+     */
+    private void ensureAwsManagedKeys(String account, String region) {
+        StorageBackend<String, KmsKey> keys = inAccount(keyStore, account);
+        StorageBackend<String, KmsAlias> aliases = inAccount(aliasStore, account);
+        if (keys == null || aliases == null) {
+            return;
+        }
         synchronized (awsManagedKeyLock) {
             Map<String, KmsKey> newKeys = new LinkedHashMap<>();
             Map<String, KmsAlias> newAliases = new LinkedHashMap<>();
             Map<String, KmsKey> orphans = null;
             for (AwsManagedKeys.AwsManagedKeyDef def : AwsManagedKeys.KEYS) {
                 String aliasStorageKey = region + "::" + def.aliasName();
-                if (resolvesToAnAwsManagedKey(aliasStore.get(aliasStorageKey), region)) {
+                if (resolvesToAnAwsManagedKey(keys, aliases.get(aliasStorageKey), region)) {
                     continue;
                 }
                 if (orphans == null) {
-                    orphans = unaliasedAwsManagedKeysByDescription(region);
+                    orphans = unaliasedAwsManagedKeysByDescription(keys, aliases, region);
                 }
                 KmsKey orphan = orphans.remove(def.description());
                 if (orphan != null) {
                     newAliases.put(aliasStorageKey, new KmsAlias(def.aliasName(),
-                            regionResolver.buildArn("kms", region, def.aliasName()), orphan.getKeyId()));
+                            regionResolver.buildArn("kms", region, account, def.aliasName()), orphan.getKeyId()));
                     continue;
                 }
                 String keyId = UUID.randomUUID().toString();
                 KmsKey key = new KmsKey();
+                key.setTrackingStartDate(key.getCreationDate());
                 key.setKeyId(keyId);
-                key.setArn(regionResolver.buildArn("kms", region, "key/" + keyId));
+                key.setArn(regionResolver.buildArn("kms", region, account, "key/" + keyId));
                 key.setDescription(def.description());
                 key.setKeyManager(AWS_KEY_MANAGER);
-                key.setPolicy(buildDefaultKeyPolicy());
+                key.setPolicy(awsManagedKeyPolicy(def.aliasName(), account, region));
                 // AWS rotates its own keys yearly and the customer cannot turn that off, so
                 // GetKeyRotationStatus reports true for every AWS managed key.
                 key.setKeyRotationEnabled(true);
                 generateKeyMaterial(key, region);
                 newKeys.put(region + "::" + keyId, key);
                 newAliases.put(aliasStorageKey, new KmsAlias(def.aliasName(),
-                        regionResolver.buildArn("kms", region, def.aliasName()), keyId));
+                        regionResolver.buildArn("kms", region, account, def.aliasName()), keyId));
             }
             if (newAliases.isEmpty()) {
                 return;
             }
-            aliasStore.putAll(newAliases);
-            keyStore.putAll(newKeys);
-            LOG.debugv("Minted {0} AWS managed keys in {1}", newKeys.size(), region);
+            aliases.putAll(newAliases);
+            newAliases.values().forEach(alias -> KmsAliasReads.forget(account, region, alias.getAliasName()));
+            keys.putAll(newKeys);
+            LOG.debugv("Minted {0} AWS managed keys in {1} of {2}", newKeys.size(), region, account);
         }
+    }
+
+    /**
+     * {@code store} as {@code account} holds it: the store itself for the caller's, else its view of that account;
+     * null for another account in a store that keeps no accounts apart, which holds the caller's alone.
+     */
+    private <V> StorageBackend<String, V> inAccount(StorageBackend<String, V> store, String account) {
+        if (holdsAlone(account)) {
+            return store;
+        }
+        return store instanceof AccountAwareStorageBackend<V> accounts ? accounts.in(account) : null;
     }
 
     /**
@@ -1498,9 +1797,10 @@ public class KmsService implements ResourceProvider {
      * {@code alias/aws/s3} on their own key, and a store persisted then would otherwise keep that
      * customer key behind a reserved alias, where the AWS managed key guards do not apply.
      */
-    private boolean resolvesToAnAwsManagedKey(Optional<KmsAlias> alias, String region) {
+    private boolean resolvesToAnAwsManagedKey(StorageBackend<String, KmsKey> keys, Optional<KmsAlias> alias,
+                                              String region) {
         return alias.filter(a -> a.getTargetKeyId() != null)
-                .flatMap(a -> keyStore.get(region + "::" + a.getTargetKeyId()))
+                .flatMap(a -> keys.get(region + "::" + a.getTargetKeyId()))
                 .map(k -> AWS_KEY_MANAGER.equals(k.getKeyManager()))
                 .orElse(false);
     }
@@ -1511,14 +1811,16 @@ public class KmsService implements ResourceProvider {
      * bound to them decryptable through the alias and keeps ListKeys free of duplicates. The
      * catalog's descriptions are unique per service, which is what makes them usable as the key.
      */
-    private Map<String, KmsKey> unaliasedAwsManagedKeysByDescription(String region) {
+    private Map<String, KmsKey> unaliasedAwsManagedKeysByDescription(StorageBackend<String, KmsKey> keys,
+                                                                     StorageBackend<String, KmsAlias> aliases,
+                                                                     String region) {
         String prefix = region + "::";
         Set<String> aliased = new HashSet<>();
-        for (KmsAlias a : aliasStore.scan(k -> k.startsWith(prefix + AwsManagedKeys.RESERVED_ALIAS_PREFIX))) {
+        for (KmsAlias a : aliases.scan(k -> k.startsWith(prefix + AwsManagedKeys.RESERVED_ALIAS_PREFIX))) {
             aliased.add(a.getTargetKeyId());
         }
         Map<String, KmsKey> byDescription = new HashMap<>();
-        for (KmsKey k : keyStore.scan(key -> key.startsWith(prefix))) {
+        for (KmsKey k : keys.scan(key -> key.startsWith(prefix))) {
             if (AWS_KEY_MANAGER.equals(k.getKeyManager()) && !aliased.contains(k.getKeyId())) {
                 byDescription.putIfAbsent(k.getDescription(), k);
             }
@@ -1526,10 +1828,23 @@ public class KmsService implements ResourceProvider {
         return byDescription;
     }
 
-    private static boolean referencesReservedAlias(String keyIdOrArn) {
-        return keyIdOrArn != null
-                && (keyIdOrArn.startsWith(AwsManagedKeys.RESERVED_ALIAS_PREFIX)
-                        || keyIdOrArn.contains(":" + AwsManagedKeys.RESERVED_ALIAS_PREFIX));
+    /**
+     * The alias {@code keyIdOrArn} names: an alias name, or the name in a KMS ARN whose resource is an alias, which
+     * follows the ARN's fifth ':' and may itself contain ':'. Empty for anything else, a key id, a key ARN, another
+     * service's ARN, or an id that only carries ":alias/", each of which KMS reads as a key it finds or does not.
+     */
+    static Optional<String> aliasName(String keyIdOrArn) {
+        if (keyIdOrArn == null) {
+            return Optional.empty();
+        }
+        if (keyIdOrArn.startsWith("alias/")) {
+            return Optional.of(keyIdOrArn);
+        }
+        if (AwsArnUtils.isArnFor(keyIdOrArn, "kms")) {
+            String resource = AwsArnUtils.parse(keyIdOrArn).resource();
+            return resource.startsWith("alias/") ? Optional.of(resource) : Optional.empty();
+        }
+        return Optional.empty();
     }
 
     /**
@@ -1561,15 +1876,23 @@ public class KmsService implements ResourceProvider {
 
     // ──────────────────────────── Aliases ────────────────────────────
 
+    /**
+     * Associates {@code aliasName} with the key {@code targetKeyId} names. A name without the {@code alias/} prefix is
+     * refused with ValidationException and one in the reserved {@code alias/aws/} namespace with
+     * NotAuthorizedException, as AWS answers each, its message fixed, naming nothing of the request. botocore's model
+     * says the name "must begin with alias/ followed by a name", so the bare prefix is refused as a name without it.
+     */
     public void createAlias(String aliasName, String targetKeyId, String region) {
-        if (!aliasName.startsWith("alias/")) {
-            throw new AwsException("InvalidAliasNameException", "Alias name must begin with 'alias/'", 400);
+        if (!aliasName.startsWith("alias/") || aliasName.length() == "alias/".length()) {
+            throw new AwsException("ValidationException", "Alias must start with the prefix \"alias/\". Please see "
+                    + "https://docs.aws.amazon.com/kms/latest/developerguide/kms-alias.html", 400);
         }
         if (AwsManagedKeys.isReservedAlias(aliasName)) {
             // AWS reserves the whole alias/aws/ namespace for its own keys and rejects the name
             // outright, so a module that tries to claim one fails here exactly as it would there.
-            throw new AwsException("InvalidAliasNameException",
-                    "Alias name cannot begin with '" + AwsManagedKeys.RESERVED_ALIAS_PREFIX + "'", 400);
+            throw new AwsException("NotAuthorizedException",
+                    "The alias name for a customer managed CMK cannot begin with "
+                            + AwsManagedKeys.RESERVED_ALIAS_PREFIX + ".", 400);
         }
         KmsKey key = resolveKey(targetKeyId, region); // Validate key exists and normalize to plain key ID
         // AWS managed keys already carry the only alias they may have, the reserved one, and
@@ -1584,48 +1907,97 @@ public class KmsService implements ResourceProvider {
         String aliasArn = regionResolver.buildArn("kms", region, aliasName);
         KmsAlias alias = new KmsAlias(aliasName, aliasArn, key.getKeyId());
         String storageKey = region + "::" + aliasName;
-        synchronized (aliasCreateLock) {
+        synchronized (aliasWriteLock) {
             if (aliasStore.get(storageKey).isPresent()) {
                 throw new AwsException("AlreadyExistsException",
                         "An alias with the name " + aliasArn + " already exists", 400);
             }
+            requireAliasQuota("CreateAlias", key, region);
             aliasStore.put(storageKey, alias);
         }
+        forgetAliasRead(region, aliasName);
         LOG.infov("Created KMS alias: {0} -> {1}", aliasName, key.getKeyId());
     }
 
     public void updateAlias(String aliasName, String targetKeyId, String region) {
         requireUnreservedAlias(aliasName, "kms:UpdateAlias");
         String storageKey = region + "::" + aliasName;
-        KmsAlias existing = aliasStore.get(storageKey)
-                .orElseThrow(() -> aliasNotFound(aliasName, region));
+        KmsKey newKey;
+        synchronized (aliasWriteLock) {
+            KmsAlias existing = checkedAlias(aliasName, region);
 
-        KmsKey currentKey = resolveKey(existing.getTargetKeyId(), region);
-        KmsKey newKey = resolveKey(targetKeyId, region); // Validate key exists and normalize to plain key ID
+            KmsKey currentKey = resolveKey(existing.getTargetKeyId(), region);
+            newKey = resolveKey(targetKeyId, region); // Validate key exists and normalize to plain key ID
 
-        // Same reason as CreateAlias: repointing a customer alias at an AWS managed key would
-        // succeed here and fail against AWS.
-        requireCustomerManaged(newKey, "kms:UpdateAlias");
-        requireNotPendingDeletion(newKey);
-        if (currentKey.getKeyUsage() != newKey.getKeyUsage() || !sameKeyFamily(currentKey.getKeySpec(), newKey.getKeySpec())) {
-            throw new AwsException("ValidationException",
-                    "The replacement KMS key must have the same key usage and key type "
-                            + "(symmetric, asymmetric, or HMAC) as the alias's current target key.",
-                    400);
+            // Same reason as CreateAlias: repointing a customer alias at an AWS managed key would
+            // succeed here and fail against AWS.
+            requireCustomerManaged(newKey, "kms:UpdateAlias");
+            requireNotPendingDeletion(newKey);
+            if (currentKey.getKeyUsage() != newKey.getKeyUsage()
+                    || !sameKeyFamily(currentKey.getKeySpec(), newKey.getKeySpec())) {
+                throw new AwsException("ValidationException",
+                        "The replacement KMS key must have the same key usage and key type "
+                                + "(symmetric, asymmetric, or HMAC) as the alias's current target key.",
+                        400);
+            }
+
+            if (!newKey.getKeyId().equals(existing.getTargetKeyId())) {
+                requireAliasQuota("UpdateAlias", newKey, region);
+            }
+            existing.setTargetKeyId(newKey.getKeyId());
+            aliasStore.put(storageKey, existing);
         }
-
-        existing.setTargetKeyId(newKey.getKeyId());
-        aliasStore.put(storageKey, existing);
+        forgetAliasRead(region, aliasName);
         LOG.infov("Updated KMS alias: {0} -> {1}", aliasName, newKey.getKeyId());
+    }
+
+    /**
+     * Refuses giving {@code key} one more alias where it already has as many as the resource quota {@code operation}
+     * meets allows ({@link KmsRequestShapes#quota}, the developer guide's "Aliases per KMS key", which "you might
+     * encounter [...] when you create or update an alias"), with the LimitExceededException botocore's model gives the
+     * operation and the API reference's description of it. Only a customer managed key takes an alias here, so every
+     * alias it holds is one its account created, which the quota counts. Called under {@code aliasWriteLock}, so two
+     * requests cannot both take the key's last place.
+     */
+    private void requireAliasQuota(String operation, KmsKey key, String region) {
+        String prefix = region + "::";
+        long held = aliasStore.scan(stored -> stored.startsWith(prefix)).stream()
+                .filter(alias -> key.getKeyId().equals(alias.getTargetKeyId()))
+                .count();
+        if (held >= KmsRequestShapes.quota(operation).value()) {
+            throw quotaExceeded();
+        }
+    }
+
+    /** The LimitExceededException, worded as the API reference describes it, of a request a resource quota refuses. */
+    static AwsException quotaExceeded() {
+        return new AwsException("LimitExceededException", "The request was rejected because a length constraint or "
+                + "quota was exceeded. For more information, see Quotas in the AWS Key Management Service Developer "
+                + "Guide.", 400);
     }
 
     public void deleteAlias(String aliasName, String region) {
         requireUnreservedAlias(aliasName, "kms:DeleteAlias");
-        String key = region + "::" + aliasName;
-        if (aliasStore.get(key).isEmpty()) {
-            throw aliasNotFound(aliasName, region);
+        synchronized (aliasWriteLock) {
+            checkedAlias(aliasName, region);
+            aliasStore.delete(region + "::" + aliasName);
         }
-        aliasStore.delete(key);
+        forgetAliasRead(region, aliasName);
+    }
+
+    /**
+     * The caller's alias {@code aliasName}, which has to point where the request's check found it pointing
+     * ({@link KmsAliasReads}): NotFoundException when the alias was missing then, or another request has moved or
+     * deleted it since, as the AWS KMS developer guide says a change not yet visible throughout AWS KMS can cause
+     * ("You might get unexpected errors, such as a NotFoundException"). An UpdateAlias or DeleteAlias so never takes
+     * the alias off a key it was not checked on. Called holding {@link #aliasWriteLock}.
+     */
+    private KmsAlias checkedAlias(String aliasName, String region) {
+        Optional<KmsAlias> stored = aliasStore.get(region + "::" + aliasName);
+        Optional<String> checked = KmsAliasReads.target(regionResolver.getAccountId(), region, aliasName,
+                () -> stored.map(KmsAlias::getTargetKeyId));
+        return stored.filter(alias -> checked.filter(alias.getTargetKeyId()::equals).isPresent())
+                .orElseThrow(() -> aliasNotFound(aliasName, region));
     }
 
     public List<KmsAlias> listAliases(String region) {
@@ -1671,14 +2043,24 @@ public class KmsService implements ResourceProvider {
     private static final String BLOB_PREFIX_V1 = "kms:";
     static final int MAX_PLAINTEXT_BYTES = 4096;
     static final int MAX_CIPHERTEXT_BYTES = 6144;
+    /** PublicKeyType's maximum length in the KMS model. */
+    static final int MAX_PUBLIC_KEY_BYTES = 8192;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
+    /** Encrypts for another service, recording the use as {@link #encrypt(String, byte[], Map, String)} does. */
     public byte[] encrypt(String keyId, byte[] plaintext, String region) {
         return encrypt(keyId, plaintext, Map.of(), region);
     }
 
+    /**
+     * Encrypts for another service using the key on its caller's behalf (SSM's SecureString, Glue's connection
+     * password), recording the use as the key's last one, as KMS records each successful cryptographic operation,
+     * whoever calls it. The handler records the operations its own requests perform, a dry run none.
+     */
     public byte[] encrypt(String keyId, byte[] plaintext, Map<String, String> encryptionContext, String region) {
-        return encrypt(keyId, plaintext, encryptionContext, null, region).ciphertext();
+        EncryptResult result = encrypt(keyId, plaintext, encryptionContext, null, region);
+        recordUse("Encrypt", result.keyArn());
+        return result.ciphertext();
     }
 
     public EncryptResult encrypt(String keyId, byte[] plaintext, Map<String, String> encryptionContext,
@@ -1705,21 +2087,31 @@ public class KmsService implements ResourceProvider {
         return new EncryptResult(envelope, kmsKey.getArn(), algorithm.getAlgName());
     }
 
+    /** Decrypts for another service, recording the use as {@link #decrypt(byte[], Map, String)} does. */
     public byte[] decrypt(byte[] ciphertext, String region) {
         return decrypt(ciphertext, Map.of(), region);
     }
 
+    /**
+     * Decrypts for another service using the key on its caller's behalf (a Glue crawler's connection password),
+     * recording the use as the last one of the key the ciphertext was encrypted under, as
+     * {@link #encrypt(String, byte[], Map, String)} does.
+     */
     public byte[] decrypt(byte[] ciphertext, Map<String, String> encryptionContext, String region) {
         if (isEnvelopeV3(ciphertext)) {
             EnvelopeV3 envelope = parseEnvelopeV3(ciphertext);
             KmsKey key = resolveEnvelopeKey(envelope.keyId(), region);
-            return decryptEnvelopeV3(envelope, key, encryptionContext);
+            byte[] plaintext = decryptEnvelopeV3(envelope, key, encryptionContext);
+            recordUse("Decrypt", key.getArn());
+            return plaintext;
         }
         ParsedBlob parsed = parseBlob(ciphertext);
         if (!parsed.contextFingerprint.equals(contextFingerprint(encryptionContext))) {
             throw new AwsException("InvalidCiphertextException", null, 400);
         }
-        return decodePayload(parsed);
+        byte[] plaintext = decodePayload(parsed);
+        recordUse("Decrypt", decryptToKeyArn(ciphertext, region));
+        return plaintext;
     }
 
     public String decryptToKeyArn(byte[] ciphertext, String region) {
@@ -1839,6 +2231,18 @@ public class KmsService implements ResourceProvider {
                               String keyArn, String keyPairSpec) {}
 
     public record VerifyMacResult(String keyArn) {}
+
+    /** A shared secret, with the ARN and the origin of the key it was derived with. */
+    record SharedSecret(byte[] secret, String keyArn, String keyOrigin) {}
+
+    /** A new shared secret with its encapsulated form, and the ARN of the key whose public half encapsulated it. */
+    record EncapsulatedSecret(byte[] secret, byte[] ciphertext, String keyArn) {}
+
+    /** A signature, and the ARN of the key that made it. */
+    public record SignResult(byte[] signature, String keyArn) {}
+
+    /** The ARN of the key that verified a signature. */
+    public record VerifyResult(String keyArn) {}
 
     /**
      * A parsed v3 envelope. {@code aadHeader} is every byte of the blob up to and including the
@@ -1977,7 +2381,7 @@ public class KmsService implements ResourceProvider {
         }
     }
 
-    private static Cipher aesGcmCipher(int mode, byte[] key, byte[] iv, byte[]... aad)
+    static Cipher aesGcmCipher(int mode, byte[] key, byte[] iv, byte[]... aad)
             throws GeneralSecurityException {
         Cipher cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION);
         cipher.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(GCM_TAG_BITS, iv));
@@ -2118,6 +2522,10 @@ public class KmsService implements ResourceProvider {
             "ECDSA_SHA_256", "ECDSA_SHA_384", "ECDSA_SHA_512", "ED25519_SHA_512", "ED25519_PH_SHA_512",
             "SM2DSA", "ML_DSA_SHAKE_256");
 
+    private static final List<String> KEY_AGREEMENT_ALGORITHMS =
+            KmsRequestShapes.enumValues("DeriveSharedSecret", "KeyAgreementAlgorithm");
+    private static final List<String> ENCAPSULATION_ALGORITHMS =
+            KmsRequestShapes.enumValues("Encapsulate", "EncapsulationAlgorithm");
     private static final List<String> MAC_ALGORITHMS =
             List.of("HMAC_SHA_384", "HMAC_SHA_256", "HMAC_SHA_224", "HMAC_SHA_512");
 
@@ -2138,6 +2546,11 @@ public class KmsService implements ResourceProvider {
     }
 
     public byte[] sign(String keyId, byte[] message, String algorithm, KmsMessageType messageType, String region) {
+        return signAndResolveKey(keyId, message, algorithm, messageType, region).signature();
+    }
+
+    public SignResult signAndResolveKey(String keyId, byte[] message, String algorithm, KmsMessageType messageType,
+                                        String region) {
         KmsKeySpec.Algorithm signingAlgorithm = resolveSigningAlgorithm(algorithm);
         KmsKey kmsKey = resolveKey(keyId, region);
         validateKeyUsage(kmsKey, KmsKeyUsage.SIGN_VERIFY, "Sign");
@@ -2145,7 +2558,8 @@ public class KmsService implements ResourceProvider {
         validateAlgorithmForSpec(signingAlgorithm, kmsKey.getKeySpec());
         validateDigestLength(signingAlgorithm, messageType, message);
         try {
-            return keyTypes.of(kmsKey.getKeySpec()).sign(kmsKey, message, signingAlgorithm, messageType);
+            return new SignResult(keyTypes.of(kmsKey.getKeySpec()).sign(kmsKey, message, signingAlgorithm, messageType),
+                    kmsKey.getArn());
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {
@@ -2169,7 +2583,7 @@ public class KmsService implements ResourceProvider {
         return KmsKeySpec.Algorithm.valueOf(algorithm);
     }
 
-    private static void validateEnumMember(String member, String value, List<String> allowed) {
+    static void validateEnumMember(String member, String value, List<String> allowed) {
         if (value == null) {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull(member));
@@ -2187,6 +2601,11 @@ public class KmsService implements ResourceProvider {
     }
 
     public void verify(String keyId, byte[] message, byte[] signature, String algorithm, KmsMessageType messageType, String region) {
+        verifyAndResolveKey(keyId, message, signature, algorithm, messageType, region);
+    }
+
+    public VerifyResult verifyAndResolveKey(String keyId, byte[] message, byte[] signature, String algorithm,
+                                            KmsMessageType messageType, String region) {
         KmsKeySpec.Algorithm signingAlgorithm = resolveSigningAlgorithm(algorithm);
         KmsKey kmsKey = resolveKey(keyId, region);
         validateKeyUsage(kmsKey, KmsKeyUsage.SIGN_VERIFY, "Verify");
@@ -2204,6 +2623,7 @@ public class KmsService implements ResourceProvider {
         if (!valid) {
             throw new AwsException("KMSInvalidSignatureException", null, 400);
         }
+        return new VerifyResult(kmsKey.getArn());
     }
 
     public byte[] generateMac(String keyId, byte[] message, String algorithm, String region) {
@@ -2248,6 +2668,55 @@ public class KmsService implements ResourceProvider {
         }
     }
 
+    /**
+     * The raw secret the key {@code keyId} names, of KEY_AGREEMENT usage, shares with the holder of
+     * {@code peerPublicKey}, a DER-encoded public key on the same curve.
+     */
+    SharedSecret deriveSharedSecret(String keyId, String algorithm, byte[] peerPublicKey, String region) {
+        validateEnumMember("keyAgreementAlgorithm", algorithm, KEY_AGREEMENT_ALGORITHMS);
+        KmsKey kmsKey = resolveKey(keyId, region);
+        validateKeyUsage(kmsKey, KmsKeyUsage.KEY_AGREEMENT, "DeriveSharedSecret");
+        validateKeyIsUsableForCryptoOperations(kmsKey);
+        try {
+            return new SharedSecret(keyTypes.of(kmsKey.getKeySpec()).deriveSharedSecret(kmsKey, peerPublicKey),
+                    kmsKey.getArn(), kmsKey.getOrigin());
+        } catch (GeneralSecurityException e) {
+            LOG.debugv(e, "Could not derive a shared secret with key {0}", kmsKey.getKeyId());
+            throw new AwsException("ValidationException", "PublicKey must be a DER-encoded X.509 public key on the "
+                    + "same elliptic curve as the KMS key, " + kmsKey.getKeySpec() + ".", 400);
+        }
+    }
+
+    /** A new shared secret, encapsulated with the public key of the ML-KEM key {@code keyId} names. */
+    EncapsulatedSecret encapsulate(String keyId, String algorithm, String region) {
+        KmsKey kmsKey = encapsulationKey(keyId, algorithm, "Encapsulate", region);
+        try {
+            KmsKeyType.Encapsulated result = keyTypes.of(kmsKey.getKeySpec()).encapsulate(kmsKey);
+            return new EncapsulatedSecret(result.secret(), result.ciphertext(), kmsKey.getArn());
+        } catch (IOException e) {
+            throw new AwsException("InternalFailure", "Failed to encapsulate: " + e.getMessage(), 500);
+        }
+    }
+
+    /** The shared secret {@code ciphertext} holds, recovered with the ML-KEM key {@code keyId} names. */
+    SharedSecret decapsulate(String keyId, String algorithm, byte[] ciphertext, String region) {
+        KmsKey kmsKey = encapsulationKey(keyId, algorithm, "Decapsulate", region);
+        try {
+            return new SharedSecret(keyTypes.of(kmsKey.getKeySpec()).decapsulate(kmsKey, ciphertext),
+                    kmsKey.getArn(), kmsKey.getOrigin());
+        } catch (IOException e) {
+            throw new AwsException("InternalFailure", "Failed to decapsulate: " + e.getMessage(), 500);
+        }
+    }
+
+    private KmsKey encapsulationKey(String keyId, String algorithm, String operation, String region) {
+        validateEnumMember("encapsulationAlgorithm", algorithm, ENCAPSULATION_ALGORITHMS);
+        KmsKey kmsKey = resolveKey(keyId, region);
+        validateKeyUsage(kmsKey, KmsKeyUsage.ENCAPSULATE_DECAPSULATE, operation);
+        validateKeyIsUsableForCryptoOperations(kmsKey);
+        return kmsKey;
+    }
+
     private KmsKey validateMacOperationKey(String keyId, String algorithm, String operation, String region) {
         validateEnumMember("macAlgorithm", algorithm, MAC_ALGORITHMS);
         KmsKey kmsKey = resolveKey(keyId, region);
@@ -2258,13 +2727,21 @@ public class KmsService implements ResourceProvider {
     }
 
 
+    /** Generates a data key for another service, recording the use as the overload with a context does. */
     public Map<String, Object> generateDataKey(String keyId, String keySpec, Integer numberOfBytes, String region) {
         return generateDataKey(keyId, keySpec, numberOfBytes, Map.of(), region);
     }
 
+    /**
+     * Generates a data key for another service using the key on its caller's behalf (Cognito's custom sender codes),
+     * recording the use as {@link #encrypt(String, byte[], Map, String)} does.
+     */
     public Map<String, Object> generateDataKey(String keyId, String keySpec, Integer numberOfBytes,
                                                Map<String, String> encryptionContext, String region) {
-        return generateDataKey(keyId, keySpec, numberOfBytes, encryptionContext, region, "GenerateDataKey");
+        Map<String, Object> dataKey = generateDataKey(keyId, keySpec, numberOfBytes, encryptionContext, region,
+                "GenerateDataKey");
+        recordUse("GenerateDataKey", (String) dataKey.get("KeyId"));
+        return dataKey;
     }
 
     Map<String, Object> generateDataKeyWithoutPlaintext(String keyId, String keySpec, Integer numberOfBytes,
@@ -2275,18 +2752,67 @@ public class KmsService implements ResourceProvider {
         return dataKey;
     }
 
-    private Map<String, Object> generateDataKey(String keyId, String keySpec, Integer numberOfBytes,
-                                                Map<String, String> encryptionContext, String region,
-                                                String operation) {
+    /** What a data key request needs of its key: one for encryption, enabled and symmetric. */
+    private static void requireDataKeyUsable(KmsKey key, String operation) {
+        validateKeyUsage(key, KmsKeyUsage.ENCRYPT_DECRYPT, operation);
+        validateKeyIsUsableForCryptoOperations(key);
+        if (KmsKeySpec.SYMMETRIC_DEFAULT != key.getKeySpec()) {
+            throw new AwsException("InvalidKeyUsageException",
+                    "You cannot generate a data key with an asymmetric CMK", 400);
+        }
+    }
+
+    /**
+     * Why KMS refuses a {@code GenerateDataKey} request another service makes on the key {@code keyIdOrArn} names, for
+     * the key itself whoever asks: none held under the name, or one that is not a symmetric encryption key or not
+     * enabled, as {@link #generateDataKey} refuses it. Empty for a key such a request may be made on. Nothing is
+     * generated or recorded. A key id or alias name is read in the account and Region given, an ARN in its own.
+     */
+    public Optional<KeyRefusal> dataKeyRefusal(String keyIdOrArn, String accountId, String region) {
+        String account = accountId;
+        String inRegion = region;
+        if (AwsArnUtils.isArnFor(keyIdOrArn, "kms")) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(keyIdOrArn);
+            account = arn.accountId();
+            inRegion = arn.region();
+        }
+        String keyRegion = inRegion;
+        return RequestScopes.callAs(account, () -> {
+            KmsKey key;
+            try {
+                key = resolveKey(keyIdOrArn, keyRegion);
+            } catch (AwsException e) {
+                return Optional.of(new KeyRefusal(null, e));
+            }
+            try {
+                requireDataKeyUsable(key, "GenerateDataKey");
+                return Optional.<KeyRefusal>empty();
+            } catch (AwsException e) {
+                return Optional.of(new KeyRefusal("Enabled".equals(key.getKeyState()) ? null : key.getKeyState(), e));
+            }
+        });
+    }
+
+    /**
+     * Why KMS refuses a request for the key it names ({@link #dataKeyRefusal}).
+     *
+     * @param keyState the state of a key that is not enabled, such as {@code Disabled} or {@code PendingDeletion};
+     *                 null for an enabled key, refused for its kind, and for a key KMS holds nothing under
+     * @param error    what KMS answers the request with
+     */
+    public record KeyRefusal(String keyState, AwsException error) {
+    }
+
+    /**
+     * A data key for the handler's {@code operation}, whose use the handler records unless the request is a dry run.
+     */
+    Map<String, Object> generateDataKey(String keyId, String keySpec, Integer numberOfBytes,
+                                        Map<String, String> encryptionContext, String region, String operation) {
         KmsKey key = resolveKey(keyId, region);
         if ((keySpec == null) == (numberOfBytes == null)) {
             throw new AwsException("ValidationException", "Please specify either number of bytes or key spec.", 400);
         }
-        validateKeyUsage(key, KmsKeyUsage.ENCRYPT_DECRYPT, operation);
-        validateKeyIsUsableForCryptoOperations(key);
-        if (KmsKeySpec.SYMMETRIC_DEFAULT != key.getKeySpec()) {
-            throw new AwsException("InvalidKeyUsageException", "You cannot generate a data key with an asymmetric CMK", 400);
-        }
+        requireDataKeyUsable(key, operation);
         int len = keySpec == null ? numberOfBytes : "AES_128".equals(keySpec) ? 16 : 32;
 
         byte[] plaintext = new byte[len];
@@ -2336,6 +2862,17 @@ public class KmsService implements ResourceProvider {
     }
 
     // ──────────────────────────── Tags ────────────────────────────
+
+    public Page<Map.Entry<String, String>> listResourceTags(String keyId, String region, String marker, Integer limit) {
+        String storedKeyId = resolveStoredKeyId(keyId, region);
+        synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
+            KmsKey key = resolveKey(keyId, storedKeyId, region);
+            // Detach the entries while holding the same lock as TagResource and UntagResource.
+            List<Map.Entry<String, String>> tags = key.getTags().entrySet().stream().map(Map.Entry::copyOf).toList();
+            return page(tags, Map.Entry::getKey, "ListResourceTags\n" + key.getArn(), marker,
+                    limit == null ? MAX_LIST_RESOURCE_TAGS_LIMIT : limit, MAX_LIST_RESOURCE_TAGS_LIMIT);
+        }
+    }
 
     public void tagResource(String keyId, Map<String, String> tags, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
@@ -2400,9 +2937,9 @@ public class KmsService implements ResourceProvider {
      * The stored ARN of the key {@code keyIdOrArn} names in {@code accountId}'s {@code region}, whoever is calling: a
      * key id or an alias name resolved in that account, or a key or alias ARN read in the account and Region it names.
      * The enforcement filter reads this for a key another service's resource records, which may be another account's
-     * (a shared snapshot's). A reserved {@code alias/aws/<service>} of the caller's account names AWS's managed key
-     * of that service, which every account has whether anything read it before or not. Empty when that account holds
-     * no such key.
+     * (a shared snapshot's). A reserved {@code alias/aws/<service>} names AWS's managed key of that service in the
+     * account, the caller's or another's, which every account has whether anything read it before or not. Empty when
+     * that account holds no such key.
      */
     public Optional<String> findKeyArnOfAccount(String keyIdOrArn, String accountId, String region) {
         if (keyIdOrArn == null || keyIdOrArn.isBlank() || accountId == null || region == null) {
@@ -2418,27 +2955,47 @@ public class KmsService implements ResourceProvider {
             id = arn.resource();
         }
         if (id.startsWith("alias/")) {
-            if (AwsManagedKeys.isReservedAlias(id) && account.equals(regionResolver.getAccountId())) {
+            if (AwsManagedKeys.isReservedAlias(id)) {
                 // AWS's own key under alias/aws/<service> is in every account, read or not, as listKeys finds it.
-                ensureAwsManagedKeys(inRegion);
+                ensureAwsManagedKeys(account, inRegion);
             }
-            Optional<String> target = ofAccount(aliasStore, account, inRegion + "::" + id).map(KmsAlias::getTargetKeyId);
+            String owner = account;
+            String aliasStorageKey = inRegion + "::" + id;
+            Optional<String> target = KmsAliasReads.target(account, inRegion, id,
+                    () -> ofAccount(aliasStore, owner, aliasStorageKey).map(KmsAlias::getTargetKeyId));
             if (target.isEmpty()) {
                 return Optional.empty();
             }
             id = target.get();
         } else if (id.startsWith("key/")) {
             id = id.substring("key/".length());
+        } else if (AwsArnUtils.isArnFor(keyIdOrArn, "kms")) {
+            // A KMS ARN of neither an alias nor a key names no key, as the operation reads it.
+            return Optional.empty();
         }
         return ofAccount(keyStore, account, inRegion + "::" + id).map(KmsKey::getArn).filter(arn -> !arn.isBlank());
     }
 
     /**
-     * Whether the key {@code keyArn} names, read in the account and Region of the ARN, is one AWS manages, whose key
-     * policy AWS writes to let every principal of the account use it through the service it belongs to.
+     * Whether the key {@code keyArn} names, read in the account and Region of the ARN, is one AWS manages
+     * ({@code KeyManager} {@code AWS}).
      */
     public boolean isAwsManagedKey(String keyArn) {
         return keyAt(keyArn).map(key -> AWS_KEY_MANAGER.equals(key.getKeyManager())).orElse(false);
+    }
+
+    /**
+     * Whether the key {@code keyArn} names is the AWS managed key of {@code service}: one AWS manages that the alias the
+     * KMS developer guide reserves for the service's key ({@code alias/aws/<service>}) names in the key's account and
+     * Region.
+     */
+    public boolean isAwsManagedKeyOf(String keyArn, String service) {
+        if (!isAwsManagedKey(keyArn)) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
+        String alias = "alias/" + KmsRequestShapes.managedKeyPolicy().aliasPrefix() + service;
+        return findKeyArnOfAccount(alias, arn.accountId(), arn.region()).filter(keyArn::equals).isPresent();
     }
 
     /**
@@ -2447,6 +3004,183 @@ public class KmsService implements ResourceProvider {
      */
     public boolean isEnabledKey(String keyArn) {
         return keyAt(keyArn).map(key -> "Enabled".equals(key.getKeyState())).orElse(false);
+    }
+
+    /** The error a cryptographic operation on the key {@code keyArn} fails with for its state; empty for none. */
+    public Optional<AwsException> unusableError(String keyArn) {
+        return keyAt(keyArn).flatMap(key -> {
+            try {
+                validateKeyIsUsableForCryptoOperations(key);
+                return Optional.empty();
+            } catch (AwsException refused) {
+                return Optional.of(refused);
+            }
+        });
+    }
+
+    /**
+     * Records a successful use of the key {@code keyArn} by {@code operation}, a KMS request of its own, such as one
+     * another service makes on the caller's behalf, as {@link #recordUses} records one, with its own request ID.
+     */
+    public void recordUse(String operation, String keyArn) {
+        recordUses(operation, Collections.singletonList(keyArn), AwsRequestIds.mint());
+    }
+
+    /**
+     * Records a successful use of each key {@code keyArns} names, skipping a null one, by {@code operation} as its last
+     * one, at the present time, where the request condition key table gives the operation's use as one the key's
+     * record holds ({@link ElapsedConditionKeys#recordedResources}), in the account and Region of the ARN. Each use
+     * carries {@code requestId}, the ID of the one KMS request that made them all, and the ID of the request's
+     * CloudTrail event in the key owner's account, one event for every key of an account, as botocore says of
+     * ReEncrypt's two keys: "Usage information is recorded for both keys independently, each with the CloudTrail event
+     * ID from the respective key owner's account". The use is a value of its own, apart from the key, which the next
+     * use replaces whole: a policy check reading it meanwhile reads the last use before or after this one, never this
+     * one's operation with another one's date, and a later use already recorded is kept.
+     */
+    public void recordUses(String operation, List<String> keyArns, String requestId) {
+        if (ElapsedConditionKeys.recordedResources("kms:" + operation).isEmpty()) {
+            return;
+        }
+        Map<String, String> eventIds = new HashMap<>();
+        for (String keyArn : keyArns) {
+            if (keyArn != null) {
+                recordUse(operation, keyArn, requestId, eventIds);
+            }
+        }
+    }
+
+    private void recordUse(String operation, String keyArn, String requestId, Map<String, String> eventIds) {
+        Optional<KmsKey> key = keyAt(keyArn);
+        if (key.isEmpty()) {
+            LOG.warnv("No KMS key {0} to record its use by {1} on", keyArn, operation);
+            return;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
+        String eventId = eventIds.computeIfAbsent(arn.accountId(), account -> UUID.randomUUID().toString());
+        String storageKey = arn.region() + "::" + key.get().getKeyId();
+        synchronized (backingKeyMaterialLocks.lockFor(key.get().getKeyId())) {
+            long now = Instant.now().toEpochMilli();
+            if (ofAccount(usageStore, arn.accountId(), storageKey).map(KmsKeyLastUse::getDate).orElse(0L) <= now) {
+                AccountAwareStorageBackend.putInAccount(usageStore, arn.accountId(), storageKey,
+                        new KmsKeyLastUse(operation, now, requestId, eventId));
+            }
+        }
+    }
+
+    /**
+     * The records botocore gives the key {@code keyArn} names, read in the account and Region of the ARN, by member as
+     * botocore names it in each, as DescribeKey and GetKeyLastUsage give them. Its {@code KeyMetadata}'s properties:
+     * its {@code KeySpec}, {@code KeyUsage}, {@code Origin}, {@code KeyManager} and {@code MultiRegion}, and for a
+     * multi-Region key its
+     * {@code MultiRegionConfiguration.MultiRegionKeyType}. And GetKeyLastUsage's record, its dates as ISO-8601
+     * instants: its creation date, the date tracking started, which botocore gives as that date "or the date the KMS
+     * key was created, whichever is later", and its last use, where it was used since. Empty when that account holds
+     * no such key, or for an alias.
+     */
+    public Map<String, String> keyRecord(String keyArn) {
+        return keyAt(keyArn).map(key -> keyRecord(key, AwsArnUtils.parse(keyArn))).orElse(Map.of());
+    }
+
+    /**
+     * {@link #keyRecord}, each member's value a list of one, with what ListAliases answers for the key: the name of
+     * each alias associated with it, in the account and Region of the ARN, in its {@code Aliases.AliasName}, left out
+     * where it has none. All read from the one key the ARN names, so no member is of another version of it.
+     */
+    public Map<String, List<String>> keyRecordValues(String keyArn) {
+        Optional<KmsKey> found = keyAt(keyArn);
+        if (found.isEmpty()) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
+        Map<String, List<String>> record = new LinkedHashMap<>();
+        keyRecord(found.get(), arn).forEach((member, value) -> record.put(member, List.of(value)));
+        List<String> aliases = aliasNames(found.get(), arn);
+        if (!aliases.isEmpty()) {
+            record.put("Aliases.AliasName", aliases);
+        }
+        return record;
+    }
+
+    /** The name of each alias in the account and Region of {@code arn} pointing at {@code key}, sorted. */
+    private List<String> aliasNames(KmsKey key, AwsArnUtils.Arn arn) {
+        String prefix = arn.region() + "::";
+        return allOfAccount(aliasStore, arn.accountId(), k -> k.startsWith(prefix)).stream()
+                .filter(alias -> key.getKeyId().equals(alias.getTargetKeyId()))
+                .map(KmsAlias::getAliasName).sorted().toList();
+    }
+
+    private Map<String, String> keyRecord(KmsKey key, AwsArnUtils.Arn arn) {
+        Map<String, String> record = new LinkedHashMap<>();
+        record.put("KeySpec", key.getKeySpec().name());
+        record.put("KeyUsage", key.getKeyUsage().name());
+        record.put("Origin", key.getOrigin());
+        record.put("KeyManager", key.getKeyManager());
+        record.put("MultiRegion", String.valueOf(key.isMultiRegion()));
+        if (key.isMultiRegion()) {
+            record.put("MultiRegionConfiguration.MultiRegionKeyType", key.getMultiRegionKeyType());
+        }
+        KeyLastUsage usage = lastUsage(key, arn);
+        record.put("KeyCreationDate", Instant.ofEpochSecond(usage.creationDate()).toString());
+        record.put("TrackingStartDate", Instant.ofEpochSecond(usage.trackingStartDate()).toString());
+        if (usage.lastUse() != null) {
+            record.put("KeyLastUsage.Operation", usage.lastUse().getOperation());
+            record.put("KeyLastUsage.Timestamp", Instant.ofEpochMilli(usage.lastUse().getDate()).toString());
+        }
+        return record;
+    }
+
+    /**
+     * What GetKeyLastUsage answers for the key {@code keyId} names in the caller's account and {@code region}, by its
+     * key ID or key ARN ({@link #lastUsage}).
+     */
+    public KeyLastUsage getKeyLastUsage(String keyId, String region) {
+        KmsKey key = resolveKey(keyId, region);
+        return lastUsage(key, AwsArnUtils.parse(key.getArn()));
+    }
+
+    /**
+     * The use of {@code key}, stored under {@code arn}'s account and Region, as GetKeyLastUsage gives it: its creation
+     * date, the date tracking started, which botocore gives as that date "or the date the KMS key was created,
+     * whichever is later", both in epoch seconds, and its last use, where it was used since.
+     */
+    private KeyLastUsage lastUsage(KmsKey key, AwsArnUtils.Arn arn) {
+        return new KeyLastUsage(key.getKeyId(), key.getCreationDate(),
+                Math.max(trackingStart(key, arn), key.getCreationDate()),
+                ofAccount(usageStore, arn.accountId(), arn.region() + "::" + key.getKeyId()).orElse(null));
+    }
+
+    /**
+     * GetKeyLastUsage's answer for a key: its key ID, its creation date and the date tracking started in epoch
+     * seconds, and its last use, null where it was not used since tracking started.
+     */
+    public record KeyLastUsage(String keyId, long creationDate, long trackingStartDate, KmsKeyLastUse lastUse) {}
+
+    /**
+     * When KMS began recording the use of {@code key}, in epoch seconds: its creation for a key made since, and for a
+     * key stored before, the first time its record is read, or its last use where one was recorded before then, so
+     * that a use it reports is never one from before its tracking started. It is stored with the key so that it holds
+     * across restarts.
+     */
+    private long trackingStart(KmsKey key, AwsArnUtils.Arn arn) {
+        if (key.getTrackingStartDate() > 0) {
+            return key.getTrackingStartDate();
+        }
+        String storageKey = arn.region() + "::" + key.getKeyId();
+        synchronized (backingKeyMaterialLocks.lockFor(key.getKeyId())) {
+            KmsKey current = ofAccount(keyStore, arn.accountId(), storageKey).orElse(key);
+            if (current.getTrackingStartDate() > 0) {
+                return current.getTrackingStartDate();
+            }
+            long start = Instant.now().getEpochSecond();
+            Optional<KmsKeyLastUse> used = ofAccount(usageStore, arn.accountId(), storageKey);
+            if (used.isPresent()) {
+                start = Math.min(start, Math.floorDiv(used.get().getDate(), 1000L));
+            }
+            KmsKey stamped = new KmsKey(current);
+            stamped.setTrackingStartDate(start);
+            AccountAwareStorageBackend.putInRecordAccount(keyStore, arn.accountId(), storageKey, stamped);
+            return stamped.getTrackingStartDate();
+        }
     }
 
     /** The key a key ARN names, read in the account and Region of the ARN, whoever is calling. */
@@ -2474,7 +3208,10 @@ public class KmsService implements ResourceProvider {
      * which IAM evaluates as the key's resource policy; empty when that account holds no such key, or for an alias.
      */
     public Optional<String> findKeyPolicy(String keyArn) {
-        return keyAt(keyArn).map(KmsKey::getPolicy).filter(policy -> !policy.isBlank());
+        return keyAt(keyArn).map(key -> {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
+            return policyOf(key, arn.accountId(), arn.region());
+        }).filter(policy -> policy != null && !policy.isBlank());
     }
 
     /**
@@ -2485,7 +3222,20 @@ public class KmsService implements ResourceProvider {
         if (store instanceof AccountAwareStorageBackend<V> accounts) {
             return accounts.getForAccount(accountId, key).or(() -> accounts.getLegacyForAccount(accountId, key));
         }
-        return accountId.equals(regionResolver.getAccountId()) ? store.get(key) : Optional.empty();
+        return holdsAlone(accountId) ? store.get(key) : Optional.empty();
+    }
+
+    /** As {@link #ofAccount}, every entry {@code accountId} stores under a key {@code keyFilter} accepts. */
+    private <V> List<V> allOfAccount(StorageBackend<String, V> store, String accountId, Predicate<String> keyFilter) {
+        if (store instanceof AccountAwareStorageBackend<V>) {
+            return AccountAwareStorageBackend.readAllInAccount(store, accountId, keyFilter);
+        }
+        return holdsAlone(accountId) ? store.scan(keyFilter) : List.of();
+    }
+
+    /** Whether {@code accountId} is the caller's, whose entries alone a store keeping no accounts apart holds. */
+    private boolean holdsAlone(String accountId) {
+        return accountId.equals(regionResolver.getAccountId());
     }
 
     /**
@@ -2493,23 +3243,48 @@ public class KmsService implements ResourceProvider {
      * grant its {@code GrantToken} names when the request carries one, and otherwise the grant
      * its {@code GrantId} names, or empty when the account holds no such grant in the region.
      * The enforcement filter reads this rather than {@link #retireGrant} and
-     * {@link #revokeGrant}: a request naming no grant the account holds answers its own
-     * {@code NotFoundException} whether a policy allows it or not, so the check keeps its
+     * {@link #revokeGrant}: a request naming no grant the account holds answers its own error
+     * ({@code InvalidGrantTokenException} for a token, {@code NotFoundException} for an id) whether a
+     * policy allows it or not, so the check keeps its
      * permissive fallback instead of refusing the request before the handler can. The token wins
      * over the id exactly as {@link #retireGrant} resolves the grant it deletes.
      */
     public Optional<String> findGrantKeyArn(String grantToken, String grantId, String region) {
+        return findNamedGrant(grantToken, grantId, region)
+                .map(KmsGrant::getKeyArn)
+                .filter(arn -> !arn.isBlank());
+    }
+
+    /**
+     * The grant a retirement or a revocation names, found as {@link #findGrantKeyArn} finds it: by its
+     * {@code GrantToken} when the request carries one, and otherwise by its {@code GrantId}; empty when the account
+     * holds no such grant in the region.
+     */
+    public Optional<KmsGrant> findNamedGrant(String grantToken, String grantId, String region) {
         if (grantToken != null && !grantToken.isBlank()) {
-            return findGrantByToken(grantToken, region)
-                    .map(KmsGrant::getKeyArn)
-                    .filter(arn -> !arn.isBlank());
+            return findGrantByToken(grantToken, region);
         }
         if (grantId == null || grantId.isBlank()) {
             return Optional.empty();
         }
-        return grantStore.get(region + "::" + grantId)
-                .map(KmsGrant::getKeyArn)
-                .filter(arn -> !arn.isBlank());
+        return grantStore.get(region + "::" + grantId);
+    }
+
+    /**
+     * The grants on the key {@code keyArn} names, read in the account and Region of the ARN, whoever is calling, which
+     * IAM evaluates beside the key's policy; none when that account holds no such key, or for an alias.
+     */
+    public List<KmsGrant> findKeyGrants(String keyArn) {
+        Optional<KmsKey> key = keyAt(keyArn);
+        if (key.isEmpty()) {
+            return List.of();
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
+        String prefix = arn.region() + "::";
+        return AccountAwareStorageBackend.readAllInAccount(grantStore, arn.accountId(), k -> k.startsWith(prefix))
+                .stream()
+                .filter(grant -> key.get().getKeyId().equals(grant.getKeyId()))
+                .toList();
     }
 
     /** The grant a token names in a region, from the same scan the token-based retirement uses. */
@@ -2520,13 +3295,19 @@ public class KmsService implements ResourceProvider {
                 .findFirst();
     }
 
+    /** Drops the request's read of the caller's alias {@code aliasName}, which it has just written. */
+    private void forgetAliasRead(String region, String aliasName) {
+        KmsAliasReads.forget(regionResolver.getAccountId(), region, aliasName);
+    }
+
     /**
      * The stored key id a request's identifier names, resolving an alias name or an alias ARN to
-     * the key it points at and a key ARN to its trailing id, and refusing an ARN from another
-     * region as the crypto paths refuse it.
+     * the key it points at and a key ARN to the id after its {@code key/}, and refusing an ARN from
+     * another region as the crypto paths refuse it.
      */
     private String resolveStoredKeyId(String keyIdOrArn, String region) {
-        if (referencesReservedAlias(keyIdOrArn)) {
+        Optional<String> aliasName = aliasName(keyIdOrArn);
+        if (aliasName.filter(AwsManagedKeys::isReservedAlias).isPresent()) {
             ensureAwsManagedKeys(region);
         }
         if (AwsArnUtils.isArnFor(keyIdOrArn, "kms")) {
@@ -2542,55 +3323,94 @@ public class KmsService implements ResourceProvider {
                         : "Key '" + keyIdOrArn + "' does not exist", 400);
             }
         }
-        String id = keyIdOrArn;
-        // Alias arn
-        if (id.contains(":alias/")) {
-            // A KMS alias ARN's name follows its fifth ':' and may itself contain ':'. Anything
-            // else carrying ":alias/" keeps the old reading and finds no alias of that name.
-            String aliasName = AwsArnUtils.isArnFor(id, "kms") ? AwsArnUtils.parse(id).resource()
-                    : id.substring(id.lastIndexOf(":") + 1);
-            String aliasKey = region + "::" + aliasName;
-            id = aliasStore.get(aliasKey)
-                    .map(KmsAlias::getTargetKeyId)
-                    .orElseThrow(() -> aliasNotFound(aliasName, region));
-        } else if (AwsArnUtils.isArnFor(id, "kms")) {
-            // Key arn
-            id = id.substring(id.lastIndexOf("/") + 1);
-        } else if (id.startsWith("alias/")) {
-            // Alias name
-            String aliasKey = region + "::" + id;
-            id = aliasStore.get(aliasKey)
-                    .map(KmsAlias::getTargetKeyId)
-                    .orElseThrow(() -> aliasNotFound(keyIdOrArn, region));
+        if (aliasName.isPresent()) {
+            String name = aliasName.get();
+            return KmsAliasReads.target(regionResolver.getAccountId(), region, name,
+                    () -> aliasStore.get(region + "::" + name).map(KmsAlias::getTargetKeyId))
+                    .orElseThrow(() -> aliasNotFound(name, region));
         }
-        return id;
+        if (AwsArnUtils.isArnFor(keyIdOrArn, "kms")) {
+            // A key ARN names the id after "key/" and nothing more. Reading "key/x/<id>" as <id> would serve a key
+            // the policy check, which reads the ARN as written, finds no key for, so a Deny on the key never fired.
+            // A KMS ARN of neither an alias nor a key names nothing, though its resource may spell an override id.
+            String resource = AwsArnUtils.parse(keyIdOrArn).resource();
+            if (!resource.startsWith("key/")) {
+                throw invalidKeyId(keyIdOrArn);
+            }
+            return resource.substring("key/".length());
+        }
+        return keyIdOrArn;
+    }
+
+    /**
+     * Refuses an alias in a key member of {@code operation}'s request that takes none, {@code member} giving each
+     * member's value, null where the request has none: with InvalidArnException where the model gives the operation
+     * one, and as a key ID naming no key where it gives NotFoundException alone ({@link KmsRequestShapes}). A request
+     * a CloudFormation stack makes is refused the same way.
+     */
+    public static void refuseAliases(String operation, Function<String, String> member) {
+        if (aliasIn(KmsRequestShapes.aliasRefused(operation), member).isPresent()) {
+            throw new AwsException("InvalidArnException", "Key Aliases are not supported for this operation.", 400);
+        }
+        Optional<String> namesNoKey = aliasIn(KmsRequestShapes.aliasNamesNoKey(operation), member);
+        if (namesNoKey.isPresent()) {
+            throw invalidKeyId(namesNoKey.get());
+        }
+    }
+
+    /** The first value of {@code members} that names an alias, as {@code member} gives each. */
+    private static Optional<String> aliasIn(List<String> members, Function<String, String> member) {
+        return members.stream().map(member).filter(value -> aliasName(value).isPresent()).findFirst();
+    }
+
+    /**
+     * The NotFoundException KMS answers an identifier naming no key with, "Invalid keyId" and the value quoted, or for
+     * a KMS ARN its resource: a KMS ARN of neither a key nor an alias ({@link #resolveStoredKeyId}), and an alias in a
+     * member that takes none where the operation gives no InvalidArnException ({@link #refuseAliases}).
+     */
+    private static AwsException invalidKeyId(String keyIdOrArn) {
+        return new AwsException("NotFoundException", "Invalid keyId " + (AwsArnUtils.isArnFor(keyIdOrArn, "kms")
+                ? AwsArnUtils.parse(keyIdOrArn).resource() : "'" + keyIdOrArn + "'"), 400);
     }
 
     private AwsException aliasNotFound(String aliasName, String region) {
-        return new AwsException("NotFoundException",
-                "Alias " + regionResolver.buildArn("kms", region, aliasName) + " is not found.", 400);
+        return aliasNotFound(regionResolver.buildArn("kms", region, aliasName));
+    }
+
+    private static AwsException aliasNotFound(String aliasArn) {
+        return new AwsException("NotFoundException", "Alias " + aliasArn + " is not found.", 400);
+    }
+
+    /** The NotFoundException for {@code keyIdOrArn}, which names no key KMS holds in the account and Region. */
+    static AwsException missingKeyError(String keyIdOrArn, String accountId, String region) {
+        boolean whole = AwsArnUtils.isArnFor(keyIdOrArn, "kms");
+        String resource = whole ? AwsArnUtils.parse(keyIdOrArn).resource() : keyIdOrArn;
+        if (resource.startsWith("alias/")) {
+            return aliasNotFound(whole ? keyIdOrArn
+                    : AwsArnUtils.Arn.of("kms", region, accountId, resource).toString());
+        }
+        String keyId = whole && resource.startsWith("key/") ? resource.substring("key/".length()) : resource;
+        return noSuchKey(keyIdOrArn, keyId,
+                whole ? keyIdOrArn : AwsArnUtils.Arn.of("kms", region, accountId, "key/" + keyId).toString());
     }
 
     private static final Pattern KEY_ID_PATTERN = Pattern.compile(
             "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|mrk-[0-9a-fA-F]{32}");
 
     private AwsException keyNotFound(String keyIdOrArn, String keyId, String region) {
+        return noSuchKey(keyIdOrArn, keyId, regionResolver.buildArn("kms", region, "key/" + keyId));
+    }
+
+    private static AwsException noSuchKey(String keyIdOrArn, String keyId, String keyArn) {
         if (!KEY_ID_PATTERN.matcher(keyId).matches()) {
             String shown = AwsArnUtils.isArnFor(keyIdOrArn, "kms") ? keyId : "'" + keyId + "'";
             return new AwsException("NotFoundException", "Invalid keyId " + shown, 400);
         }
-        return new AwsException("NotFoundException",
-                "Key '" + regionResolver.buildArn("kms", region, "key/" + keyId) + "' does not exist", 400);
+        return new AwsException("NotFoundException", "Key '" + keyArn + "' does not exist", 400);
     }
 
     private static void validateKeyIsUsableForCryptoOperations(KmsKey key) {
-        if (PENDING_DELETION.equals(key.getKeyState())) {
-            throw new AwsException(
-                    "KMSInvalidStateException",
-                    key.getArn() + " is pending deletion.",
-                    400
-            );
-        }
+        requireNotPendingDeletion(key);
         requireImportedKeyMaterial(key);
         if (!key.isEnabled()) {
             throw new AwsException(

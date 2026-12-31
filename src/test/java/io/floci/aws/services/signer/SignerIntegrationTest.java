@@ -5,6 +5,9 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -142,7 +145,7 @@ class SignerIntegrationTest {
             .then()
                     .statusCode(200)
                     .body("jobId", matchesPattern(
-                            "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
+                            UUID_PATTERN))
                     .body("jobOwner", equalTo(ACCOUNT_ID))
                     .extract().response();
             String jobId = started.path("jobId");
@@ -295,6 +298,45 @@ class SignerIntegrationTest {
                 .get("/signing-profiles")
         .then()
                 .statusCode(404);
+    }
+
+    @Test
+    void aPayloadsSignatureCanBeRevoked() {
+        String profileArn = signer(ACCOUNT_ID, "us-east-1").body("{\"platformId\":\"Notation-OCI-SHA384-ECDSA\"}")
+                .when().put("/signing-profiles/ItNotation")
+                .then().statusCode(200).extract().path("profileVersionArn");
+        try {
+            Response signed = signer(ACCOUNT_ID, "us-east-1")
+                    .body("{\"profileName\":\"ItNotation\",\"payload\":\"e30=\","
+                            + "\"payloadFormat\":\"application/vnd.cncf.notary.payload.v1+json\"}")
+                    .when().post("/signing-jobs/with-payload")
+                    .then().statusCode(200)
+                    .body("jobOwner", equalTo(ACCOUNT_ID))
+                    .body("signature", matchesPattern("[A-Za-z0-9+/]+={0,2}"))
+                    .body("metadata.'com.amazonaws.signer.signingProfileVersion'", equalTo(profileArn))
+                    .extract().response();
+            String jobId = signed.path("jobId");
+            String jobArn = signed.path("metadata.'com.amazonaws.signer.signingJob'");
+
+            signer(ACCOUNT_ID, "us-east-1").when().get("/signing-jobs/" + jobId)
+                    .then().statusCode(200)
+                    .body("status", equalTo("Succeeded"))
+                    .body("source", nullValue())
+                    .body("signatureExpiresAt", notNullValue());
+            signer(ACCOUNT_ID, "us-east-1").body("{\"reason\":\"withdrawn\"}")
+                    .when().put("/signing-jobs/" + jobId + "/revoke").then().statusCode(204);
+            signer(ACCOUNT_ID, "us-east-1")
+                    .queryParam("signatureTimestamp", "2026-01-01T00:00:00Z")
+                    .queryParam("platformId", "Notation-OCI-SHA384-ECDSA")
+                    .queryParam("profileVersionArn", profileArn)
+                    .queryParam("jobArn", jobArn)
+                    .queryParam("certificateHashes", "ab".repeat(96))
+                    .when().get("/revocations")
+                    .then().statusCode(200)
+                    .body("revokedEntities", equalTo(List.of(jobArn)));
+        } finally {
+            signer(ACCOUNT_ID, "us-east-1").when().delete("/signing-profiles/ItNotation").then().statusCode(200);
+        }
     }
 
     @Test

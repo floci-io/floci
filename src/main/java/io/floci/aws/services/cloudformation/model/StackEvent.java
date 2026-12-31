@@ -17,6 +17,7 @@ public class StackEvent {
     private String resourceType;
     private String resourceStatus;
     private String resourceStatusReason;
+    private String clientRequestToken;
     private Instant timestamp = Instant.now();
 
     public String getEventId() { return eventId; }
@@ -35,6 +36,8 @@ public class StackEvent {
     public void setResourceStatus(String resourceStatus) { this.resourceStatus = resourceStatus; }
     public String getResourceStatusReason() { return resourceStatusReason; }
     public void setResourceStatusReason(String reason) { this.resourceStatusReason = reason; }
+    public String getClientRequestToken() { return clientRequestToken; }
+    public void setClientRequestToken(String clientRequestToken) { this.clientRequestToken = clientRequestToken; }
     public Instant getTimestamp() { return timestamp; }
     public void setTimestamp(Instant timestamp) { this.timestamp = timestamp; }
 }

@@ -2,11 +2,11 @@ package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.services.ses.SesEventPublisher.TopicAccess;
+import io.floci.aws.services.ses.SesServiceAccess.TopicAccess;
 import io.floci.aws.services.ses.model.ConfigurationSet;
 import io.floci.aws.services.ses.model.EventDestination;
 import io.floci.aws.services.ses.model.SnsDestination;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -77,6 +77,15 @@ class SesConfigurationSetSnsDestinationTest {
 
         assertRefused("Access denied to SNS topic <" + OTHER_TOPIC
                 + ">. Verify the SNS topic policy grants Amazon SES the sns:Publish permission.", OTHER_TOPIC);
+    }
+
+    @Test
+    void topicWhoseKeyRefusesSesIsRefused() {
+        when(publisher.eventDestinationTopicAccess(OTHER_TOPIC, CS, ACCOUNT_ID, REGION))
+                .thenReturn(TopicAccess.KEY_DENIED);
+
+        assertRefused("Access denied to KMS key for SNS topic <" + OTHER_TOPIC + ">. Verify the KMS key policy "
+                + "grants Amazon SES the kms:GenerateDataKey and kms:Decrypt permissions.", OTHER_TOPIC);
     }
 
     @Test

@@ -1,26 +1,26 @@
 package io.floci.aws.core.common.auth;
 
-import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.AwsArnShapes;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamRole;
 
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
 import java.util.function.Consumer;
-import java.util.stream.Collectors;
 
 /** Temporary signing credentials for an authorized request to Floci's runtime-owned listener. */
 public final class LocalAwsSigningSession implements AutoCloseable {
 
     private static final SecureRandom RANDOM = new SecureRandom();
-    private static final DateTimeFormatter AMZ_DATE =
-            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
     private final IamService iam;
     private final String accountId;
     private final String accessKey = accessKey();
@@ -45,6 +45,38 @@ public final class LocalAwsSigningSession implements AutoCloseable {
                 roleArn, session.expiration, null, accountId, sessionName, assumedRoleId));
     }
 
+    /**
+     * Posts {@code payload} to {@code uri} on Floci's own listener, signed for {@code service} by a session
+     * {@code sessionName} of the role. The caller's request scope must be the role's account.
+     */
+    public static HttpResponse<byte[]> postAsRole(HttpClient http, IamService iam, String roleArn, String sessionName,
+                                                  URI uri, byte[] payload, String region, String service,
+                                                  Map<String, List<String>> headers) throws Exception {
+        return sendAsRole(http, iam, roleArn, sessionName, "POST", uri, payload, region, service, headers);
+    }
+
+    /** As {@link #postAsRole}, with any method. */
+    public static HttpResponse<byte[]> sendAsRole(HttpClient http, IamService iam, String roleArn, String sessionName,
+                                                  String method, URI uri, byte[] payload, String region,
+                                                  String service, Map<String, List<String>> headers)
+            throws Exception {
+        AwsArnUtils.Arn role = AwsArnUtils.parse(roleArn);
+        String roleName = AwsArnShapes.roleName(role).orElse(role.resourceId());
+        String roleId = iam.findRole(role.accountId(), roleName).map(IamRole::getRoleId).orElse(roleName);
+        try (LocalAwsSigningSession session = assumedRole(iam, role.accountId(), roleArn, sessionName,
+                roleId + ":" + sessionName)) {
+            HttpRequest.Builder request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60))
+                    .method(method, payload.length == 0 ? HttpRequest.BodyPublishers.noBody()
+                            : HttpRequest.BodyPublishers.ofByteArray(payload));
+            session.sign(method, uri, payload, region, service, headers).forEach((name, values) -> {
+                if (!"host".equals(name)) {
+                    values.forEach(value -> request.header(name, value));
+                }
+            });
+            return http.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+        }
+    }
+
     private static LocalAwsSigningSession open(IamService iam, String accountId, Consumer<LocalAwsSigningSession> register) {
         LocalAwsSigningSession session = new LocalAwsSigningSession(iam, accountId);
         try {
@@ -63,25 +95,8 @@ public final class LocalAwsSigningSession implements AutoCloseable {
     /** Input header names are already lowercase and validated by the invoking service. */
     public Map<String, List<String>> sign(String method, URI uri, byte[] payload, String region, String service,
                                           Map<String, List<String>> inputHeaders) throws Exception {
-        TreeMap<String, List<String>> headers = new TreeMap<>(inputHeaders);
-        headers.remove("authorization");
-        String stamp = AMZ_DATE.format(Instant.now());
-        headers.put("host", List.of(uri.getRawAuthority()));
-        headers.put("x-amz-date", List.of(stamp));
-        headers.put("x-amz-security-token", List.of(token));
-        String signedHeaders = String.join(";", headers.keySet());
-        CredentialScope scope = new CredentialScope(accessKey, stamp.substring(0, 8), region, service);
-        String canonical = method + "\n" + uri.getRawPath() + "\n"
-                + SigV4Canonicalization.canonicalQueryString(uri.getRawQuery(), false) + "\n"
-                + SigV4Canonicalization.canonicalHeaders(signedHeaders, name -> headers.get(name).stream()
-                        .map(SigV4RequestValidator::normalizeHeaderValue).collect(Collectors.joining(","))) + "\n"
-                + signedHeaders + "\n" + Digests.sha256Hex(payload);
-        String toSign = "AWS4-HMAC-SHA256\n" + stamp + "\n" + scope.credentialScope() + "\n" + Digests.sha256Hex(canonical);
-        String signature = SigV4RequestValidator.hexEncode(SigV4RequestValidator.hmacSha256(
-                SigV4RequestValidator.deriveSigningKey(secret, scope.date(), region, service), toSign));
-        headers.put("authorization", List.of("AWS4-HMAC-SHA256 Credential=" + accessKey + "/" + scope.credentialScope()
-                + ", SignedHeaders=" + signedHeaders + ", Signature=" + signature));
-        return headers;
+        return SigV4Signer.sign(method, uri, payload, region, service, accessKey, secret, token, inputHeaders,
+                Instant.now());
     }
 
     @Override

@@ -1,5 +1,6 @@
 package io.floci.aws.services.route53.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.List;
@@ -18,6 +19,8 @@ public class ResourceRecordSet {
     private String failover;
     private String healthCheckId;
     private Boolean multiValueAnswer;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private CidrRoutingConfig cidrRoutingConfig;
 
     public ResourceRecordSet() {}
 
@@ -33,6 +36,7 @@ public class ResourceRecordSet {
         failover = source.failover;
         healthCheckId = source.healthCheckId;
         multiValueAnswer = source.multiValueAnswer;
+        cidrRoutingConfig = source.cidrRoutingConfig;
     }
 
     public String getName() { return name; }
@@ -67,4 +71,9 @@ public class ResourceRecordSet {
 
     public Boolean getMultiValueAnswer() { return multiValueAnswer; }
     public void setMultiValueAnswer(Boolean multiValueAnswer) { this.multiValueAnswer = multiValueAnswer; }
+
+    public CidrRoutingConfig getCidrRoutingConfig() { return cidrRoutingConfig; }
+    public void setCidrRoutingConfig(CidrRoutingConfig cidrRoutingConfig) {
+        this.cidrRoutingConfig = cidrRoutingConfig;
+    }
 }

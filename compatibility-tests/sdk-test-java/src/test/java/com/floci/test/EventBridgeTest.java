@@ -455,6 +455,17 @@ class EventBridgeTest {
                 });
     }
 
+    @Test
+    @Order(39)
+    void listRulesRefusesAnEventBusThatDoesNotExist() {
+        String bus = "missing-bus-" + System.currentTimeMillis();
+        assertThatThrownBy(() -> eb.listRules(ListRulesRequest.builder().eventBusName(bus).build()))
+                .isInstanceOfSatisfying(ResourceNotFoundException.class, e -> {
+                    assertThat(e.statusCode()).isEqualTo(400);
+                    assertThat(e.awsErrorDetails().errorMessage()).isEqualTo("Event bus " + bus + " does not exist.");
+                });
+    }
+
     // ──────────────────────────── Tags ────────────────────────────
 
     @Test

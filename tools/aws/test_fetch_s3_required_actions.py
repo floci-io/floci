@@ -28,8 +28,65 @@ def test_each_operation_keeps_its_required_actions_and_its_section():
     ))
     assert operations == {
         "CopyObject": {"section": "Object operations and permissions", "required": ["s3:PutObject"]},
-        "ListObjectsV2": {"section": "Bucket operations and permissions", "required": ["s3:ListBucket"]},
+        "ListObjectsV2": {"section": "Bucket operations and permissions", "required": ["s3:ListBucket"],
+                          "conditional": [{"actions": ["s3:GetObjectAcl"],
+                                           "sentence": "Required if you want to display object owner information."}]},
     }
+
+
+def test_a_conditionally_required_row_keeps_its_actions_and_its_sentence_over_every_line():
+    operations = f.read_page(page(
+        "Bucket operations and permissions",
+        "CreateBucket",
+        "(Required) s3:CreateBucket",
+        "Required to create a new s3 bucket.",
+        "(Conditionally required) s3:PutBucketObjectLockConfiguration, s3:PutBucketVersioning",
+        "Required if you want to enable Object Lock when you create a bucket.",
+        "UpdateObjectEncryption",
+        "(Required) s3:UpdateObjectEncryption",
+        "Required if you want to change encrypted objects.",
+        "(Conditionally required) organizations:DescribeAccount",
+        "If you're using AWS Organizations, to use the UpdateObjectEncryption operation with customer-managed",
+        "KMS keys from other AWS accounts within your organization, you must have the",
+        "organizations:DescribeAccount permission.",
+        "NoteYou must also request the ability to use AWS KMS keys owned by other member accounts",
+    ))
+    assert operations["CreateBucket"]["conditional"] == [{
+        "actions": ["s3:PutBucketObjectLockConfiguration", "s3:PutBucketVersioning"],
+        "sentence": "Required if you want to enable Object Lock when you create a bucket."}]
+    assert operations["UpdateObjectEncryption"]["conditional"] == [{
+        "actions": ["organizations:DescribeAccount"],
+        "sentence": "If you're using AWS Organizations, to use the UpdateObjectEncryption operation with "
+                    "customer-managed KMS keys from other AWS accounts within your organization, you must have the "
+                    "organizations:DescribeAccount permission."}]
+
+
+def test_a_conditionally_required_row_keeps_the_words_its_sentence_names_what_is_set_or_returned_with():
+    operations = f.read_page(page(
+        "PutObject",
+        "(Conditionally required) s3:PutObjectAcl",
+        "Required if you want to put the object access control list (ACL) when you make a PutObject request.",
+        "(Conditionally required) s3:PutObjectRetention",
+        "Required if you want to set an Object Lock retention configuration on an object.",
+        "HeadObject",
+        "(Conditionally required) s3:GetObjectLegalHold",
+        "Required if you want to get an object's current Object Lock legal hold status.",
+    ))
+    assert [row.get("when") for row in operations["PutObject"]["conditional"]] == ["ACL", None]
+    assert operations["HeadObject"]["conditional"][0]["when"] == "Object Lock legal hold status"
+
+
+def test_a_conditionally_required_row_naming_two_things_it_sets_is_refused():
+    with pytest.raises(ValueError, match="more than one thing"):
+        f.read_page(page("PutObject", "(Conditionally required) s3:PutObjectAcl",
+                         "Required if you want to put the access control list (ACL) with server-side encryption (SSE)."))
+
+
+def test_a_conditionally_required_row_with_no_sentence_ending_in_a_period_is_refused():
+    with pytest.raises(ValueError):
+        f.read_page(page("PutObject", "(Conditionally required) s3:PutObjectAcl",
+                         "(Conditionally required) s3:PutObjectTagging",
+                         "Required if you want to put object tagging when you make a PutObject request."))
 
 
 def test_an_either_row_keeps_both_actions_and_the_sentence_each_gives():
@@ -111,14 +168,27 @@ def test_a_required_row_ending_in_a_comma_with_no_action_after_it_is_refused():
                          "Required to create a Storage Lens group with tags."))
 
 
-def test_the_source_names_its_fetcher():
-    assert f.build(page(*[row for index in range(f.MINIMUM_OPERATIONS) for row in (
+def full_page(conditional: bool = True) -> str:
+    """A page of as many operations as `build` asks for, each with an Either row and, unless `conditional` is false,
+    a conditionally required row."""
+    return page(*[row for index in range(f.MINIMUM_OPERATIONS) for row in (
         f"GetThing{index}", "(Required) Either s3:GetObject or s3:GetObjectVersion",
         "s3:GetObject - Required if you want to get an object without specifying versionId in the request.",
         "s3:GetObjectVersion - Required if you want to get a specific version of an object by specifying versionId "
-        "in the request.")]))["_source"]["fetcher"] == "tools/aws/fetch_s3_required_actions.py"
+        "in the request.",
+        *(("(Conditionally required) s3:GetObjectTagging",
+           "Required if you want to get the tag-set of an object.") if conditional else ()))])
+
+
+def test_the_source_names_its_fetcher():
+    assert f.build(full_page())["_source"]["fetcher"] == "tools/aws/fetch_s3_required_actions.py"
 
 
 def test_a_page_giving_too_few_operations_has_changed_its_layout():
     with pytest.raises(ValueError):
         f.build(page("ListObjectsV2", "(Required) s3:ListBucket"))
+
+
+def test_a_page_giving_too_few_conditionally_required_rows_has_changed_its_layout():
+    with pytest.raises(ValueError):
+        f.build(full_page(conditional=False))

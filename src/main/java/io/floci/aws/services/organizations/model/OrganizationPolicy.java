@@ -29,6 +29,9 @@ public class OrganizationPolicy {
     /** Root, OU and account ids this policy is attached to, in attachment order. */
     private Set<String> targets = new LinkedHashSet<>();
 
+    /** Where each attachment stands among those of its target; a target attached before this was kept has no entry. */
+    private Map<String, Long> attachmentOrders = new LinkedHashMap<>();
+
     private Map<String, String> tags = new LinkedHashMap<>();
 
     public String getId() {
@@ -101,6 +104,30 @@ public class OrganizationPolicy {
 
     public void setTargets(Set<String> targets) {
         this.targets = targets;
+    }
+
+    public Map<String, Long> getAttachmentOrders() {
+        return attachmentOrders;
+    }
+
+    public void setAttachmentOrders(Map<String, Long> attachmentOrders) {
+        this.attachmentOrders = attachmentOrders;
+    }
+
+    public void attach(String targetId, long order) {
+        targets.add(targetId);
+        attachmentOrders.put(targetId, order);
+    }
+
+    /** Whether the policy was attached to the target, which it no longer is. */
+    public boolean detach(String targetId) {
+        attachmentOrders.remove(targetId);
+        return targets.remove(targetId);
+    }
+
+    /** The attachments of a target count from the lowest order up. */
+    public long attachmentOrder(String targetId) {
+        return attachmentOrders.getOrDefault(targetId, 0L);
     }
 
     public Map<String, String> getTags() {

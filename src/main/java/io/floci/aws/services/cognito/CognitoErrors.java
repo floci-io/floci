@@ -1,6 +1,7 @@
 package io.floci.aws.services.cognito;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.cognito.model.UserPoolClient;
 
 import java.util.Locale;
 
@@ -21,6 +22,23 @@ final class CognitoErrors {
     static final String INVALID_REFRESH_TOKEN = "Invalid Refresh Token";
 
     private CognitoErrors() {
+    }
+
+    /** Whether {@code exception} is an unknown user that the client's PreventUserExistenceErrors hides. */
+    static boolean hidesUnknownUser(UserPoolClient client, AwsException exception) {
+        return "UserNotFoundException".equals(exception.getErrorCode())
+                && "ENABLED".equals(client.getPreventUserExistenceErrors());
+    }
+
+    /** A wrong password, or a user that does not exist where saying so would reveal it. */
+    static AwsException incorrectCredentials() {
+        return new AwsException("NotAuthorizedException", INCORRECT_CREDENTIALS, 400);
+    }
+
+    /** A threat-protection operation on a pool without threat protection (Plus tier, AUDIT or ENFORCED). */
+    static AwsException threatProtectionNotEnabled() {
+        return new AwsException("UserPoolAddOnNotEnabledException", "This is an add on feature. Please update "
+                + "AdvancedSecurityMode for your user pool to access this API.", 400);
     }
 
     /** An unknown user: the same sentence whichever pool and username were asked for. */

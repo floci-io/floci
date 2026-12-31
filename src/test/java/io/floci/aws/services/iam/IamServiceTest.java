@@ -6,11 +6,11 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.Totp;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccountPasswordPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iam.model.ContextProvider;
+import io.floci.aws.services.iam.model.ContextProviderKeyDefinition;
 import io.floci.aws.services.iam.model.CredentialReport;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamPolicy;
@@ -25,9 +25,12 @@ import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.services.iam.model.VirtualMfaDevice;
 import io.floci.aws.testing.ManualClock;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -39,23 +42,29 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.services.iam.InlinePolicyTestHelper.policyWithNonWhitespaceLength;
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
-import static io.floci.aws.testing.IamTestPolicies.TRUST_POLICY;
+import static io.floci.aws.testing.IamTestPolicies.IDENTITY_POLICY;
 import static io.floci.aws.testing.IamTestPolicies.policyDocument;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -138,23 +147,78 @@ class IamServiceTest {
         assertFalse(service.isRoleSession("ASIACHAIN", "token"));
     }
 
+    /** A policy keeps a role or user by the unique id IAM holds it under at the exact ARN it names, path included. */
+    @Test
+    void aPrincipalArnGivesTheUniqueIdOfTheRoleOrUserIamHoldsUnderIt() {
+        AccountAwareStorageBackend<IamRole> roles =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000");
+        IamService service = iamServiceOn(roles, new InMemoryStorage<>());
+        IamRole role = service.createRole("reader", "/team/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        IamUser user = service.createUser("writer", "/");
+
+        assertEquals(Optional.of(role.getRoleId()),
+                service.heldPrincipalId("arn:aws:iam::000000000000:role/team/reader"));
+        assertEquals(Optional.of(user.getUserId()), service.heldPrincipalId("arn:aws:iam::000000000000:user/writer"));
+        assertEquals(Optional.empty(), service.heldPrincipalId("arn:aws:iam::000000000000:role/reader"));
+        assertEquals(Optional.empty(), service.heldPrincipalId("arn:aws:iam::000000000000:root"));
+        service.deleteUser("writer");
+        assertEquals(Optional.empty(), service.heldPrincipalId("arn:aws:iam::000000000000:user/writer"));
+        IamUser again = service.createUser("writer", "/");
+        assertNotEquals(user.getUserId(), again.getUserId());
+        assertEquals(Optional.of(again.getUserId()), service.heldPrincipalId("arn:aws:iam::000000000000:user/writer"));
+    }
+
+    /**
+     * A kept id maps back to the ARN IAM holds its role or user under now: the kept ARN while it is held there, a
+     * renamed user's new name and path, and none once it is deleted, whoever is created under its name.
+     */
+    @Test
+    void aKeptIdMapsBackToTheArnIamHoldsItsPrincipalUnderNow() {
+        AccountAwareStorageBackend<IamRole> roles =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000");
+        IamService service = iamServiceOn(roles, new InMemoryStorage<>());
+        IamRole role = service.createRole("reader", "/team/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        IamUser user = service.createUser("writer", "/");
+        String kept = "arn:aws:iam::000000000000:user/writer";
+        String renamed = "arn:aws:iam::000000000000:user/docs/author";
+
+        assertEquals(Optional.of("arn:aws:iam::000000000000:role/team/reader"),
+                service.heldPrincipalArnById("arn:aws:iam::000000000000:role/reader", role.getRoleId()));
+        assertEquals(Optional.of(kept), service.heldPrincipalArnById(kept, user.getUserId()));
+        service.updateUser("writer", "author", "/docs/");
+        assertEquals(Optional.of(renamed), service.heldPrincipalArnById(kept, user.getUserId()));
+        service.createUser("writer", "/");
+        assertEquals(Optional.of(renamed), service.heldPrincipalArnById(kept, user.getUserId()));
+        service.deleteUser("author");
+        assertEquals(Optional.empty(), service.heldPrincipalArnById(kept, user.getUserId()));
+        assertEquals(Optional.empty(), service.heldPrincipalArnById("arn:aws:iam::000000000000:root", "AIDAROOT"));
+    }
+
     @Test
     void aPrincipalArnNamesTheRootOrTheRoleOrUserIamHoldsAtItsOwnPath() {
-        iamService.createRole("reader", "/team/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
-        iamService.createUser("writer", "/team/");
+        AccountAwareStorageBackend<IamRole> roles =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000");
+        IamService service = iamServiceOn(roles, new InMemoryStorage<>());
+        service.createRole("reader", "/team/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        service.createUser("writer", "/team/");
         String role = "arn:aws:iam::000000000000:role/team/reader";
         String user = "arn:aws:iam::000000000000:user/team/writer";
 
-        assertEquals(Optional.of(role), iamService.heldPrincipalArn(role));
-        assertEquals(Optional.of(role), iamService.heldPrincipalArn("arn:aws:iam::000000000000:role/reader"));
-        assertEquals(Optional.of(user), iamService.heldPrincipalArn("arn:aws:iam::000000000000:user/x/writer"));
+        assertEquals(Optional.of(role), service.heldPrincipalArn(role));
+        assertEquals(Optional.of(role), service.heldPrincipalArn("arn:aws:iam::000000000000:role/reader"));
+        assertEquals(Optional.of(user), service.heldPrincipalArn("arn:aws:iam::000000000000:user/x/writer"));
+        assertEquals(IamService.PrincipalArnMatch.EXACT, service.matchHeldPrincipalArn(role));
+        assertEquals(IamService.PrincipalArnMatch.DIFFERENT_RESOURCE,
+                service.matchHeldPrincipalArn("arn:aws:iam::000000000000:user/x/writer"));
+        assertEquals(IamService.PrincipalArnMatch.MISSING,
+                service.matchHeldPrincipalArn("arn:aws:iam::111122223333:role/team/reader"));
         assertEquals(Optional.of("arn:aws:iam::111122223333:root"),
-                iamService.heldPrincipalArn("arn:aws:iam::111122223333:root"));
+                service.heldPrincipalArn("arn:aws:iam::111122223333:root"));
         assertEquals(Optional.of("arn:aws-cn:iam::000000000000:role/team/reader"),
-                iamService.heldPrincipalArn("arn:aws-cn:iam::000000000000:role/reader"));
+                service.heldPrincipalArn("arn:aws-cn:iam::000000000000:role/reader"));
         for (String none : List.of("arn:aws:iam::000000000000:role/gone", "arn:aws:iam::000000000000:group/team",
                 "arn:aws:sts::000000000000:assumed-role/reader/s", "AROAREADER")) {
-            assertEquals(Optional.empty(), iamService.heldPrincipalArn(none), none);
+            assertEquals(Optional.empty(), service.heldPrincipalArn(none), none);
         }
     }
 
@@ -841,11 +905,24 @@ class IamServiceTest {
     private static final String ALL_S3 = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}""";
 
-    /** The Deny every federated session carries: no IAM operation, and no STS operation but GetCallerIdentity. */
+    /**
+     * The Deny every federated session carries: each IAM operation, and each STS operation but the three the reference
+     * names, "You cannot call any AWS STS operations except GetCallerIdentity, GetScopedCredentials, or
+     * GetDelegatedAccessToken." An action that is no operation, as iam:PassRole or sts:GetServiceBearerToken, is not
+     * denied.
+     */
     private static void assertFederatedUserLimits(String policy) throws Exception {
         JsonNode statement = JacksonConfig.jsonMapper().readTree(policy).path("Statement").get(0);
         assertEquals("Deny", statement.path("Effect").asString());
-        assertEquals("[\"iam:*\",\"sts:*\"]", statement.path("Action").toString());
+        Set<String> denied = new HashSet<>();
+        statement.path("Action").forEach(action -> denied.add(action.asString()));
+        assertTrue(denied.containsAll(Set.of("iam:ListUsers", "iam:CreateUser", "sts:GetSessionToken",
+                "sts:AssumeRole", "sts:GetAccessKeyInfo")), denied.toString());
+        for (String reached : List.of("sts:GetCallerIdentity", "sts:GetScopedCredentials",
+                "sts:GetDelegatedAccessToken", "iam:PassRole", "sts:GetServiceBearerToken")) {
+            assertFalse(denied.contains(reached), reached);
+        }
+        assertFalse(denied.stream().anyMatch(action -> action.endsWith("*")), denied.toString());
     }
 
     /** A session that is no credential at all: unknown to every lookup, so nothing can act on its behalf. */
@@ -941,12 +1018,15 @@ class IamServiceTest {
         assertEquals("Cannot call ListUsers with session credentials that include no MFA information",
                 service.sessionTokenRefusal("ASIANODEVICE", "iam:ListUsers").orElseThrow());
         assertTrue(service.sessionTokenRefusal("ASIABEHINDDEVICE", "iam:ListUsers").isEmpty());
-        // "You cannot call any AWS STS API except AssumeRole or GetCallerIdentity", which is not
-        // conditioned on a device, so the one minted behind it reaches no more of STS than the other.
+        // "You cannot call any AWS STS API except AssumeRole, GetCallerIdentity, GetScopedCredentials,
+        // GetWebIdentityToken, or GetDelegatedAccessToken.", which is not conditioned on a device, so the
+        // one minted behind it reaches no more of STS than the other.
         assertEquals("Cannot call GetAccessKeyInfo with session credentials",
                 service.sessionTokenRefusal("ASIABEHINDDEVICE", "sts:GetAccessKeyInfo").orElseThrow());
-        assertTrue(service.sessionTokenRefusal("ASIANODEVICE", "sts:AssumeRole").isEmpty());
-        assertTrue(service.sessionTokenRefusal("ASIANODEVICE", "sts:GetCallerIdentity").isEmpty());
+        for (String reached : List.of("AssumeRole", "GetCallerIdentity", "GetScopedCredentials", "GetWebIdentityToken",
+                "GetDelegatedAccessToken")) {
+            assertTrue(service.sessionTokenRefusal("ASIANODEVICE", "sts:" + reached).isEmpty(), reached);
+        }
         // Every other namespace is the policies' business rather than the credential's, and an
         // action that names none is nobody's to refuse.
         assertTrue(service.sessionTokenRefusal("ASIANODEVICE", "s3:GetObject").isEmpty());
@@ -971,6 +1051,12 @@ class IamServiceTest {
         // and GetSessionToken from it, and both operations turn it away themselves.
         assertTrue(service.sessionTokenRefusal("ASIAROLESESSION", "iam:ListUsers").isEmpty());
         assertTrue(service.sessionTokenRefusal("ASIAROLESESSION", "sts:GetAccessKeyInfo").isEmpty());
+        // An operation called with long-term credentials alone takes no session at all.
+        for (String session : List.of("ASIAROLESESSION", "ASIAFEDERATED")) {
+            assertEquals("Cannot call GetFederationToken with session credentials",
+                    service.sessionTokenRefusal(session, "sts:GetFederationToken").orElseThrow());
+        }
+        assertTrue(service.sessionTokenRefusal(aliceKey, "sts:GetFederationToken").isEmpty());
         // A federated session carries limits of its own, as the Deny in the context it resolves to.
         assertTrue(service.sessionTokenRefusal("ASIAFEDERATED", "iam:ListUsers").isEmpty());
         // A long-term key carries none, and neither does a key no session matches.
@@ -1248,7 +1334,7 @@ class IamServiceTest {
     void deleteUserWithAttachedPolicyFails() {
         iamService.createUser("alice", "/");
         String policyArn = iamService.createPolicy("MyPolicy", "/", null,
-                EMPTY_POLICY_DOCUMENT, null).getArn();
+                IDENTITY_POLICY, null).getArn();
         iamService.attachUserPolicy("alice", policyArn);
         assertThrows(AwsException.class, () -> iamService.deleteUser("alice"));
     }
@@ -1862,11 +1948,229 @@ class IamServiceTest {
         IamRole role = iamService.createServiceLinkedRole("autoscaling.amazonaws.com.cn", null, null);
         assertEquals("AWSServiceRoleForAutoScaling", role.getRoleName());
         assertEquals("/aws-service-role/autoscaling.amazonaws.com/", role.getPath());
-        assertTrue(role.getAssumeRolePolicyDocument().contains("\"Service\":\"autoscaling.amazonaws.com\""),
+        assertTrue(role.getAssumeRolePolicyDocument().contains("\"Service\":[\"autoscaling.amazonaws.com\"]"),
                 role.getAssumeRolePolicyDocument());
 
         IamRole es = iamService.createServiceLinkedRole("es.amazonaws.com.cn", null, null);
         assertEquals("AWSServiceRoleForEs", es.getRoleName());
+    }
+
+    @Test
+    void createRoleRefusesThePathAndNamePrefixReservedForServiceLinkedRoles() {
+        // The messages are the ones AWS's fidelity checks recorded it answering.
+        AwsException path = assertThrows(AwsException.class, () -> iamService.createRole(
+                "Parked", "/aws-service-role/es.amazonaws.com/", EMPTY_POLICY_DOCUMENT, null, 0, null));
+        assertEquals("InvalidInput", path.getErrorCode());
+        assertEquals(400, path.getHttpStatus());
+        assertEquals("Paths beginning with '/aws-service-role' are reserved for AWS Service Linked Roles",
+                path.getMessage());
+
+        AwsException name = assertThrows(AwsException.class, () -> iamService.createRole(
+                "AWSServiceRoleForImpostor", "/", EMPTY_POLICY_DOCUMENT, null, 0, null));
+        assertEquals("InvalidInput", name.getErrorCode());
+        assertEquals(400, name.getHttpStatus());
+        assertEquals("Role name prefix AWSServiceRoleFor can only be used for AWS Service Linked Roles",
+                name.getMessage());
+
+        // A caller that gives no leading slash, as a CloudFormation template can, would still store it there.
+        AwsException slashless = assertThrows(AwsException.class, () -> iamService.createRole(
+                "Slashless", "aws-service-role/es.amazonaws.com/", EMPTY_POLICY_DOCUMENT, null, 0, null));
+        assertEquals("InvalidInput", slashless.getErrorCode());
+
+        assertThrows(AwsException.class, () -> iamService.getRole("Parked"));
+        assertThrows(AwsException.class, () -> iamService.getRole("AWSServiceRoleForImpostor"));
+        assertThrows(AwsException.class, () -> iamService.getRole("Slashless"));
+        // The service makes its own role under both, through the same creation.
+        IamRole linked = iamService.createServiceLinkedRole("es.amazonaws.com", null, null);
+        assertEquals("/aws-service-role/es.amazonaws.com/", linked.getPath());
+    }
+
+    @Test
+    void aServiceLinkedRoleIsRefusedInTheRecordedSentenceWhereOneWasRecorded() {
+        String roleName = iamService.createServiceLinkedRole("es.amazonaws.com", null, null).getRoleName();
+        String recorded = "Cannot perform the operation on the protected role '" + roleName
+                + "' - this role is only modifiable by AWS";
+
+        AwsException delete = assertThrows(AwsException.class, () -> iamService.deleteRole(roleName));
+        assertEquals("UnmodifiableEntity", delete.getErrorCode());
+        assertEquals(400, delete.getHttpStatus());
+        assertEquals(recorded, delete.getMessage());
+        assertEquals(recorded, assertThrows(AwsException.class, () -> iamService.attachRolePolicy(roleName,
+                "arn:aws:iam::aws:policy/ReadOnlyAccess")).getMessage());
+        assertEquals(recorded, assertThrows(AwsException.class, () -> iamService.putRolePolicy(roleName,
+                "inline", EMPTY_POLICY_DOCUMENT)).getMessage());
+        assertEquals(recorded, assertThrows(AwsException.class, () -> iamService.updateAssumeRolePolicy(roleName,
+                EMPTY_POLICY_DOCUMENT)).getMessage());
+        assertEquals(recorded, assertThrows(AwsException.class,
+                () -> iamService.deleteRolePermissionsBoundary(roleName)).getMessage());
+
+        // Nothing recorded DetachRolePolicy's refusal, so it keeps this emulator's own sentence.
+        AwsException detach = assertThrows(AwsException.class,
+                () -> iamService.detachRolePolicy(roleName, "arn:aws:iam::aws:policy/ReadOnlyAccess"));
+        assertEquals("UnmodifiableEntity", detach.getErrorCode());
+        assertEquals("Role " + roleName + " is a service-linked role for es.amazonaws.com; "
+                + "request the change through that service.", detach.getMessage());
+    }
+
+    /**
+     * IAM Identity Center's guide gives the roles it makes by their path and name prefix and says a change to one "will
+     * result in the following error": each operation botocore's IAM model answers its code from on a RoleName refuses
+     * one with it, the description included, while Identity Center's own changes go through.
+     */
+    @Test
+    void aRoleIdentityCenterMadeRefusesEachChangeTheGuidesErrorAnswers() {
+        String roleName = "AWSReservedSSO_ReadOnly_0123456789abcdef";
+        IamRole made = iamService.createIdentityCenterRole("ReadOnly_0123456789abcdef", "eu-west-1/",
+                EMPTY_POLICY_DOCUMENT);
+        assertEquals(roleName, made.getRoleName());
+        assertEquals("/aws-reserved/sso.amazonaws.com/eu-west-1/", made.getPath());
+        iamService.createInstanceProfile("profile", "/");
+        String policy = "arn:aws:iam::aws:policy/ReadOnlyAccess";
+        String refusal = "Cannot perform the operation on the protected role '" + roleName
+                + "' - this role is only modifiable by AWS";
+        List<Executable> changes = List.of(
+                () -> iamService.attachRolePolicy(roleName, policy),
+                () -> iamService.detachRolePolicy(roleName, policy),
+                () -> iamService.putRolePolicy(roleName, "inline", IDENTITY_POLICY),
+                () -> iamService.deleteRolePolicy(roleName, "inline"),
+                () -> iamService.putRolePermissionsBoundary(roleName, policy),
+                () -> iamService.deleteRolePermissionsBoundary(roleName),
+                () -> iamService.updateAssumeRolePolicy(roleName, EMPTY_POLICY_DOCUMENT),
+                () -> iamService.updateRole(roleName, "description", 0),
+                () -> iamService.updateRoleDescription(roleName, "description"),
+                () -> iamService.addRoleToInstanceProfile("profile", roleName),
+                () -> iamService.removeRoleFromInstanceProfile("profile", roleName),
+                () -> iamService.deleteRole(roleName));
+        for (Executable change : changes) {
+            AwsException refused = assertThrows(AwsException.class, change);
+            assertEquals("UnmodifiableEntity", refused.getErrorCode());
+            assertEquals(400, refused.getHttpStatus());
+            assertEquals(refusal, refused.getMessage());
+        }
+
+        iamService.tagRole(roleName, Map.of("team", "a"));
+        iamService.replaceRolePolicies(roleName, List.of(policy), Map.of(), null, 3600);
+        assertEquals(List.of(policy), iamService.getRole(roleName).getAttachedPolicyArns());
+        iamService.replaceRolePolicies(roleName, List.of(), Map.of(), null, 0);
+        iamService.deleteIdentityCenterRole(roleName);
+        assertThrows(AwsException.class, () -> iamService.getRole(roleName));
+    }
+
+    /**
+     * A role Identity Center made before roles carried the mark is stored without it: marking it makes IAM refuse the
+     * account changes to it as to one Identity Center makes now. A role off Identity Center's path or without its
+     * prefix is left as it is, and a role already marked is not marked again.
+     */
+    @Test
+    void markingARoleOnIdentityCentersPathMakesItOneIdentityCenterMade() {
+        String roleName = "AWSReservedSSO_ReadOnly_0123456789abcdef";
+        iamService.createRole(roleName, "/aws-reserved/sso.amazonaws.com/eu-west-1/", EMPTY_POLICY_DOCUMENT, null, 0,
+                null);
+        iamService.createRole("AWSReservedSSO_Elsewhere_0123456789abcdef", "/", EMPTY_POLICY_DOCUMENT, null, 0, null);
+        iamService.createRole("Unprefixed", "/aws-reserved/sso.amazonaws.com/", EMPTY_POLICY_DOCUMENT, null, 0, null);
+
+        assertTrue(iamService.markIdentityCenterRole(roleName));
+
+        assertTrue(iamService.getRole(roleName).isIdentityCenterRole());
+        assertEquals("UnmodifiableEntity",
+                assertThrows(AwsException.class, () -> iamService.deleteRole(roleName)).getErrorCode());
+        assertFalse(iamService.markIdentityCenterRole(roleName));
+        assertFalse(iamService.markIdentityCenterRole("AWSReservedSSO_Elsewhere_0123456789abcdef"));
+        assertFalse(iamService.markIdentityCenterRole("Unprefixed"));
+        assertFalse(iamService.markIdentityCenterRole("AWSReservedSSO_Missing_0123456789abcdef"));
+        assertFalse(iamService.getRole("AWSReservedSSO_Elsewhere_0123456789abcdef").isIdentityCenterRole());
+        assertFalse(iamService.getRole("Unprefixed").isIdentityCenterRole());
+    }
+
+    /**
+     * A role the account made is no role Identity Center made, on its path with its prefix too: the guide's error is
+     * for "the roles which the IAM Identity Center service has created in the account".
+     */
+    @Test
+    void aRoleTheAccountMadeTakesChangesOnIdentityCentersPathWithItsPrefixToo() {
+        for (List<String> role : List.of(List.of("AWSReservedSSO_ReadOnly_0123456789abcdef", "/"),
+                List.of("ReadOnly", "/aws-reserved/sso.amazonaws.com/"),
+                List.of("AWSReservedSSO_Mine_0123456789abcdef", "/aws-reserved/sso.amazonaws.com/"))) {
+            String roleName = role.get(0);
+            iamService.createRole(roleName, role.get(1), EMPTY_POLICY_DOCUMENT, null, 0, null);
+            iamService.putRolePolicy(roleName, "inline", IDENTITY_POLICY);
+            iamService.deleteRolePolicy(roleName, "inline");
+            iamService.updateRoleDescription(roleName, "description");
+            iamService.deleteRole(roleName);
+            assertThrows(AwsException.class, () -> iamService.getRole(roleName));
+        }
+    }
+
+    @Test
+    void aServiceLinkedRoleEnsuredTwiceIsCreatedOnceAndThenFound() {
+        IamRole created = iamService.ensureServiceLinkedRole("guardduty.amazonaws.com", null, null);
+        assertEquals("AWSServiceRoleForAmazonGuardDuty", created.getRoleName());
+        assertEquals("/aws-service-role/guardduty.amazonaws.com/", created.getPath());
+        assertTrue(created.isServiceLinkedRole());
+
+        IamRole found = iamService.ensureServiceLinkedRole("guardduty.amazonaws.com", null, null);
+        assertEquals(created.getRoleId(), found.getRoleId());
+        assertEquals(1, iamService.listRoles("/aws-service-role/").size());
+    }
+
+    /** The role a service's first use would create is named, and found, before it is: by its ARN, then itself. */
+    @Test
+    void aServiceLinkedRoleIsFoundByItsServiceAndNamedBeforeItIsCreated() {
+        String arn = iamService.serviceLinkedRoleArn("guardduty.amazonaws.com");
+        assertTrue(iamService.serviceLinkedRole("guardduty.amazonaws.com").isEmpty());
+
+        IamRole created = iamService.ensureServiceLinkedRole("guardduty.amazonaws.com", null, null);
+
+        assertEquals(created.getArn(), arn);
+        assertEquals(created.getRoleId(), iamService.serviceLinkedRole("guardduty.amazonaws.com")
+                .map(IamRole::getRoleId).orElseThrow());
+        assertTrue(iamService.serviceLinkedRole("macie.amazonaws.com").isEmpty());
+    }
+
+    @Test
+    void aServiceLinkedRoleTheAccountDeletedIsCreatedAgainOnTheNextUse() {
+        IamRole first = iamService.ensureServiceLinkedRole("macie.amazonaws.com", null, null);
+        iamService.deleteServiceLinkedRole(first.getRoleName());
+
+        IamRole second = iamService.ensureServiceLinkedRole("macie.amazonaws.com", null, null);
+        assertNotEquals(first.getRoleId(), second.getRoleId());
+        assertEquals(List.of(second.getRoleName()),
+                iamService.listRoles("/aws-service-role/").stream().map(IamRole::getRoleName).toList());
+    }
+
+    @Test
+    void aServiceLinkedRoleIsDeletedIfPresentAndAnythingElseIsLeftAlone() {
+        IamRole linked = iamService.ensureServiceLinkedRole("connect.amazonaws.com", "abc123", null);
+        iamService.deleteServiceLinkedRoleIfPresent(linked.getRoleName());
+        assertTrue(iamService.listRoles("/aws-service-role/").isEmpty());
+
+        // A role the account deleted already is no error, and an ordinary one of that name stays.
+        iamService.deleteServiceLinkedRoleIfPresent(linked.getRoleName());
+        iamService.createRole("Ordinary", "/", EMPTY_POLICY_DOCUMENT, null, 0, null);
+        iamService.deleteServiceLinkedRoleIfPresent("Ordinary");
+        assertEquals("Ordinary", iamService.getRole("Ordinary").getRoleName());
+    }
+
+    @Test
+    void firstUsesAtOnceMakeOneServiceLinkedRoleBetweenThem() throws Exception {
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<String>> results = new ArrayList<>();
+        try (ExecutorService executor = Executors.newFixedThreadPool(4)) {
+            for (int i = 0; i < 4; i++) {
+                results.add(executor.submit(() -> {
+                    start.await();
+                    return iamService.ensureServiceLinkedRole("ram.amazonaws.com", null, null).getRoleId();
+                }));
+            }
+            start.countDown();
+        }
+
+        Set<String> roleIds = new HashSet<>();
+        for (Future<String> result : results) {
+            roleIds.add(result.get());
+        }
+        assertEquals(1, roleIds.size());
+        assertEquals(1, iamService.listRoles("/aws-service-role/").size());
     }
 
     @Test
@@ -1878,6 +2182,52 @@ class IamServiceTest {
         assertEquals(
                 "arn:aws:iam::000000000000:role/aws-service-role/cloud9.amazonaws.com/AWSServiceRoleForAWSCloud9",
                 role.getArn());
+    }
+
+    @Test
+    void aServiceLinkedRoleStartsWithThePolicyItsRecordedCreateFoundAttached() {
+        IamRole role = iamService.createServiceLinkedRole("ecs.amazonaws.com", null, null);
+        String policyArn = "arn:aws:iam::aws:policy/aws-service-role/AmazonECSServiceRolePolicy";
+
+        assertEquals(List.of(policyArn), iamService.listAttachedRolePolicies(role.getRoleName(), null)
+                .stream().map(IamPolicy::getArn).toList());
+        assertEquals(1, iamService.getPolicy(policyArn).getAttachmentCount());
+
+        iamService.deleteServiceLinkedRole(role.getRoleName());
+        assertEquals(0, iamService.getPolicy(policyArn).getAttachmentCount());
+    }
+
+    @Test
+    void aServiceLinkedRolesPolicyIsTheOneItsPartitionServes() {
+        IamService china = iamService(false, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver("cn-north-1", "000000000000"));
+        IamRole role = china.createServiceLinkedRole("ecs.amazonaws.com", null, null);
+        assertEquals(List.of("arn:aws-cn:iam::aws:policy/aws-service-role/AmazonECSServiceRolePolicy"),
+                role.getAttachedPolicyArns());
+    }
+
+    /**
+     * Every principal the table covers, held to the two generated sources it rests on: the role starts
+     * with each policy the table names for it, from its recorded create or its page of AWS
+     * documentation, that the managed policy catalog holds, in the table's order, and nothing else.
+     * So a principal the table names no policy for starts with none, and a policy the catalog lacks
+     * is left off rather than attached under an ARN that GetPolicy would answer NoSuchEntity for.
+     */
+    @Test
+    void everyServiceLinkedRoleStartsWithThePoliciesOfItsRowTheCatalogHolds() {
+        Set<String> catalog = AwsManagedPolicies.POLICIES.stream()
+                .map(def -> def.path() + def.name()).collect(Collectors.toSet());
+        String arnPrefix = AwsManagedPolicies.arnPrefix(new RegionResolver("us-east-1", "000000000000").getPartition());
+        List<String> wrong = new ArrayList<>();
+        for (ServiceLinkedRoles.Entry entry : ServiceLinkedRoles.all().values()) {
+            List<String> expected = entry.policies().stream().filter(catalog::contains)
+                    .map(policy -> arnPrefix + policy).toList();
+            IamRole role = iamService.createServiceLinkedRole(entry.principal(), null, null);
+            if (!expected.equals(role.getAttachedPolicyArns())) {
+                wrong.add(entry.principal() + ": expected " + expected + ", got " + role.getAttachedPolicyArns());
+            }
+        }
+        assertTrue(wrong.isEmpty(), String.join("\n", wrong));
     }
 
     @Test
@@ -1929,74 +2279,21 @@ class IamServiceTest {
     }
 
     @Test
-    void updateAssumeRolePolicyWithMatchingExpectedIdApplies() {
-        IamRole role = iamService.createRole("LambdaExec", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
-        String newDoc = TRUST_POLICY;
-
-        iamService.updateAssumeRolePolicy("LambdaExec", newDoc, role.getRoleId());
-
-        assertEquals(newDoc, iamService.getRole("LambdaExec").getAssumeRolePolicyDocument());
-    }
-
-    @Test
-    void updateAssumeRolePolicyWithNullExpectedIdSkipsCheck() {
-        iamService.createRole("LambdaExec", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
-        String newDoc = TRUST_POLICY;
-
-        iamService.updateAssumeRolePolicy("LambdaExec", newDoc, null);
-
-        assertEquals(newDoc, iamService.getRole("LambdaExec").getAssumeRolePolicyDocument());
-    }
-
-    @Test
-    void updateAssumeRolePolicyRejectsMismatchedExpectedId() {
-        // github.com/floci-io/floci/issues/2084 (Greptile follow-up) — if the role named here was
-        // deleted and recreated under the same name since the caller last verified its identity,
-        // the recreated role has a different RoleId. The update must be refused rather than
-        // silently applied to a role the caller never actually verified owning.
-        IamRole role = iamService.createRole("LambdaExec", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
-        String originalDoc = role.getAssumeRolePolicyDocument();
-        String newDoc = TRUST_POLICY;
-
-        AwsException ex = assertThrows(AwsException.class,
-                () -> iamService.updateAssumeRolePolicy("LambdaExec", newDoc, "AROAWRONGID"));
-        assertEquals("EntityAlreadyExists", ex.getErrorCode());
-        assertEquals(originalDoc, iamService.getRole("LambdaExec").getAssumeRolePolicyDocument(),
-                "rejected update must not have changed the role's trust policy");
-    }
-
-    @Test
-    void permissionsBoundaryWritesRefuseARoleRecreatedUnderTheSameName() {
-        String boundary = iamService.createPolicy("Bound", "/", null, EMPTY_POLICY_DOCUMENT, null).getArn();
-        String staleId = iamService.createRole("Reused", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null).getRoleId();
+    void permissionsBoundaryWritesGoToTheRoleOrUserTheNameNamesNow() {
+        // A stack acts on a role or user by its name, as AWS's handlers go by the schema's primaryIdentifier.
+        String boundary = iamService.createPolicy("Bound", "/", null, IDENTITY_POLICY, null).getArn();
+        iamService.createRole("Reused", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
         iamService.deleteRole("Reused");
         iamService.createRole("Reused", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
-        iamService.putRolePermissionsBoundary("Reused", boundary);
-
-        assertEquals("EntityAlreadyExists", assertThrows(AwsException.class,
-                () -> iamService.deleteRolePermissionsBoundary("Reused", staleId)).getErrorCode());
-        assertEquals("EntityAlreadyExists", assertThrows(AwsException.class,
-                () -> iamService.putRolePermissionsBoundary("Reused", "arn:aws:iam::aws:policy/ReadOnlyAccess",
-                        staleId)).getErrorCode());
-        assertEquals(boundary, iamService.getRole("Reused").getPermissionsBoundaryArn(),
-                "the replacement role's boundary must survive a write meant for the original");
-    }
-
-    @Test
-    void permissionsBoundaryWritesRefuseAUserRecreatedUnderTheSameName() {
-        String boundary = iamService.createPolicy("Bound", "/", null, EMPTY_POLICY_DOCUMENT, null).getArn();
-        String staleId = iamService.createUser("reused", "/").getUserId();
+        iamService.createUser("reused", "/");
         iamService.deleteUser("reused");
         iamService.createUser("reused", "/");
+
+        iamService.putRolePermissionsBoundary("Reused", boundary);
         iamService.putUserPermissionsBoundary("reused", boundary);
 
-        assertEquals("EntityAlreadyExists", assertThrows(AwsException.class,
-                () -> iamService.deleteUserPermissionsBoundary("reused", staleId)).getErrorCode());
-        assertEquals("EntityAlreadyExists", assertThrows(AwsException.class,
-                () -> iamService.putUserPermissionsBoundary("reused", "arn:aws:iam::aws:policy/ReadOnlyAccess",
-                        staleId)).getErrorCode());
-        assertEquals(boundary, iamService.getUser("reused").getPermissionsBoundaryArn(),
-                "the replacement user's boundary must survive a write meant for the original");
+        assertEquals(boundary, iamService.getRole("Reused").getPermissionsBoundaryArn());
+        assertEquals(boundary, iamService.getUser("reused").getPermissionsBoundaryArn());
     }
 
     @Test
@@ -2035,7 +2332,7 @@ class IamServiceTest {
     @Test
     void deleteRoleWithAttachedPolicyFails() {
         iamService.createRole("LambdaExec", "/", EMPTY_POLICY_DOCUMENT, null, 0, null);
-        String policyArn = iamService.createPolicy("P", "/", null, EMPTY_POLICY_DOCUMENT, null).getArn();
+        String policyArn = iamService.createPolicy("P", "/", null, IDENTITY_POLICY, null).getArn();
         iamService.attachRolePolicy("LambdaExec", policyArn);
         assertThrows(AwsException.class, () -> iamService.deleteRole("LambdaExec"));
     }
@@ -2058,7 +2355,7 @@ class IamServiceTest {
 
     @Test
     void createAndGetPolicy() {
-        String doc = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        String doc = IDENTITY_POLICY;
         IamPolicy policy = iamService.createPolicy("ReadOnly", "/", "Read-only access", doc, null);
 
         assertEquals("ReadOnly", policy.getPolicyName());
@@ -2071,10 +2368,10 @@ class IamServiceTest {
 
     @Test
     void createPolicyRejectsCaseInsensitiveNameAcrossPaths() {
-        iamService.createPolicy("CasePolicy", "/first/", null, EMPTY_POLICY_DOCUMENT, null);
+        iamService.createPolicy("CasePolicy", "/first/", null, IDENTITY_POLICY, null);
 
         AwsException error = assertThrows(AwsException.class,
-                () -> iamService.createPolicy("casepolicy", "/second/", null, EMPTY_POLICY_DOCUMENT, null));
+                () -> iamService.createPolicy("casepolicy", "/second/", null, IDENTITY_POLICY, null));
 
         assertEquals("EntityAlreadyExists", error.getErrorCode());
         assertEquals(409, error.getHttpStatus());
@@ -2160,11 +2457,11 @@ class IamServiceTest {
     void aRestoreIsNotHeldToTheReadingAWriteIsHeldTo() {
         // A document an earlier version stored, which the writes refuse now. The rollback of a
         // failed CloudFormation update puts exactly this back, and refusing it there would leave
-        // the role or the policy without what the rollback had removed.
+        // the role or the policy on what the failed update wrote.
         String legacy = "{}";
         iamService.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
-        assertThrows(AwsException.class, () -> iamService.updateAssumeRolePolicy("R", legacy, null));
-        iamService.restoreAssumeRolePolicy("R", legacy, null);
+        assertThrows(AwsException.class, () -> iamService.updateAssumeRolePolicy("R", legacy));
+        iamService.restoreAssumeRolePolicy("R", legacy);
         assertEquals(legacy, iamService.getRole("R").getAssumeRolePolicyDocument());
 
         assertThrows(AwsException.class, () -> iamService.putRolePolicy("R", "inline", legacy));
@@ -2198,14 +2495,14 @@ class IamServiceTest {
 
     @Test
     void deletePolicyVersionDefaultFails() {
-        IamPolicy policy = iamService.createPolicy("P", "/", null, EMPTY_POLICY_DOCUMENT, null);
+        IamPolicy policy = iamService.createPolicy("P", "/", null, IDENTITY_POLICY, null);
         assertThrows(AwsException.class,
                 () -> iamService.deletePolicyVersion(policy.getArn(), "v1"));
     }
 
     @Test
     void policyVersionLimit() {
-        IamPolicy policy = iamService.createPolicy("P", "/", null, EMPTY_POLICY_DOCUMENT, null);
+        IamPolicy policy = iamService.createPolicy("P", "/", null, IDENTITY_POLICY, null);
         String arn = policy.getArn();
         for (int i = 2; i <= 5; i++) {
             iamService.createPolicyVersion(arn, policyDocument(i), false);
@@ -2216,7 +2513,7 @@ class IamServiceTest {
 
     @Test
     void createPolicyVersionAfterDeletionDoesNotReuseVersionIds() {
-        IamPolicy policy = iamService.createPolicy("P", "/", null, EMPTY_POLICY_DOCUMENT, null);
+        IamPolicy policy = iamService.createPolicy("P", "/", null, IDENTITY_POLICY, null);
         String arn = policy.getArn();
         for (int i = 2; i <= 5; i++) {
             iamService.createPolicyVersion(arn, policyDocument(i), true);
@@ -2235,7 +2532,7 @@ class IamServiceTest {
         // Deleting the HIGHEST surviving version (not the oldest, as above) is the case that
         // breaks a "derive from the live keys" implementation: with v5 gone, the live max is v4,
         // so a naive next-id computation reissues v5 rather than advancing to v6.
-        IamPolicy policy = iamService.createPolicy("P", "/", null, EMPTY_POLICY_DOCUMENT, null);
+        IamPolicy policy = iamService.createPolicy("P", "/", null, IDENTITY_POLICY, null);
         String arn = policy.getArn();
         for (int i = 2; i <= 5; i++) {
             iamService.createPolicyVersion(arn, policyDocument(i), false);
@@ -2390,7 +2687,7 @@ class IamServiceTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> iamService.clearNonDefaultPolicyVersions(policyArn));
         assertEquals("DeleteConflict", ex.getErrorCode());
-        assertEquals("Cannot delete a policy attached to entities. Detach it first.",
+        assertEquals("Cannot delete a policy attached to entities.",
                 ex.getMessage());
         assertEquals(2, iamService.listPolicyVersions(policyArn).size());
     }
@@ -2416,14 +2713,14 @@ class IamServiceTest {
     @Test
     void deletePolicyWithAttachmentsFails() {
         iamService.createUser("alice", "/");
-        IamPolicy policy = iamService.createPolicy("P", "/", null, EMPTY_POLICY_DOCUMENT, null);
+        IamPolicy policy = iamService.createPolicy("P", "/", null, IDENTITY_POLICY, null);
         iamService.attachUserPolicy("alice", policy.getArn());
         assertThrows(AwsException.class, () -> iamService.deletePolicy(policy.getArn()));
     }
 
     @Test
     void tagAndUntagPolicy() {
-        IamPolicy policy = iamService.createPolicy("P", "/", null, EMPTY_POLICY_DOCUMENT, null);
+        IamPolicy policy = iamService.createPolicy("P", "/", null, IDENTITY_POLICY, null);
         iamService.tagPolicy(policy.getArn(), Map.of("team", "security"));
         assertEquals("security", iamService.listPolicyTags(policy.getArn()).get("team"));
         iamService.untagPolicy(policy.getArn(), List.of("team"));
@@ -2437,7 +2734,7 @@ class IamServiceTest {
     @Test
     void attachAndDetachUserPolicy() {
         iamService.createUser("alice", "/");
-        IamPolicy policy = iamService.createPolicy("P", "/", null, EMPTY_POLICY_DOCUMENT, null);
+        IamPolicy policy = iamService.createPolicy("P", "/", null, IDENTITY_POLICY, null);
         iamService.attachUserPolicy("alice", policy.getArn());
 
         List<IamPolicy> attached = iamService.listAttachedUserPolicies("alice", null);
@@ -2453,7 +2750,7 @@ class IamServiceTest {
     @Test
     void attachAndDetachGroupPolicy() {
         iamService.createGroup("dev", "/");
-        IamPolicy policy = iamService.createPolicy("P", "/", null, EMPTY_POLICY_DOCUMENT, null);
+        IamPolicy policy = iamService.createPolicy("P", "/", null, IDENTITY_POLICY, null);
         iamService.attachGroupPolicy("dev", policy.getArn());
 
         assertEquals(1, iamService.listAttachedGroupPolicies("dev", null).size());
@@ -2464,7 +2761,7 @@ class IamServiceTest {
     @Test
     void attachAndDetachRolePolicy() {
         iamService.createRole("LambdaExec", "/", EMPTY_POLICY_DOCUMENT, null, 0, null);
-        IamPolicy policy = iamService.createPolicy("P", "/", null, EMPTY_POLICY_DOCUMENT, null);
+        IamPolicy policy = iamService.createPolicy("P", "/", null, IDENTITY_POLICY, null);
         iamService.attachRolePolicy("LambdaExec", policy.getArn());
 
         assertEquals(1, iamService.listAttachedRolePolicies("LambdaExec", null).size());
@@ -2475,7 +2772,7 @@ class IamServiceTest {
     @Test
     void detachNonAttachedPolicyThrows() {
         iamService.createUser("alice", "/");
-        IamPolicy policy = iamService.createPolicy("P", "/", null, EMPTY_POLICY_DOCUMENT, null);
+        IamPolicy policy = iamService.createPolicy("P", "/", null, IDENTITY_POLICY, null);
         assertThrows(AwsException.class, () -> iamService.detachUserPolicy("alice", policy.getArn()));
     }
 
@@ -3541,7 +3838,7 @@ class IamServiceTest {
     @Test
     void listPoliciesScopeFiltering() {
         iamService.seedAwsManagedPolicies();
-        iamService.createPolicy("MyCustomPolicy", "/", null, EMPTY_POLICY_DOCUMENT, null);
+        iamService.createPolicy("MyCustomPolicy", "/", null, IDENTITY_POLICY, null);
 
         List<IamPolicy> awsOnly = iamService.listPolicies("AWS", "/");
         assertTrue(awsOnly.stream().allMatch(p -> p.getArn().startsWith("arn:aws:iam::aws:policy")));
@@ -3768,6 +4065,95 @@ class IamServiceTest {
         Map<String, String> remaining = iamService.listOpenIDConnectProviderTags(provider.getArn());
         assertEquals(1, remaining.size());
         assertEquals("platform", remaining.get("team"));
+    }
+
+    @Test
+    void openIDConnectProviderTrustedIdentityPropagationLifecycleAndValidation() {
+        String instanceArn = "arn:aws:sso:::instance/ssoins-1234567890abcdef";
+        ContextProvider initial = new ContextProvider("sub", "user", null,
+                List.of(new ContextProviderKeyDefinition("dept", "department")));
+
+        // IdentityCenterInstanceArn without ContextProvider is refused.
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.createOpenIDConnectProvider(OIDC_URL, List.of(), List.of(THUMBPRINT),
+                        Map.of(), null, instanceArn)).getErrorCode());
+
+        // SubjectTypeValue and SubjectTypeSourceKey are mutually exclusive.
+        ContextProvider bothSubjectTypes = new ContextProvider("sub", "user", "kind", List.of());
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.createOpenIDConnectProvider(OIDC_URL, List.of(), List.of(THUMBPRINT),
+                        Map.of(), bothSubjectTypes, null)).getErrorCode());
+
+        // Invalid key characters (leading space, double space, disallowed char) are refused.
+        for (String badKey : List.of(" sub", "sub ", "a  b", "sub<bad>")) {
+            ContextProvider invalid = new ContextProvider(badKey, null, null, List.of());
+            assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                    iamService.createOpenIDConnectProvider(OIDC_URL, List.of(), List.of(THUMBPRINT),
+                            Map.of(), invalid, null)).getErrorCode());
+        }
+
+        OpenIDConnectProvider created = iamService.createOpenIDConnectProvider(
+                OIDC_URL, List.of("sts.amazonaws.com"), List.of(THUMBPRINT), Map.of(), initial, instanceArn);
+        assertEquals("sub", created.getContextProvider().getSubjectSourceKey());
+        assertEquals("user", created.getContextProvider().getSubjectTypeValue());
+        assertEquals(1, created.getContextProvider().getKeyDefinitionList().size());
+        assertEquals(instanceArn, created.getIdentityCenterInstanceArn());
+
+        // Conflicting update requests are refused with InvalidInput.
+        ContextProvider replacement = new ContextProvider("email", null, "account_type",
+                List.of(new ContextProviderKeyDefinition("role", null)));
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(), replacement, null, true, false))
+                .getErrorCode());
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(), null, instanceArn, false, true))
+                .getErrorCode());
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(), replacement, instanceArn, false, false))
+                .getErrorCode());
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(), replacement, null, false, true))
+                .getErrorCode());
+        // Cannot remove ContextProvider while an instance is associated.
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(), null, null, true, false))
+                .getErrorCode());
+
+        // Snapshot before update stays intact when an update replaces the provider atomically.
+        OpenIDConnectProvider beforeUpdate = iamService.getOpenIDConnectProvider(created.getArn());
+        iamService.updateOpenIDConnectProvider(created.getArn(), replacement, null, false, false);
+        assertEquals("sub", beforeUpdate.getContextProvider().getSubjectSourceKey());
+
+        OpenIDConnectProvider afterContextUpdate = iamService.getOpenIDConnectProvider(created.getArn());
+        assertEquals("email", afterContextUpdate.getContextProvider().getSubjectSourceKey());
+        assertNull(afterContextUpdate.getContextProvider().getSubjectTypeValue());
+        assertEquals("account_type", afterContextUpdate.getContextProvider().getSubjectTypeSourceKey());
+        assertEquals(instanceArn, afterContextUpdate.getIdentityCenterInstanceArn());
+
+        // Remove instance first, then remove ContextProvider.
+        iamService.updateOpenIDConnectProvider(created.getArn(), null, null, false, true);
+        assertNull(iamService.getOpenIDConnectProvider(created.getArn()).getIdentityCenterInstanceArn());
+        iamService.updateOpenIDConnectProvider(created.getArn(), null, null, true, false);
+        assertNull(iamService.getOpenIDConnectProvider(created.getArn()).getContextProvider());
+
+        // Cannot associate an instance once ContextProvider has been removed.
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(), null, instanceArn, false, false))
+                .getErrorCode());
+
+        // Missing SubjectSourceKey fails with ValidationError and missing-parameter wording.
+        AwsException missingSubject = assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(),
+                        new ContextProvider(null, "user", null, List.of()), null, false, false));
+        assertEquals("ValidationError", missingSubject.getErrorCode());
+        assertEquals("The request must contain the parameter ContextProvider.SubjectSourceKey.",
+                missingSubject.getMessage());
+
+        // Parseable but malformed SSO instance ARNs (non-empty region/account or bad instance id) are rejected.
+        assertEquals("InvalidInput", assertThrows(AwsException.class, () ->
+                iamService.updateOpenIDConnectProvider(created.getArn(), null,
+                        "arn:aws:sso:us-east-1:123456789012:instance/not-an-instance", false, false))
+                .getErrorCode());
     }
     // =========================================================================
     // Account Aliases
@@ -4061,6 +4447,78 @@ class IamServiceTest {
         assertEquals("TRUE", fields[3], "password_enabled");
         assertEquals("TRUE", fields[8], "access_key_1_active");
         assertEquals("FALSE", fields[7], "mfa_active, with no device enabled for this user");
+    }
+
+    /**
+     * A user's keys fill the report's {@code access_key_1_*} and {@code access_key_2_*} columns in the order they were
+     * created, whatever order the store lists them in: here it lists the newest first.
+     */
+    @Test
+    void credentialReportListsAUsersKeysInTheOrderTheyWereCreated() {
+        ListingStore keys = new ListingStore(Comparator.comparing(AccessKey::getCreateDate).reversed());
+        IamService service = iamService(false, keys);
+        service.createUser("cred-report-order", "/");
+        Instant created = Instant.parse("2026-03-01T10:00:00Z");
+        keyCreatedAt(keys, service.createAccessKey("cred-report-order"), created);
+        AccessKey second = keyCreatedAt(keys, service.createAccessKey("cred-report-order"), created.plusSeconds(60));
+        service.updateAccessKey("cred-report-order", second.getAccessKeyId(), "Inactive");
+
+        String[] fields = reportFields(service, "cred-report-order");
+
+        assertEquals("TRUE", fields[8], "access_key_1_active");
+        assertEquals("2026-03-01T10:00:00+00:00", fields[9], "access_key_1_last_rotated");
+        assertEquals("FALSE", fields[13], "access_key_2_active");
+        assertEquals("2026-03-01T10:01:00+00:00", fields[14], "access_key_2_last_rotated");
+    }
+
+    /** Two keys created at the same instant are listed by key ID, so the report's order never varies. */
+    @Test
+    void credentialReportListsKeysCreatedAtTheSameInstantByKeyId() {
+        ListingStore keys = new ListingStore(Comparator.comparing(AccessKey::getAccessKeyId).reversed());
+        IamService service = iamService(false, keys);
+        service.createUser("cred-report-tie", "/");
+        Instant created = Instant.parse("2026-03-01T10:00:00Z");
+        List<AccessKey> byId = List.of(
+                        keyCreatedAt(keys, service.createAccessKey("cred-report-tie"), created),
+                        keyCreatedAt(keys, service.createAccessKey("cred-report-tie"), created))
+                .stream().sorted(Comparator.comparing(AccessKey::getAccessKeyId)).toList();
+        service.updateAccessKey("cred-report-tie", byId.getLast().getAccessKeyId(), "Inactive");
+
+        String[] fields = reportFields(service, "cred-report-tie");
+
+        assertEquals("TRUE", fields[8], "access_key_1_active, the lower key ID");
+        assertEquals("FALSE", fields[13], "access_key_2_active, the higher key ID");
+    }
+
+    private static AccessKey keyCreatedAt(ListingStore keys, AccessKey key, Instant created) {
+        key.setCreateDate(created);
+        keys.put(key.getAccessKeyId(), key);
+        return key;
+    }
+
+    private static String[] reportFields(IamService service, String userName) {
+        service.generateCredentialReport();
+        String csv = new String(Base64.getDecoder().decode(service.getCredentialReport().base64Content()),
+                StandardCharsets.UTF_8);
+        return csv.lines().filter(line -> line.startsWith(userName + ",")).findFirst()
+                .orElseThrow(() -> new AssertionError("no row for " + userName + " in: " + csv))
+                .split(",", -1);
+    }
+
+    /** A store that lists its keys in a set order, standing in for a storage scan whose order is arbitrary. */
+    private static final class ListingStore extends InMemoryStorage<String, AccessKey> {
+        private final Comparator<AccessKey> order;
+
+        ListingStore(Comparator<AccessKey> order) {
+            this.order = order;
+        }
+
+        @Override
+        public List<AccessKey> scan(Predicate<String> keyFilter) {
+            List<AccessKey> listed = new ArrayList<>(super.scan(keyFilter));
+            listed.sort(order);
+            return listed;
+        }
     }
 
     /**

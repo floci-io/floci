@@ -6,7 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iot.model.IotDomainConfiguration;
 import io.floci.aws.services.iot.model.IotDomainConfiguration.AuthorizerConfig;
@@ -14,17 +14,20 @@ import io.floci.aws.services.iot.model.IotDomainConfiguration.ClientCertificateC
 import io.floci.aws.services.iot.model.IotDomainConfiguration.ServerCertificateConfig;
 import io.floci.aws.services.iot.model.IotDomainConfiguration.ServerCertificateSummary;
 import io.floci.aws.services.iot.model.IotDomainConfiguration.TlsConfig;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
-import java.time.Instant;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -58,6 +61,7 @@ public class IotDomainConfigurationService {
     private final RegionResolver regionResolver;
     private final EmulatorConfig config;
     private final TlsCertificateManager certificateManager;
+    private final Clock clock;
     /**
      * Guards every read-modify-write on the store: the duplicate check and store of a create, the
      * seeding of the AWS-managed configurations, and the update, delete and tag paths, which all
@@ -74,10 +78,16 @@ public class IotDomainConfigurationService {
 
     IotDomainConfigurationService(StorageBackend<String, IotDomainConfiguration> store, RegionResolver regionResolver,
                                   EmulatorConfig config, TlsCertificateManager certificateManager) {
+        this(store, regionResolver, config, certificateManager, Clock.systemUTC());
+    }
+
+    IotDomainConfigurationService(StorageBackend<String, IotDomainConfiguration> store, RegionResolver regionResolver,
+                                  EmulatorConfig config, TlsCertificateManager certificateManager, Clock clock) {
         this.store = store;
         this.regionResolver = regionResolver;
         this.config = config;
         this.certificateManager = certificateManager;
+        this.clock = clock;
     }
 
     public IotDomainConfiguration createDomainConfiguration(String name, JsonNode request, String region) {
@@ -114,7 +124,7 @@ public class IotDomainConfigurationService {
         configuration.setApplicationProtocol(enumValue(body, "applicationProtocol", APPLICATION_PROTOCOLS, null));
         configuration.setClientCertificateConfig(parseClientCertificateConfig(body.path("clientCertificateConfig")));
         configuration.setTags(parseTags(body.path("tags")));
-        configuration.setLastStatusChangeDate(Instant.now());
+        configuration.setLastStatusChangeDate(clock.instant());
         synchronized (lock) {
             if (store.get(key).isPresent()) {
                 throw new AwsException("ResourceAlreadyExistsException",
@@ -158,7 +168,7 @@ public class IotDomainConfigurationService {
             }
             if (status != null && !status.equals(configuration.getDomainConfigurationStatus())) {
                 configuration.setDomainConfigurationStatus(status);
-                configuration.setLastStatusChangeDate(Instant.now());
+                configuration.setLastStatusChangeDate(clock.instant());
             }
             if (tlsConfig != null) {
                 configuration.setTlsConfig(tlsConfig);
@@ -308,7 +318,7 @@ public class IotDomainConfigurationService {
         configuration.setDomainType("AWS_MANAGED");
         configuration.setTlsConfig(new TlsConfig(DEFAULT_SECURITY_POLICY));
         configuration.setServerCertificateConfig(new ServerCertificateConfig(false, null, null));
-        configuration.setLastStatusChangeDate(Instant.now());
+        configuration.setLastStatusChangeDate(clock.instant());
         return configuration;
     }
 
@@ -444,6 +454,40 @@ public class IotDomainConfigurationService {
 
     private static AwsException invalid(String message) {
         return new AwsException("InvalidRequestException", message, 400);
+    }
+
+    /**
+     * The ARN of the caller's domain configuration of the name in the Region, its minted suffix included, read in place;
+     * empty when there is none. IAM checks a request naming a configuration by its name alone on it.
+     */
+    Optional<String> findArn(String name, String region) {
+        if (name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(store, regionResolver.getAccountId(), key(region, name))
+                .map(IotDomainConfiguration::getDomainConfigurationArn);
+    }
+
+    /**
+     * The tags IoT keeps on the domain configuration an ARN names, its minted suffix included, read in place in the
+     * ARN's account and Region, which IAM's {@code aws:ResourceTag} keys take; empty for any other ARN or one IoT does
+     * not hold.
+     */
+    Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "iot")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.resource().startsWith("domainconfiguration/")) {
+            return Map.of();
+        }
+        String rest = parsed.resource().substring("domainconfiguration/".length());
+        int slash = rest.indexOf('/');
+        String name = slash < 0 ? rest : rest.substring(0, slash);
+        return AccountAwareStorageBackend.readInAccount(store, parsed.accountId(), key(parsed.region(), name))
+                .filter(configuration -> arn.equals(configuration.getDomainConfigurationArn()))
+                .<Map<String, String>>map(configuration -> new LinkedHashMap<>(configuration.getTags()))
+                .orElse(Map.of());
     }
 
     private static String key(String region, String name) {

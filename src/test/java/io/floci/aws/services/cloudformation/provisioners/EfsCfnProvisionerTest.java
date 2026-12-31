@@ -305,8 +305,9 @@ class EfsCfnProvisionerTest {
                 {"ThroughputMode": "provisioned", "ProvisionedThroughputInMibps": 64,
                  "FileSystemTags": [{"Key": "team", "Value": "core"}]}""");
         StackResource r = resource();
+        r.setPhysicalId(FS_ID);
 
-        provisioner.provision(r, props, ctx(FS_ID, null));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(FS_ID, null));
 
         verify(efs, never()).createFileSystem(any(), any());
         assertEquals(FS_ID, r.getPhysicalId());
@@ -383,7 +384,7 @@ class EfsCfnProvisionerTest {
         r.setPhysicalId(FS_ID);
         ObjectNode props = (ObjectNode) mapper.readTree("{\"Encrypted\": true}");
 
-        provisioner.provision(r, props, ctx(FS_ID, null));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(FS_ID, null));
 
         assertEquals("fs-new", r.getPhysicalId());
         assertNotEquals(FS_ID, r.getPhysicalId());
@@ -409,7 +410,8 @@ class EfsCfnProvisionerTest {
         when(efs.createFileSystem(any(), eq(REGION))).thenReturn(fileSystem("fs-new"));
         StackResource r = resource();
         r.setPhysicalId(FS_ID);
-        provisioner.provision(r, (ObjectNode) mapper.readTree("{\"Encrypted\": true}"), ctx(FS_ID, null));
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                (ObjectNode) mapper.readTree("{\"Encrypted\": true}"), ctx(FS_ID, null));
 
         provisioner.completeUpdate(r);
 
@@ -531,10 +533,11 @@ class EfsCfnProvisionerTest {
         MountTarget prior = mountTarget(MT_ID, "subnet-1", List.of("sg-1"));
         stubMountTargetLookup(prior);
         StackResource r = resource("AWS::EFS::MountTarget", "Mount");
+        r.setPhysicalId(MT_ID);
         ObjectNode props = (ObjectNode) mapper.readTree("""
                 {"FileSystemId": "fs-0123456789abcdef0", "SubnetId": "subnet-1", "SecurityGroups": ["sg-2"]}""");
 
-        provisioner.provision(r, props, ctx(MT_ID, null));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(MT_ID, null));
 
         verify(efs, never()).createMountTarget(any(), any());
         ArgumentCaptor<ModifyMountTargetSecurityGroupsRequest> request =
@@ -554,7 +557,7 @@ class EfsCfnProvisionerTest {
         ObjectNode props = (ObjectNode) mapper.readTree("""
                 {"FileSystemId": "fs-0123456789abcdef0", "SubnetId": "subnet-2", "SecurityGroups": []}""");
 
-        provisioner.provision(r, props, ctx(MT_ID, null));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(MT_ID, null));
 
         assertEquals("fsmt-new", r.getPhysicalId());
         assertEquals(MT_ID, provisioner.updateCleanupPhysicalId(r));
@@ -631,7 +634,7 @@ class EfsCfnProvisionerTest {
         StackResource r = resource("AWS::EFS::MountTarget", "Mount");
         r.setPhysicalId(MT_ID);
 
-        provisioner.provision(r, after, ctx(MT_ID, before));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, after, ctx(MT_ID, before));
 
         assertEquals("fsmt-new", r.getPhysicalId());
         assertEquals(MT_ID, provisioner.updateCleanupPhysicalId(r));
@@ -698,11 +701,12 @@ class EfsCfnProvisionerTest {
         AccessPointDescription prior = accessPoint(AP_ID);
         when(efs.describeAccessPoints(REGION, null, AP_ID)).thenReturn(List.of(prior));
         StackResource r = resource("AWS::EFS::AccessPoint", "Ap");
+        r.setPhysicalId(AP_ID);
         ObjectNode props = (ObjectNode) mapper.readTree("""
                 {"FileSystemId": "fs-0123456789abcdef0",
                  "AccessPointTags": [{"Key": "team", "Value": "core"}]}""");
 
-        provisioner.provision(r, props, ctx(AP_ID, null));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(AP_ID, null));
 
         verify(efs, never()).createAccessPoint(any(), any());
         verify(efs).tagResource(eq(REGION), any());
@@ -750,7 +754,7 @@ class EfsCfnProvisionerTest {
         StackResource r = resource("AWS::EFS::AccessPoint", "Ap");
         r.setPhysicalId(AP_ID);
 
-        provisioner.provision(r, after, ctx(AP_ID, before));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, after, ctx(AP_ID, before));
 
         assertEquals("fsap-new", r.getPhysicalId());
         assertEquals(AP_ID, provisioner.updateCleanupPhysicalId(r));
@@ -809,7 +813,7 @@ class EfsCfnProvisionerTest {
         ObjectNode props = (ObjectNode) mapper.readTree("""
                 {"FileSystemId": "fs-0123456789abcdef0", "PosixUser": {"Uid": "1", "Gid": "1"}}""");
 
-        provisioner.provision(r, props, ctx(AP_ID, null));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx(AP_ID, null));
 
         assertEquals("fsap-new", r.getPhysicalId());
         assertEquals(AP_ID, provisioner.updateCleanupPhysicalId(r));

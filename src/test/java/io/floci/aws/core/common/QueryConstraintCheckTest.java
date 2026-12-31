@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -9,6 +8,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.QueryRequests.params;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -92,14 +92,6 @@ class QueryConstraintCheckTest {
 
     private static QueryConstraintCheck maps() throws Exception {
         return QueryConstraintCheck.of(MAPPER.readTree(MAP_MODEL));
-    }
-
-    private static MultivaluedMap<String, String> params(String... pairs) {
-        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
-        for (int pair = 0; pair < pairs.length; pair += 2) {
-            params.putSingle(pairs[pair], pairs[pair + 1]);
-        }
-        return params;
     }
 
     /** Every required member the request leaves out, in the order the model lists the members. */
@@ -306,13 +298,13 @@ class QueryConstraintCheckTest {
     }
 
     /**
-     * A pattern is compiled through {@link VendoredPatterns}, so a model that writes a code point
-     * above U+FFFF as a five-digit escape is read as the code point it spells: a supplementary
-     * character the class admits is not refused, and a C1 control it excludes still is. Compiled
-     * as the model writes it, Java would answer both the other way round.
+     * A pattern is compiled through {@link VendoredPatterns}, as the model writes it, which is how
+     * STS reads a five-digit escape: four digits and a literal, so the class runs from {@code 0} to
+     * U+10FF and admits U+0084, as AWS's evaluation suite records STS doing, while a control
+     * character below it is still refused.
      */
     @Test
-    void aPatternCarryingAWideEscapeIsCompiledAsTheModelMeansIt() throws Exception {
+    void aPatternCarryingAWideEscapeIsCompiledAsTheModelWritesIt() throws Exception {
         QueryConstraintCheck check = QueryConstraintCheck.of(MAPPER.readTree("""
                 {
                   "operations": {"Put": "PutRequest"},
@@ -325,12 +317,12 @@ class QueryConstraintCheckTest {
                 """));
 
         assertEquals(List.of(), check.violations("Put",
-                params("Name", "ok" + Character.toString(0x1F600))));
+                params("Name", "ok" + Character.toString(0x84))));
 
-        assertEquals(List.of("Value 'ok" + Character.toString(0x81) + "' at 'name' failed to satisfy"
+        assertEquals(List.of("Value 'ok" + Character.toString(0x01) + "' at 'name' failed to satisfy"
                 + " constraint: Member must satisfy regular expression pattern:"
                 + " [\\u0020-\\u007E\\u10000-\\u10FFFF]+"),
-                check.violations("Put", params("Name", "ok" + Character.toString(0x81))),
+                check.violations("Put", params("Name", "ok" + Character.toString(0x01))),
                 "the message quotes the pattern as the model wrote it");
     }
 
@@ -650,5 +642,24 @@ class QueryConstraintCheckTest {
                         "Entries.member.1.Values.member.1", "a",
                         "Entries.member.1.Values.member.2", "b",
                         "Entries.member.1.Values.member.3", "c")));
+    }
+
+    @Test
+    void readsADoubleWithoutARangeAndRefusesToLoadOneWithARange() {
+        String model = """
+                {
+                  "operations": {"Run": "RunRequest"},
+                  "shapes": {
+                    "RunRequest": {"type": "structure", "required": ["Metric"], "members": {"Metric": "metricType"}},
+                    "metricType": {"type": "double"%s}
+                  }
+                }
+                """;
+        QueryConstraintCheck check = QueryConstraintCheck.of(MAPPER.readTree(model.formatted("")));
+        assertEquals(1, check.violations("Run", params()).size());
+        assertEquals(List.of(), check.violations("Run", params("Metric", "59.5")));
+
+        assertThrows(IllegalStateException.class,
+                () -> QueryConstraintCheck.of(MAPPER.readTree(model.formatted(", \"min\": 0"))));
     }
 }
