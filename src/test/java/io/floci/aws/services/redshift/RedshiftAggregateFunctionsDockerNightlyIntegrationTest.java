@@ -116,6 +116,33 @@ class RedshiftAggregateFunctionsDockerNightlyIntegrationTest extends RedshiftSql
     }
 
     @Test
+    void roundSupportsDoublePrecisionWithScaleIncludingRatioToReport() throws Exception {
+        try (Connection connection = connect("agground"); Statement statement = connection.createStatement()) {
+            assertEquals(List.of("0.25", "0.75", "0.33", "0.67"), column(statement,
+                    "SELECT ROUND(RATIO_TO_REPORT(amount) OVER (PARTITION BY region), 2) "
+                            + "FROM (VALUES ('a', 10), ('a', 30), ('b', 1), ('b', 2)) AS sales(region, amount) "
+                            + "ORDER BY region, amount"));
+            assertEquals(List.of("1.3", "-1.3", "1200", "NaN", "Infinity", "-Infinity"), column(statement,
+                    "SELECT ROUND(v, d) FROM (VALUES "
+                            + "(1, 1.25::double precision, 1), "
+                            + "(2, -1.25::double precision, 1), "
+                            + "(3, 1234.56::double precision, -2), "
+                            + "(4, 'NaN'::double precision, 2), "
+                            + "(5, 'Infinity'::double precision, 2), "
+                            + "(6, '-Infinity'::double precision, 2)) AS t(ord, v, d) ORDER BY ord"));
+            assertEquals(List.of("9007199254740992", "9007199254740991", "1000000000000000", "1000000000000010"),
+                    column(statement,
+                            "SELECT ROUND(v, d)::bigint FROM (VALUES "
+                                    + "(1, 9007199254740992::double precision, 0), "
+                                    + "(2, 9007199254740991::double precision, 2), "
+                                    + "(3, 1000000000000004::double precision, -1), "
+                                    + "(4, 1000000000000006::double precision, -1)) AS t(ord, v, d) ORDER BY ord"));
+            assertEquals(List.of("123456789012345.8"), column(statement,
+                    "SELECT ROUND(123456789012345.75::double precision, 1)"));
+        }
+    }
+
+    @Test
     void medianOfTheLargestDoublesDoesNotOverflow() throws Exception {
         try (Connection connection = connect("aggmedian"); Statement statement = connection.createStatement()) {
             for (String[] row : new String[][] {{"-1e308", "1e308", "0.0"}, {"1e308", "1.5e308", "1.25E308"},
