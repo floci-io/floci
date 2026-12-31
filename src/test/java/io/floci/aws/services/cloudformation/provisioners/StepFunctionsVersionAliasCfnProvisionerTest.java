@@ -29,6 +29,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -46,6 +47,7 @@ class StepFunctionsVersionAliasCfnProvisionerTest {
     private static final String CHANGED_DEFINITION =
             "{\"StartAt\":\"Done\",\"States\":{\"Done\":{\"Type\":\"Succeed\"}}}";
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/sfn";
+    private static final String STUB_ID = "Thing-1a2b3c4d";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private StepFunctionsService service;
@@ -411,5 +413,33 @@ class StepFunctionsVersionAliasCfnProvisionerTest {
 
         assertTrue(service.listStateMachineAliases(machine).isEmpty());
         assertTrue(service.listStateMachineVersions(machine).isEmpty());
+    }
+
+    /** A stack from before the type had a provisioner holds a stub, which names no alias to delete. */
+    @Test
+    void aStubbedAliasIsDeleted() {
+        StackResource stub = stubbedAlias();
+
+        assertDoesNotThrow(() -> aliases.delete(stub, REGION));
+    }
+
+    /** The rollback deletes the alias the update made and leaves the stub, which the stack can still delete. */
+    @Test
+    void aStubbedAliasIsDeletedAfterAnUpdateThatRolledBack() {
+        String version = publishedVersion().getPhysicalId();
+        StackResource r = updated(aliases, stubbedAlias(), aliasProps("live", "first", version),
+                aliasProps("live", "second", version));
+        assertRouted(machine + ":live", "second", version);
+
+        assertTrue(aliases.rollbackUpdate(r));
+
+        assertTrue(service.listStateMachineAliases(machine).isEmpty());
+        assertEquals(STUB_ID, r.getPhysicalId());
+        assertDoesNotThrow(() -> aliases.delete(r, REGION));
+    }
+
+    private static StackResource stubbedAlias() {
+        return ProvisionContexts.resource("AWS::StepFunctions::StateMachineAlias", STUB_ID,
+                Map.of("Arn", "arn:aws:stub:::Thing"));
     }
 }

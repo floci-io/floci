@@ -172,6 +172,13 @@ public class StepFunctionsAliasCfnProvisioner implements CfnSnapshotUndo {
     }
 
     @Override
+    public void delete(StackResource resource, String region) {
+        if (!CfnResourceDispatcher.isStub(resource.getPhysicalId(), resource.getAttributes())) {
+            delete(resource.getResourceType(), resource.getPhysicalId(), region);
+        }
+    }
+
+    @Override
     public void delete(String resourceType, String physicalId, String region) {
         CfnDeletes.safeDelete("Step Functions state machine alias", physicalId,
                 () -> stepFunctions.deleteStateMachineAlias(physicalId), "ResourceNotFound");
