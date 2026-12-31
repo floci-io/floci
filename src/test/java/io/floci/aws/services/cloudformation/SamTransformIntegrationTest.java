@@ -294,6 +294,53 @@ class SamTransformIntegrationTest {
     }
 
     @Test
+    void samScheduleV2EventCreatesTheScheduleAndTheRoleItInvokesTheFunctionAs() {
+        String stackName = "sam-schedule-v2-" + Long.toString(System.nanoTime(), 36);
+        String functionName = stackName + "-fn";
+        String scheduleName = stackName + "-schedule";
+        stacksToDelete.add(stackName);
+
+        createStack(stackName, """
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Fn:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      FunctionName: %s
+                      Runtime: nodejs22.x
+                      Handler: index.handler
+                      InlineCode: "exports.handler = async () => ({ statusCode: 200 });"
+                      Events:
+                        Nightly:
+                          Type: ScheduleV2
+                          Properties:
+                            Name: %s
+                            ScheduleExpression: rate(1 day)
+                """.formatted(functionName, scheduleName));
+        waitForStackStatus(stackName, "CREATE_COMPLETE");
+
+        String roleArn = given()
+        .when()
+            .get("/schedules/" + scheduleName)
+        .then()
+            .statusCode(200)
+            .body("ScheduleExpression", equalTo("rate(1 day)"))
+            .body("FlexibleTimeWindow.Mode", equalTo("OFF"))
+            .body("Target.Arn", equalTo("arn:aws:lambda:us-east-1:000000000000:function:" + functionName))
+            .extract().path("Target.RoleArn");
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "GetRolePolicy")
+            .formParam("RoleName", roleArn.substring(roleArn.lastIndexOf('/') + 1))
+            .formParam("PolicyName", "FnNightlyLambdaPolicy")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body(containsString("lambda:InvokeFunction"));
+    }
+
+    @Test
     @Tag("docker")
     void samFunction_withAutoPublishAlias_createsVersionAndAlias() throws Exception {
         String stackName = "sam-alias-stack";
