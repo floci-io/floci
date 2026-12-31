@@ -78,8 +78,8 @@ class RedshiftDataAsyncServiceTest {
         try (RedshiftDataExecutor executor = new RedshiftDataExecutor(1, 4, 1)) {
             RedshiftDataStatementStore store = new RedshiftDataStatementStore(24, Clock.systemUTC());
             RedshiftDataService service = new RedshiftDataService(resolver, factory, store, mapper, null, executor, publisher);
-            ObjectNode request = mapper.createObjectNode().put("WithEvent", true).put("WaitTimeSeconds", 5);
-            request.putArray("Sqls").add("SELECT 1").add("SELECT 2");
+            ObjectNode request = RedshiftDataRequests.batch(
+                    mapper.createObjectNode().put("WithEvent", true).put("WaitTimeSeconds", 5), "SELECT 1", "SELECT 2");
             String id = service.batchExecuteStatement(request, "us-east-1").path("Id").asString();
             assertEquals(RedshiftDataStatementStore.Status.FINISHED, store.getForAccount("000000000000", id).status,
                     () -> store.getForAccount("000000000000", id).error);
