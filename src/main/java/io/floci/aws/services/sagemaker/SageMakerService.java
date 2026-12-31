@@ -580,6 +580,7 @@ public class SageMakerService {
     }
 
     /**
+     * Training workers do not survive a restart. Finish interrupted jobs before returning so waiters can exit.
      * Brings the persisted endpoints back after Floci restarts. Shutdown stops their containers
      * ({@link SageMakerEndpointManager#stopManagedContainers}), so an endpoint stored {@code InService}, or still
      * {@code Creating}, has nothing behind it. Each goes back to {@code Creating} and is started again from its
@@ -610,8 +611,42 @@ public class SageMakerService {
                 }
             }
         }
+        try {
+            finishInterruptedTrainingJobs();
+        } catch (RuntimeException e) {
+            LOG.error("Failed to restore persisted SageMaker training jobs at startup", e);
+        }
         if (failure != null) {
             throw failure;
+        }
+    }
+
+    private void finishInterruptedTrainingJobs() {
+        if (trainingJobStore instanceof AccountAwareStorageBackend<TrainingJobResource> aware) {
+            aware.moveLegacyEntriesToTheDefaultAccount();
+        }
+        for (AccountEntry<TrainingJobResource> entry : AccountAwareStorageBackend.entriesInEveryAccount(
+                trainingJobStore, regionResolver.getDefaultAccountId(), key -> true)) {
+            TrainingJobResource job = entry.value();
+            boolean stopping = "Stopping".equals(job.trainingJobStatus);
+            if (!stopping && !"InProgress".equals(job.trainingJobStatus)) {
+                continue;
+            }
+            if (job.containerId != null) {
+                try {
+                    trainingRunner.removeContainer(job.containerId);
+                } catch (RuntimeException e) {
+                    LOG.warnv(e, "Could not remove interrupted training container for {0}", job.trainingJobArn);
+                }
+                job.containerId = null;
+            }
+            job.trainingJobStatus = stopping ? "Stopped" : "Failed";
+            job.secondaryStatus = job.trainingJobStatus;
+            if (!stopping) {
+                job.failureReason = "Floci restarted before the training job finished.";
+            }
+            job.trainingEndTime = nowMillis();
+            putInAccount(trainingJobStore, entry.accountId(), entry.key(), job);
         }
     }
 

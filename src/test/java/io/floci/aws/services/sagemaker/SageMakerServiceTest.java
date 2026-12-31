@@ -718,6 +718,66 @@ class SageMakerServiceTest {
         return job;
     }
 
+    @Test
+    void restartFailsInterruptedTrainingAndPreservesTheResultOnLaterRestarts() {
+        InMemoryStorage<String, TrainingJobResource> jobs = spy(new InMemoryStorage<>());
+        SageMakerTrainingRunner runner = mock(SageMakerTrainingRunner.class);
+        doThrow(new IllegalStateException("Docker unavailable")).when(runner).removeContainer("old-container");
+        TrainingJobResource run = trainingJob("InProgress");
+        run.secondaryStatus = "Training";
+        run.containerId = "old-container";
+        jobs.put("us-east-1::demo-job", run);
+        clearInvocations(jobs);
+        SageMakerService service = new SageMakerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), jobs, new RegionResolver("us-east-1", DEFAULT_ACCOUNT), mapper,
+                mock(SageMakerEndpointManager.class), runner);
+        service.restorePersistedRuntime();
+
+        JsonNode request = mapper.createObjectNode().put("TrainingJobName", "demo-job");
+        JsonNode result = service.describeTrainingJob(request, "us-east-1");
+        assertEquals("Failed", result.path("TrainingJobStatus").asString());
+        assertEquals("Failed", result.path("SecondaryStatus").asString());
+        assertTrue(result.path("FailureReason").asString().contains("restart"));
+        assertTrue(result.path("TrainingEndTime").asDouble() > 0);
+        assertNull(jobs.get("us-east-1::demo-job").orElseThrow().containerId);
+
+        service.restorePersistedRuntime();
+        assertEquals(result, service.describeTrainingJob(request, "us-east-1"));
+        verify(jobs).put("us-east-1::demo-job", run);
+        verify(runner).removeContainer("old-container");
+    }
+
+    @Test
+    void restartRecoversTrainingInItsOwnAccountAndLeavesCompletedJobsAlone() {
+        WorkerFixture fixture = workerFixture();
+        String key = "us-east-1::demo-job";
+        TrainingJobResource completed = trainingJob("Completed");
+        completed.accountId = DEFAULT_ACCOUNT;
+        completed.trainingEndTime = 1234L;
+        fixture.jobs().putForAccount(DEFAULT_ACCOUNT, key, completed);
+
+        fixture.service().restorePersistedRuntime();
+
+        assertEquals("Failed", fixture.jobs().getForAccount(OTHER_ACCOUNT, key).orElseThrow().trainingJobStatus);
+        TrainingJobResource saved = fixture.jobs().getForAccount(DEFAULT_ACCOUNT, key).orElseThrow();
+        assertEquals("Completed", saved.trainingJobStatus);
+        assertEquals(1234L, saved.trainingEndTime);
+    }
+
+    @Test
+    void restartFinishesARequestedStop() {
+        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
+        TrainingJobResource job = trainingJob("Stopping");
+        jobs.put("us-east-1::demo-job", job);
+
+        service(jobs).restorePersistedRuntime();
+
+        assertEquals("Stopped", job.trainingJobStatus);
+        assertEquals("Stopped", job.secondaryStatus);
+        assertNull(job.failureReason);
+        assertTrue(job.trainingEndTime > 0);
+    }
+
     private String describeStatus(SageMakerService service, String name) throws Exception {
         return service.describeTrainingJob(mapper.readTree("{\"TrainingJobName\":\"" + name + "\"}"), "us-east-1")
                 .path("TrainingJobStatus").asString();

@@ -174,8 +174,13 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         stopRequested.add(job.trainingJobName);
         String id = job.containerId != null ? job.containerId : containers.remove(job.trainingJobName);
         if (id != null) {
-            lifecycleManager.stopAndRemove(id, null);
+            removeContainer(id);
         }
+    }
+
+    // Startup has no worker to consume a stop request. Only remove the recorded container.
+    void removeContainer(String id) {
+        lifecycleManager.stopAndRemove(id, null);
     }
 
     @Override
