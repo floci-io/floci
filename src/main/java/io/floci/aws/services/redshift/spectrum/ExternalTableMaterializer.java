@@ -1052,10 +1052,12 @@ public class ExternalTableMaterializer {
                 // before a key exists: a scratch bucket that is not ours must see no write and no delete
                 prepareScratchBucket(session.accountId());
                 scratchKey = SCRATCH_KEY_PREFIX + UUID.randomUUID() + ".csv";
-                String partition = AwsRegions.partitionFor(config.defaultRegion());
-                scratchSession = openScratchSession(session.accountId(), roleSession, partition);
-                iamService.registerScratchResource(scratchSession.accessKeyId(),
-                        S3ResourceArns.object(partition, SCRATCH_BUCKET, scratchKey));
+                if (s3Service.checksAccess()) {
+                    String partition = AwsRegions.partitionFor(config.defaultRegion());
+                    scratchSession = openScratchSession(session.accountId(), roleSession, partition);
+                    iamService.registerScratchResource(scratchSession.accessKeyId(),
+                            S3ResourceArns.object(partition, SCRATCH_BUCKET, scratchKey));
+                }
                 readWithDuckDb(session.accountId(), roleSession, scratchSession, table, sources,
                         config.services().redshift().spectrumMaxRows(), scratchKey, pin);
                 long rows;

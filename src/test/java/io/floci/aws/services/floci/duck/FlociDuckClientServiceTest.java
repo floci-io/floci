@@ -240,7 +240,7 @@ class FlociDuckClientServiceTest {
         assertEquals("s3://scratch/out.csv", body.path("output_s3_path").asString());
         assertEquals("CREATE OR REPLACE TEMPORARY SECRET floci_output (TYPE s3, KEY_ID 'ASIAWRITER', "
                 + "SECRET 'writer''secret', SESSION_TOKEN 'writer-token', REGION 'eu-west-1', "
-                + "ENDPOINT '127.0.0.1:4566', URL_STYLE 'path', USE_SSL false, SCOPE 's3://scratch');\n"
+                + "ENDPOINT '127.0.0.1:4566', URL_STYLE 'path', USE_SSL false, SCOPE 's3://scratch/');\n"
                 + "SET s3_session_token = 'reader-token';\nSET threads = 1;", body.path("setup_sql").asString());
     }
 
@@ -304,7 +304,7 @@ class FlociDuckClientServiceTest {
 
         assertEquals("CREATE OR REPLACE TEMPORARY SECRET floci_bucket_0 (TYPE s3, KEY_ID '111111111111', SECRET 'o''secret', "
                 + "SESSION_TOKEN 'token', REGION 'eu-west-1', ENDPOINT 'floci.internal:4566', URL_STYLE 'path', "
-                + "USE_SSL false, SCOPE 's3://eu-data');\nSET threads = 1;", setup);
+                + "USE_SSL false, SCOPE 's3://eu-data/');\nSET threads = 1;", setup);
         assertEquals("SET threads = 1;", client.withBucketRegions("SET threads = 1;", null, null, null,
                 "SELECT * FROM read_csv('s3://us-data/b.csv') JOIN read_csv('s3://unknown/c.csv') USING (id)"));
     }

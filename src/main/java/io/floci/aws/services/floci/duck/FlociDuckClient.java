@@ -320,7 +320,7 @@ public class FlociDuckClient {
         return secret.append(", REGION ").append(literal(region))
                 .append(", ENDPOINT ").append(literal(endpoint.getAuthority()))
                 .append(", URL_STYLE 'path', USE_SSL ").append("https".equals(endpoint.getScheme()))
-                .append(", SCOPE ").append(literal("s3://" + bucket)).append(");\n").toString();
+                .append(", SCOPE ").append(literal("s3://" + bucket + "/")).append(");\n").toString();
     }
 
     /** {@code value} as a DuckDB string literal. */

@@ -1195,7 +1195,7 @@ inside a transaction, including a Data API batch (which runs as one transaction)
 Cold loads and reloads require database privileges to maintain the materialized table and catalog;
 ordinary users with schema USAGE and table SELECT can read an existing committed cache entry.
 Role association and trust are checked before every read, cached or not, and S3 policy checks follow
-the configured enforcement mode, so once the trust of any role in a chain or the bucket's grant is revoked,
+the configured enforcement mode, so once the trust of any role in a chain is revoked, or the role no longer has access to the bucket,
 the next query fails with SQLSTATE `42501`. With `FLOCI_SERVICES_S3_ENFORCE_AUTH=true` or
 `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the floci-duck transfer of
 a cold load or reload is signed with the role's own short-lived session (access key, secret key and

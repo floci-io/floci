@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
@@ -147,7 +148,7 @@ abstract class RedshiftSpectrumRoleChainTestSupport {
         setup.allowLastRole();
         assertEquals(ExternalTableMaterializer.Outcome.CURRENT, setup.query());
 
-        String lastRole = AwsArnUtils.parse(setup.chain.lastArn()).resource().substring("role/".length());
+        String lastRole = AwsArnShapes.roleName(AwsArnUtils.parse(setup.chain.lastArn())).orElseThrow();
         EnforcementFixtures.query(endpoint.getPort(), EnforcementFixtures.auth(ROLE_ACCOUNT, "iam"),
                 "UpdateAssumeRolePolicy", "RoleName", lastRole,
                 "PolicyDocument", EnforcementFixtures.serviceTrust("lambda.amazonaws.com"))
