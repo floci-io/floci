@@ -221,9 +221,9 @@ Some of these are live public names, not sandbox-only ones: with the flag on, `a
 Combine it with `FLOCI_TLS_ENABLED=true` so hardcoded `https://` endpoints work end to end:
 
 - the TLS proxy already serves HTTPS on port 443, where those clients connect;
-- the generated self-signed certificate additionally covers each of those suffixes and `*.<region>.<suffix>` for every published region, plus the multi-label and S3 endpoint forms and each region's EKS OIDC issuer host `oidc.eks.<region>.<suffix>` (flipping the flag regenerates the certificate).
+- the generated self-signed certificate additionally covers each of those suffixes and `*.<region>.<suffix>` for every published region, plus the multi-label and S3 endpoint forms and each region's EKS OIDC issuer host `oidc.eks.<region>.<suffix>` and the ECR API host `api.ecr.<region>.<suffix>` of `FLOCI_DEFAULT_REGION` (flipping the flag regenerates the certificate).
 
-With TLS, set `FLOCI_DNS_SPOOF_AWS_ENDPOINTS` as an environment variable (or `-Dfloci.dns.spoof-aws-endpoints=true`), because the certificate generator does not read `application.yml`; Floci logs a warning at startup if the flag is only set there.
+With TLS, set `FLOCI_DNS_SPOOF_AWS_ENDPOINTS` as an environment variable (or `-Dfloci.dns.spoof-aws-endpoints=true`), because the certificate generator does not read `application.yml`; Floci logs a warning at startup if the flag is only set there. The same holds for `FLOCI_DEFAULT_REGION`, which picks the ECR API host the certificate names.
 
 ### Floci running natively
 
@@ -758,8 +758,8 @@ See [Web Console](../ui/index.md) for running the console and swapping in a thir
 | `FLOCI_SERVICES_ELBV2_ALB_ZONE_RULE` | `aws` | ALB minimum-zone policy: `aws` requires two distinct ordinary Availability Zones in every region; `allow-single-zone` explicitly permits one. Per-region YAML overrides take precedence. |
 | `FLOCI_SERVICES_ELBV2_MOCK` | `false` | When `true`, load balancers are registered but no containers are spawned |
 | `FLOCI_SERVICES_ELBV2_MAX_HEALTH_CHECK_INTERVAL_MILLIS` | `0` | Optional local health probe interval ceiling in milliseconds. Zero preserves target group intervals; positive values accelerate probes without changing their timeouts or success thresholds. Negative values reject startup |
-| `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend HTTP/1.x connections for ordinary HTTP forwarding. Set to `false` for fresh connections per request; WebSocket and TCP transports are unaffected. See [backend connection reuse](../services/elb.md#backend-connection-reuse) |
-| `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | Default idle-pool timeout for backend HTTP/1.x connections, in non-negative seconds; `0` disables expiry. A target's advertised `Keep-Alive` timeout overrides it. Does not time out active responses or WebSockets |
+| `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend HTTP/1.x connections for ordinary HTTP forwarding. Set to `false` for fresh connections per request; HTTP/2 connections to `HTTP2` and `GRPC` target groups, WebSocket and TCP transports are unaffected. See [backend connection reuse](../services/elb.md#backend-connection-reuse) |
+| `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | Default idle-pool timeout for backend HTTP connections, in non-negative seconds; `0` disables expiry. It covers HTTP/2 connections to `HTTP2` and `GRPC` target groups even when reuse is off. An HTTP/1.x target's advertised `Keep-Alive` timeout overrides it. Does not time out active responses or WebSockets |
 | `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC` | `false` | Give each Application and Network Load Balancer an address in each of its subnets, serving every listener, and resolve its DNS name to them. See [addresses in a VPC](../services/elb.md#addresses-in-a-vpc) |
 | `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED` | `true` | Deliver the access logs of Application Load Balancers whose `access_logs.s3.*` attributes enable them |
 | `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` | `60` | How often waiting access log entries are delivered to their buckets |

@@ -4,6 +4,8 @@ import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Filter;
@@ -43,6 +45,32 @@ class Ec2EndpointServicePrivateDnsNameIntegrationTest {
             assertEquals("kinesis.us-east-1.amazonaws.com",
                     describe(ec2, "com.amazonaws.us-east-1.kinesis-streams").privateDnsName());
         }
+    }
+
+    @Test
+    void aServiceOnTheDualStackSuffixAloneReportsItsNameThere() {
+        try (Ec2Client ec2 = client()) {
+            assertEquals("eks-auth.us-east-1.api.aws",
+                    describe(ec2, "com.amazonaws.us-east-1.eks-auth").privateDnsName());
+            assertEquals("eks.us-east-1.amazonaws.com",
+                    describe(ec2, "com.amazonaws.us-east-1.eks").privateDnsName());
+        }
+    }
+
+    /**
+     * The hosts botocore's endpoint ruleset gives eks-auth in each partition, and the ones AWS documents
+     * for S3 Vectors and Aurora DSQL.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "com.amazonaws.us-east-1.eks-auth, us-east-1, eks-auth.us-east-1.api.aws",
+            "com.amazonaws.us-gov-east-1.eks-auth, us-gov-east-1, eks-auth.us-gov-east-1.api.aws",
+            "cn.com.amazonaws.cn-north-1.eks-auth, cn-north-1, eks-auth.cn-north-1.api.amazonwebservices.com.cn",
+            "com.amazonaws.eusc-de-east-1.eks-auth, eusc-de-east-1, eks-auth.eusc-de-east-1.api.amazonwebservices.eu",
+            "com.amazonaws.us-west-2.s3vectors, us-west-2, s3vectors.us-west-2.api.aws",
+            "com.amazonaws.us-east-1.dsql, us-east-1, dsql.us-east-1.api.aws"})
+    void theDualStackSuffixIsThePartitionsOwn(String serviceName, String region, String expected) {
+        assertEquals(expected, Ec2Service.awsServicePrivateDnsName(serviceName, region));
     }
 
     @Test

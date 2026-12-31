@@ -1,8 +1,10 @@
 package io.floci.aws.services.autoscaling.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -13,7 +15,7 @@ public class ScalingPolicy {
     private String policyName;
     private String policyArn;
     private String autoScalingGroupName;
-    private String policyType;          // SimpleScaling | StepScaling | TargetTrackingScaling
+    private String policyType;          // SimpleScaling | StepScaling | TargetTrackingScaling | PredictiveScaling
     private String adjustmentType;      // ChangeInCapacity | ExactCapacity | PercentChangeInCapacity
     private Integer scalingAdjustment;
     private Integer cooldown;
@@ -24,6 +26,8 @@ public class ScalingPolicy {
     private String metricAggregationType;
     private Integer estimatedInstanceWarmup;
     private TargetTrackingConfiguration targetTrackingConfiguration;
+    private PredictiveScalingConfiguration predictiveScalingConfiguration;
+    private Instant predictiveSince;
     private String region;
 
     public ScalingPolicy() {}
@@ -67,6 +71,15 @@ public class ScalingPolicy {
 
     public TargetTrackingConfiguration getTargetTrackingConfiguration() { return targetTrackingConfiguration; }
     public void setTargetTrackingConfiguration(TargetTrackingConfiguration v) { this.targetTrackingConfiguration = v; }
+
+    public PredictiveScalingConfiguration getPredictiveScalingConfiguration() { return predictiveScalingConfiguration; }
+    public void setPredictiveScalingConfiguration(PredictiveScalingConfiguration v) {
+        this.predictiveScalingConfiguration = v;
+    }
+
+    /** When the policy became a predictive one. It has no forecast for the hours before. */
+    public Instant getPredictiveSince() { return predictiveSince; }
+    public void setPredictiveSince(Instant v) { this.predictiveSince = v; }
 
     public String getRegion() { return region; }
     public void setRegion(String v) { this.region = v; }

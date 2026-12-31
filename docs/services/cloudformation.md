@@ -635,6 +635,21 @@ list-typed `Paths` holds a single entry; read it with `Fn::Select` as you would 
 Deleting the stack removes the resources in dependency order and finally the organization itself.
 Deleting a resource that is already gone is tolerated.
 
+## EC2 primary network interface
+
+When CloudFormation launches an `AWS::EC2::Instance`, it uses the interface at
+`DeviceIndex` 0. The instance's `NetworkInterfaces` replace the launch template's list.
+Set `PrivateIpAddress` on that interface to request an address in its subnet.
+To attach an existing interface, specify its `NetworkInterfaceId` instead.
+Specify the subnet on the interface. An existing interface supplies its own
+security groups. Stack deletion and rollback detach it and preserve its address.
+The launch fails with `InvalidParameterCombination` when the instance sets
+`SecurityGroupIds` beside its own `NetworkInterfaces`, where `GroupSet` takes the
+groups, or beside an existing interface from its launch template. `SecurityGroupIds`
+override the groups a launch template puts on a new interface.
+Floci reads these settings only when it launches an instance. It does not attach
+secondary interfaces or apply the `PrivateIpAddresses` list on this path.
+
 ## EC2 instance block devices
 
 When CloudFormation launches an `AWS::EC2::Instance`, it passes `BlockDeviceMappings`
@@ -773,9 +788,10 @@ As in SAM, an `SNS` event subscribes the function to its `Topic` and creates an 
 SAM creates (FIFO when the template's topic is), with a queue policy letting the topic send to it, and the function polls
 the queue through an event source mapping (batch size 10); a map names an existing queue by its `QueueArn` and `QueueUrl`.
 An `EventBridgeRule` or `CloudWatchEvent` event creates an `AWS::Events::Rule` targeting the function and a permission
-letting `events.amazonaws.com` invoke it from that rule. Its `DeadLetterConfig` names a queue by `Arn`, or with
-`Type: SQS` has SAM create one, with a queue policy letting the rule send to it. The events of a function with
-`AutoPublishAlias` reach its alias. The principals, source ARNs and policies are the ones SAM's translator writes, read
+letting `events.amazonaws.com` invoke it from that rule. A `Schedule` event creates the same, with its `Schedule` as the
+rule's `ScheduleExpression`. The `DeadLetterConfig` of these events names a queue by `Arn`, or with `Type: SQS` has SAM
+create one, with a queue policy letting the rule send to it. The events of a function with `AutoPublishAlias` reach its
+alias. The principals, source ARNs and policies are the ones SAM's translator writes, read
 from its source.
 
 ## SAM execution roles
@@ -1486,6 +1502,26 @@ template. A resource declared under that name in the input template takes preced
 If two APIs generate the same SAM stage logical ID and the input template declares no
 resource under that ID, using it in `DependsOn` returns `ValidationError`.
 [AWS SAM generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-api.html)
+
+## SAM HTTP API stages
+
+The `StageName` of an `AWS::Serverless::HttpApi` names the stage SAM generates, so `StageName: prod`
+serves the API under `/prod`. Without one the stage is `$default`, served at the root. As in SAM,
+`StageName` is not accepted in `Globals.HttpApi`.
+
+`!Ref MyHttpApi.Stage` returns the stage name. `DependsOn` accepts the logical ID SAM gives the stage:
+`MyHttpApiApiGatewayDefaultStage` for `$default`, `MyHttpApiProdStage` for an alphanumeric literal such
+as `Prod`, and `MyHttpApiStage` for an intrinsic. Floci resolves each to `MyHttpApiApiDefaultStage`, the
+logical ID in its processed template, whatever the stage is named.
+[AWS SAM generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-httpapi.html)
+
+An update that changes the `StageName` of an `AWS::ApiGatewayV2::Stage`, declared or generated, creates
+the new stage and deletes the old one once the update commits. A name the API already has fails the update.
+So does a new `ApiId` under the same name.
+
+A new stage whose `StageName` resolves to `AWS::NoValue` fails, on an HTTP API as well: SAM passes an
+intrinsic on without reading it, and `AWS::ApiGatewayV2::Stage` requires the name. Use `$default` instead
+of `AWS::NoValue` in the condition.
 
 ## Explicit SAM REST API authentication
 

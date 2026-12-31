@@ -1974,6 +1974,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int latestRestorableLagSeconds();
 
         /**
+         * MiB of point-in-time recovery history each table keeps, at least 1. Past that, the oldest changes are
+         * dropped. AWS keeps every change for the whole recovery period.
+         * Env: FLOCI_SERVICES_DYNAMODB_POINT_IN_TIME_HISTORY_MB
+         */
+        @WithDefault("16")
+        int pointInTimeHistoryMb();
+
+        /**
          * Open shards in each DynamoDB stream of the native engine. An item's changes always go to the shard its
          * partition key picks, so they stay in order. AWS gives each table partition a shard of its own.
          * Env: FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT
@@ -5258,7 +5266,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean backendKeepAlive();
 
-        /** Default idle-pool timeout in seconds; zero disables expiry. Target Keep-Alive may override it. */
+        /**
+         * Default idle-pool timeout in seconds, for HTTP/1.x and HTTP/2 connections; zero disables expiry. An HTTP/1.x
+         * target's Keep-Alive may override it.
+         */
         @WithDefault("60")
         int backendKeepAliveTimeoutSeconds();
 

@@ -6,6 +6,8 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.fis.model.ExperimentTemplate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -211,11 +213,12 @@ class FisApiFaultsTest {
         assertTrue(service.activeApiFaults(REGION).isEmpty());
     }
 
-    @Test
-    void aStreamActionIsAFaultOnItsStreamsUntilItsDurationRunsOut() throws Exception {
-        String id = start(createStreamTemplate("40", "PT1M"));
+    @ParameterizedTest
+    @EnumSource(FisStreamFault.Kind.class)
+    void aStreamActionIsAFaultOnItsStreamsUntilItsDurationRunsOut(FisStreamFault.Kind kind) throws Exception {
+        String id = start(createStreamTemplate(kind, "40", "PT1M"));
 
-        assertEquals(List.of(new FisStreamFault(40, Set.of(STREAM_ARN))), service.activeStreamFaults(REGION));
+        assertEquals(List.of(new FisStreamFault(kind, 40, Set.of(STREAM_ARN))), service.activeStreamFaults(REGION));
         assertTrue(service.activeApiFaults(REGION).isEmpty());
 
         clock.advance(Duration.ofSeconds(61));
@@ -223,21 +226,23 @@ class FisApiFaultsTest {
         assertEquals("completed", experiment(id).path("state").path("status").asString());
     }
 
-    @Test
-    void aStreamActionsParametersAreChecked() {
-        AwsException percentage = assertThrows(AwsException.class, () -> createStreamTemplate("101", "PT1M"));
+    @ParameterizedTest
+    @EnumSource(FisStreamFault.Kind.class)
+    void aStreamActionsParametersAreChecked(FisStreamFault.Kind kind) {
+        AwsException percentage = assertThrows(AwsException.class, () -> createStreamTemplate(kind, "101", "PT1M"));
         assertTrue(percentage.getMessage().contains("from 1 to 100"), percentage.getMessage());
-        AwsException duration = assertThrows(AwsException.class, () -> createStreamTemplate("100", "PT13H"));
+        AwsException duration = assertThrows(AwsException.class, () -> createStreamTemplate(kind, "100", "PT13H"));
         assertTrue(duration.getMessage().contains("one minute to 12 hours"), duration.getMessage());
     }
 
-    private String createStreamTemplate(String percentage, String duration) throws Exception {
+    private String createStreamTemplate(FisStreamFault.Kind kind, String percentage, String duration)
+            throws Exception {
         return createTemplate("""
                 {"streams":{"resourceType":"aws:kinesis:stream","resourceArns":["%s"],"selectionMode":"ALL"}}
-                """.formatted(STREAM_ARN), actions("throttle", """
+                """.formatted(STREAM_ARN), actions("impair", """
                 {"actionId":"%s","targets":{"KinesisStreams":"streams"},
                  "parameters":{"percentage":"%s","duration":"%s"}}
-                """.formatted(FisStreamFault.ACTION_ID, percentage, duration)));
+                """.formatted(kind.actionId(), percentage, duration)));
     }
 
     private FisService service(boolean anyService) {

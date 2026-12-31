@@ -97,13 +97,8 @@ public class Route53CfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public JsonNode attributeValue(String resourceType, String attributeName, String value) {
-        if (HOSTED_ZONE.equals(resourceType) && "NameServers".equals(attributeName)) {
-            // Stack state stores assigned DNS names as comma-separated text.
-            List<String> nameServers = value.isEmpty() ? List.of() : List.of(value.split(","));
-            return MAPPER.valueToTree(nameServers);
-        }
-        return CfnResourceProvisioner.super.attributeValue(resourceType, attributeName, value);
+    public Map<String, Set<String>> commaListAttributes() {
+        return Map.of(HOSTED_ZONE, Set.of("NameServers"));
     }
 
     @Override

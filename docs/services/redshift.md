@@ -422,13 +422,19 @@ INSERT INTO events VALUES (1, JSON_PARSE('{"a":[1,2]}'), TO_VARBYTE('6162', 'hex
 SELECT JSON_SERIALIZE(doc), FROM_VARBYTE(raw, 'utf8') FROM events;
 ```
 
+Floci supports PartiQL dot and bracket navigation into `SUPER` values (`doc.a[0].b`, `doc['k']`, `doc."MixedCase"`, `JSON_PARSE(...).a`)
+in `SELECT`, `WHERE`, `JOIN`, `GROUP BY`, `HAVING`, `ORDER BY`, CTEs, subqueries, and DML, for both Simple Query and Extended Query.
+Navigation runs in lax mode: missing keys, out-of-bounds or negative array subscripts, and navigation through non-objects or non-arrays
+return SQL `NULL`. Scalar casts on navigated or bare `SUPER` expressions (`::varchar`, `::int`, `::bigint`, `::numeric`, `::boolean`, `::date`,
+`::timestamp`, `CAST(... AS ...)`) unquote strings, map JSON `null` to SQL `NULL`, and return SQL `NULL` when the value cannot be cast.
+
 Floci keeps both as PostgreSQL domains, `varbyte` over `bytea` and `super` over `jsonb`, so some things differ from Amazon Redshift:
 
 - The length of `VARBYTE(n)` is not enforced.
 - A `SUPER` object's keys are in `jsonb` order, shorter keys first and then by bytes, not in the order the JSON gave them.
 - A `VARBYTE` column read as it is comes back in PostgreSQL's `bytea` form (`\x6162`), not as `6162`. Read it with `FROM_VARBYTE(value, 'hex')`.
 - A `VARCHAR` or an integer does not cast to `VARBYTE`: use `TO_VARBYTE`.
-- PartiQL navigation into a `SUPER` value (`doc.a[0]`), `JSON_SIZE`, `IS_OBJECT`, `IS_ARRAY` and the other `SUPER` functions are not supported.
+- `FROM` array unnesting (`FROM orders o, o.items i`), object unpivoting, `JSON_SIZE`, `IS_OBJECT`, `IS_ARRAY`, untyped dynamic comparisons without casts, and the other `SUPER` functions are not supported.
 - `JSON_TYPEOF` of an untyped literal is ambiguous with PostgreSQL's own `json_typeof`: give it a `JSON_PARSE` result or a `::super` cast.
 
 See AWS's [SUPER type](https://docs.aws.amazon.com/redshift/latest/dg/r_SUPER_type.html),
@@ -515,6 +521,22 @@ The proxy rewrites Redshift's conditional expressions into PostgreSQL's `COALESC
 
 Calls inside `CREATE PROCEDURE`, `CREATE FUNCTION`, and `DO` dollar-quoted SQL/PL/pgSQL bodies are rewritten recursively. With more than one search value, `DECODE` becomes a `CASE` over `floci_internal.decode_index(ARRAY[expr, search, ...])`, which evaluates `expr` once. Only the selected result is evaluated, but every search value is. Calls nested more than 100 levels deep are not rewritten.
 
+## SELECT TOP
+
+The proxy rewrites `SELECT TOP n` into a `LIMIT n` at the end of the same query, after its `ORDER BY`:
+
+```sql
+SELECT TOP 10 salesid, qty FROM sales ORDER BY qty DESC;
+SELECT TOP 3 DISTINCT sellerid FROM sales ORDER BY sellerid;
+```
+
+Each `TOP` limits only its own query, so it works in a subquery, a common table expression, one branch of a `UNION`,
+`INTERSECT` or `EXCEPT`, `CREATE TABLE AS`, `INSERT INTO ... SELECT`, a cursor, and the body of a procedure or function.
+`n` is an integer literal and comes before `DISTINCT` or `ALL`. As on Redshift, a query with both `TOP` and `LIMIT`
+fails: here it is a PostgreSQL syntax error (SQLSTATE `42601`).
+
+The proxy does not read the query of an `UNLOAD` or a string that a procedure runs with `EXECUTE`, so `TOP` fails there.
+
 ## Aggregate and window functions
 
 These Redshift functions work as an aggregate or with an `OVER` clause, except where noted:
@@ -546,7 +568,7 @@ with `EXECUTE`, so they fail there.
 
 - **Only newer snapshots are copied.** A snapshot taken before copy was enabled stays where it is, as does a snapshot of a cluster whose copy was later disabled.
 - **A copy is a separate snapshot in the destination Region.** It keeps the source's identifier, cluster identifier and type, gets an ARN in the destination Region, reports `SourceRegion`, and carries the copy grant's `KmsKeyId` when the cluster has one. `DescribeClusterSnapshots`, `DeleteClusterSnapshot`, `RestoreFromClusterSnapshot` and the tagging actions use the copy when the request's Region has one, and the snapshot itself otherwise.
-- **The dump is copied to its own file.** Copies live under `<persistent-path>/redshift-dumps/<account>/copies/<region>/`.
+- **The dump is copied to its own file.** Copies live under `<persistent-path>/redshift-dumps/<account>/copies/<region>/`, in `memory` mode in a [directory of the run](../configuration/storage.md#files-of-a-run-in-memory-mode).
 - **Copies are independent of the source.** Deleting the source snapshot leaves the copy, and deleting a copy does not bring it back: the source remembers the Regions it was carried to. A copy interrupted by a restart is finished by the next sweep without a second dump.
 - **Hybrid storage can lose a copy after a crash.** The copy is written before the source is marked, but hybrid storage flushes in the background and does not report a failed write. If the copy's write fails and the source's succeeds, a crash before the next flush leaves the source marked as copied without a copy, and later sweeps skip it. Persistent and WAL storage report the failed write before the source is marked, so a crash there leaves the snapshot to be copied again.
 - **Retention.** Copied automated snapshots follow the cluster's current `RetentionPeriod`, so `ModifySnapshotCopyRetentionPeriod` changes existing ones. Copied manual snapshots keep the `ManualSnapshotRetentionPeriod` they were copied with; `-1` keeps them until deleted. Retention counts from the source snapshot's creation time.
@@ -1034,16 +1056,23 @@ print(cluster["Cluster"]["Endpoint"])
 
 ## SQL Interceptor
 
-Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire protocol and rewrites common Redshift-specific table DDL so it runs on the plain PostgreSQL backend.
+Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire protocol and rewrites common Redshift-specific table DDL and query syntax so it runs on the plain PostgreSQL backend.
 
 ### DDL compatibility
 
 - Redshift-only table DDL keywords are stripped before the statement is forwarded: `DISTSTYLE ALL|EVEN|KEY|AUTO`, `DISTKEY (<col>)` and column-level `DISTKEY`, `[COMPOUND|INTERLEAVED] SORTKEY (<cols>)` and column-level `SORTKEY`, and `ENCODE <codec>` for the real Redshift column encodings (`raw`, `az64`, `bytedict`, `delta`, `delta32k`, `lzo`, `mostly8`, `mostly16`, `mostly32`, `runlength`, `text255`, `text32k`, `zstd`) or `auto`.
-- The rewrite only runs when the statement's first keyword is `CREATE TABLE` or `ALTER TABLE`. A `SELECT`, `INSERT`, function body, or string literal that merely contains one of these keywords is forwarded byte-for-byte. Single-quoted and dollar-quoted string literals are masked before the rewrite, so a keyword inside a quoted value (including in a later statement of a multi-statement query) is preserved.
+- This rewrite only runs when the statement's first keyword is `CREATE TABLE` or `ALTER TABLE`. A `SELECT`, `INSERT`, function body, or string literal that merely contains one of these keywords keeps it. The [query rewrites](#catalog-and-query-compatibility) below still apply to such a statement. Single-quoted and dollar-quoted string literals are masked before the rewrite, so a keyword inside a quoted value (including in a later statement of a multi-statement query) is preserved.
 - Columns legitimately named `distkey`, `sortkey`, or `encode` survive.
 
 ### Catalog and query compatibility
 
+- [Date and time functions](#date-and-time-functions) such as `DATEADD`, [conditional expressions](#conditional-expressions) such as `NVL`, and [aggregate and window functions](#aggregate-and-window-functions) such as `LISTAGG` are rewritten as their own sections describe.
+- PartiQL navigation into a `SUPER` value, such as `doc.a[0].b`, and casts of the result are rewritten as [SUPER and VARBYTE](#super-and-varbyte) describes.
+- `QUALIFY` is rewritten into a derived table that PostgreSQL filters with `WHERE`, without adding columns to the result. It can use window functions and select-list aliases, and works in subqueries, common table expressions, `CREATE TABLE AS`, `INSERT ... SELECT`, views, and procedure and function bodies. Its limitations are:
+    - `SELECT *` over `NATURAL JOIN` or `JOIN ... USING`, or over a relation whose columns the proxy cannot work out from the statement, is not rewritten, so PostgreSQL rejects the `QUALIFY`. An ordinary table is fine.
+    - When a table has a column with the same name as a select-list alias, `QUALIFY` uses the column, as Redshift does. It uses the alias instead when the alias is a constant, a window function, or an aggregate, when the query has `GROUP BY` or `HAVING`, or when `FROM` uses `JOIN ... USING`. Even then, the column still wins if the alias's own expression references it, or (without `JOIN ... USING`) when a subquery or CTE in `FROM` has a column with that name. For example, `SELECT grp, SUM(amt) AS amt FROM t GROUP BY grp QUALIFY RANK() OVER (ORDER BY amt DESC) = 1` keeps the ungrouped `amt` column and PostgreSQL rejects it; repeat `SUM(amt)` in `QUALIFY` as a workaround.
+    - Checking for such a column can make PostgreSQL read every column of the `FROM` tables, so a user with only column-level `SELECT` grants can get a permission error when `QUALIFY` references an alias.
+    - The proxy does not read the query of an `UNLOAD` or a string that a procedure runs with `EXECUTE`, so `QUALIFY` fails there.
 - A query that reads `pg_attrdef` has its `adsrc` column, which Redshift keeps and PostgreSQL 12 removed, read as `pg_get_expr(adbin, adrelid)`. The Spark Redshift connector looks up identity columns this way before a write.
 - An `UNLOAD` query may leave a derived table unnamed, as in `SELECT * FROM (SELECT ...)`, which Redshift accepts and PostgreSQL 15 does not. Floci names such a table before running the query. Only a parenthesized `SELECT` or `WITH` after `JOIN`, or after the `FROM` of a `SELECT`, is named; `EXTRACT(year FROM (...))` and `x IS DISTINCT FROM (...)` are left as written.
 
@@ -1187,7 +1216,7 @@ Temporary transfer objects and staging tables are cleaned up independently of ca
 Extended Query loads retain a connection-local fingerprint until its transaction completes;
 the fingerprint becomes shared only after confirmed commit and is discarded on rollback.
 Creating an external schema or table
-inside a transaction, including a Data API batch (which runs as one transaction), is rejected before changing the catalogs: AWS does not allow `CREATE EXTERNAL TABLE` inside a transaction block (SQLSTATE `25001`).
+inside a transaction, including a Data API batch that runs as one transaction (any but an `AUTO_COMMIT` one), is rejected before changing the catalogs: AWS does not allow `CREATE EXTERNAL TABLE` inside a transaction block (SQLSTATE `25001`).
 Cold loads and reloads require database privileges to maintain the materialized table and catalog;
 ordinary users with schema USAGE and table SELECT can read an existing committed cache entry.
 Role association and trust are checked before every read, cached or not, and S3 policy checks follow
@@ -1268,7 +1297,8 @@ If the Glue database was already deleted, the remaining local schema can still b
 `CASCADE` removes the local schema and its dependent objects. `DROP EXTERNAL DATABASE` and
 multi-object DROP statements are outside this implementation.
 
-Run these catalog changes outside explicit transactions and Data API batches. Floci rejects them
+Run these catalog changes outside explicit transactions and Data API batches that run as one
+transaction; a batch with `ExecutionMode` set to `AUTO_COMMIT` runs them. Floci rejects the others
 with SQLSTATE `25001` before changing Glue or PostgreSQL because it cannot roll back Glue changes
 with a PostgreSQL transaction. The schema transaction restriction is an emulator limitation.
 Glue and PostgreSQL updates do not form a distributed transaction: an infrastructure failure after
@@ -1673,7 +1703,10 @@ order) through its own S3 service and streams the rows into the backing PostgreS
   compatible with output from `UNLOAD ... MANIFEST`. Missing files marked `mandatory: true` abort the load.
   When `mandatory` is omitted, it defaults to `false`. All entries in the manifest must reside in the same S3
   bucket as the manifest file itself; cross-bucket manifest entries are rejected as an intentional deviation.
-- `IGNOREHEADER` and `HEADER` skip lines from the start of every resolved object, as AWS does for a parallel load of several files.
+- `IGNOREHEADER <n>` and `HEADER` skip headers from the start of every resolved object, as AWS does
+  for a parallel load of several files. For CSV, they count logical CSV records rather than physical
+  lines: a quoted header spanning several lines counts as one record. For non-CSV input, they
+  continue to skip physical lines.
 - `IGNOREBLANKLINES` skips empty physical records, including CRLF records. Whitespace-only fields,
   quoted empty strings and empty lines inside quoted CSV fields remain data. Without this option,
   an empty text or CSV record is a load error.
@@ -1799,7 +1832,7 @@ runs the `COPY` over a connection to the cluster proxy. See [Firehose](firehose.
 - DDL rewriting works in both Simple Query (`'Q'`) and Extended Query (`Parse`) flows. COPY and
   UNLOAD interception in Extended Query is limited to zero-parameter statements fully present in
   `Parse`; parameterized statements fail open to PostgreSQL.
-- The rewrite is textual (regex-based). It masks single-quoted string literals first, so `DEFAULT` / `CHECK` string values are safe, but it is **not** comment-aware and does not recognize escape strings (`E'...'`): an apostrophe inside a `--` or `/* */` comment can make the rewrite skip a Redshift clause. That fails safe: the statement then reaches PostgreSQL, which returns its own syntax error, but avoid apostrophes-in-comments in `CREATE TABLE` / `ALTER TABLE`.
+- The table DDL rewrite is textual (regex-based), while statement splitting, statement-probe comment stripping, and string-literal masking are comment-aware and handle nested block comments, `--` line comments, double-quoted identifiers, escape strings (`E'...'`), and dollar-quoted literals (`$$...$$`, `$tag$...$tag$`). `DEFAULT` / `CHECK` string values are masked before DDL regexes run, and apostrophes or semicolons inside comments, literals, or quoted identifiers do not confuse literal masking or statement splitting. Comments and double-quoted identifiers remain in place so the DDL and `pg_attrdef` rewrites can see them; any unrecognized clause fails safe and reaches PostgreSQL, which returns its own syntax error.
 - A `rewrite` failure or any statement the interceptor does not recognize is forwarded unmodified (fail-open); PostgreSQL then rejects the Redshift-only syntax itself.
 - Simple Query ('Q') messages larger than 16 MiB bypass the interceptor and stream through verbatim without heap buffering; non-query traffic also streams through with no size limit.
 - `GetClusterCredentials` / `GetClusterCredentialsWithIAM` mint a short-lived password held in memory (lost on restart). As in AWS, `GetClusterCredentials` prefixes the returned `DbUser` with `IAM:` when `AutoCreate` is false and `IAMA:` when it is true; that prefixed name is what the auth proxy and Data API accept, and the session runs as the unprefixed PostgreSQL role (`<DbUser>`), creating it as a non-superuser login role when `AutoCreate` is true and failing when it is false and missing. The session authenticates to PostgreSQL as that role itself (Floci sets a random password on the role for the life of the session and restores the stored one afterwards), so PostgreSQL, not Floci, refuses any switch to another user, the role's own `ALTER USER ... SET` defaults apply, and a master or superuser `DbUser` runs with its own permissions. Every user gets `CREATE` and `USAGE` on the `public` schema, as in Redshift. A password login by that role is refused while a temporary credential session holds it. `GetClusterCredentialsWithIAM` runs as the `IAM:<user>` or `IAMR:<role>` PostgreSQL role (auto-created if missing). `DbGroups` grants temporary session-scoped membership in existing database groups (`GRANT ...` while the session is open, revoked on close) and fails if a named group does not exist.

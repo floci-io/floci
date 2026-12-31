@@ -7,6 +7,8 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 import java.util.Map;
@@ -20,8 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The Trino JSON functions Athena queries call, answered by the real floci-duck sidecar through
- * {@link TrinoSqlCompatibility}, with the results Trino gives.
+ * The Trino JSON functions, {@code cardinality}, {@code regexp_like} and {@code regexp_replace} Athena queries call,
+ * answered by the real floci-duck sidecar through {@link TrinoSqlCompatibility}, with the results Trino gives.
  */
 @QuarkusTest
 @TestProfile(SidecarContainersProfile.class)
@@ -160,5 +162,139 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
                     () -> row(duck, "SELECT cardinality(" + value + ") AS n"), value);
             assertTrue(refused.getMessage().contains("for function cardinality"), refused.getMessage());
         }
+    }
+
+    @Test
+    void regexpLikeFindsThePatternAnywhereInTheString() {
+        Map<String, Object> row = row(duck, "SELECT regexp_like('1a 2b 14m', '\\d+b') AS inside, "
+                + "regexp_like('plan', '^[a-z]+$') AS anchored, regexp_like('plan 9', '^[a-z]+$') AS not_whole, "
+                + "regexp_like('PLAN', 'plan') AS other_case, regexp_like('PLAN', '(?i)plan') AS any_case, "
+                + "regexp_like('plan', '') AS empty_pattern, regexp_like(NULL, 'a') AS null_string, "
+                + "regexp_like('a', NULL) AS null_pattern");
+
+        assertEquals(true, row.get("inside"));
+        assertEquals(true, row.get("anchored"));
+        assertEquals(false, row.get("not_whole"));
+        assertEquals(false, row.get("other_case"));
+        assertEquals(true, row.get("any_case"));
+        assertEquals(true, row.get("empty_pattern"));
+        assertNull(row.get("null_string"));
+        assertNull(row.get("null_pattern"));
+        assertEquals(List.of("boolean"), types(duck, "SELECT regexp_like('a', 'a') AS m"));
+    }
+
+    @Test
+    void regexpLikeFiltersRowsByAPatternFromAColumn() {
+        List<Map<String, Object>> rows = rows(duck, "SELECT name FROM (VALUES ('plan', '^p'), ('order', '^p'), "
+                + "('Trip', '(?i)^t'), (NULL, '^p'), ('none', NULL)) AS t(name, pattern) "
+                + "WHERE regexp_like(name, pattern) ORDER BY name");
+
+        assertEquals(List.of("Trip", "plan"), rows.stream().map(r -> r.get("name")).toList());
+    }
+
+    @Test
+    void regexpReplaceReplacesOrRemovesEveryMatch() {
+        Map<String, Object> row = row(duck, "SELECT regexp_replace('1a 2b 14m', '\\d+[ab] ') AS removed, "
+                + "regexp_replace('1a 2b 14m', '(\\d+)([ab]) ', '3c$2 ') AS grouped, "
+                + "regexp_replace('1a 2b 14m', '\\d', '#') AS plain, regexp_replace('plan', 'z', '#') AS unmatched, "
+                + "regexp_replace('xxx', '', 'y') AS empty_pattern, regexp_replace('plan', 'l', '') AS empty_replacement");
+
+        assertEquals("14m", row.get("removed"));
+        assertEquals("3ca 3cb 14m", row.get("grouped"));
+        assertEquals("#a #b ##m", row.get("plain"));
+        assertEquals("plan", row.get("unmatched"));
+        assertEquals("yxyxyxy", row.get("empty_pattern"));
+        assertEquals("pan", row.get("empty_replacement"));
+        assertEquals(List.of("varchar", "varchar"), types(duck,
+                "SELECT regexp_replace('a', 'a') AS two, regexp_replace('a', 'a', 'b') AS three"));
+    }
+
+    @Test
+    void regexpReplaceReadsTheReplacementAsTrinoDoes() {
+        Map<String, Object> row = row(duck, "SELECT regexp_replace('abc', 'b', '[$0]') AS whole, "
+                + "regexp_replace('ab', '(a)|(b)', '<$1|$2>') AS group_not_in_the_match, "
+                + "regexp_replace('abc', 'b', '\\$1') AS escaped_dollar, "
+                + "regexp_replace('abc', 'b', 'x\\\\y') AS escaped_backslash, "
+                + "regexp_replace('abc', 'b', '\\\\$0') AS backslash_then_group, "
+                + "regexp_replace('abc', '(b)', '\\1\\t') AS escaped_character, "
+                + "regexp_replace('xxx', '(x)', '$01') AS leading_zero, "
+                + "regexp_replace('xxx', 'x', '$05') AS zero_then_digit, "
+                + "regexp_replace('xxx', '(x)', '$12') AS longest_group, "
+                + "regexp_replace('123456789', '(1)(2)(3)(4)(5)(6)(7)(8)(9)', '$9$1a$10') AS nine_groups");
+
+        assertEquals("a[b]c", row.get("whole"));
+        assertEquals("<a|><|b>", row.get("group_not_in_the_match"));
+        assertEquals("a$1c", row.get("escaped_dollar"));
+        assertEquals("ax\\yc", row.get("escaped_backslash"));
+        assertEquals("a\\bc", row.get("backslash_then_group"));
+        assertEquals("a1tc", row.get("escaped_character"));
+        assertEquals("xxx", row.get("leading_zero"));
+        assertEquals("x5x5x5", row.get("zero_then_digit"));
+        assertEquals("x2x2x2", row.get("longest_group"));
+        assertEquals("91a10", row.get("nine_groups"));
+    }
+
+    /** DuckDB replaces nothing, without an error, when the replacement names a group the pattern lacks. */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', value = {"a; 0", "(a); 1", "((a)(b)); 3", "(?:a)(b); 1", "(?i)(a)(?i:b); 1",
+            "(?P<n>a)(b); 2", "\\((a)\\); 1", "\\\\(a); 1", "[(](a)[^)(]; 1", "[]()](a); 1", "[^]()](a); 1",
+            "[\\](](a); 1", "[[:alpha:](](a); 1", "\\Q(a)(\\E(b); 1", "\\Q((; 0", "()(a|(b))*; 3"})
+    void aPatternsGroupsAreCounted(String pattern, int groups) {
+        Map<String, Object> row = row(duck, "SELECT floci_regexp_groups('" + pattern + "') AS counted, "
+                + "len(regexp_extract_all('', '|' || '" + pattern + "', " + groups + ")) AS taken");
+
+        assertEquals(groups, ((Number) row.get("counted")).intValue());
+        RuntimeException refused = assertThrows(RuntimeException.class, () -> row(duck,
+                "SELECT regexp_extract_all('', '|' || '" + pattern + "', " + (groups + 1) + ") AS v"));
+        assertTrue(refused.getMessage().contains("Pattern has " + groups + " groups"), refused.getMessage());
+    }
+
+    @Test
+    void regexpReplaceIsNullForANullArgument() {
+        Map<String, Object> row = row(duck, "SELECT regexp_replace(NULL, 'a') AS string_of_two, "
+                + "regexp_replace('a', NULL) AS pattern_of_two, regexp_replace(NULL, 'a', 'b') AS string, "
+                + "regexp_replace('a', NULL, 'b') AS pattern, regexp_replace('a', 'a', NULL) AS replacement");
+
+        assertEquals(5, row.size());
+        row.forEach((name, value) -> assertNull(value, name));
+    }
+
+    @Test
+    void regexpReplaceReadsItsArgumentsFromColumnsAndSubqueries() {
+        List<Map<String, Object>> rows = rows(duck, "SELECT regexp_replace(s, p, r) AS v FROM (VALUES "
+                + "(1, 'aba', '(b)', '<$1>'), (2, 'aba', 'a', '$0$0'), (3, NULL, 'a', 'b')) AS t(id, s, p, r) ORDER BY id");
+
+        assertEquals("a<b>a", rows.get(0).get("v"));
+        assertEquals("aabaa", rows.get(1).get("v"));
+        assertNull(rows.get(2).get("v"));
+        assertEquals("a<b>c", row(duck,
+                "SELECT regexp_replace((SELECT 'abc'), (SELECT '(b)'), (SELECT '<$1>')) AS v").get("v"));
+    }
+
+    @Test
+    void regexpReplaceReadsTheReplacementOnlyWhereThePatternMatches() {
+        List<Map<String, Object>> rows = rows(duck, "SELECT regexp_replace(s, p, r) AS v FROM (VALUES "
+                + "(1, 'plan', 'z', '$1'), (2, NULL, 'a', 'a$'), (3, 'plan', NULL, '$a')) AS t(id, s, p, r) ORDER BY id");
+
+        assertEquals("plan", rows.get(0).get("v"));
+        assertNull(rows.get(1).get("v"));
+        assertNull(rows.get(2).get("v"));
+        assertEquals("plan", row(duck, "SELECT regexp_replace('plan', 'z', '${n}') AS v").get("v"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', value = {
+            "(x);   $2;      INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: unknown group 2",
+            "x;     a$;      INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: a$",
+            "x;     $a;      INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: $a",
+            "x;     a\\;     INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: a\\",
+            "(?P<n>x); ${n}; NOT_SUPPORTED: A named group in a replacement is not bridged: ${n}",
+            "(1)(2)(3)(4)(5)(6)(7)(8)(9)(0); $10; NOT_SUPPORTED: A group past 9 in a replacement is not bridged: $10"})
+    void regexpReplaceRefusesAReplacementItCannotFollow(String pattern, String replacement, String message) {
+        RuntimeException refused = assertThrows(RuntimeException.class, () -> rows(duck,
+                "SELECT regexp_replace('1234567890x', '" + pattern + "', '" + replacement + "') AS v"));
+
+        String wholeMessage = "\"Invalid Input Error: " + message.replace("\\", "\\\\") + "\"";
+        assertTrue(refused.getMessage().contains(wholeMessage), refused.getMessage());
     }
 }

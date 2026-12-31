@@ -1,5 +1,7 @@
 package io.floci.aws.core.common.jdbc;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.DriverManager;
@@ -27,6 +29,16 @@ public final class JdbcConnections {
     public static String postgresUrl(String host, int port, String database, String query) {
         String base = "jdbc:postgresql://" + host + ":" + port + "/" + database;
         return query == null || query.isBlank() ? base : base + "?" + query;
+    }
+
+    /**
+     * {@code database} percent-encoded as a JDBC URL path, so that both drivers read back exactly the name given
+     * and nothing in it can start, add or override a connection property. {@link URLEncoder} writes a literal
+     * {@code +} as {@code %2B} and a space as {@code +}, which is replaced by {@code %20}: both drivers decode a
+     * bare {@code +} in the path as a space.
+     */
+    public static String encodeDatabasePath(String database) {
+        return URLEncoder.encode(database, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     /** A connection to {@code url} with the {@code user} and {@code password} properties. */

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.UuidShapes;
@@ -42,6 +43,7 @@ import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 
@@ -72,6 +74,8 @@ import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class SsoAdminService implements Resettable, StoredResourceArns {
+
+    private static final Logger LOG = Logger.getLogger(SsoAdminService.class);
     private static final String BOOTSTRAP_INSTANCE = "instance/ssoins-7223b02a5d9f7c8e";
     private static final String IDENTITY_STORE_ID = "d-9067f2a3c1";
     /** The service principal an organization registers a delegated administrator for IAM Identity Center under. */
@@ -1656,6 +1660,35 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         removePermissionSet(instance, permissionSetArn);
     }
 
+    /**
+     * Marks the roles stored provisionings made before IAM marked Identity Center's roles, in every account that holds
+     * an instance: the portal and a later provisioning look a provisioning's role up only among marked roles, so
+     * without this every assignment provisioned before then would answer GetRoleCredentials with "The provisioned IAM
+     * role no longer exists". Run once the stores are loaded ({@link SsoLegacyRoleStartupHook}).
+     */
+    void markLegacyProvisionedRoles() {
+        int marked = 0;
+        for (AccountAwareStorageBackend.AccountEntry<PermissionSetProvisioning> entry
+                : AccountAwareStorageBackend.entriesOnceInEveryAccount(permissionSetProvisionings, defaultAccountId,
+                        key -> true)) {
+            PermissionSetProvisioning provisioning = entry.value();
+            try {
+                if (RequestScopes.callAs(entry.accountId(), () -> roleProvisioner.markLegacyRole(provisioning,
+                        requireInstance(instanceArnForPermissionSet(provisioning.permissionSetArn()))
+                                .primaryRegion()))) {
+                    marked++;
+                }
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not mark the role of permission set {0} (stored in account {1}) in account {2} "
+                        + "as Identity Center''s", provisioning.permissionSetArn(), entry.accountId(),
+                        provisioning.accountId());
+            }
+        }
+        if (marked > 0) {
+            LOG.infov("Marked {0} role(s) stored provisionings made as Identity Center''s", marked);
+        }
+    }
+
     private void removePermissionSet(SsoInstance instance, String permissionSetArn) {
         getPermissionSet(instance.instanceArn(), permissionSetArn);
         for (PermissionSetProvisioning provisioning : permissionSetProvisionings.scan(key -> true)) {
@@ -2136,7 +2169,8 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             if (permissionSetArn.equals(provisioning.permissionSetArn())) {
                 permissionSetProvisionings.put(permissionSetArn + "::" + provisioning.accountId(),
                         new PermissionSetProvisioning(permissionSetArn, provisioning.accountId(),
-                                "LATEST_PERMISSION_SET_NOT_PROVISIONED", provisioning.roleArn()));
+                                "LATEST_PERMISSION_SET_NOT_PROVISIONED", provisioning.roleArn(),
+                                provisioning.roleId()));
             }
         }
     }

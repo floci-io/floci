@@ -1040,12 +1040,8 @@ public class Ec2QueryHandler {
         // With a primary interface spec the groups travel on it: Terraform's aws_instance sends that
         // shape whenever private_ip or associate_public_ip_address is set. A spec with another device
         // index is a secondary interface, whose groups are not the instance's.
-        if (networkInterfaceDeviceIndex == 0 && !getList(p, "SecurityGroupId").isEmpty()
-                && !getList(p, "NetworkInterface.1.SecurityGroupId").isEmpty()) {
-            throw new AwsException("InvalidParameterCombination",
-                    "Network interfaces and an instance-level security groups may not be specified on "
-                            + "the same request", 400);
-        }
+        Ec2LaunchTemplateInputs.validateInstanceGroups(!getList(p, "SecurityGroupId").isEmpty(),
+                Ec2LaunchTemplateInputs.suppliesInterfaces(p));
         List<String> sgIds = Ec2LaunchTemplateInputs.requestSecurityGroupIds(p);
 
         // UserData is base64-encoded in the wire format
@@ -1083,14 +1079,8 @@ public class Ec2QueryHandler {
                 : Ec2LaunchTemplateInputs.taken(launchTemplateData, p);
         boolean anyInterfaces = suppliedInterfaces
                 || launchTemplateData != null && !launchTemplateData.getNetworkInterfaces().isEmpty();
-        if (p.getFirst("SubnetId") != null && anyInterfaces) {
-            throw new AwsException("InvalidParameterCombination",
-                    "Network interfaces and an instance-level subnet ID may not be specified on the same request", 400);
-        }
-        if (p.getFirst("PrivateIpAddress") != null && anyInterfaces) {
-            throw new AwsException("InvalidParameterCombination",
-                    "Network interfaces and an instance-level private IP address may not be specified on the same request", 400);
-        }
+        Ec2LaunchTemplateInputs.validateInstancePlacement(p.getFirst("SubnetId"), p.getFirst("PrivateIpAddress"),
+                anyInterfaces);
         if (launchTemplateData != null) {
             if (marketType == null && launchTemplateData.getInstanceMarketOptions() != null) {
                 marketType = launchTemplateData.getInstanceMarketOptions().getMarketType();
@@ -1155,11 +1145,7 @@ public class Ec2QueryHandler {
             }
         }
 
-        // AWS only allows DeleteOnTermination=true for a newly created interface.
-        if (Boolean.TRUE.equals(explicitDeleteOnTermination) && networkInterfaceId != null && !networkInterfaceId.isBlank()) {
-            throw new AwsException("InvalidParameterCombination",
-                    "You can specify true for DeleteOnTermination only when creating a new network interface.", 400);
-        }
+        Ec2LaunchTemplateInputs.validateInterfaceDeletion(networkInterfaceId, explicitDeleteOnTermination);
 
         String shutdownBehavior = p.getFirst("InstanceInitiatedShutdownBehavior");
         if (shutdownBehavior == null && launchTemplateData != null) {
@@ -1756,6 +1742,7 @@ public class Ec2QueryHandler {
 
     private Response handleStopInstances(MultivaluedMap<String, String> p, String region) {
         List<String> ids = getList(p, "InstanceId");
+        Ec2Service.requireWellFormedInstanceIds(ids);
         List<Map<String, String>> changes = service.stopInstances(region, ids, dryRun(p));
         return xmlResponse(buildInstanceStateChangeXml("StopInstancesResponse", changes));
     }
@@ -1973,7 +1960,13 @@ public class Ec2QueryHandler {
             throw new AwsException("InvalidParameterCombination", "You can specify only one attribute at a time.",
                     400);
         }
+        // A dry run naming an instance is answered before the instance is looked up, as AWS answers one naming an
+        // instance that doesn't exist, or changing the type of a running one (measured). One naming no instance, or
+        // changing block device mappings, still runs the checks first (not measured).
         boolean dryRun = dryRun(p);
+        if (dryRun && instanceId != null && !instanceId.isBlank() && blockDeviceMappings.isEmpty()) {
+            throw Ec2Service.dryRunOperation();
+        }
         if (dryRun || !blockDeviceMappings.isEmpty()) {
             service.checkInstanceAttributeChange(region, instanceId, userDataEncoded != null, attrName, groupIds);
             if (!blockDeviceMappings.isEmpty()) {
@@ -3267,7 +3260,14 @@ public class Ec2QueryHandler {
         return xmlResponse(xml.build());
     }
 
+    /** Validates MaxResults only; the transit gateway describes return everything in one page. */
+    private void requireTransitGatewayMaxResults(MultivaluedMap<String, String> p) {
+        Ec2Service.requireTransitGatewayMaxResults(
+                p.getFirst("MaxResults") == null ? null : parseIntParam(p, "MaxResults", 0));
+    }
+
     private Response handleDescribeTransitGateways(MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p);
         List<TransitGateway> gateways = service.describeTransitGateways(
                 region, getList(p, "TransitGatewayIds"), getFiltersList(p));
@@ -3349,8 +3349,9 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeTransitGatewayVpcAttachments(MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p);
-        List<TransitGatewayVpcAttachment> attachments = service.describeTransitGatewayVpcAttachments(
+        List<TransitGatewayVpcAttachment> attachments = service.describeVpcOnlyTransitGatewayVpcAttachments(
                 region, getList(p, "TransitGatewayAttachmentIds"), getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeTransitGatewayVpcAttachmentsResponse", AwsNamespaces.EC2)
@@ -3369,6 +3370,7 @@ public class Ec2QueryHandler {
      * route table association shows up here and nowhere else.
      */
     private Response handleDescribeTransitGatewayAttachments(MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p);
         List<TransitGatewayVpcAttachment> attachments = service.describeTransitGatewayVpcAttachments(
                 region, getList(p, "TransitGatewayAttachmentIds"), getFiltersList(p));
@@ -3401,6 +3403,7 @@ public class Ec2QueryHandler {
 
     /** floci does not yet support creating Connect attachments, so this is always an empty list. */
     private Response handleDescribeTransitGatewayConnects(MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p);
         service.describeTransitGatewayConnects(region, getList(p, "TransitGatewayAttachmentIds"), getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
@@ -3498,6 +3501,7 @@ public class Ec2QueryHandler {
 
     private Response handleDescribeTransitGatewayPeeringAttachments(MultivaluedMap<String, String> p,
                                                                    String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p);
         List<TransitGatewayPeeringAttachment> attachments = service.describeTransitGatewayPeeringAttachments(
                 region, getList(p, "TransitGatewayAttachmentIds"), getFiltersList(p));
@@ -3592,6 +3596,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeTransitGatewayRouteTables(MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p);
         List<TransitGatewayRouteTable> routeTables = service.describeTransitGatewayRouteTables(
                 region, getList(p, "TransitGatewayRouteTableIds"), getFiltersList(p));
@@ -3651,8 +3656,10 @@ public class Ec2QueryHandler {
 
     private Response handleGetTransitGatewayRouteTableAssociations(
             MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p, "TransitGatewayRouteTableId");
         String routeTableId = p.getFirst("TransitGatewayRouteTableId");
+        service.getRequiredTransitGatewayRouteTable(region, routeTableId);
         List<TransitGatewayAssociation> associated =
                 service.associationsOf(region, routeTableId, getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
@@ -3695,7 +3702,9 @@ public class Ec2QueryHandler {
 
     private Response handleGetTransitGatewayRouteTablePropagations(
             MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p, "TransitGatewayRouteTableId");
+        service.getRequiredTransitGatewayRouteTable(region, p.getFirst("TransitGatewayRouteTableId"));
         List<TransitGatewayRouteTablePropagation> propagations =
                 service.propagationsOf(region, p.getFirst("TransitGatewayRouteTableId"), getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
@@ -3757,6 +3766,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleSearchTransitGatewayRoutes(MultivaluedMap<String, String> p, String region) {
+        requireTransitGatewayMaxResults(p);
         checkDryRun(p, "TransitGatewayRouteTableId", "Filter.1.Name");
         List<TransitGatewayRoute> routes = service.searchTransitGatewayRoutes(
                 region, p.getFirst("TransitGatewayRouteTableId"), getFiltersList(p));
@@ -4328,8 +4338,8 @@ public class Ec2QueryHandler {
         List<IpPermission> perms = parseIpPermissions(p, "IpPermissions");
         List<String> ruleIds = getList(p, "SecurityGroupRuleId");
         boolean dryRun = dryRun(p);
-        // A dry run naming rule ids is answered once they are checked: the permissions' revoke refuses only a
-        // group that doesn't exist, which the ids' check refuses first.
+        // A dry run is answered once the group exists, before its rules are matched, as AWS answers one revoking a
+        // rule the group doesn't have (measured).
         if (!ruleIds.isEmpty()) {
             service.revokeSecurityGroupRulesByIds(region, groupId, ruleIds, false, dryRun);
         }
@@ -4344,7 +4354,8 @@ public class Ec2QueryHandler {
         List<IpPermission> perms = parseIpPermissions(p, "IpPermissions");
         List<String> ruleIds = getList(p, "SecurityGroupRuleId");
         boolean dryRun = dryRun(p);
-        // As for RevokeSecurityGroupIngress, a dry run naming rule ids is answered once they are checked.
+        // A dry run is answered before the group is looked up, as AWS answers one naming a group that doesn't exist
+        // (measured).
         if (!ruleIds.isEmpty()) {
             service.revokeSecurityGroupRulesByIds(region, groupId, ruleIds, true, dryRun);
         }
@@ -7760,6 +7771,7 @@ public class Ec2QueryHandler {
         String snapshotId = inputs.snapshotId();
 
         requireVolumeSize(inputs.sizeParameter(), size, snapshotId, volumeType, iops, throughput);
+        Ec2Service.requireVolumeZone(region, inputs.availabilityZone());
         List<Tag> volumeTags = parseTagsForResource(p, "volume");
         // An authorization serving it as a dry run is told the volume once its parameters are checked, before its
         // snapshot's state is, which refuses it after its check.

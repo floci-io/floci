@@ -26,6 +26,29 @@ class TrinoSqlCompatibilityTest {
     private static final String ZONED_CREATED = "CAST(floci_at_timezone(created, 'Asia/Tokyo') AS tstz_Asia_sTokyo)";
 
     @Test
+    void regexpLikeIsAMacroOverRegexpMatchesAndItsPatternIsLeftAsWritten() {
+        assertTrue(TrinoSqlCompatibility.FUNCTION_MACROS.contains(
+                "CREATE OR REPLACE MACRO regexp_like(s, p) AS regexp_matches(s, p);"));
+
+        String sql = "SELECT id FROM t WHERE regexp_like(name, '(?i)^[a-z]+\\d{2}$')";
+        assertEquals(sql, TrinoSqlCompatibility.translate(sql));
+    }
+
+    /** An unqualified call inside another macro would reach the one that hides DuckDB's {@code regexp_replace}. */
+    @Test
+    void theMacrosCallDuckDbsOwnRegexpReplaceByItsFullName() {
+        String macros = TrinoSqlCompatibility.FUNCTION_MACROS;
+        assertTrue(macros.contains("CREATE OR REPLACE MACRO regexp_replace(s, p) AS "
+                + "system.main.regexp_replace(s, p, '', 'g'), (s, p, r) AS list_transform([system.main.regexp_replace(s, p, "));
+
+        String others = macros.replace("MACRO regexp_replace(", "").replace("system.main.regexp_replace(", "");
+        assertFalse(others.contains("regexp_replace("), others);
+
+        String sql = "SELECT regexp_replace(name, '(a)', '\\$$1') FROM t";
+        assertEquals(sql, TrinoSqlCompatibility.translate(sql));
+    }
+
+    @Test
     void dateParseBecomesStrptimeWithTheFormatInDuckDbSpecifiers() {
         assertEquals("SELECT date_trunc('millisecond', strptime(d, '%Y-%m-%d %H:%M:%S'))",
                 TrinoSqlCompatibility.translate("SELECT date_parse(d, '%Y-%m-%d %H:%i:%s')"));

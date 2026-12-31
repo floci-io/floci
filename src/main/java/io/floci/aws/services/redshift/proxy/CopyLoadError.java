@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** A load diagnostic is independent of the transaction that attempted the load. */
 record CopyLoadError(Context context, String filename, long lineNumber, String column, String type,
                      String columnLength, String rawLine, String rawFieldValue, int code, String reason) {
+    static final int RAW_LINE_BYTES = 1024;
     private static final AtomicInteger QUERY_IDS = new AtomicInteger();
 
     record Context(int userId, int sessionId, long tableId, int queryId, Instant started) {
@@ -52,7 +53,7 @@ record CopyLoadError(Context context, String filename, long lineNumber, String c
         while (contentEnd > 0 && (record[contentEnd - 1] == '\r' || record[contentEnd - 1] == '\n')) {
             contentEnd--;
         }
-        String raw = new String(record, 0, Math.min(contentEnd, 1024), StandardCharsets.UTF_8);
+        String raw = new String(record, 0, Math.min(contentEnd, RAW_LINE_BYTES), StandardCharsets.UTF_8);
         if (spec.jsonAuto()) {
             boolean afterCarriageReturn = false;
             for (int index = 0; index < contentEnd; index++) {

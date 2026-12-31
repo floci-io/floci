@@ -63,6 +63,7 @@ class SsoAdminServiceTest {
     private InMemoryStorage<String, ApplicationAuthenticationMethod> applicationAuthenticationMethods;
     private InMemoryStorage<String, ApplicationGrant> applicationGrants;
     private InMemoryStorage<String, SsoInstance> instances;
+    private InMemoryStorage<String, PermissionSetProvisioning> provisionings;
     private int instanceScans;
 
     @BeforeEach
@@ -73,6 +74,7 @@ class SsoAdminServiceTest {
         applicationAccessScopes = new InMemoryStorage<>();
         applicationAuthenticationMethods = new InMemoryStorage<>();
         applicationGrants = new InMemoryStorage<>();
+        provisionings = new InMemoryStorage<>();
         instances = new InMemoryStorage<>() {
             @Override
             public List<SsoInstance> scan(Predicate<String> keyFilter) {
@@ -85,7 +87,7 @@ class SsoAdminServiceTest {
                 new InMemoryStorage<String, Assignment>(),
                 new InMemoryStorage<String, AssignmentOperation>(),
                 new InMemoryStorage<String, AssignmentDeletionOperation>(),
-                new InMemoryStorage<String, PermissionSetProvisioning>(),
+                provisionings,
                 new InMemoryStorage<String, PermissionSetProvisioningOperation>(),
                 new InMemoryStorage<String, RegionMetadata>(),
                 new InMemoryStorage<String, SsoApplication>(),
@@ -1635,6 +1637,29 @@ class SsoAdminServiceTest {
         accountInstanceRequest.put("PrincipalType", "USER");
         assertError("AccessDeniedException",
                 () -> accountInstanceService.listAssignmentsForPrincipal(accountInstanceRequest, ACCOUNT_ID));
+    }
+
+    /**
+     * A change to a permission set marks its provisionings stale and keeps the role ID a record stored before roles
+     * carried the mark holds, so a later startup can still mark that role.
+     */
+    @Test
+    void markingAProvisioningStaleKeepsTheLegacyRoleId() {
+        PermissionSet permissionSet = createPermissionSet("StaleLegacy");
+        String key = permissionSet.arn() + "::" + ACCOUNT_ID;
+        String roleArn = "arn:aws:iam::" + ACCOUNT_ID
+                + ":role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_StaleLegacy_0123456789abcdef";
+        provisionings.put(key, new PermissionSetProvisioning(permissionSet.arn(), ACCOUNT_ID,
+                "LATEST_PERMISSION_SET_PROVISIONED", roleArn, "role-id"));
+
+        ObjectNode update = mapper.createObjectNode();
+        update.put("InstanceArn", service.getInstanceArn());
+        update.put("PermissionSetArn", permissionSet.arn());
+        update.put("Description", "changed");
+        service.updatePermissionSet(update);
+
+        assertEquals(new PermissionSetProvisioning(permissionSet.arn(), ACCOUNT_ID,
+                "LATEST_PERMISSION_SET_NOT_PROVISIONED", roleArn, "role-id"), provisionings.get(key).orElseThrow());
     }
 
     @Test

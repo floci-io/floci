@@ -494,24 +494,12 @@ class AthenaTest {
     @Order(13)
     @DisplayName("to_iso8601 writes a zoned timestamp with the wall time and offset of its zone")
     void toIso8601WritesAZonedTimestampInItsZone() throws InterruptedException {
-        String id = athena.startQueryExecution(StartQueryExecutionRequest.builder()
-                .queryString("SELECT "
-                        + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 17:22:50.946', 'Asia/Tokyo')) AS named, "
-                        + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 17:22:50.946', '+09:00')) AS by_offset, "
-                        + "to_iso8601(from_iso8601_timestamp('2026-12-02T17:22:50.946+09:00')) AS parsed, "
-                        + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 08:22:50.946', 'UTC')) AS utc")
-                .workGroup("primary")
-                .resultConfiguration(ResultConfiguration.builder()
-                        .outputLocation("s3://floci-athena-results/sdk-tests/")
-                        .build())
-                .build()).queryExecutionId();
+        ResultSet results = resultsOf("SELECT "
+                + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 17:22:50.946', 'Asia/Tokyo')) AS named, "
+                + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 17:22:50.946', '+09:00')) AS by_offset, "
+                + "to_iso8601(from_iso8601_timestamp('2026-12-02T17:22:50.946+09:00')) AS parsed, "
+                + "to_iso8601(with_timezone(TIMESTAMP '2026-12-02 08:22:50.946', 'UTC')) AS utc");
 
-        QueryExecutionStatus status = TestFixtures.awaitAthenaQueryTerminal(athena, id, Duration.ofSeconds(60));
-        assertThat(status.state())
-                .as("Athena query did not succeed: %s", status.stateChangeReason())
-                .isEqualTo(QueryExecutionState.SUCCEEDED);
-
-        ResultSet results = athena.getQueryResults(r -> r.queryExecutionId(id)).resultSet();
         assertThat(results.rows()).hasSize(2);
         assertThat(results.rows().get(0).data()).extracting(Datum::varCharValue)
                 .containsExactly("named", "by_offset", "parsed", "utc");
@@ -674,5 +662,53 @@ class AthenaTest {
         } finally {
             athena.deleteWorkGroup(r -> r.workGroup(groupName).recursiveDeleteOption(true));
         }
+    }
+
+    @Test
+    @Order(19)
+    @DisplayName("regexp_like selects a boolean and filters rows, and is NULL for a NULL argument")
+    void regexpLikeMatchesAnywhereInTheString() throws InterruptedException {
+        ResultSet results = resultsOf("SELECT name, regexp_like(name, '^[a-z]+$') AS matches "
+                + "FROM (VALUES (1, 'plan'), (2, 'plan 9'), (3, NULL), (4, 'order')) AS t (id, name) "
+                + "WHERE name IS NULL OR regexp_like(name, 'la') ORDER BY id");
+
+        assertThat(results.resultSetMetadata().columnInfo()).extracting(ColumnInfo::type)
+                .containsExactly("varchar", "boolean");
+        assertThat(results.rows()).hasSize(4);
+        assertThat(results.rows().get(1).data()).extracting(Datum::varCharValue).containsExactly("plan", "true");
+        assertThat(results.rows().get(2).data()).extracting(Datum::varCharValue).containsExactly("plan 9", "false");
+        assertThat(results.rows().get(3).data()).extracting(Datum::varCharValue).containsExactly(null, null);
+    }
+
+    @Test
+    @Order(20)
+    @DisplayName("regexp_replace replaces every match, fills in groups, and removes the matches without a replacement")
+    void regexpReplaceReplacesEveryMatch() throws InterruptedException {
+        ResultSet results = resultsOf("SELECT regexp_replace(s, '(\\d+)([ab]) ', '3c$2 ') AS replaced, "
+                + "regexp_replace(s, '\\d+[ab] ') AS removed "
+                + "FROM (VALUES (1, '1a 2b 14m'), (2, NULL)) AS t (id, s) ORDER BY id");
+
+        assertThat(results.resultSetMetadata().columnInfo()).extracting(ColumnInfo::type)
+                .containsExactly("varchar", "varchar");
+        assertThat(results.rows()).hasSize(3);
+        assertThat(results.rows().get(1).data()).extracting(Datum::varCharValue).containsExactly("3ca 3cb 14m", "14m");
+        assertThat(results.rows().get(2).data()).extracting(Datum::varCharValue).containsExactly(null, null);
+    }
+
+    /** The results of {@code sql} in the primary work group, which has to succeed. */
+    private static ResultSet resultsOf(String sql) throws InterruptedException {
+        String id = athena.startQueryExecution(StartQueryExecutionRequest.builder()
+                .queryString(sql)
+                .workGroup("primary")
+                .resultConfiguration(ResultConfiguration.builder()
+                        .outputLocation("s3://floci-athena-results/sdk-tests/")
+                        .build())
+                .build()).queryExecutionId();
+
+        QueryExecutionStatus status = TestFixtures.awaitAthenaQueryTerminal(athena, id, Duration.ofSeconds(60));
+        assertThat(status.state())
+                .as("Athena query did not succeed: %s", status.stateChangeReason())
+                .isEqualTo(QueryExecutionState.SUCCEEDED);
+        return athena.getQueryResults(r -> r.queryExecutionId(id)).resultSet();
     }
 }

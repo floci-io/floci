@@ -21,6 +21,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SdkModels;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.XmlParser;
@@ -3071,9 +3072,7 @@ public class AslExecutor {
 
     private JsonNode invokeAwsSdkDynamoDb(String camelCaseAction, JsonNode input, String region,
                                           String callerRoleArn) {
-        // Convert camelCase to PascalCase (e.g., putItem → PutItem)
-        String pascalAction = Character.toUpperCase(camelCaseAction.charAt(0)) + camelCaseAction.substring(1);
-        return dynamoDbRequest(pascalAction, input, region, callerRoleArn, "DynamoDb.");
+        return dynamoDbRequest(SdkModels.operationName(camelCaseAction), input, region, callerRoleArn, "DynamoDb.");
     }
 
     /**

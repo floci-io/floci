@@ -3819,7 +3819,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             throw new AwsException("InvalidParameterValueException",
                     "Both versions of a weighted alias must have the same execution role.", 400);
         }
-        if (!Objects.equals(normalizedDeadLetterTarget(primary), normalizedDeadLetterTarget(additional))) {
+        if (!Objects.equals(nonBlank(primary.getDeadLetterTargetArn()), nonBlank(additional.getDeadLetterTargetArn()))) {
             throw new AwsException("InvalidParameterValueException",
                     "Both versions of a weighted alias must have the same dead-letter queue configuration.", 400);
         }
@@ -3831,11 +3831,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     "Weighted aliases require published function versions.", 400);
         }
         return targetResolver.resolveReadTarget(region, fn.getFunctionName(), version);
-    }
-
-    private static String normalizedDeadLetterTarget(LambdaFunction version) {
-        String target = version.getDeadLetterTargetArn();
-        return target == null || target.isEmpty() ? null : target;
     }
 
     public LambdaAlias getAlias(String region, String functionName, String aliasName) {

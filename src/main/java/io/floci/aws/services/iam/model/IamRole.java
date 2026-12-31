@@ -29,9 +29,10 @@ public class IamRole {
     /** Set only by CreateServiceLinkedRole; the path alone cannot classify a role. */
     private boolean serviceLinkedRole;
     /**
-     * Set only for a role IAM Identity Center made ({@code IamService#createIdentityCenterRole}): the path and name
-     * alone cannot classify a role, as an account may create one on that path itself. Left out of a stored record
-     * when unset, so every other role is stored as before.
+     * Set only for a role IAM Identity Center made: by {@code IamService#createIdentityCenterRole}, or by
+     * {@code IamService#markIdentityCenterRole} at startup for a role a stored provisioning made before roles carried
+     * the mark. The path and name alone cannot classify a role, as an account may create one on that path itself.
+     * Left out of a stored record when unset, so every other role is stored as before.
      */
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     private boolean identityCenterRole;

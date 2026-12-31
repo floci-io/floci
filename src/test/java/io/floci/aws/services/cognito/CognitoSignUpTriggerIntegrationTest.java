@@ -190,9 +190,8 @@ class CognitoSignUpTriggerIntegrationTest {
                     "Username", username, "Password", "Perm1234!", "UserAttributes",
                     List.of(Map.of("Name", "email", "Value", email))))).then().statusCode(200);
             if (!autoConfirm) {
-                JsonNode messages = SesMailbox.messagesTo(email);
-                assertEquals(1, messages.size());
-                String code = CognitoCodes.sixDigitCode(messages.get(0).path("Body").path("text_part").asString());
+                assertEquals(1, SesMailbox.messagesTo(email).size());
+                String code = CognitoCodes.latestMailedCode(email);
                 cognitoAction("ConfirmSignUp", MAPPER.writeValueAsString(Map.of("ClientId", clientId,
                         "Username", username, "ConfirmationCode", code,
                         "ClientMetadata", Map.of("source", "http-confirm")))).then().statusCode(200);

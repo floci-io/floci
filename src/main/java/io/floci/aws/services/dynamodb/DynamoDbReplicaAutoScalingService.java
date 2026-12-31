@@ -1,7 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
 import io.floci.aws.services.applicationautoscaling.model.PredefinedMetricSpecification;
 import io.floci.aws.services.applicationautoscaling.model.ScalableTarget;
@@ -21,6 +21,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.TreeSet;
+
+import static io.floci.aws.services.dynamodb.DynamoDbLegacyWriteEntries.invalid;
 
 /**
  * DescribeTableReplicaAutoScaling and UpdateTableReplicaAutoScaling. DynamoDB keeps no auto scaling
@@ -44,7 +46,6 @@ public class DynamoDbReplicaAutoScalingService {
     static final String WRITE_METRIC = "DynamoDBWriteCapacityUtilization";
 
     private static final String TARGET_TRACKING = "TargetTrackingScaling";
-    private static final String SETTINGS_UPDATE = "provisionedWriteCapacityAutoScalingUpdate";
 
     private final DynamoDbService dynamoDbService;
     private final ApplicationAutoScalingService autoScaling;
@@ -60,7 +61,7 @@ public class DynamoDbReplicaAutoScalingService {
     }
 
     public ObjectNode describe(JsonNode request, String region) {
-        return response(table(request, region), region);
+        return response(table(request, region));
     }
 
     /**
@@ -68,45 +69,15 @@ public class DynamoDbReplicaAutoScalingService {
      * any is applied, so a refused request leaves the settings of every replica as they were.
      */
     public ObjectNode update(JsonNode request, String region) {
+        DynamoDbReplicaAutoScalingChecks.requireValid(tableName(request, region), request);
         plan(request, region).run();
-        return response(table(request, region), region);
+        return response(table(request, region));
     }
 
     /** Checks an update and returns what applies it, for a caller with other changes to check first. */
     Runnable plan(JsonNode request, String region) {
-        List<String> violations = new ArrayList<>();
-        sizeAtLeastOne(request, "GlobalSecondaryIndexUpdates", "globalSecondaryIndexUpdates", violations);
-        sizeAtLeastOne(request, "ReplicaUpdates", "replicaUpdates", violations);
-        settingsViolations(request.path("ProvisionedWriteCapacityAutoScalingUpdate"), SETTINGS_UPDATE, violations);
-        int position = 0;
-        for (JsonNode update : request.path("GlobalSecondaryIndexUpdates")) {
-            String path = "globalSecondaryIndexUpdates." + ++position + ".member";
-            indexNameViolations(update.path("IndexName"), path + ".indexName", violations);
-            settingsViolations(update.path("ProvisionedWriteCapacityAutoScalingUpdate"),
-                    path + "." + SETTINGS_UPDATE, violations);
-        }
-        position = 0;
-        for (JsonNode update : request.path("ReplicaUpdates")) {
-            String path = "replicaUpdates." + ++position + ".member";
-            if (!update.path("RegionName").isString()) {
-                violations.add(SmithyValidationErrors.notNull(path + ".regionName"));
-            }
-            settingsViolations(update.path("ReplicaProvisionedReadCapacityAutoScalingUpdate"),
-                    path + ".replicaProvisionedReadCapacityAutoScalingUpdate", violations);
-            int indexPosition = 0;
-            for (JsonNode indexUpdate : update.path("ReplicaGlobalSecondaryIndexUpdates")) {
-                String indexPath = path + ".replicaGlobalSecondaryIndexUpdates." + ++indexPosition + ".member";
-                indexNameViolations(indexUpdate.path("IndexName"), indexPath + ".indexName", violations);
-                settingsViolations(indexUpdate.path("ProvisionedReadCapacityAutoScalingUpdate"),
-                        indexPath + ".provisionedReadCapacityAutoScalingUpdate", violations);
-            }
-        }
-        if (!violations.isEmpty()) {
-            throw SmithyValidationErrors.validationException(violations);
-        }
-
         TableDefinition table = table(request, region);
-        List<String> replicaRegions = replicaRegions(table, region);
+        List<String> replicaRegions = replicaRegions(table);
         String tableResource = "table/" + table.getTableName();
         List<Change> changes = new ArrayList<>();
         JsonNode tableWrite = request.path("ProvisionedWriteCapacityAutoScalingUpdate");
@@ -136,25 +107,39 @@ public class DynamoDbReplicaAutoScalingService {
         return () -> changes.forEach(this::apply);
     }
 
-    private TableDefinition table(JsonNode request, String region) {
-        // As given: describeTable resolves an ARN itself and refuses one naming another account.
-        return dynamoDbService.describeTable(JsonNodes.asText(request.path("TableName")), region);
+    private static String tableName(JsonNode request, String region) {
+        return DynamoDbTableNames.resolveWithRegion(JsonNodes.asText(request.path("TableName")), region).name();
     }
 
-    /**
-     * The regions holding a replica, in name order as AWS lists them: a global table's home region and
-     * the replicas it tracks. A table with no replicas is its own single replica, in the region it is in.
-     */
-    static List<String> replicaRegions(TableDefinition table, String region) {
+    /** The global table a request names. A table without replicas is none, and DynamoDB answers as if it were missing. */
+    private TableDefinition table(JsonNode request, String region) {
+        String name = tableName(request, region);
+        TableDefinition table;
+        try {
+            // As given: describeTable resolves an ARN itself and refuses one naming another account.
+            table = dynamoDbService.describeTable(JsonNodes.asText(request.path("TableName")), region);
+        } catch (AwsException e) {
+            throw "ResourceNotFoundException".equals(e.getErrorCode()) ? missingGlobalTable(name) : e;
+        }
+        if (replicaRegions(table).isEmpty()) {
+            throw missingGlobalTable(name);
+        }
+        return table;
+    }
+
+    private static AwsException missingGlobalTable(String name) {
+        return new AwsException("ResourceNotFoundException",
+                "Global table with name: '" + name + "' does not exist.", 400);
+    }
+
+    /** The regions holding a replica, in name order as AWS lists them: the home region and the replicas it tracks. */
+    static List<String> replicaRegions(TableDefinition table) {
         TreeSet<String> regions = new TreeSet<>();
         if (table.getReplicaRegions() != null) {
             regions.addAll(table.getReplicaRegions());
         }
         if (table.getGlobalTableHomeRegion() != null) {
             regions.add(table.getGlobalTableHomeRegion());
-        }
-        if (regions.isEmpty()) {
-            regions.add(region);
         }
         return List.copyOf(regions);
     }
@@ -172,9 +157,13 @@ public class DynamoDbReplicaAutoScalingService {
 
     private void addChange(List<Change> changes, String region, String resourceId, String dimension,
                            String metric, JsonNode update) {
-        if (update.isObject()) {
-            changes.add(new Change(region, resourceId, dimension, metric, update,
-                    target(resourceId, dimension, region).orElse(null)));
+        if (!update.isObject()) {
+            return;
+        }
+        ScalableTarget existing = target(resourceId, dimension, region).orElse(null);
+        // Without a target there is nothing to suspend.
+        if (existing != null || !DynamoDbReplicaAutoScalingChecks.onlyDisables(update)) {
+            changes.add(new Change(region, resourceId, dimension, metric, update, existing));
         }
     }
 
@@ -221,7 +210,7 @@ public class DynamoDbReplicaAutoScalingService {
     }
 
     /** A boolean member, which the request check also lets through as the quoted word in any case; null if absent. */
-    private static Boolean flag(JsonNode node) {
+    static Boolean flag(JsonNode node) {
         if (node.isBoolean()) {
             return node.booleanValue();
         }
@@ -232,13 +221,13 @@ public class DynamoDbReplicaAutoScalingService {
         return node.isNumber() ? (int) node.asLong() : null;
     }
 
-    private ObjectNode response(TableDefinition table, String region) {
+    private ObjectNode response(TableDefinition table) {
         String tableResource = "table/" + table.getTableName();
         ObjectNode description = objectMapper.createObjectNode();
         description.put("TableName", table.getTableName());
         description.put("TableStatus", table.getTableStatus());
         ArrayNode replicas = description.putArray("Replicas");
-        for (String replicaRegion : replicaRegions(table, region)) {
+        for (String replicaRegion : replicaRegions(table)) {
             ObjectNode replica = replicas.addObject();
             replica.put("RegionName", replicaRegion);
             ArrayNode indexes = replica.putArray("GlobalSecondaryIndexes");
@@ -304,67 +293,6 @@ public class DynamoDbReplicaAutoScalingService {
         }
     }
 
-    private static void sizeAtLeastOne(JsonNode request, String member, String path, List<String> violations) {
-        JsonNode list = request.path(member);
-        if (list.isArray()) {
-            String violation = SmithyValidationErrors.sizeOutOfRange(path, list.size(), 1, Integer.MAX_VALUE);
-            if (violation != null) {
-                violations.add(violation);
-            }
-        }
-    }
-
-    private static void indexNameViolations(JsonNode node, String path, List<String> violations) {
-        if (!node.isString()) {
-            return;
-        }
-        violations.addAll(DynamoDbTableNames.nameViolations(node.asString(), path));
-    }
-
-    /** The constraints the model puts on an AutoScalingSettingsUpdate. */
-    static void settingsViolations(JsonNode update, String path, List<String> violations) {
-        if (!update.isObject()) {
-            return;
-        }
-        for (String member : List.of("MinimumUnits", "MaximumUnits")) {
-            JsonNode units = update.path(member);
-            String unitsPath = path + "." + Character.toLowerCase(member.charAt(0)) + member.substring(1);
-            if (units.isNumber() && units.asLong() < 1) {
-                violations.add(SmithyValidationErrors.valueTooSmall(unitsPath, units.asString(), 1));
-            } else if (units.isNumber() && units.asLong() > Integer.MAX_VALUE) {
-                // Application Auto Scaling holds a capacity as a 32-bit integer.
-                violations.add(SmithyValidationErrors.valueTooLarge(unitsPath, units.asString(), Integer.MAX_VALUE));
-            }
-        }
-        JsonNode role = update.path("AutoScalingRoleArn");
-        if (role.isString()) {
-            String length = SmithyValidationErrors.lengthOutOfRange(path + ".autoScalingRoleArn",
-                    role.asString(), 1, 1600);
-            if (length != null) {
-                violations.add(length);
-            }
-        }
-        JsonNode policy = update.path("ScalingPolicyUpdate");
-        if (!policy.isObject()) {
-            return;
-        }
-        String policyPath = path + ".scalingPolicyUpdate";
-        JsonNode name = policy.path("PolicyName");
-        if (name.isString()) {
-            String length = SmithyValidationErrors.lengthOutOfRange(policyPath + ".policyName", name.asString(), 1, 256);
-            if (length != null) {
-                violations.add(length);
-            }
-        }
-        JsonNode config = policy.path("TargetTrackingScalingPolicyConfiguration");
-        String configPath = policyPath + ".targetTrackingScalingPolicyConfiguration";
-        if (!config.isObject()) {
-            violations.add(SmithyValidationErrors.notNull(configPath));
-        } else if (!config.path("TargetValue").isNumber()) {
-            violations.add(SmithyValidationErrors.notNull(configPath + ".targetValue"));
-        }
-    }
-
     /** One target's settings update, with the target as it stood before the request. */
     private record Change(String region, String resourceId, String dimension, String metric, JsonNode update,
                           ScalableTarget existing) {
@@ -374,6 +302,9 @@ public class DynamoDbReplicaAutoScalingService {
          * does not have yet needs both bounds, and a policy name must not be blank, which the model's pattern allows.
          */
         void requireAcceptable() {
+            if (DynamoDbReplicaAutoScalingChecks.exceedsCapacityLimit(update)) {
+                throw invalid(DynamoDbReplicaAutoScalingChecks.CAPACITY_LIMIT_REFUSAL);
+            }
             if (existing == null) {
                 ApplicationAutoScalingService.requireCapacityBounds(units(update.path("MinimumUnits")),
                         units(update.path("MaximumUnits")));
