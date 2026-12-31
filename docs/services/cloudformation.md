@@ -797,6 +797,13 @@ event's dead-letter queue. The schedule is named after the function and the even
 `AutoPublishAlias` reach its alias. The principals, source ARNs and policies are the ones SAM's translator writes, read
 from its source.
 
+## SAM S3 events
+
+As in SAM, an `S3` event adds a notification for each of its `Events` to the `NotificationConfiguration` of its `Bucket`,
+which must be a bucket of the same template, and creates an `AWS::Lambda::Permission` letting `s3.amazonaws.com` invoke
+the function. The bucket depends on that permission, so a function that refers to its own bucket, in an environment
+variable for example, is a circular dependency, as it is on AWS.
+
 ## SAM execution roles
 
 The role SAM creates for a function gets the AWS managed policies SAM's translator attaches, read from its source:

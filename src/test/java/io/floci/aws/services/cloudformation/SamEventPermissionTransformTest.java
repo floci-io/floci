@@ -17,10 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A SAM function's {@code DeadLetterQueue}, its {@code SNS}, {@code EventBridgeRule}, {@code CloudWatchEvent},
- * {@code Schedule} and {@code ScheduleV2} events, and the AWS managed policies of the role SAM creates for it,
- * expanded as AWS's SAM translator expands them: each expectation is what the translator's own tests record it writing
- * for the same template ({@code tests/translator/output} of aws/serverless-application-model:
+ * A SAM function's {@code DeadLetterQueue}, its {@code SNS}, {@code S3}, {@code EventBridgeRule},
+ * {@code CloudWatchEvent}, {@code Schedule} and {@code ScheduleV2} events, and the AWS managed policies of the role SAM
+ * creates for it, expanded as AWS's SAM translator expands them: each expectation is what the translator's own tests
+ * record it writing for the same template ({@code tests/translator/output} of aws/serverless-application-model:
  * {@code function_with_dlq}, {@code sns}, {@code sns_sqs}, {@code sns_existing_sqs}, {@code eventbridgerule_with_dlq},
  * {@code function_with_tracing} and its {@code aws-cn} output, {@code sqs}, and the
  * {@code error_function_with_*_dlq_*} errors). The {@code Schedule} event combines
@@ -28,7 +28,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code eventbridgerule_with_dlq}; its {@code Input} and its missing {@code Schedule}, which no output there records,
  * follow the translator's {@code Schedule} class. {@code ScheduleV2} is {@code function_with_event_schedule_state},
  * {@code eventbridgerule_with_dlq} and {@code error_function_with_schedulev2}; what these do not record, a queue SAM
- * makes, a given role and an alias, follows the translator's {@code SchedulerEventSource} class.
+ * makes, a given role and an alias, follows the translator's {@code SchedulerEventSource} class. The {@code S3} event
+ * combines {@code s3_with_dependsOn}, {@code s3_filter} and {@code s3_existing_lambda_notification_configuration}, and
+ * is {@code s3_with_condition}, {@code error_s3_*} and {@code error_function_invalid_s3_event}; several events in one
+ * list and a missing property follow the translator's {@code S3} class.
  */
 class SamEventPermissionTransformTest {
 
@@ -165,6 +168,83 @@ class SamEventPermissionTransformTest {
                 + "provided.", refused(",\"Events\":{\"Note\":{\"Type\":\"SNS\",\"Properties\":{"
                 + "\"Topic\":\"arn:aws:sns:us-east-1:000000000000:t\",\"SqsSubscription\":{\"QueueUrl\":\"u\"}}}}")
                 .getMessage());
+    }
+
+    @Test
+    void anS3EventNotifiesTheFunctionOnceS3MayInvokeIt() {
+        JsonNode resources = expand(",\"Events\":{\"Upload\":{\"Type\":\"S3\",\"Properties\":{"
+                + "\"Bucket\":{\"Ref\":\"Images\"},\"Events\":[\"s3:ObjectCreated:*\",\"s3:ObjectRemoved:*\"],"
+                + "\"Filter\":{\"S3Key\":{\"Rules\":[{\"Name\":\"suffix\",\"Value\":\".jpg\"}]}}}}}",
+                ",\"Topic\":{\"Type\":\"AWS::SNS::Topic\"},\"Images\":{\"Type\":\"AWS::S3::Bucket\",\"DependsOn\":\"Topic\"}");
+
+        assertEquals(mapper.readTree("""
+                {"Type":"AWS::S3::Bucket","DependsOn":["Topic","FnUploadPermission"],
+                 "Properties":{"NotificationConfiguration":{"LambdaConfigurations":[
+                  {"Function":{"Fn::GetAtt":["Fn","Arn"]},"Event":"s3:ObjectCreated:*",
+                   "Filter":{"S3Key":{"Rules":[{"Name":"suffix","Value":".jpg"}]}}},
+                  {"Function":{"Fn::GetAtt":["Fn","Arn"]},"Event":"s3:ObjectRemoved:*",
+                   "Filter":{"S3Key":{"Rules":[{"Name":"suffix","Value":".jpg"}]}}}]}}}
+                """), resources.path("Images"));
+        assertEquals(mapper.readTree("""
+                {"Type":"AWS::Lambda::Permission","Properties":{"Action":"lambda:InvokeFunction",
+                  "Principal":"s3.amazonaws.com","SourceAccount":{"Ref":"AWS::AccountId"},"FunctionName":{"Ref":"Fn"}}}
+                """), resources.path("FnUploadPermission"));
+    }
+
+    @Test
+    void anS3EventKeepsTheBucketsNotificationsAndRepeatsNone() {
+        String deletes = "{\"Function\":\"arn:other\",\"Event\":\"s3:ObjectRemoved:*\"}";
+        String creates = "{\"Function\":{\"Fn::GetAtt\":[\"Fn\",\"Arn\"]},\"Event\":\"s3:ObjectCreated:*\"}";
+        JsonNode resources = expand(",\"Events\":{\"Upload\":{\"Type\":\"S3\",\"Properties\":{"
+                + "\"Bucket\":{\"Ref\":\"Images\"},\"Events\":\"s3:ObjectCreated:*\"}}}",
+                ",\"Images\":{\"Type\":\"AWS::S3::Bucket\",\"Properties\":{\"NotificationConfiguration\":{"
+                + "\"LambdaConfigurations\":[" + deletes + "," + creates + "]}}}");
+
+        assertEquals(mapper.readTree("[" + deletes + "," + creates + "]"),
+                resources.at("/Images/Properties/NotificationConfiguration/LambdaConfigurations"));
+    }
+
+    @Test
+    void anS3EventOfAConditionalFunctionIsConditional() {
+        JsonNode resources = processor.expandSamTemplate(mapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Conditions":{"On":{"Fn::Equals":["a","a"]}},"Resources":{
+                  "Images":{"Type":"AWS::S3::Bucket"},
+                  "Fn":{"Type":"AWS::Serverless::Function","Condition":"On","Properties":{"CodeUri":"s3://b/k.zip",
+                    "Handler":"index.handler","Runtime":"python3.13","Events":{"Upload":{"Type":"S3","Properties":{
+                      "Bucket":{"Ref":"Images"},"Events":"s3:ObjectCreated:*"}}}}}}}
+                """)).path("Resources");
+
+        assertEquals(mapper.readTree("""
+                {"Type":"AWS::S3::Bucket","Properties":{
+                  "Tags":[{"Key":"sam:ConditionalDependsOn:FnUploadPermission",
+                    "Value":{"Fn::If":["On",{"Ref":"FnUploadPermission"},"no dependency"]}}],
+                  "NotificationConfiguration":{"LambdaConfigurations":[{"Fn::If":["On",
+                    {"Function":{"Fn::GetAtt":["Fn","Arn"]},"Event":"s3:ObjectCreated:*"},
+                    {"Ref":"AWS::NoValue"}]}]}}}
+                """), resources.path("Images"));
+        assertEquals("On", resources.at("/FnUploadPermission/Condition").asString());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "{\"Events\":\"e\"} | {} | [FnUpload] is invalid. Missing required property 'Bucket'.",
+        "{\"Bucket\":{\"Ref\":\"Images\"}} | {} | [FnUpload] is invalid. Missing required property 'Events'.",
+        "{\"Bucket\":{\"Ref\":\"Images\"},\"Events\":{\"Ref\":\"E\"}} | {} "
+            + "| [FnUpload] is invalid. Type of property 'Events' is invalid.",
+        "{\"Bucket\":\"images\",\"Events\":\"e\"} | {} | [Fn] is invalid. Event with id [Upload] is invalid. "
+            + "S3 events must reference an S3 bucket in the same template.",
+        "{\"Bucket\":{\"Ref\":\"Images\"},\"Events\":\"e\"} | \"text\" "
+            + "| [Images] is invalid. Properties should be a map.",
+        "{\"Bucket\":{\"Ref\":\"Images\"},\"Events\":\"e\"} | {\"NotificationConfiguration\":[]} "
+            + "| [Images] is invalid. Property 'NotificationConfiguration' should be a map.",
+        "{\"Bucket\":{\"Ref\":\"Images\"},\"Events\":\"e\"} "
+            + "| {\"NotificationConfiguration\":{\"LambdaConfigurations\":{}}} "
+            + "| [Images] is invalid. Invalid type for LambdaConfigurations. Must be a list.",
+    })
+    void anS3EventIsRefusedAsSamRefusesIt(String event, String bucket, String message) {
+        assertEquals("Resource with id " + message, assertThrows(AwsException.class, () -> expand(
+                ",\"Events\":{\"Upload\":{\"Type\":\"S3\",\"Properties\":" + event + "}}",
+                ",\"Images\":{\"Type\":\"AWS::S3::Bucket\",\"Properties\":" + bucket + "}")).getMessage());
     }
 
     @Test

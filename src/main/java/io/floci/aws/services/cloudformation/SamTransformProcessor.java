@@ -2333,6 +2333,7 @@ class SamTransformProcessor {
                 linkEventPolicies(target, eventType);
             }
             case "SNS" -> expandSnsEvent(target, eventName, eventProps);
+            case "S3" -> expandS3Event(target, eventName, eventProps);
             case "EventBridgeRule", "CloudWatchEvent", "Schedule" ->
                     expandRuleEvent(target, eventName, eventType, eventProps);
             case "ScheduleV2" -> expandSchedulerEvent(target, eventName, eventProps);
@@ -2465,6 +2466,109 @@ class SamTransformProcessor {
         }
         JsonNode fifo = target.template().path("Resources").path(topicId).path("Properties").path("FifoTopic");
         return fifo.isMissingNode() ? null : resolveParameterRefs(fifo, target.template(), target.parameterValues());
+    }
+
+    /**
+     * An {@code S3} event as SAM's translator expands it: the permission it gives S3 on the function, and a
+     * notification of the template's bucket for each of its {@code Events}. The bucket is made after the permission,
+     * as S3 refuses to notify a function it may not invoke.
+     */
+    private void expandS3Event(EventTarget target, String eventName, JsonNode eventProps) {
+        String eventLogicalId = target.functionLogicalId() + eventName;
+        for (String property : List.of("Bucket", "Events")) {
+            if (!isPropertyPresent(eventProps.path(property))) {
+                throw invalidResource(eventLogicalId, "Missing required property '" + property + "'.");
+            }
+        }
+        JsonNode events = eventProps.path("Events");
+        if (!events.isString() && !(events.isArray() && events.valueStream().allMatch(JsonNode::isString))) {
+            throw invalidResource(eventLogicalId, "Type of property 'Events' is invalid.");
+        }
+        JsonNode bucketRef = eventProps.path("Bucket").path("Ref");
+        if (!bucketRef.isMissingNode() && !bucketRef.isString()) {
+            throw invalidEvent(target.functionLogicalId(), eventName,
+                    "'Ref' value in S3 events is not a valid string.");
+        }
+        String bucketId = JsonNodes.asText(bucketRef, "");
+        if (!(target.resources().path(bucketId) instanceof ObjectNode bucket)) {
+            throw invalidEvent(target.functionLogicalId(), eventName,
+                    "S3 events must reference an S3 bucket in the same template.");
+        }
+        String bucketType = JsonNodes.asText(bucket.path("Type"), "");
+        if (!"AWS::S3::Bucket".equals(bucketType)) {
+            throw invalidResource(bucketId, "Resource has incorrect Type; expected 'AWS::S3::Bucket', got '"
+                    + bucketType + "'");
+        }
+        ObjectNode properties = mapOf(bucket, "Properties", bucketId, "Properties should be a map.");
+
+        addEventPermission(target, eventLogicalId, "S3", eventProps);
+        String permissionId = eventLogicalId + "Permission";
+        String condition = JsonNodes.asText(target.passthrough().path("Condition"), null);
+        if (condition == null) {
+            addDependency(bucket, permissionId);
+        } else {
+            // DependsOn cannot be conditional, so SAM has a tag refer to the permission instead.
+            ObjectNode tag = listOf(properties, "Tags", bucketId, "Property 'Tags' should be a list.").addObject();
+            tag.put("Key", "sam:ConditionalDependsOn:" + permissionId);
+            tag.putObject("Value").putArray("Fn::If").add(condition).add(ref(permissionId)).add("no dependency");
+        }
+
+        ObjectNode configuration = mapOf(properties, "NotificationConfiguration", bucketId,
+                "Property 'NotificationConfiguration' should be a map.");
+        ArrayNode notifications = listOf(configuration, "LambdaConfigurations", bucketId,
+                "Invalid type for LambdaConfigurations. Must be a list.");
+        for (JsonNode event : events.isString() ? List.of(events) : events) {
+            ObjectNode notification = objectMapper.createObjectNode();
+            notification.set("Function", eventFunctionArn(target));
+            copyIfPresent(eventProps, "Filter", notification);
+            notification.set("Event", event);
+            if (condition != null) {
+                ObjectNode conditional = objectMapper.createObjectNode();
+                conditional.putArray("Fn::If").add(condition).add(notification).add(ref("AWS::NoValue"));
+                notification = conditional;
+            }
+            if (notifications.valueStream().noneMatch(notification::equals)) {
+                notifications.add(notification);
+            }
+        }
+    }
+
+    private void addDependency(ObjectNode resource, String logicalId) {
+        JsonNode given = resource.path("DependsOn");
+        ArrayNode dependsOn = objectMapper.createArrayNode();
+        if (given.isArray()) {
+            given.forEach(dependsOn::add);
+        } else if (isPropertyPresent(given)) {
+            dependsOn.add(given);
+        }
+        if (dependsOn.valueStream().noneMatch(id -> logicalId.equals(JsonNodes.asText(id, null)))) {
+            dependsOn.add(logicalId);
+        }
+        resource.set("DependsOn", dependsOn);
+    }
+
+    /** The map {@code holder} has as {@code name}, a new one where it has none; {@code refusal} for anything else. */
+    private ObjectNode mapOf(ObjectNode holder, String name, String resourceId, String refusal) {
+        JsonNode held = holder.path(name);
+        if (!isPropertyPresent(held)) {
+            return holder.putObject(name);
+        }
+        if (held instanceof ObjectNode map) {
+            return map;
+        }
+        throw invalidResource(resourceId, refusal);
+    }
+
+    /** The list {@code holder} has as {@code name}, a new one where it has none; {@code refusal} for anything else. */
+    private ArrayNode listOf(ObjectNode holder, String name, String resourceId, String refusal) {
+        JsonNode held = holder.path(name);
+        if (!isPropertyPresent(held)) {
+            return holder.putArray(name);
+        }
+        if (held instanceof ArrayNode list) {
+            return list;
+        }
+        throw invalidResource(resourceId, refusal);
     }
 
     /**
