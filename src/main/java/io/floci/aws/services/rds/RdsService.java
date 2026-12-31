@@ -10498,7 +10498,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         try {
             expected = expectedClusterParameterGroupFamily(engineParam, engineVersion);
         } catch (AwsException unreadableVersion) {
-            return null;
+            // shortcut: a major-only MySQL-family version maps to <major>.0; fine for 8, upgrade if a major has several minors
+            String major = engineVersion == null ? "" : engineVersion.trim();
+            boolean otherMajor = major.matches("\\d+")
+                    && !groupFamily.substring(enginePrefix.length()).split("\\.")[0].equals(major);
+            return otherMajor ? enginePrefix + major + ".0" : null;
         }
         String groupVersion = groupFamily.substring(enginePrefix.length());
         String version = engineVersion == null ? "" : engineVersion.trim();

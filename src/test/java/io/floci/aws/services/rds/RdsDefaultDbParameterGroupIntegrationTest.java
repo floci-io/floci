@@ -379,4 +379,21 @@ class RdsDefaultDbParameterGroupIntegrationTest {
                     "InvalidParameterValue", "MaxRecords must be between 20 and 100.");
         }
     }
+
+    @Test
+    void majorOnlyVersionDoesNotSlipAnOldFamilyGroupPast() {
+        try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
+            client.createDBInstance(r -> r.dbInstanceIdentifier("major-only-db").engine("mysql")
+                    .engineVersion("5.7.44").dbInstanceClass("db.t3.micro").masterUsername("admin")
+                    .masterUserPassword("password123").allocatedStorage(20)
+                    .dbParameterGroupName("default.mysql5.7"));
+            try {
+                assertThrows(RdsException.class, () -> client.modifyDBInstance(r -> r
+                        .dbInstanceIdentifier("major-only-db").engineVersion("8").allowMajorVersionUpgrade(true)
+                        .applyImmediately(true).dbParameterGroupName("default.mysql5.7")));
+            } finally {
+                client.deleteDBInstance(r -> r.dbInstanceIdentifier("major-only-db").skipFinalSnapshot(true));
+            }
+        }
+    }
 }
