@@ -33,7 +33,7 @@ record DynamoDbReplicaSettings(String region, String tableClass, String kmsMaste
             OnDemandThroughput onDemand =
                     NativeDynamoDbJsonHandler.parseOnDemandThroughput(owner.path("OnDemandThroughputOverride"));
             return new ReadLimits(
-                    provisioned.isNumber() ? DynamoDbCapacityQuotas.capacityUnits(provisioned, 0) : null,
+                    provisioned.isNumber() ? JsonNodes.asLong(provisioned, 0) : null,
                     onDemand != null ? onDemand.maxReadRequestUnits() : null);
         }
 

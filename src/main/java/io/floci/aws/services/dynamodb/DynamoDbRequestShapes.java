@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.RequestShapeCheck.ByPosition;
@@ -15,6 +16,8 @@ import tools.jackson.core.JsonToken;
 import tools.jackson.core.TokenStreamLocation;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.IntNode;
+import tools.jackson.databind.node.LongNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -24,7 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.function.Predicate;
+import java.util.function.BiPredicate;
 import java.util.function.UnaryOperator;
 
 /**
@@ -142,18 +145,33 @@ public final class DynamoDbRequestShapes {
      * list element, map value or attribute value type, and SearchVectors, which names the null member it refuses.
      */
     static JsonNode withoutNullMembers(String action, JsonNode request) {
+        return rewritten(action, request, (structure, shape) -> holdsNullMember(structure),
+                (structure, shape) -> dropNullMembers(structure));
+    }
+
+    /**
+     * The request with every integer and long member as DynamoDB reads it, without a fraction and held to the range
+     * of its type. SearchVectors refuses such a number.
+     */
+    static JsonNode withNumbersInRange(String action, JsonNode request) {
+        return rewritten(action, request, DynamoDbRequestShapes::holdsNumberToConvert,
+                DynamoDbRequestShapes::convertNumbers);
+    }
+
+    /** A rewritten copy of a request with a structure that needs it, or else the request itself. */
+    private static JsonNode rewritten(String action, JsonNode request, BiPredicate<ObjectNode, Shape> needed,
+                                      BiPredicate<ObjectNode, Shape> rewriter) {
         String input = Holder.MODEL.operations().get(action);
-        if (input == null || SEARCH_VECTORS.equals(action)
-                || !anyStructure(input, request, DynamoDbRequestShapes::holdsNullMember)) {
+        if (input == null || SEARCH_VECTORS.equals(action) || !anyStructure(input, request, needed)) {
             return request;
         }
         JsonNode copy = request.deepCopy();
-        anyStructure(input, copy, DynamoDbRequestShapes::dropNullMembers);
+        anyStructure(input, copy, rewriter);
         return copy;
     }
 
     /** Visits the structures of a request, outermost first, until {@code visitor} answers true for one. */
-    private static boolean anyStructure(String shapeName, JsonNode node, Predicate<ObjectNode> visitor) {
+    private static boolean anyStructure(String shapeName, JsonNode node, BiPredicate<ObjectNode, Shape> visitor) {
         if (!node.isContainer() || ATTRIBUTE_VALUE.equals(shapeName)) {
             return false;
         }
@@ -166,7 +184,7 @@ public final class DynamoDbRequestShapes {
             }
             return false;
         }
-        if (node instanceof ObjectNode structure && visitor.test(structure)) {
+        if (node instanceof ObjectNode structure && visitor.test(structure, shape)) {
             return true;
         }
         for (Map.Entry<String, JsonNode> member : node.properties()) {
@@ -190,6 +208,31 @@ public final class DynamoDbRequestShapes {
     private static boolean dropNullMembers(ObjectNode structure) {
         structure.properties().removeIf(member -> member.getValue().isNull());
         return false;
+    }
+
+    private static boolean holdsNumberToConvert(ObjectNode structure, Shape shape) {
+        return structure.properties().stream()
+                .anyMatch(member -> converted(shape, member) != member.getValue());
+    }
+
+    private static boolean convertNumbers(ObjectNode structure, Shape shape) {
+        structure.properties().forEach(member -> member.setValue(converted(shape, member)));
+        return false;
+    }
+
+    private static JsonNode converted(Shape shape, Map.Entry<String, JsonNode> member) {
+        JsonNode value = member.getValue();
+        String memberShape = value.isNumber() ? shape.members().get(member.getKey()) : null;
+        if (memberShape == null) {
+            return value;
+        }
+        return switch (Holder.MODEL.shapes().get(memberShape).type()) {
+            case "integer" -> value.isIntegralNumber() && value.canConvertToInt() ? value
+                    : IntNode.valueOf((int) JsonNodes.doubleValue(value));
+            case "long" -> value.isIntegralNumber() && value.canConvertToLong() ? value
+                    : LongNode.valueOf((long) JsonNodes.doubleValue(value));
+            default -> value;
+        };
     }
 
     /**
