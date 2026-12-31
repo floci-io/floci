@@ -431,4 +431,30 @@ class SqlParameterParserTest {
         assertEquals("SELECT foo$bar$    \nFROM t",
                 SqlParameterParser.stripComments("SELECT foo$bar$ /* c */ -- line\nFROM t", Options.REDSHIFT));
     }
+
+    /** The table is the one of the Redshift guide's tutorial on nested data. */
+    @Test
+    void parseKeepsTheFieldsOfStructColumnTypes() {
+        String table = """
+                CREATE EXTERNAL TABLE spectrum.customers (
+                  id     int,
+                  name   struct<given:varchar(20), family:varchar(20)>,
+                  phones array<varchar(20)>,
+                  orders array<struct<shipdate:timestamp, price:double precision>>
+                )
+                STORED AS PARQUET
+                LOCATION 's3://redshift-downloads/tickit/spectrum/customers/'""";
+        assertEquals(new ParsedSql(table, List.of()), SqlParameterParser.parse(table, Options.REDSHIFT));
+
+        String nested = "create external table s.t (a STRUCT < \"x>y\" : struct<b:int>, c:int >) location ";
+        assertEquals(new ParsedSql(nested + "?", List.of("path")),
+                SqlParameterParser.parse(nested + ":path", Options.REDSHIFT));
+    }
+
+    @Test
+    void parseReadsParametersComparedWithAColumnNamedStruct() {
+        assertEquals(new ParsedSql("select 1 from t where struct < ? and struct<b and c = ? and d > 1", List.of("a", "c")),
+                SqlParameterParser.parse("select 1 from t where struct < :a and struct<b and c = :c and d > 1",
+                        Options.REDSHIFT));
+    }
 }
