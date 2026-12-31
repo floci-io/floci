@@ -174,8 +174,7 @@ class RedshiftDataOperationsTest {
         assertThat(result.records().get(0).get(2).stringValue()).isEqualTo("ab");
         assertThat(result.records().get(0).get(3).booleanValue()).isFalse();
         assertThat(result.columnMetadata().get(4).typeName()).isEqualTo("super");
-        // Redshift writes the SUPER text compactly, Floci returns the jsonb text; JSON_SERIALIZE gives the compact form.
-        assertThat(result.records().get(0).get(4).stringValue()).isEqualTo("[10001, 10002, \"abc\"]");
+        assertThat(result.records().get(0).get(4).stringValue()).isEqualTo("[10001,10002,\"abc\"]");
     }
 
     @Test

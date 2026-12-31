@@ -52,16 +52,48 @@ final class RedshiftDataFieldMapper {
     static List<ArrayNode> rows(ObjectMapper om, ResultSet rs) throws SQLException {
         ResultSetMetaData meta = rs.getMetaData();
         int columns = meta.getColumnCount();
+        boolean[] isSuper = new boolean[columns + 1];
+        for (int i = 1; i <= columns; i++) {
+            isSuper[i] = "jsonb".equals(meta.getColumnTypeName(i));
+        }
         List<ArrayNode> materialised = new ArrayList<>();
         while (rs.next()) {
             ArrayNode row = om.createArrayNode();
             for (int i = 1; i <= columns; i++) {
                 Object value = rs.getObject(i);
-                row.add(toField(om, value, meta.getColumnType(i), rs.wasNull()));
+                ObjectNode field = toField(om, value, meta.getColumnType(i), rs.wasNull());
+                if (isSuper[i] && field.has("stringValue")) {
+                    field.put("stringValue", compactSuperText(JsonNodes.asText(field.get("stringValue"))));
+                }
+                row.add(field);
             }
             materialised.add(row);
         }
         return materialised;
+    }
+
+    /**
+     * The text Redshift returns for a {@code SUPER} value, which reaches the driver as the {@code jsonb} text of a
+     * domain over {@code jsonb}: the same document without the spacing {@code jsonb} prints, as {@code JSON_SERIALIZE}
+     * writes it. Only space outside a string literal is separator, so dropping it leaves numbers and text as they are.
+     */
+    static String compactSuperText(String jsonbText) {
+        StringBuilder compact = new StringBuilder(jsonbText.length());
+        boolean inString = false;
+        for (int i = 0; i < jsonbText.length(); i++) {
+            char c = jsonbText.charAt(i);
+            if (inString && c == '\\' && i + 1 < jsonbText.length()) {
+                compact.append(c).append(jsonbText.charAt(++i));
+                continue;
+            }
+            if (c == '"') {
+                inString = !inString;
+            }
+            if (inString || c != ' ') {
+                compact.append(c);
+            }
+        }
+        return compact.toString();
     }
 
     static long serializedSize(List<ArrayNode> rows) {

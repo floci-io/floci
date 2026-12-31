@@ -407,7 +407,7 @@ class RedshiftDataApiIntegrationTest {
         ExtractableResponse<Response> result = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
                 "{\"Id\":\"" + selectId + "\"}").then().statusCode(200).extract();
         assertEquals("super", result.path("ColumnMetadata[1].typeName"));
-        assertEquals("{\"a\": [1, 2]}", result.path("Records[0][1].stringValue"));
+        assertEquals("{\"a\":[1,2]}", result.path("Records[0][1].stringValue"));
         Boolean sqlNull = result.path("Records[1][1].isNull");
         assertTrue(sqlNull);
         assertEquals("null", result.path("Records[2][1].stringValue"));
@@ -430,7 +430,7 @@ class RedshiftDataApiIntegrationTest {
                  "ClusterIdentifier": "%s", "DbUser": "admin", "Database": "dev"}
                 """.formatted(clusterId)).then().statusCode(200).extract().path("Id");
         awaitFinished(batchId);
-        assertEquals("{\"a\": [1, 2]}", RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
+        assertEquals("{\"a\":[1,2]}", RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
                 "{\"Id\":\"" + batchId + "\"}").then().statusCode(200).extract().path("Records[0][0].stringValue"));
 
         String csvId = RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
@@ -441,7 +441,7 @@ class RedshiftDataApiIntegrationTest {
         RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResultV2", "{\"Id\":\"" + csvId + "\"}")
                 .then().statusCode(200)
                 .body("ResultFormat", is("CSV"))
-                .body("Records[0].CSVRecords", is("\"{\"\"a\"\": [1, 2]}\""));
+                .body("Records[0].CSVRecords", is("\"{\"\"a\"\":[1,2]}\""));
     }
 
     @Test
