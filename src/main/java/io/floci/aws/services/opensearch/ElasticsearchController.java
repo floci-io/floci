@@ -6,6 +6,7 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
@@ -62,7 +63,7 @@ public class ElasticsearchController {
     private static final List<String> CLONE_OPTIONS =
             List.of("TrafficSplitOptions", "CutoverOptions", "RetentionOptions");
     /** The principal the legacy API's service-linked role belongs to. */
-    private static final String SERVICE_PRINCIPAL = "es.amazonaws.com";
+    private static final String SERVICE_PRINCIPAL = ServicePrincipals.of("es");
 
     private final OpenSearchController delegate;
     private final OpenSearchService service;
