@@ -141,6 +141,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [AWS Amplify Backend](amplifybackend.md) | `/backend`, `/s3Buckets` | REST JSON | 31 |
 | [AWS Amplify Gen 3](amplifygen3.md) | `/apps`, `/domains`, `/source-uploads`, `/runtime`, `/violations`, `/network-connectors`, `/integration-types`, `/integration-configurations`, `/integration-connections`, `/git-connections`, `/branches`, `/tags/{resourceArn}` | REST JSON | 83 |
 | [AWS Amplify UI Builder](amplifyuibuilder.md) | `/app/{appId}/environment/{environmentName}`, `/export/app`, `/tokens/{provider}`, `/tags/{resourceArn}` | REST JSON | 28 |
+| [EC2 Image Builder](imagebuilder.md) | `/CreateInfrastructureConfiguration`, `/GetInfrastructureConfiguration`, `/ListInfrastructureConfigurations`, `/UpdateInfrastructureConfiguration`, `/DeleteInfrastructureConfiguration`, `/tags/{resourceArn}` | REST JSON | 10 |
 | [AWS Signer](signer.md) | `/signing-profiles`, `/signing-jobs`, `/signing-platforms`, `/revocations` | REST JSON | 19 |
 | [IAM Roles Anywhere](rolesanywhere.md) | `/trustanchors`, `/profiles`, `/crls`, `/subjects`, `/put-notifications-settings`, `/reset-notifications-settings` | REST JSON | 30 |
 | [AWS Network Firewall](network-firewall.md) | `POST /` + `X-Amz-Target: NetworkFirewall_20201112.*` | JSON 1.0 | 37 |

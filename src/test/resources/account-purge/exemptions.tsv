@@ -90,6 +90,7 @@ services.glue.DockerGlueScriptRunner	to do: job run containers
 services.glue.GlueJobRunService	to do: running and waiting job runs
 services.iam.DelegationRequestService	to do: the index of who owns a delegation request
 services.identitystore.IdentityStoreService	to do: users and groups, stored under one account id for every account
+services.imagebuilder.ImageBuilderService	storage only
 services.inspector2.Inspector2Service	storage only
 services.iot.IotMqttBrokerService	to do: MQTT sessions and their timers
 services.kinesisvideo.KinesisVideoService	storage only
