@@ -187,7 +187,7 @@ repository URI returned by `CreateRepository`, for example
 
 ## Exposing Ports in Docker Compose
 
-Only the services Floci listens for itself (ElastiCache, MemoryDB, RDS, Redshift, Aurora DSQL, Neptune, MWAA, IoT Core) need port mappings in `docker-compose.yml`. Direct-binding services (EKS, OpenSearch, MSK, Timestream for InfluxDB, Amazon MQ, EC2) bind their ports on the host automatically via Docker:
+For clients on the host, publish ports in `docker-compose.yml` for services that listen inside Floci. These include ElastiCache, MemoryDB, RDS, Redshift, Aurora DSQL, Neptune, MWAA, IoT Core and the OpenSearch SigV4 front for fine-grained access control (ports `9500–9599`). Docker publishes the OpenSearch container's own port (`9400–9499`) directly on the host, as it does for EKS, MSK, Timestream for InfluxDB, Amazon MQ and EC2.
 
 ```yaml
 services:
