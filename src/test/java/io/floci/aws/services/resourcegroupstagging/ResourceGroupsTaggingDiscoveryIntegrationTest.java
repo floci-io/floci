@@ -7,7 +7,6 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -172,7 +171,7 @@ class ResourceGroupsTaggingDiscoveryIntegrationTest {
             .statusCode(200)
             .extract().path("QueueUrl");
 
-        assertThat(allTagKeys(), hasItem(key));
+        assertThat(TaggingApiPages.readAll("GetTagKeys", "TagKeys"), hasItem(key));
         tagging("GetTagValues", """
                 {"Key": "%s"}
                 """.formatted(key))
@@ -1204,20 +1203,6 @@ class ResourceGroupsTaggingDiscoveryIntegrationTest {
         return """
                 {"ResourceTypeFilters": ["%s"], "TagFilters": [%s]}
                 """.formatted(resourceType, tagFilter("rsid", marker));
-    }
-
-    private static List<String> allTagKeys() {
-        List<String> keys = new ArrayList<>();
-        String token = "";
-        do {
-            Response response = tagging("GetTagKeys", """
-                    {"PaginationToken": "%s"}
-                    """.formatted(token));
-            response.then().statusCode(200);
-            keys.addAll(response.jsonPath().getList("TagKeys", String.class));
-            token = response.jsonPath().getString("PaginationToken");
-        } while (token != null && !token.isEmpty());
-        return keys;
     }
 
     private static String markerFilter(String resourceType, String marker) {

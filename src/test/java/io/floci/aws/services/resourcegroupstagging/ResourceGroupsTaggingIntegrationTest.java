@@ -2,7 +2,6 @@ package io.floci.aws.services.resourcegroupstagging;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -12,12 +11,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -25,7 +20,6 @@ import java.util.stream.Stream;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Integration tests for the Resource Groups Tagging API.
@@ -140,29 +134,7 @@ class ResourceGroupsTaggingIntegrationTest {
     @Test
     @Order(3)
     void getResourcesAll() {
-        List<String> arns = new ArrayList<>();
-        Set<String> seenTokens = new HashSet<>();
-        Map<String, String> request = Map.of();
-        while (true) {
-            JsonPath page = given()
-                .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
-                .contentType(CONTENT_TYPE)
-                .body(request)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract().jsonPath();
-            arns.addAll(page.getList("ResourceTagMappingList.ResourceARN", String.class));
-
-            String token = page.getString("PaginationToken");
-            if (token == null || token.isEmpty()) {
-                break;
-            }
-            boolean newToken = seenTokens.add(token);
-            assertTrue(newToken, "GetResources returned a repeated pagination token");
-            request = Map.of("PaginationToken", token);
-        }
+        List<String> arns = TaggingApiPages.readAll("GetResources", "ResourceTagMappingList.ResourceARN");
         assertThat(arns, hasItems(ARN_INSTANCE, ARN_BUCKET, ARN_FUNCTION));
     }
 
