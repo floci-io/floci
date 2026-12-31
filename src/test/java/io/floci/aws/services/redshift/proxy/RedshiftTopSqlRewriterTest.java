@@ -196,6 +196,84 @@ class RedshiftTopSqlRewriterTest {
                   END LOOP;
                 END;
                 $$ LANGUAGE plpgsql"""));
+
+        assertEquals("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT a FROM t LIMIT 2 LOOP
+                    <<inner>>
+                    FOR i IN 1..3 LOOP
+                      INSERT INTO x VALUES (r.a + i);
+                    END LOOP;
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql""", RedshiftTopSqlRewriter.rewrite("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT TOP 2 a FROM t LOOP
+                    <<inner>>
+                    FOR i IN 1..3 LOOP
+                      INSERT INTO x VALUES (r.a + i);
+                    END LOOP;
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql"""));
+
+        assertEquals("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT a FROM t LIMIT 2 LOOP
+                    FETCH c INTO x;
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql""", RedshiftTopSqlRewriter.rewrite("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT TOP 2 a FROM t LOOP
+                    FETCH c INTO x;
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql"""));
+
+        assertEquals("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT a FROM t LIMIT 2 LOOP
+                    FETCH NEXT FROM c INTO x;
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql""", RedshiftTopSqlRewriter.rewrite("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT TOP 2 a FROM t LOOP
+                    FETCH NEXT FROM c INTO x;
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql"""));
+
+        assertEquals("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT a FROM t WHERE loop < 5 LIMIT 1 LOOP
+                    INSERT INTO x VALUES (r.a);
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql""", RedshiftTopSqlRewriter.rewrite("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT TOP 1 a FROM t WHERE loop < 5 LOOP
+                    INSERT INTO x VALUES (r.a);
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql"""));
     }
 
     @ParameterizedTest

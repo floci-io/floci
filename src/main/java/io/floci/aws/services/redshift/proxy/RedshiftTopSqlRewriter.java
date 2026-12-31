@@ -13,6 +13,8 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Set;
 
+import static io.floci.aws.services.redshift.proxy.RedshiftAggregateSqlRewriter.routineContext;
+
 /**
  * Rewrites Redshift's {@code SELECT TOP n} into a {@code LIMIT n} at the end of the same query block, after its
  * {@code ORDER BY}. A branch of a set operation is put in parentheses, since a bare {@code LIMIT} there would apply to
@@ -35,7 +37,7 @@ final class RedshiftTopSqlRewriter {
 
     /** Keywords after {@code loop} that continue a query rather than starting a loop body. */
     private static final Set<String> LOOP_EXPR_NEXT_KEYWORDS = Set.of(
-            "from", "where", "group", "having", "order", "limit", "offset", "fetch",
+            "from", "where", "group", "having", "order", "limit", "offset",
             "union", "intersect", "except");
 
     /** Symbols that precede or follow {@code loop} as a column or expression name. */
@@ -116,11 +118,6 @@ final class RedshiftTopSqlRewriter {
         return RedshiftDateSqlRewriter.applyReplacements(sql, replacements);
     }
 
-    private static RoutineContext routineContext(List<Token> tokens, int start) {
-        return RedshiftDateSqlRewriter.detectRoutineContext(
-                tokens, start, RedshiftDateSqlRewriter.findStatementEnd(tokens, start));
-    }
-
     private static boolean isOpenAt(Deque<TopBlock> open, int depth) {
         return !open.isEmpty() && open.peek().depth() == depth;
     }
@@ -187,13 +184,36 @@ final class RedshiftTopSqlRewriter {
         }
         if (i + 1 < tokens.size()) {
             Token next = tokens.get(i + 1);
-            if (isKeyword(next, LOOP_EXPR_NEXT_KEYWORDS)
-                    || next.kind() == Kind.SYMBOL && (",".equals(next.text()) || ")".equals(next.text())
-                            || ".".equals(next.text()) || LOOP_EXPR_SYMBOLS.contains(next.text()))) {
+            if (!isPlpgsqlLabel(tokens, i + 1)
+                    && (isKeyword(next, LOOP_EXPR_NEXT_KEYWORDS)
+                            || isSqlFetchClause(tokens, i + 1)
+                            || next.kind() == Kind.SYMBOL && (",".equals(next.text()) || ")".equals(next.text())
+                                    || ".".equals(next.text()) || LOOP_EXPR_SYMBOLS.contains(next.text())))) {
                 return false;
             }
         }
         return true;
+    }
+
+    private static boolean isPlpgsqlLabel(List<Token> tokens, int index) {
+        if (index + 4 >= tokens.size()) {
+            return false;
+        }
+        Token name = tokens.get(index + 2);
+        boolean validName = name.kind() == Kind.IDENTIFIER
+                || name.kind() == Kind.WORD && !Character.isDigit(name.text().charAt(0));
+        return RedshiftDateSqlRewriter.isSymbol(tokens.get(index), "<")
+                && RedshiftDateSqlRewriter.isSymbol(tokens.get(index + 1), "<")
+                && validName
+                && RedshiftDateSqlRewriter.isSymbol(tokens.get(index + 3), ">")
+                && RedshiftDateSqlRewriter.isSymbol(tokens.get(index + 4), ">");
+    }
+
+    private static boolean isSqlFetchClause(List<Token> tokens, int fetchIdx) {
+        return RedshiftDateSqlRewriter.isWord(tokens.get(fetchIdx), "fetch")
+                && fetchIdx + 2 < tokens.size()
+                && isKeyword(tokens.get(fetchIdx + 1), Set.of("first", "next"))
+                && !isKeyword(tokens.get(fetchIdx + 2), Set.of("from", "in", "into"));
     }
 
     private static boolean isKeyword(Token tok, Set<String> keywords) {
