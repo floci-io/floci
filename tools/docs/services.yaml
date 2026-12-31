@@ -57,6 +57,7 @@ services:
     doc: docs/services/bedrock.md
     sources:
       - { path: services/bedrock/BedrockController.java, mode: rest }
+      - { path: services/bedrock/BatchInferenceController.java, mode: rest }
   - service: bedrock-agentcore-control
     doc: docs/services/bedrock-agentcore.md
     sources:

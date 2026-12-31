@@ -20,8 +20,9 @@ import java.util.Map;
  *   {@code S3BucketPolicyEnforcementIntegrationTest},
  *   {@code S3BucketCollisionIamEnforcementIntegrationTest},
  *   {@code S3CopyObjectSourcePermissionIntegrationTest},
- *   {@code S3DeleteObjectsSignedIamEnforcementIntegrationTest} and
- *   {@code S3PresignedPostAuthEnforcementIntegrationTest} rely on it.</li>
+ *   {@code S3DeleteObjectsSignedIamEnforcementIntegrationTest},
+ *   {@code S3PresignedPostAuthEnforcementIntegrationTest} and
+ *   {@code RedshiftSpectrumRoleChainIntegrationTest} rely on it.</li>
  *   <li>{@code floci.services.iam.enforcement-enabled=true} evaluates every request against the
  *   caller's IAM policies. Every class relies on it except
  *   {@code ResourcePolicyPrincipalTypeEnforcementIntegrationTest}, whose cross-account caller
@@ -34,8 +35,9 @@ import java.util.Map;
  *   {@code S3BucketPolicyEnforcementIntegrationTest},
  *   {@code S3BucketCollisionIamEnforcementIntegrationTest},
  *   {@code S3CopyObjectSourcePermissionIntegrationTest},
- *   {@code S3CrossAccountWriteNotificationIntegrationTest} and
- *   {@code S3DeleteObjectsSignedIamEnforcementIntegrationTest} call another account's bucket, and
+ *   {@code S3CrossAccountWriteNotificationIntegrationTest},
+ *   {@code S3DeleteObjectsSignedIamEnforcementIntegrationTest} and
+ *   {@code RedshiftSpectrumRoleChainIntegrationTest} call another account's bucket, and
  *   {@code StsIssuedSessionEnforcementIntegrationTest} reads one anonymously, which Floci serves as
  *   the default account.</li>
  *   <li>{@code floci.services.rds.mock=true} and {@code floci.services.docdb.mock=true} keep RDS and

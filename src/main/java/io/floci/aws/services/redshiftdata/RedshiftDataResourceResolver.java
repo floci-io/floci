@@ -120,9 +120,7 @@ class RedshiftDataResourceResolver {
      */
     private DatabaseTarget resolveWorkgroup(JsonNode request, String region, String database, boolean needsProxy,
                                             String principal) {
-        if (hasText(request, "ClusterIdentifier")) {
-            throw validation("ClusterIdentifier and WorkgroupName cannot both be specified.");
-        }
+        refuseClusterWithWorkgroup(hasText(request, "ClusterIdentifier"), hasText(request, "WorkgroupName"));
         RedshiftServerlessService.WorkgroupTarget workgroup =
                 serverlessService.getWorkgroupTarget(JsonNodes.asText(request.get("WorkgroupName")), region);
         // CreateNamespace accepts an initial dbName up to 127 characters. Preserve its
@@ -310,6 +308,13 @@ class RedshiftDataResourceResolver {
     private String clusterArn(String clusterId, String region) {
         String r = (region == null || region.isBlank()) ? regionResolver.getDefaultRegion() : region;
         return AwsArnUtils.Arn.of("redshift", r, regionResolver.getAccountId(), "cluster:" + clusterId).toString();
+    }
+
+    /** Refuses a request that names both a cluster and a workgroup, which every operation that takes a target does. */
+    static void refuseClusterWithWorkgroup(boolean cluster, boolean workgroup) {
+        if (cluster && workgroup) {
+            throw validation("ClusterIdentifier and WorkgroupName cannot both be specified.");
+        }
     }
 
     private static AwsException validation(String message) {

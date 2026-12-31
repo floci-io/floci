@@ -1,6 +1,7 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -67,7 +68,7 @@ public class IotCommandController {
     public Response getCommand(@Context HttpHeaders headers, @PathParam("commandId") String commandId) {
         IotCommand command = commandService.getCommand(commandId, regionResolver.resolveRegion(headers));
         ObjectNode response = summary(command).put("namespace", command.getNamespace());
-        putIfPresent(response, "description", command.getDescription());
+        JsonNodes.putIfPresent(response, "description", command.getDescription());
         command.getDefinition().properties().forEach(entry -> response.set(entry.getKey(), entry.getValue()));
         return Response.ok(response).build();
     }
@@ -84,7 +85,7 @@ public class IotCommandController {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode commands = response.putArray("commands");
         page.items().forEach(command -> commands.add(summary(command)));
-        putIfPresent(response, "nextToken", page.nextToken());
+        JsonNodes.putIfPresent(response, "nextToken", page.nextToken());
         return Response.ok(response).build();
     }
 
@@ -98,8 +99,8 @@ public class IotCommandController {
                 .put("commandId", command.getCommandId())
                 .put("deprecated", command.isDeprecated())
                 .put("lastUpdatedAt", EpochSeconds.fromInstant(command.getLastUpdatedAt()));
-        putIfPresent(response, "displayName", command.getDisplayName());
-        putIfPresent(response, "description", command.getDescription());
+        JsonNodes.putIfPresent(response, "displayName", command.getDisplayName());
+        JsonNodes.putIfPresent(response, "description", command.getDescription());
         return Response.ok(response).build();
     }
 
@@ -136,7 +137,7 @@ public class IotCommandController {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode executions = response.putArray("commandExecutions");
         page.items().forEach(execution -> executions.add(executionSummary(execution)));
-        putIfPresent(response, "nextToken", page.nextToken());
+        JsonNodes.putIfPresent(response, "nextToken", page.nextToken());
         return Response.ok(response).build();
     }
 
@@ -181,7 +182,7 @@ public class IotCommandController {
                 .put("pendingDeletion", command.getDeletesAt() != null)
                 .put("createdAt", EpochSeconds.fromInstant(command.getCreatedAt()))
                 .put("lastUpdatedAt", EpochSeconds.fromInstant(command.getLastUpdatedAt()));
-        putIfPresent(node, "displayName", command.getDisplayName());
+        JsonNodes.putIfPresent(node, "displayName", command.getDisplayName());
         return node;
     }
 
@@ -192,11 +193,5 @@ public class IotCommandController {
                 .put("targetArn", execution.targetArn())
                 .put("status", commandService.status(execution))
                 .put("createdAt", EpochSeconds.fromInstant(execution.createdAt()));
-    }
-
-    private static void putIfPresent(ObjectNode node, String member, String value) {
-        if (value != null) {
-            node.put(member, value);
-        }
     }
 }

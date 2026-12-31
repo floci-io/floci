@@ -2907,6 +2907,85 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void describeClustersPagesInIdentifierOrder() {
+        List<Cluster> stored = storedClusters(25);
+        Collections.reverse(stored);
+        when(clusterBackend.scan(any())).thenReturn(stored);
+
+        PaginatedResult<Cluster> first = service.describeClusters(null, 20, null);
+        PaginatedResult<Cluster> second = service.describeClusters(null, 20, first.nextToken());
+
+        assertEquals(20, first.items().size());
+        assertEquals("cluster-001", first.items().getFirst().getClusterIdentifier());
+        assertEquals("cluster-020", first.items().getLast().getClusterIdentifier());
+        assertEquals(5, second.items().size());
+        assertEquals("cluster-021", second.items().getFirst().getClusterIdentifier());
+        assertNull(second.nextToken());
+    }
+
+    @Test
+    void describeClustersReturnsAtMost100ClustersWithoutMaxRecords() {
+        List<Cluster> stored = storedClusters(101);
+        when(clusterBackend.scan(any())).thenReturn(stored);
+
+        PaginatedResult<Cluster> page = service.describeClusters(null, null, null);
+
+        assertEquals(100, page.items().size());
+        assertNotNull(page.nextToken());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 19, 101})
+    void describeClustersRejectsMaxRecordsOutsideTheRange(int maxRecords) {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.describeClusters(null, maxRecords, null));
+
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+    }
+
+    @Test
+    void describeClustersRejectsMalformedMarker() {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.describeClusters(null, null, "!!!"));
+
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+        assertEquals("Invalid Marker.", refused.getMessage());
+    }
+
+    @Test
+    void describeClustersByIdentifierReturnsThatClusterWithoutAMarker() {
+        Cluster cluster = storedCluster("analytics", "us-east-1");
+
+        PaginatedResult<Cluster> page = service.describeClusters("analytics", 20, null);
+
+        assertEquals(List.of(cluster), page.items());
+        assertNull(page.nextToken());
+        assertEquals("ClusterNotFound", assertThrows(AwsException.class,
+                () -> service.describeClusters("missing", 20, null)).getErrorCode());
+    }
+
+    @Test
+    void describeClustersRejectsAnIdentifierTogetherWithAMarker() {
+        List<Cluster> stored = storedClusters(21);
+        when(clusterBackend.scan(any())).thenReturn(stored);
+        String marker = service.describeClusters(null, 20, null).nextToken();
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.describeClusters("cluster-001", null, marker));
+
+        assertEquals("InvalidParameterCombination", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+    }
+
+    private List<Cluster> storedClusters(int count) {
+        List<Cluster> stored = new ArrayList<>();
+        for (int i = 1; i <= count; i++) {
+            stored.add(storedCluster(String.format("cluster-%03d", i), "us-east-1"));
+        }
+        return stored;
+    }
+
+    @Test
     void describeClustersForAccountUsesTheRequestedAccount() {
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("test-c");

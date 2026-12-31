@@ -1557,6 +1557,17 @@ public class CloudWatchMetricsService implements Resettable {
         if (dataViolation != null) {
             throw SmithyValidationErrors.validationError(dataViolation);
         }
+        if (stateReasonData != null) {
+            try {
+                // whitespace-only input parses to a MissingNode rather than throwing; empty stays allowed
+                if (!stateReasonData.isEmpty() && MAPPER.readTree(stateReasonData).isMissingNode()) {
+                    throw CloudWatchMetricsException.invalidFormat();
+                }
+            } catch (JacksonException e) {
+                // AWS refuses non-JSON StateReasonData with an empty message
+                throw CloudWatchMetricsException.invalidFormat();
+            }
+        }
         List<AlarmSnsNotifier.Notification> notifications = List.of();
         boolean forcedChange = false;
         synchronized (this) {
@@ -1747,7 +1758,7 @@ public class CloudWatchMetricsService implements Resettable {
             try {
                 parsed = MAPPER.readTree(reasonData);
             } catch (JacksonException ignored) {
-                // SetAlarmState does not require JSON here, so text that is not JSON is kept as a string.
+                // SetAlarmState now refuses non-JSON data, but data stored before that may be text; keep it as a string.
                 parsed = null;
             }
             node.set("stateReasonData", parsed == null || parsed.isMissingNode() ? StringNode.valueOf(reasonData) : parsed);

@@ -1,5 +1,6 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.ServiceConfigAccess;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
@@ -30,6 +31,7 @@ class AwsResetPreservedPathsTest {
         when(config.storage().regionMigrationFile()).thenReturn(empty);
         when(config.docker().dockerConfigPath()).thenReturn(blank);
 
-        assertEquals(Set.of(Path.of("/data", "pricing")), new AwsResetPreservedPaths(config).paths());
+        assertEquals(Set.of(Path.of("/data", "pricing")),
+                new AwsResetPreservedPaths(config, mock(ServiceConfigAccess.class)).paths());
     }
 }

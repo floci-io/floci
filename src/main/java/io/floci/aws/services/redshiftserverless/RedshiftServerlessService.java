@@ -446,9 +446,11 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                                            List<String> logExports, Boolean manageAdminPassword,
                                            String adminPasswordSecretKmsKeyId, String region, boolean resetOmitted,
                                            boolean forceManagedPasswordRotation) {
-        validateManagedPassword(manageAdminPassword, adminUserPassword, adminPasswordSecretKmsKeyId);
         String key = storageKey(region, namespaceName);
         Namespace current = getNamespace(namespaceName, region);
+        boolean wasManaged = current.getAdminPasswordSecretArn() != null;
+        boolean managed = manageAdminPassword == null ? wasManaged : manageAdminPassword;
+        validateManagedPassword(managed, adminUserPassword, adminPasswordSecretKmsKeyId);
         Namespace updated = new Namespace(current);
         if (adminUsername != null) {
             updated.setAdminUsername(adminUsername);
@@ -466,11 +468,6 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         }
         if (logExports != null) {
             updated.setLogExports(validateLogExports(logExports));
-        }
-        boolean wasManaged = current.getAdminPasswordSecretArn() != null;
-        boolean managed = manageAdminPassword == null ? wasManaged : manageAdminPassword;
-        if (managed && adminUserPassword != null) {
-            throw ServerlessSupport.validation("adminUserPassword cannot be supplied while admin credentials are managed.");
         }
         if (!managed && wasManaged && blankToNull(adminUserPassword) == null) {
             throw ServerlessSupport.validation("adminUserPassword is required when disabling managed admin credentials.");

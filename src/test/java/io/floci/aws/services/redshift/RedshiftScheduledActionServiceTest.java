@@ -371,7 +371,7 @@ class RedshiftScheduledActionServiceTest {
 
     @Test
     void removingTheClusterDeletesItsActionsAndASweepDropsAnOrphan() {
-        service.registerClusterRemoval();
+        service.registerWithClusters();
         ArgumentCaptor<BiConsumer<String, String>> listener = ArgumentCaptor.forClass(BiConsumer.class);
         verify(redshift).onClusterRemoved(listener.capture());
         service.createScheduledAction(request("pause", ScheduledAction.PAUSE_CLUSTER, "cron(0 * * * ? *)"));

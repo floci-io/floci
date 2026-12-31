@@ -10,6 +10,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.PlannedResources;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -687,7 +688,7 @@ class Ec2ServiceTest {
         Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
                 mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
                 new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(),
-                null, null, devices);
+                null, null, devices, null, mock(ServiceConfigAccess.class));
         Reservation launch = service.runInstances("us-east-1", "ami-test", "t3.micro", 1, 1,
                 null, List.of(), null, null, List.of(), null, null);
         Instance instance = launch.getInstances().getFirst();
@@ -714,7 +715,7 @@ class Ec2ServiceTest {
         Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
                 mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
                 new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(),
-                null, null, devices);
+                null, null, devices, null, mock(ServiceConfigAccess.class));
         LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
         ebs.setVolumeSize(5);
         ebs.setDeleteOnTermination(false);
@@ -823,7 +824,7 @@ class Ec2ServiceTest {
         when(resolver.resolveImage("ami-test")).thenReturn(ResolvedAmiImage.minimal("guest:latest"));
         return new Ec2Service(mockConfig(false), containerManager, mock(Ec2PortForwardManager.class), resolver,
                 mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(), null, null,
-                devices);
+                devices, null, mock(ServiceConfigAccess.class));
     }
 
     private static Reservation launchKeepingADataVolume(Ec2Service service) {
@@ -6670,7 +6671,7 @@ class Ec2ServiceTest {
         VpcNetworkManager vpcNetworks = new VpcNetworkManager(config, docker, null);
         Ec2Service service = new Ec2Service(config, mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
                 images, mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
-                new InMemoryStorageFactory(stores, contexts), contexts, vpcNetworks, null, null, null);
+                new InMemoryStorageFactory(stores, contexts), contexts, vpcNetworks, null, null);
         return new RealVpcNetworkFixture(service, vpcNetworks);
     }
 
@@ -6696,7 +6697,7 @@ class Ec2ServiceTest {
         jakarta.enterprise.inject.Instance<RequestContext> contexts = requestContexts(context);
         return new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
                 mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
-                new InMemoryStorageFactory(stores, contexts), contexts, vpcNetworks, null, null, null);
+                new InMemoryStorageFactory(stores, contexts), contexts, vpcNetworks, null, null);
     }
 
     private static Instance defaultSubnetInstance(String instanceId, String privateIp, InstanceState state) {
@@ -8356,7 +8357,8 @@ class Ec2ServiceTest {
         Ec2VolumeBlockDeviceManager blockDevices = mock(Ec2VolumeBlockDeviceManager.class);
         Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
                 mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
-                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(), null, null, blockDevices);
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(), null, null, blockDevices, null,
+                mock(ServiceConfigAccess.class));
         Instance instance = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro",
                 1, 1, null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
         instance.setState(InstanceState.running());

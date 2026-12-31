@@ -46,6 +46,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.services.redshift.RedshiftConnections.waitForConnection;
+import static io.floci.aws.services.redshift.SpectrumEventsTable.sumAmount;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -143,21 +144,13 @@ class RedshiftSpectrumDockerNightlyIntegrationTest {
         s3Service.putObject(bucket, "events/part-1.csv", "1,10\n1,5\n2,7\n".getBytes(StandardCharsets.UTF_8),
                 "text/csv", null);
         glueDatabase = "spectrum_relational_" + System.nanoTime();
-        Database database = new Database();
-        database.setName(glueDatabase);
-        glueService.createDatabase(database);
+        SpectrumEventsTable.create(glueService, glueDatabase, bucket);
         clusterId = "it-relational-" + System.nanoTime();
         Cluster cluster = createClusterWithRole(clusterId);
         try (Connection connection = waitForConnection(cluster, "admin", "Secret123");
              Statement statement = connection.createStatement()) {
             statement.execute("CREATE EXTERNAL SCHEMA lake FROM DATA CATALOG DATABASE '" + glueDatabase
                     + "' IAM_ROLE '" + ROLE_ARN + "'");
-            String externalDdl = "CREATE EXTERNAL TABLE lake.events (id INTEGER, amount INTEGER) "
-                    + "ROW FORMAT DELIMITED FIELDS TERMINATED BY ',' STORED AS TEXTFILE LOCATION 's3://"
-                    + bucket + "/events/'";
-            ExternalStatement.CreateTable external = (ExternalStatement.CreateTable)
-                    new ExternalStatementParser().parse(externalDdl).orElseThrow();
-            glueService.createTable(glueDatabase, GlueTableBuilder.toGlueTable(external));
             statement.execute("CREATE TABLE customers (id INTEGER, country VARCHAR(2))");
             statement.execute("INSERT INTO customers VALUES (1, 'VN'), (2, 'US')");
             try (PreparedStatement ddl = connection.prepareStatement("CREATE EXTERNAL SCHEMA rolledback_lake "
@@ -178,7 +171,9 @@ class RedshiftSpectrumDockerNightlyIntegrationTest {
             connection.setAutoCommit(false);
             try {
                 SQLException rejected = assertThrows(SQLException.class, () -> statement.execute(
-                        externalDdl.replace("lake.events", "lake.in_transaction")));
+                        "CREATE EXTERNAL TABLE lake.in_transaction (id INTEGER, amount INTEGER) "
+                                + "ROW FORMAT DELIMITED FIELDS TERMINATED BY ',' STORED AS TEXTFILE LOCATION 's3://"
+                                + bucket + "/events/'"));
                 assertEquals("25001", rejected.getSQLState());
                 assertTrue(rejected.getMessage().contains("cannot run inside a transaction block"));
             } finally {
@@ -244,21 +239,12 @@ class RedshiftSpectrumDockerNightlyIntegrationTest {
             Savepoint beforeReload = connection.setSavepoint();
             s3Service.putObject(bucket, "events/part-1.csv", "1,40\n2,7\n".getBytes(StandardCharsets.UTF_8),
                     "text/csv", null);
-            try (ResultSet rows = statement.executeQuery("SELECT SUM(amount) FROM lake.events")) {
-                assertTrue(rows.next());
-                assertEquals(47L, rows.getLong(1));
-            }
+            assertEquals(47L, sumAmount(statement));
             connection.rollback(beforeReload);
-            try (ResultSet rows = statement.executeQuery("SELECT SUM(amount) FROM lake.events")) {
-                assertTrue(rows.next());
-                assertEquals(47L, rows.getLong(1));
-            }
+            assertEquals(47L, sumAmount(statement));
             connection.rollback();
             connection.setAutoCommit(true);
-            try (ResultSet rows = statement.executeQuery("SELECT SUM(amount) FROM lake.events")) {
-                assertTrue(rows.next());
-                assertEquals(47L, rows.getLong(1));
-            }
+            assertEquals(47L, sumAmount(statement));
             s3Service.putObject(bucket, "events/part-1.csv", "1,30\n2,7\n".getBytes(StandardCharsets.UTF_8),
                     "text/csv", null);
             RestAssuredJsonUtils.configureAwsContentTypes();
@@ -276,7 +262,7 @@ class RedshiftSpectrumDockerNightlyIntegrationTest {
                     "Principal":{"Service":"redshift.amazonaws.com"},"Action":"sts:AssumeRole"}]}""");
             try {
                 SQLException denied = assertThrows(SQLException.class,
-                        () -> statement.executeQuery("SELECT SUM(amount) FROM lake.events"));
+                        () -> sumAmount(statement));
                 assertEquals("42501", denied.getSQLState());
             } finally {
                 iamService.updateAssumeRolePolicy(ROLE_NAME, TRUST_POLICY);
@@ -286,10 +272,8 @@ class RedshiftSpectrumDockerNightlyIntegrationTest {
             statement.execute("GRANT SELECT ON lake.events TO spectrum_reader");
             try (Connection reader = JdbcConnections.open("jdbc:postgresql://127.0.0.1:"
                     + cluster.getEndpoint().getPort() + "/dev?socketTimeout=20", "spectrum_reader", "Password123");
-                 Statement readerQuery = reader.createStatement();
-                 ResultSet rows = readerQuery.executeQuery("SELECT SUM(amount) FROM lake.events")) {
-                assertTrue(rows.next());
-                assertEquals(37L, rows.getLong(1));
+                 Statement readerQuery = reader.createStatement()) {
+                assertEquals(37L, sumAmount(readerQuery));
             }
             s3Service.putObject(bucket, "events/part-1.csv", "1,40\n2,7\n".getBytes(StandardCharsets.UTF_8),
                     "text/csv", null);
@@ -305,13 +289,10 @@ class RedshiftSpectrumDockerNightlyIntegrationTest {
             }
             s3Service.putObject(bucket, "events/part-1.csv", "bad,40\n".getBytes(StandardCharsets.UTF_8),
                     "text/csv", null);
-            assertThrows(SQLException.class, () -> statement.executeQuery("SELECT SUM(amount) FROM lake.events"));
+            assertThrows(SQLException.class, () -> sumAmount(statement));
             s3Service.putObject(bucket, "events/part-1.csv", "1,40\n2,7\n".getBytes(StandardCharsets.UTF_8),
                     "text/csv", null);
-            try (ResultSet rows = statement.executeQuery("SELECT SUM(amount) FROM lake.events")) {
-                assertTrue(rows.next());
-                assertEquals(47L, rows.getLong(1));
-            }
+            assertEquals(47L, sumAmount(statement));
             glueService.deleteTable(glueDatabase, "events");
             SQLException missing = assertThrows(SQLException.class,
                     () -> statement.executeQuery("SELECT * FROM lake.events"));

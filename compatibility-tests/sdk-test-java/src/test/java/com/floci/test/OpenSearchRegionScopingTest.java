@@ -1,6 +1,5 @@
 package com.floci.test;
 
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -16,7 +15,6 @@ import software.amazon.awssdk.services.opensearch.model.ResourceAlreadyExistsExc
 import software.amazon.awssdk.services.opensearch.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.opensearch.model.UpdateDomainConfigRequest;
 
-import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -31,10 +29,7 @@ class OpenSearchRegionScopingTest {
     @Test
     @DisplayName("A domain is invisible outside its region and the same name coexists in two regions")
     void domainIsScopedToItsRegion() {
-        Optional<Region> second = TestFixtures.otherRegionInPartition();
-        Assumptions.assumeTrue(second.isPresent(),
-                () -> "no second region in partition " + TestFixtures.partition());
-        Region other = second.get();
+        Region other = PeerRegions.require();
         try (OpenSearchClient home = TestFixtures.openSearchClient(); OpenSearchClient away = clientFor(other)) {
             try {
                 String homeRegion = TestFixtures.region().id();

@@ -8937,7 +8937,6 @@ class EksClusterManagerTest {
                     null,
                     vpcNetworkManager,
                     null,
-                    null,
                     null);
 
             when(vpcNetworkManager.reservePrivateIp("000000000000", "us-east-1", "subnet-1", "10.0.1.25"))
