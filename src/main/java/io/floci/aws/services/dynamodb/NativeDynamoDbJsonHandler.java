@@ -3135,7 +3135,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private static void addWitnessCountError(JsonNode updates, List<String> violations) {
-        if (updates.size() <= 1) {
+        if (!updates.isArray()) {
             return;
         }
         List<String> entries = new ArrayList<>();
@@ -3143,8 +3143,8 @@ public class NativeDynamoDbJsonHandler {
             entries.add("GlobalTableWitnessGroupUpdate(create=" + witnessAction(update, "Create")
                     + ", delete=" + witnessAction(update, "Delete") + ")");
         }
-        violations.add(SmithyValidationErrors.Violations.QUOTED.sizeOutOfRange("globalTableWitnessUpdates",
-                entries.toString(), entries.size(), 0, 1));
+        addIfPresent(violations, SmithyValidationErrors.Violations.QUOTED.sizeOutOfRange("globalTableWitnessUpdates",
+                entries.toString(), entries.size(), 1, 1));
     }
 
     private static String witnessAction(JsonNode update, String action) {
