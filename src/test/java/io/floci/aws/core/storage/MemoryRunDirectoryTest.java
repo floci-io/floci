@@ -3,6 +3,8 @@ package io.floci.aws.core.storage;
 import io.quarkus.runtime.ShutdownEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
@@ -77,6 +79,30 @@ class MemoryRunDirectoryTest {
         assertEquals(all, own.getParent());
         assertNotEquals(all.resolve("1"), own);
         assertNotEquals(own, next);
+    }
+
+    // Catches: a run that falls back to the directory another one has locked, once it can lock no further one.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aRunLeavesALockedDirectoryAloneWhereItCanLockNoOther(boolean allTaken, @TempDir Path directory)
+            throws IOException {
+        Path all = Files.createDirectory(directory.resolve("@memory"));
+        Path taken = all.resolve("1.lock");
+        try (FileChannel other = FileChannel.open(taken, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
+            assertNotNull(other.tryLock());
+            if (allTaken) {
+                for (int number = 2; number <= 1000; number++) {
+                    Files.createSymbolicLink(all.resolve(number + ".lock"), taken);
+                }
+            } else {
+                Files.createDirectory(all.resolve("2.lock"));
+            }
+
+            Path own = MemoryRunDirectory.of(directory, true);
+
+            assertEquals(all, own.getParent());
+            assertFalse(own.getFileName().toString().matches("[0-9]+"), own.toString());
+        }
     }
 
     @Test
