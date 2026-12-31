@@ -10,7 +10,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SidecarContainersProfile;
-import io.floci.aws.testing.SidecarServiceSettingsProfile;
+import io.floci.aws.testing.SidecarGlobalBucketNamespaceProfile;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -38,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * owner taking the role out of its policy stops the next query.
  */
 @QuarkusTest
-@TestProfile(SidecarServiceSettingsProfile.class)
+@TestProfile(SidecarGlobalBucketNamespaceProfile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 class RedshiftSpectrumRoleChainDockerNightlyIntegrationTest {
 
