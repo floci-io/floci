@@ -4133,6 +4133,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 DbClusterSnapshot::getDbClusterSnapshotArn);
     }
 
+    /**
+     * The blue/green deployment {@code deploymentArn} names, read by exact ARN without creating or migrating a record.
+     */
+    public Optional<BlueGreenDeployment> storedBlueGreenDeployment(String deploymentArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(deploymentArn);
+        return readTagResource(blueGreenDeployments, deploymentArn, arn.resourceId(),
+                BlueGreenDeployment::getBlueGreenDeploymentArn, blueGreenDeploymentKey(arn.region(), arn.resourceId()));
+    }
+
     /** The DB snapshot {@code snapshotArn} names, read by exact ARN without creating or migrating a record. */
     public Optional<DbSnapshot> storedSnapshot(String snapshotArn) {
         return readTagResource(snapshots, snapshotArn, AwsArnUtils.parse(snapshotArn).resourceId(),
@@ -4245,6 +4254,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     ? readScopedResource(proxyTargetGroups, account, effectiveRegion, names.getFirst())
                             .filter(group -> names.size() == 1 || names.get(1).equals(group.getTargetGroupName()))
                             .map(DbProxyTargetGroup::getTargetGroupArn) : Optional.empty();
+            // The automated backup of the DB instance or the DB cluster whose resource ID the request gives, compared
+            // whatever its case, as their deletes and describes compare it.
+            case "auto-backup" -> names.size() == 1
+                    ? instanceBackupArnByResourceId(names.getFirst(), effectiveRegion) : Optional.empty();
+            case "cluster-auto-backup" -> names.size() == 1
+                    ? clusterBackupArnByResourceId(names.getFirst(), effectiveRegion) : Optional.empty();
             default -> Optional.empty();
         };
         return found.filter(value -> AwsArnUtils.isArnFor(value, "rds"))
@@ -4253,6 +4268,25 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     return account.equals(arn.accountId()) && effectiveRegion.equals(arn.region())
                             && regionResolver.partitionForRegion(effectiveRegion).equals(arn.partition());
                 });
+    }
+
+    /** The ARN of the one automated backup the Region lists of the DB instance of {@code resourceId}. */
+    private synchronized Optional<String> instanceBackupArnByResourceId(String resourceId, String region) {
+        return onlyArn(instanceBackupsIn(region).stream()
+                .filter(backup -> holdsResourceId(backup.getInstance(), resourceId))
+                .map(DbInstanceAutomatedBackup::getDbInstanceAutomatedBackupsArn).toList());
+    }
+
+    /** The ARN of the one retained automated backup the Region holds of the DB cluster of {@code resourceId}. */
+    private synchronized Optional<String> clusterBackupArnByResourceId(String resourceId, String region) {
+        return onlyArn(clusterBackupsIn(region).stream()
+                .filter(backup -> resourceId.equalsIgnoreCase(backup.getCluster().getDbClusterResourceId()))
+                .map(DbClusterAutomatedBackup::getDbClusterAutomatedBackupsArn).toList());
+    }
+
+    /** The one ARN of {@code arns}; none for none, or for more than one. */
+    private static Optional<String> onlyArn(List<String> arns) {
+        return arns.size() == 1 ? Optional.ofNullable(arns.getFirst()) : Optional.empty();
     }
 
     private <T> Optional<T> readScopedResource(StorageBackend<String, T> store, String account,

@@ -1,5 +1,5 @@
 {
-  "_source": {"generator": "tools/aws/regen_cfn_handler_permissions.py", "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip", "retrieved": "2026-12-30", "note": "make cfn-handler-permissions-verify checks the file against AWS."},
+  "_source": {"generator": "tools/aws/regen_cfn_handler_permissions.py", "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip", "retrieved": "2026-12-31", "note": "make cfn-handler-permissions-verify checks the file against AWS."},
   "types": {
     "AWS::ACMPCA::Certificate": {
       "handlers": {
@@ -1453,16 +1453,6 @@
         "list": ["auditmanager:ListAssessments", "auditmanager:ListTagsForResource"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["auditmanager:TagResource", "auditmanager:ListTagsForResource", "auditmanager:UntagResource"]}
-    },
-    "AWS::AuditManager::AssessmentFramework": {
-      "handlers": {
-        "create": ["auditmanager:CreateAssessmentFramework", "auditmanager:TagResource"],
-        "read": ["auditmanager:GetAssessmentFramework"],
-        "update": ["auditmanager:UpdateAssessmentFramework", "auditmanager:TagResource", "auditmanager:UntagResource"],
-        "delete": ["auditmanager:DeleteAssessmentFramework"],
-        "list": ["auditmanager:ListAssessmentFrameworks"]
-      },
-      "tagging": {"property": "/properties/Tags", "permissions": ["auditmanager:TagResource", "auditmanager:UntagResource"]}
     },
     "AWS::AutoScaling::AutoScalingGroup": {
       "handlers": {
@@ -6315,16 +6305,6 @@
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["ec2:CreateTags", "ec2:DeleteTags"]}
     },
-    "AWS::EC2::SecondaryNetwork": {
-      "handlers": {
-        "create": ["ec2:CreateSecondaryNetwork", "ec2:DescribeSecondaryNetworks", "ec2:CreateTags"],
-        "read": ["ec2:DescribeSecondaryNetworks", "ec2:DescribeTags"],
-        "update": ["ec2:DescribeSecondaryNetworks", "ec2:CreateTags", "ec2:DeleteTags", "ec2:DescribeTags"],
-        "delete": ["ec2:DeleteSecondaryNetwork", "ec2:DescribeSecondaryNetworks", "ec2:DescribeTags"],
-        "list": ["ec2:DescribeSecondaryNetworks"]
-      },
-      "tagging": {"property": "/properties/Tags", "permissions": ["ec2:CreateTags", "ec2:DeleteTags", "ec2:DescribeTags"]}
-    },
     "AWS::EC2::SecurityGroup": {
       "handlers": {
         "create": ["ec2:CreateSecurityGroup", "ec2:DescribeSecurityGroups", "ec2:RevokeSecurityGroupEgress", "ec2:AuthorizeSecurityGroupEgress", "ec2:AuthorizeSecurityGroupIngress", "ec2:CreateTags"],
@@ -10652,16 +10632,6 @@
         "list": ["license-manager-linux-subscriptions:ListRegisteredSubscriptionProviders"]
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["license-manager-linux-subscriptions:TagResource", "license-manager-linux-subscriptions:UntagResource", "license-manager-linux-subscriptions:ListTagsForResource"]}
-    },
-    "AWS::LicenseManagerUserSubscriptions::LicenseServerEndpoint": {
-      "handlers": {
-        "create": ["license-manager-user-subscriptions:CreateLicenseServerEndpoint", "license-manager-user-subscriptions:ListLicenseServerEndpoints", "license-manager-user-subscriptions:TagResource", "ds:AuthorizeApplication", "ds:DescribeDirectories", "ds:DescribeDomainControllers", "ds:GetAuthorizedApplicationDetails", "ds:UnauthorizeApplication", "ec2:AuthorizeSecurityGroupIngress", "ec2:CreateNetworkInterface", "ec2:CreateNetworkInterfacePermission", "ec2:CreateSecurityGroup", "ec2:CreateTags", "ec2:DeleteNetworkInterface", "ec2:DescribeNetworkInterfaces", "ec2:DescribeVpcs", "ec2:DescribeSubnets", "kms:Decrypt", "route53:AssociateVPCWithHostedZone", "route53:ChangeResourceRecordSets", "route53:CreateHostedZone", "route53:GetHostedZone", "route53:ListHostedZonesByName", "route53:ListHostedZonesByVPC", "route53:ListResourceRecordSets", "secretsmanager:GetSecretValue"],
-        "read": ["license-manager-user-subscriptions:ListLicenseServerEndpoints", "license-manager-user-subscriptions:ListTagsForResource"],
-        "update": ["license-manager-user-subscriptions:ListLicenseServerEndpoints", "license-manager-user-subscriptions:ListTagsForResource", "license-manager-user-subscriptions:TagResource", "license-manager-user-subscriptions:UntagResource"],
-        "delete": ["license-manager-user-subscriptions:DeleteLicenseServerEndpoint", "license-manager-user-subscriptions:ListLicenseServerEndpoints", "license-manager-user-subscriptions:ListTagsForResource", "ds:GetAuthorizedApplicationDetails", "ds:UnauthorizeApplication", "ec2:DeleteNetworkInterface", "ec2:DescribeNetworkInterfaces", "route53:ChangeResourceRecordSets", "route53:DeleteHostedZone", "route53:GetHostedZone", "route53:ListResourceRecordSets"],
-        "list": ["license-manager-user-subscriptions:ListLicenseServerEndpoints"]
-      },
-      "tagging": {"property": "/properties/Tags", "permissions": ["license-manager-user-subscriptions:TagResource", "license-manager-user-subscriptions:UntagResource", "license-manager-user-subscriptions:ListTagsForResource"]}
     },
     "AWS::Lightsail::Alarm": {
       "handlers": {
@@ -17620,9 +17590,9 @@
     },
     "AWS::WAFv2::WebACL": {
       "handlers": {
-        "create": ["wafv2:CreateWebACL", "wafv2:GetWebACL", "wafv2:ListTagsForResource", "wafv2:TagResource", "wafv2:UntagResource", "payments:GetConnectedAccount", "iam:PassRole"],
+        "create": ["wafv2:CreateWebACL", "wafv2:GetWebACL", "wafv2:ListTagsForResource", "wafv2:TagResource", "wafv2:UntagResource", "payments:GetConnectedAccount"],
         "read": ["wafv2:GetWebACL", "wafv2:ListTagsForResource"],
-        "update": ["wafv2:UpdateWebACL", "wafv2:GetWebACL", "wafv2:ListTagsForResource", "wafv2:TagResource", "wafv2:UntagResource", "payments:GetConnectedAccount", "iam:PassRole"],
+        "update": ["wafv2:UpdateWebACL", "wafv2:GetWebACL", "wafv2:ListTagsForResource", "wafv2:TagResource", "wafv2:UntagResource", "payments:GetConnectedAccount"],
         "delete": ["wafv2:DeleteWebACL", "wafv2:GetWebACL"],
         "list": ["wafv2:listWebACLs"]
       },
