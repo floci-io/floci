@@ -40,6 +40,7 @@ import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -725,12 +726,18 @@ class CodeDeployServiceTest {
                 });
 
         String deploymentId = createLambdaDeployment("app-publish", "group-publish", "beforeHook", null);
-        await().atMost(Duration.ofSeconds(5)).until(() ->
-                service.getDeployment(REGION, deploymentId).getErrorInformation() != null);
-        Deployment deployment = awaitTerminal(deploymentId, Duration.ofSeconds(5));
+        // Read status before error metadata to acquire the worker's terminal publication.
+        // The clock flag also lets the old, broken publication fail before metadata is visible.
+        await().atMost(Duration.ofSeconds(5)).until(() -> {
+            Deployment observed = service.getDeployment(REGION, deploymentId);
+            return observedIncompleteFailure.get()
+                    || ("Failed".equals(observed.getStatus()) && observed.getErrorInformation() != null);
+        });
 
         assertFalse(observedIncompleteFailure.get(), "Failed status was published before its completion metadata");
+        Deployment deployment = service.getDeployment(REGION, deploymentId);
         assertEquals("Failed", deployment.getStatus());
+        assertNotNull(deployment.getCompleteTime());
         assertEquals("HOOK_EXECUTION_FAILURE", deployment.getErrorInformation().get("code"));
     }
 
