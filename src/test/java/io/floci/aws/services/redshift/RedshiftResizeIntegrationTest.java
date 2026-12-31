@@ -3,12 +3,11 @@ package io.floci.aws.services.redshift;
 import io.floci.aws.services.redshift.container.RedshiftContainerHandle;
 import io.floci.aws.services.redshift.container.RedshiftContainerManager;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.redshift.RedshiftClient;
 import software.amazon.awssdk.services.redshift.model.Cluster;
@@ -47,7 +46,8 @@ class RedshiftResizeIntegrationTest {
                 .thenReturn(handle);
         when(containers.resume(anyString(), anyString(), anyString(), anyString())).thenReturn(handle);
 
-        try (RedshiftClient client = client()) {
+        try (RedshiftClient client = AwsTestClients.create(
+                RedshiftClient.builder(), "test", Region.US_EAST_1, endpoint)) {
             Cluster created = client.createCluster(request -> request
                     .clusterIdentifier(identifier)
                     .clusterType("multi-node")
@@ -179,11 +179,5 @@ class RedshiftResizeIntegrationTest {
                             .masterUsername("admin")
                             .masterUserPassword("Secret123"))).statusCode());
         }
-    }
-
-    private RedshiftClient client() {
-        return RedshiftClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
-                .build();
     }
 }

@@ -519,6 +519,24 @@ public class RedshiftService implements ManagedSecretRotator {
         return normalizedClusterType;
     }
 
+    private static int resolveTargetNodeCount(String normalizedClusterType, Integer numberOfNodes,
+                                              int currentNodes, String errorCode) {
+        if (CLUSTER_TYPE_SINGLE_NODE.equals(normalizedClusterType)) {
+            return 1;
+        }
+        if (CLUSTER_TYPE_MULTI_NODE.equals(normalizedClusterType)) {
+            if (numberOfNodes != null) {
+                return numberOfNodes;
+            }
+            if (currentNodes >= 2) {
+                return currentNodes;
+            }
+            throw new AwsException(errorCode,
+                    "NumberOfNodes is required for a multi-node cluster", 400);
+        }
+        return numberOfNodes != null ? numberOfNodes : currentNodes;
+    }
+
     private static ResizeStatus completedResize(String targetNodeType, int targetNodes, String resizeType) {
         ResizeStatus resize = new ResizeStatus();
         resize.setTargetNodeType(targetNodeType);
@@ -1561,21 +1579,8 @@ public class RedshiftService implements ManagedSecretRotator {
         Cluster cluster = requireCluster(clusterIdentifier);
         rejectPausedCluster(cluster);
         String normalizedClusterType = validateClusterTopology(clusterType, numberOfNodes, "InvalidParameterValue");
-        Integer targetNodes;
-        if (CLUSTER_TYPE_SINGLE_NODE.equals(normalizedClusterType)) {
-            targetNodes = 1;
-        } else if (CLUSTER_TYPE_MULTI_NODE.equals(normalizedClusterType)) {
-            if (numberOfNodes != null) {
-                targetNodes = numberOfNodes;
-            } else if (cluster.getNumberOfNodes() >= 2) {
-                targetNodes = cluster.getNumberOfNodes();
-            } else {
-                throw new AwsException("InvalidParameterValue",
-                        "NumberOfNodes is required when modifying to a multi-node cluster", 400);
-            }
-        } else {
-            targetNodes = numberOfNodes;
-        }
+        int targetNodes = resolveTargetNodeCount(
+                normalizedClusterType, numberOfNodes, cluster.getNumberOfNodes(), "InvalidParameterValue");
         validateAutomatedRetention(nodeType == null ? cluster.getNodeType() : nodeType,
                 automatedRetention == null ? cluster.getAutomatedSnapshotRetentionPeriod() : automatedRetention);
         boolean parameterGroupChanged = clusterParameterGroupName != null && !clusterParameterGroupName.isBlank();
@@ -1603,9 +1608,7 @@ public class RedshiftService implements ManagedSecretRotator {
         if (nodeType != null && !nodeType.isBlank()) {
             cluster.setNodeType(nodeType);
         }
-        if (targetNodes != null) {
-            cluster.setNumberOfNodes(targetNodes);
-        }
+        cluster.setNumberOfNodes(targetNodes);
         if (!Objects.equals(cluster.getNodeType(), previousNodeType)
                 || cluster.getNumberOfNodes() != previousNodes) {
             cluster.setLastResize(completedResize(cluster.getNodeType(), cluster.getNumberOfNodes(),
@@ -1987,21 +1990,8 @@ public class RedshiftService implements ManagedSecretRotator {
             }
 
             int currentNodes = cluster.getNumberOfNodes();
-            int targetNodes;
-            if (CLUSTER_TYPE_SINGLE_NODE.equals(normalizedClusterType)) {
-                targetNodes = 1;
-            } else if (CLUSTER_TYPE_MULTI_NODE.equals(normalizedClusterType)) {
-                if (numberOfNodes != null) {
-                    targetNodes = numberOfNodes;
-                } else if (currentNodes >= 2) {
-                    targetNodes = currentNodes;
-                } else {
-                    throw new AwsException("UnsupportedOptionFault",
-                            "NumberOfNodes is required when resizing to a multi-node cluster", 400);
-                }
-            } else {
-                targetNodes = numberOfNodes != null ? numberOfNodes : currentNodes;
-            }
+            int targetNodes = resolveTargetNodeCount(
+                    normalizedClusterType, numberOfNodes, currentNodes, "UnsupportedOptionFault");
 
             String targetNodeType = normalizedNodeType != null ? normalizedNodeType : cluster.getNodeType();
             if (Objects.equals(targetNodeType, cluster.getNodeType()) && targetNodes == currentNodes) {

@@ -174,13 +174,9 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                     passwordToApply, ctx.resolveOptional(props, "ClusterParameterGroupName"),
                     securityGroups);
         } else if (snapshotIdentifier != null) {
-            cluster = requestedNodes == null
-                    ? redshiftService.restoreFromClusterSnapshot(id, snapshotIdentifier, nodeType, subnetGroup,
-                            manageMasterPassword, ctx.resolveOptional(props, "MasterPasswordSecretKmsKeyId"),
-                            ctx.region())
-                    : redshiftService.restoreFromClusterSnapshot(id, snapshotIdentifier, nodeType, subnetGroup,
-                            manageMasterPassword, ctx.resolveOptional(props, "MasterPasswordSecretKmsKeyId"),
-                            ctx.region(), requestedNodes);
+            cluster = redshiftService.restoreFromClusterSnapshot(id, snapshotIdentifier, nodeType, subnetGroup,
+                    manageMasterPassword, ctx.resolveOptional(props, "MasterPasswordSecretKmsKeyId"),
+                    ctx.region(), requestedNodes);
             String parameterGroup = ctx.resolveOptional(props, "ClusterParameterGroupName");
             if (parameterGroup != null || !securityGroups.isEmpty()) {
                 try {
@@ -193,18 +189,12 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             }
         } else if (manageMasterPassword) {
             String kmsKeyId = JsonNodes.asText(props.path("MasterPasswordSecretKmsKeyId"), null);
-            cluster = requestedNodes == null
-                    ? redshiftService.createClusterWithManagedMasterPassword(id, nodeType, masterUsername,
-                            subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region())
-                    : redshiftService.createClusterWithManagedMasterPassword(id, nodeType, masterUsername,
-                            subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region(), null, null, null,
-                            requestedNodes);
+            cluster = redshiftService.createClusterWithManagedMasterPassword(id, nodeType, masterUsername,
+                    subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region(), null, null, null,
+                    requestedNodes);
         } else {
-            cluster = requestedNodes == null
-                    ? redshiftService.createCluster(id, nodeType, masterUsername, masterUserPassword,
-                            subnetGroup, securityGroups)
-                    : redshiftService.createCluster(id, nodeType, masterUsername, masterUserPassword,
-                            subnetGroup, securityGroups, List.of(), null, null, null, requestedNodes);
+            cluster = redshiftService.createCluster(id, nodeType, masterUsername, masterUserPassword,
+                    subnetGroup, securityGroups, List.of(), null, null, null, requestedNodes);
         }
 
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
