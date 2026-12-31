@@ -53,6 +53,22 @@ aws --endpoint-url http://localhost:4566 redshift pause-cluster --cluster-identi
 aws --endpoint-url http://localhost:4566 redshift resume-cluster --cluster-identifier warehouse
 ```
 
+## Resizing provisioned clusters
+
+`ResizeCluster` accepts an `available` cluster and updates its `NodeType` and
+`NumberOfNodes` metadata synchronously without replacing the underlying PostgreSQL
+container or touching its data. Omitting `Classic` or setting `Classic=false` records
+an `ElasticResize`; setting `Classic=true` records a `ClassicResize`. Invalid target
+options, missing target fields, or a target matching the current cluster configuration
+return `UnsupportedOptionFault`.
+
+`DescribeResize` returns the latest resize status (`Status`, `ResizeType`,
+`TargetNodeType`, `TargetNumberOfNodes`, `TargetClusterType`, and progress fields), or
+`ResizeNotFound` when the cluster has not been resized. `CancelResize` cancels an
+in-progress resize when allowed; after a synchronous resize completes, it returns
+`InvalidClusterState`. An unknown cluster identifier returns `ClusterNotFound` for all
+three actions.
+
 ## Events and notifications
 
 `DescribeEvents` returns the last hour by default, accepts `StartTime`, `EndTime`,
@@ -192,6 +208,9 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `DescribeLoggingStatus` | Return a cluster's stored audit-logging configuration and delivery status |
 | `EnableLogging` | Store audit-logging configuration and deliver connection, user, and user-activity audit records to CloudWatch Logs or Amazon S3 for provisioned clusters |
 | `DisableLogging` | Clear a cluster's audit-logging configuration |
+| `ResizeCluster` | Update a cluster's node type and node count metadata synchronously (elastic by default, or classic with `Classic=true`) |
+| `DescribeResize` | Return the latest resize target, type, and progress status for a cluster |
+| `CancelResize` | Cancel an in-progress resize when allowed, or return `ResizeNotFound` or `InvalidClusterState` if no resize is running |
 | `PauseCluster` | Stop a provisioned cluster and its auth proxy while retaining the container and data |
 | `ResumeCluster` | Restart a paused cluster and restore its auth proxy on the same endpoint |
 | `RebootCluster` | Restart a cluster's container |
@@ -922,7 +941,7 @@ For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyC
 
 - `Port` is ignored: Floci assigns the dynamic host proxy port returned in `Endpoint.Port`.
 - `DBName` other than `dev` is ignored: the emulated PostgreSQL container database is always `dev`.
-- `NumberOfNodes` is not stored on cluster create: every emulated cluster is backed by a single PostgreSQL container.
+- `NumberOfNodes` is stored as metadata on create, restore, modify, and resize, but every emulated cluster is still backed by a single PostgreSQL container.
 - `ManageMasterPassword` creates a Redshift-owned Secrets Manager secret. The secret contains the
   managed username, password, endpoint, port, and database name. `MasterPasswordSecretKmsKeyId`
   selects the KMS key used for the secret metadata and is validated through KMS. Switching managed
@@ -1941,10 +1960,9 @@ These views expose the documented Redshift column names, types, and ordering map
 ## Out of Scope
 
 - Real Redshift SQL semantics: the data plane is stock PostgreSQL. Redshift-only table DDL keywords (DISTSTYLE / DISTKEY / SORTKEY / ENCODE) are stripped so CREATE TABLE / ALTER TABLE executes (see [SQL Interceptor](#sql-interceptor)), but the distribution/sort behavior they request is not; SUPER and Spectrum features outside those documented under [SUPER and VARBYTE](#super-and-varbyte) and [Redshift Spectrum](#redshift-spectrum-phase-1) are not emulated.
-- Multi-node clusters: `NodeType` is stored as metadata and `NumberOfNodes` is accepted but not stored; every cluster is a single PostgreSQL container.
+- Multi-node compute: `NodeType` and `NumberOfNodes` are stored as metadata, but every cluster is backed by a single PostgreSQL container.
 - Parameter groups apply no real engine settings; values are stored and echoed back only.
 - Subnet groups, VPC routing, and security groups are metadata only. A subnet group still records its tags, and takes its VPC and each subnet's availability zone from EC2 when the subnets exist there; subnets EC2 does not know are kept as given.
-- Resizing a cluster.
 - A role of another account is supported for COPY, UNLOAD, Spectrum external schemas and Lambda UDFs only as a later
   role of a chain, `IAM_ROLE '<cluster-account-role>,<other-account-role>'`. The first role must be associated with
   the cluster. AWS does not allow role chaining with
