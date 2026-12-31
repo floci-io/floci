@@ -781,7 +781,7 @@ As in SAM, each `Api` or `HttpApi` event of a function creates an `AWS::Lambda::
 method and path of its route on every stage of the API, a path parameter as `*`. The one for an implicit API's Lambda
 authorizer names the API's authorizers.
 
-## SAM SNS and EventBridge events
+## SAM SNS, EventBridge and Scheduler events
 
 As in SAM, an `SNS` event subscribes the function to its `Topic` and creates an `AWS::Lambda::Permission` letting
 `sns.amazonaws.com` invoke it from that topic. With `SqsSubscription: true` the topic is subscribed instead to a queue
@@ -790,8 +790,11 @@ the queue through an event source mapping (batch size 10); a map names an existi
 An `EventBridgeRule` or `CloudWatchEvent` event creates an `AWS::Events::Rule` targeting the function and a permission
 letting `events.amazonaws.com` invoke it from that rule. A `Schedule` event creates the same, with its `Schedule` as the
 rule's `ScheduleExpression`. The `DeadLetterConfig` of these events names a queue by `Arn`, or with `Type: SQS` has SAM
-create one, with a queue policy letting the rule send to it. The events of a function with `AutoPublishAlias` reach its
-alias. The principals, source ARNs and policies are the ones SAM's translator writes, read
+create one, with a queue policy letting the rule send to it. A `ScheduleV2` event creates an `AWS::Scheduler::Schedule`
+and, unless it has a `RoleArn`, the role EventBridge Scheduler invokes the function as, which may also send to the
+event's dead-letter queue. The schedule is named after the function and the event, or by CloudFormation with
+`OmitName: true`, which deploying one template as several stacks needs. The events of a function with
+`AutoPublishAlias` reach its alias. The principals, source ARNs and policies are the ones SAM's translator writes, read
 from its source.
 
 ## SAM execution roles
