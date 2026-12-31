@@ -31,6 +31,10 @@ def test_each_descriptor_gives_the_credential_scopes_after_its_target_prefixes()
     assert s.credential_scopes(CATALOG) == [{"sqs"}, {"s3", "s3express"}, {"monitoring"}]
 
 
+def test_an_rpc_v2_request_is_routed_by_the_set_after_the_scopes_and_by_the_target_prefixes():
+    assert s.rpc_v2_services(CATALOG + '// "Unrouted"') == {"AmazonSQS", "SQS", "GraniteServiceVersion20100801"}
+
+
 def test_a_descriptor_whose_scopes_are_not_string_literals_fails():
     with pytest.raises(ValueError, match="not string literals"):
         s.credential_scopes('descriptor("x", Set.of("X."), Set.of(SCOPE), Set.of())')
@@ -43,6 +47,7 @@ def test_a_descriptor_whose_scopes_are_not_string_literals_fails():
 def test_the_catalog_floci_serves_from_is_read():
     scopes = set().union(*s.credential_scopes(s.CATALOG.read_text(encoding="utf-8")))
     assert {"sqs", "s3", "s3express", "monitoring", "dynamodb"} <= scopes
+    assert "AWSEventsV2" in s.rpc_v2_services(s.CATALOG.read_text(encoding="utf-8"))
 
 
 def test_the_reference_namespaces_are_every_one_of_the_vendored_index(tmp_path):

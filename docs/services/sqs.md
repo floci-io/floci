@@ -99,11 +99,17 @@ aws sqs set-queue-attributes \
 
 ## Queue Attributes
 
-`GetQueueAttributes` with `--attribute-names All` returns the set AWS returns for a standard queue: `QueueArn`, `CreatedTimestamp`, `LastModifiedTimestamp`, `ApproximateNumberOfMessages`, `ApproximateNumberOfMessagesNotVisible`, `ApproximateNumberOfMessagesDelayed`, `VisibilityTimeout`, `MaximumMessageSize`, `MessageRetentionPeriod`, `DelaySeconds`, `ReceiveMessageWaitTimeSeconds` and `SqsManagedSseEnabled`. `Policy`, `RedrivePolicy` and `KmsMasterKeyId` appear only once set, and FIFO queues also report `FifoQueue` and `ContentBasedDeduplication`.
+`GetQueueAttributes` with `--attribute-names All` returns the set AWS returns for a standard queue: `QueueArn`, `CreatedTimestamp`, `LastModifiedTimestamp`, `ApproximateNumberOfMessages`, `ApproximateNumberOfMessagesNotVisible`, `ApproximateNumberOfMessagesDelayed`, `VisibilityTimeout`, `MaximumMessageSize`, `MessageRetentionPeriod`, `DelaySeconds`, `ReceiveMessageWaitTimeSeconds` and `SqsManagedSseEnabled`. `Policy`, `RedrivePolicy` and `KmsMasterKeyId` appear only once set, and FIFO queues also report `FifoQueue`, `ContentBasedDeduplication`, `DeduplicationScope` (`queue` until you set it) and `FifoThroughputLimit` (`perQueue` until you set it).
 
-A standard queue has no `FifoQueue` attribute: `CreateQueue` refuses one, even `FifoQueue=false`, with `InvalidAttributeName` (`Unknown Attribute FifoQueue.`), as AWS does. An `AWS::SQS::Queue` declaring `FifoQueue: false` fails its stack the same way; leave the property out for a standard queue.
+A standard queue has no `FifoQueue` attribute: `CreateQueue` refuses one, even `FifoQueue=false`, with `InvalidAttributeName` (`Unknown Attribute FifoQueue.`), as AWS does. An `AWS::SQS::Queue` declaring `FifoQueue: false` fails its stack the same way; leave the property out for a standard queue. The same goes for `ContentBasedDeduplication`, also in `SetQueueAttributes`.
 
 `SetQueueAttributes` cannot change a queue's type. On a FIFO queue, any `FifoQueue` value other than `true` fails with `InvalidAttributeValue` (`Invalid value for the parameter FifoQueue. Reason: Modifying queue type is not supported.`), and `FifoQueue=true` is accepted. On a standard queue, `FifoQueue` fails with `InvalidAttributeName` (`Unknown Attribute FifoQueue.`) whatever its value. The other attributes in a refused call are not stored either. Earlier Floci versions stored the value: a FIFO queue saved with `FifoQueue=false` still works as a FIFO queue and keeps reporting `false` until you set `FifoQueue=true` on it.
+
+`CreateQueue` and `SetQueueAttributes` check both throughput settings on a FIFO queue. `DeduplicationScope` accepts `queue` or `messageGroup`. `FifoThroughputLimit` accepts `perQueue` or `perMessageGroupId`. Only `messageGroup` permits `perMessageGroupId`. If you omit the scope on a new queue, it defaults to `queue`. An invalid pair returns `InvalidAttributeValue` and no queue is created.
+
+For an existing FIFO queue, `CreateQueue` compares only the throughput settings you supply. Floci uses `DeduplicationScope=queue` and `FifoThroughputLimit=perQueue` for missing or empty stored values. An empty value in a retry also selects the default. A different value returns `QueueAlreadyExists` (`QueueNameExists` over JSON) and leaves the queue unchanged.
+
+You can change both settings together. If you change only one, SQS checks it against the current value of the other. An invalid update returns `InvalidAttributeValue` and leaves all attributes unchanged.
 
 `CreateQueue` refuses a queue name AWS does not allow with `InvalidParameterValue`, before it checks the attribute values: a name holds 1 to 80 letters, digits, hyphens and underscores, and a FIFO queue's name also ends in `.fifo`, which counts toward the 80.
 
@@ -119,7 +125,10 @@ A message attribute with no `DataType`, with a `DataType` whose base type (the p
 
 A send to a FIFO queue needs a `MessageGroupId`, and a `MessageDeduplicationId` unless the queue has `ContentBasedDeduplication`. Each holds 1 to 128 letters, digits and punctuation characters. An empty `MessageDeduplicationId` is refused too, also with `ContentBasedDeduplication`. `SendMessage` refuses a missing or empty `MessageGroupId` with `MissingParameter` and the rest with `InvalidParameterValue`. In `SendMessageBatch` one such entry fails the whole request with `InvalidParameterValue`: no entry is sent, and none of its deduplication IDs counts as used. AWS was recorded doing so for a missing ID and an empty `MessageDeduplicationId`; that it also does for an ID that is too long or has other characters is inferred. Messages that other services send to a FIFO queue go through the `SendMessage` checks.
 
-For FIFO queues, the JSON `SendMessage` error body uses `com.amazon.coral.service#InvalidParameterValueException` as `__type` when a message sets `DelaySeconds` from 1 to 900, omits a required `MessageDeduplicationId`, or supplies one longer than 128 characters. The Query error code stays `InvalidParameterValue`.
+For FIFO queues, the JSON error body uses these `__type` values.
+
+- When `SendMessage` omits `MessageGroupId`, the type is `com.amazon.coral.service#MissingRequiredParameterException`. The Query error code stays `MissingParameter`.
+- When `SendMessage` or a `SendMessageBatch` entry omits a required `MessageDeduplicationId`, the type is `com.amazon.coral.service#InvalidParameterValueException`. The same type applies when `SendMessage` sets `DelaySeconds` from 1 to 900 or supplies a `MessageDeduplicationId` longer than 128 characters. The Query error code stays `InvalidParameterValue`.
 
 On a standard queue, omit `MessageDeduplicationId`. Earlier Floci versions ignored it. `SendMessage` now returns
 `InvalidParameterValue`. `SendMessageBatch` puts only the entry with that ID in `Failed` and sends the valid entries.
@@ -137,7 +146,13 @@ A message a redrive policy moved carries `DeadLetterQueueSourceArn`, the ARN of 
 
 A message moved from a FIFO queue to its dead-letter queue gets its `MessageId` as its `MessageDeduplicationId`, in place of the ID it was sent with, and keeps its `MessageId` and `MessageGroupId`. The move is not checked against the dead-letter queue's deduplication interval, so messages sent under one deduplication ID more than five minutes apart all arrive. `StartMessageMoveTask` gives the message a new `MessageId` and leaves its `MessageDeduplicationId` as it is. A message an earlier Floci version moved keeps the ID it was sent with.
 
-`SqsManagedSseEnabled` is `true` for a queue with no `KmsMasterKeyId`, matching AWS, and `false` once a KMS key is set. It is derived on read rather than stored, so clearing `KmsMasterKeyId` returns the queue to `true`, unless you set `SqsManagedSseEnabled` yourself, in which case your value stands. AWS does not document the cleared-key case crisply, so that behaviour is Floci's choice rather than a copied one. `CreateQueue` on an existing name compares requested attributes against these reported values, so asking for `SqsManagedSseEnabled=false` on a queue that reports `true` fails with `QueueAlreadyExists` (`QueueNameExists` over JSON).
+`SqsManagedSseEnabled` is `true` for a queue with no `KmsMasterKeyId`, matching AWS, and `false` once a KMS key is set. It is derived on read rather than stored, so clearing `KmsMasterKeyId` returns the queue to `true`, unless you set `SqsManagedSseEnabled` yourself, in which case your value stands. AWS does not document the cleared-key case crisply, so that behaviour is Floci's choice rather than a copied one. `CreateQueue` on an existing name compares requested attributes against these reported values, so asking for `SqsManagedSseEnabled=false` on a queue that reports `true` fails with `QueueAlreadyExists` (`QueueNameExists` over JSON), naming the attribute. Tags that differ from the queue's fail the same way, while a request without tags returns the queue.
+
+## Queue tags
+
+A queue has up to 50 tags. A key holds 1 to 128 characters and does not start with `aws:` in any letter case, and a value holds up to 256. `CreateQueue` and `TagQueue` refuse other tags with `InvalidParameterValue` and store none of the request's, and `TagQueue` without tags fails with `MissingParameter`. `UntagQueue` refuses an empty key and one over 128 characters with `InvalidParameterValue`, and removes nothing then. A stack whose `Tags` the queue refuses fails.
+
+A queue saved with other tags by an earlier Floci version keeps them, and you can still remove them. A standard queue saved with `ContentBasedDeduplication` keeps it too, and a stack that declares it unchanged can still be updated.
 
 ## Message Retention
 

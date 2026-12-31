@@ -36,6 +36,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -1252,6 +1253,30 @@ class RequestResourceMembersTest {
         }
     }
 
+    /**
+     * A member giving the id of a resource of one of several types names it by the type whose id prefix the value
+     * begins with ({@code prefixes}), one for each of its types, none the start of another's.
+     */
+    @Test
+    void aMemberGivingAnIdOfOneOfSeveralTypesIsReadByEachTypesPrefix() {
+        String formats = "\"arnFormats\":{\"a\":{"
+                + "\"cluster\":\"arn:${Partition}:a:${Region}:${Account}:cluster:${Name}\","
+                + "\"group\":\"arn:${Partition}:a:${Region}:${Account}:group/${Id}\"}}";
+        Resource node = parseUnchecked(document(formats, "{\"types\":[\"cluster\",\"group\"],\"through\":\"NodeId\","
+                + "\"prefixes\":{\"cluster\":\"c-\",\"group\":\"g-\"}}")).operations().get("a:Op").getFirst();
+        assertEquals(new Member("NodeId", false), node.through());
+        assertEquals(Map.of("cluster", "c-", "group", "g-"), node.prefixes());
+        for (String bad : List.of("\"prefixes\":{\"cluster\":\"c-\"}",
+                "\"prefixes\":{\"cluster\":\"c-\",\"group\":\"\"}",
+                "\"prefixes\":{\"cluster\":\"c-\",\"group\":\"c-x\"}",
+                "\"prefixes\":{\"cluster\":\"c-\",\"group\":\"g-\",\"pool\":\"p-\"}",
+                "\"prefixes\":{}", "\"prefixes\":[\"c-\"]",
+                "\"prefixes\":{\"cluster\":\"c-\",\"group\":\"g-\"},\"described\":\"GroupId\"")) {
+            String row = "{\"types\":[\"cluster\",\"group\"],\"through\":\"NodeId\"," + bad + "}";
+            assertThrows(IllegalStateException.class, () -> parse(document(formats, row)), bad);
+        }
+    }
+
     @Test
     void aMalformedTableFailsToLoad() {
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{}}"));
@@ -1524,7 +1549,11 @@ class RequestResourceMembersTest {
                     ArnFormat format = table.formats().get(namespace).get(type);
                     String arn = example(format.format());
                     String account = resource.account() != null ? "111122223333" : "000000000000";
-                    String expected = resource.arn() != null || resource.through() != null || resource.byDefault()
+                    // A member giving an id of one of several types names the one whose prefix the id begins with.
+                    String id = resource.prefixes().getOrDefault(type, "") + "x";
+                    String expected = !resource.prefixes().isEmpty()
+                            ? example(format.format().replaceAll("\\$\\{(?!Partition}|Region}|Account})\\w+}", id))
+                            : resource.arn() != null || resource.through() != null || resource.byDefault()
                             || resource.used() || resource.signer() ? arn
                             : expected(format.format(), resource, account) + (format.minted() ? "/*"
                                     : format.mintedSuffix() != null && resource.fill().size() == 1
@@ -1532,7 +1561,7 @@ class RequestResourceMembersTest {
                     ObjectNode body = MAPPER.createObjectNode();
                     StringBuilder form = new StringBuilder("Action=" + name);
                     Map<Member, String> values = resource.arn() != null ? Map.of(resource.arn(), arn)
-                            : resource.through() != null ? Map.of(resource.through(), "x")
+                            : resource.through() != null ? Map.of(resource.through(), id)
                             : Stream.of(resource.fill().values().stream(), resource.find().stream(),
                                     Stream.ofNullable(resource.renames())).flatMap(members -> members).distinct()
                                     .collect(Collectors.toMap(m -> m, m -> "x"));
@@ -1567,7 +1596,10 @@ class RequestResourceMembersTest {
                         String parameter = ec2Wire == null ? parameter(member) : ec2Parameter(member, ec2Wire);
                         form.append('&').append(parameter).append('=').append(encoded(sent));
                     });
+                    // A resource the service uses is one its dry run tells of, for an operation it serves so.
+                    Object used = resource.used() ? usedRecord(operation.getKey(), namespace, type) : null;
                     List<String> named = operation.getValue().stream()
+                            .filter(other -> other != resource || !resource.used() || used != null)
                             .filter(other -> (other == resource || named(other) && !other.signer()
                                     || signedFor(other, given) || sharesAMember(other, given)
                                     || selectedAlone(other, given)
@@ -1577,7 +1609,8 @@ class RequestResourceMembersTest {
                                     && (other.endpoint() == null || resource.endpoint() == null
                                     || other.endpoint().equals(resource.endpoint()))
                                     // The request is routed at the resource's route, or at none.
-                                    && (other.route() == null || other.route().equals(resource.route())))
+                                    && (other.route() == null || other.route().equals(resource.route()))
+                                    && !readAsAnother(other, resource, type))
                             .flatMap(other -> other == resource && !resource.oneOf().isEmpty()
                                     ? oneOfEach(format.format(), resource, account)
                                     : other == resource
@@ -1588,8 +1621,7 @@ class RequestResourceMembersTest {
                                     .formats().get(namespace).get(other.types().getFirst()).format(), other,
                                     accountGiven(other, given), given.keySet()))), other).stream())
                             .distinct().toList();
-                    StoredResourceArns stored = runningOn(namespace, arn, resource.byDefault(),
-                            resource.used() ? type : null);
+                    StoredResourceArns stored = runningOn(namespace, arn, resource.byDefault(), used);
                     // A request whose members its path, query or headers carry is a REST one.
                     WireProtocol protocol = located.isEmpty() ? WireProtocol.AWS_JSON_1_1 : WireProtocol.REST;
                     ContainerRequestContext sentJson = routedAt(sentWith(servedBy(json(body.toString()),
@@ -1745,6 +1777,19 @@ class RequestResourceMembersTest {
     }
 
     /**
+     * Whether a resource its variables are filled for reads them from the member the other is read from as an ARN of
+     * the type the test gives, a type other than its own and not one whose ARN it fills its variables from
+     * ({@code arnOf}): that ARN names the other's resource alone (RestoreDBClusterFromSnapshot's
+     * {@code SnapshotIdentifier} given a DB snapshot's ARN names no DB cluster snapshot).
+     */
+    private static boolean readAsAnother(Resource resource, Resource other, String type) {
+        return other.arn() != null && resource.arn() == null && resource.find().isEmpty() && resource.path() == null
+                && resource.through() == null && resource.statement() == null && !resource.signer()
+                && !resource.used() && !resource.byDefault() && resource.fill().containsValue(other.arn())
+                && !resource.types().getFirst().equals(type) && !type.equals(resource.arnOf().get(other.arn().path()));
+    }
+
+    /**
      * The type of the ARN the test gives a resource's member: for an ARN member that also fills a resource of one of
      * the types it is read as, that resource's type, as the member holds one of those (OAM's {@code CreateLink} reads
      * its {@code SinkIdentifier} as a link or a sink and fills the sink from it); else its first type.
@@ -1832,14 +1877,34 @@ class RequestResourceMembersTest {
     }
 
     /**
-     * As {@link #runningOn(String, String, boolean)}, giving the resource of type {@code used} the service uses, none
-     * for null, by the id {@code x}, which the format of an example ARN ({@link #example}) names it by.
+     * A record of the namespace's {@code type} holding the id {@code x}, which the format of an example ARN
+     * ({@link #example}) names it by, as its service's model holds one: of the class named as the type's botocore
+     * shape, the id in the member the table gives ({@code recordShapes}); null for an operation no dry run serves
+     * ({@code dryRuns}), whose service is never asked what it uses.
      */
-    private static StoredResourceArns runningOn(String namespace, String arn, boolean defaults, String used) {
+    private static Object usedRecord(String operation, String namespace, String type)
+            throws ReflectiveOperationException {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        RequestResourceMembers.RecordShape shape = table.recordShapes().getOrDefault(namespace, Map.of()).get(type);
+        if (!table.dryRuns().contains(operation)) {
+            return null;
+        }
+        assertNotNull(shape, operation + " uses " + type + ", of no record shape");
+        Class<?> model = Class.forName("io.floci.aws.services." + namespace + ".model." + shape.shape());
+        Object record = model.getDeclaredConstructor().newInstance();
+        model.getMethod("set" + shape.id(), String.class).invoke(record, "x");
+        return record;
+    }
+
+    /**
+     * As {@link #runningOn(String, String, boolean)}, its dry run of a request telling of {@code used}, a record the
+     * service holds, as one the request uses, none for null.
+     */
+    private static StoredResourceArns runningOn(String namespace, String arn, boolean defaults, Object used) {
         return new StoredResourceArns() {
             @Override
-            public List<Used> used(String operation, String type, Map<String, String> request, String region) {
-                return type.equals(used) ? List.of(new Used("x")) : List.of();
+            public PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
+                return new PlannedResources.Plan(List.of(), used == null ? List.of() : List.of(used), List.of());
             }
 
             @Override

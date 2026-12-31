@@ -57,9 +57,23 @@ class SdkModelsTest {
     }
 
     @Test
+    void aServiceIsSignedForByItsEndpointPrefixUnlessTheModelNamesAnother() {
+        assertEquals("sqs", SdkModels.signingName(SdkModels.service("sqs").orElseThrow()));
+        assertEquals("s3", SdkModels.signingName(SdkModels.service("s3control").orElseThrow()));
+    }
+
+    @Test
+    void aCborServiceGivesTheTargetPrefixOfItsPaths() {
+        JsonNode metadata = SdkModels.service("eventbridgev2").orElseThrow().path("metadata");
+
+        assertEquals("smithy-rpc-v2-cbor", metadata.path("protocol").stringValue());
+        assertEquals("AWSEventsV2", metadata.path("targetPrefix").stringValue());
+    }
+
+    @Test
     void aServiceWithNoModelIsEmpty() {
         assertTrue(SdkModels.service("nosuchservice").isEmpty());
         assertTrue(SdkModels.service("braket").isEmpty());
-        assertTrue(SdkModels.service("eventbridgev2").isEmpty());
+        assertTrue(SdkModels.service("elbproxy").isEmpty());
     }
 }

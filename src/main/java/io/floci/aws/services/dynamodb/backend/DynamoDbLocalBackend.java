@@ -581,14 +581,8 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         }
     }
 
-    // The seam's direct delete skips deletion protection, like native; the wire DeleteTable still enforces it.
-    // ponytail: a DeleteTable that fails after the UpdateTable leaves protection off; the stack delete that asked
-    // for removal reports DELETE_FAILED and a retry completes it.
     @Override
     public void deleteTable(Scope scope, String tableName) {
-        if (describeTable(scope, tableName).isDeletionProtectionEnabled()) {
-            call(scope, "UpdateTable", body(tableName, "DeletionProtectionEnabled", false));
-        }
         call(scope, "DeleteTable", body(tableName));
     }
 
@@ -797,6 +791,16 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     @Override
     public TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                                List<String> removeRegions) {
+        throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
+    }
+
+    @Override
+    public TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled) {
+        throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
+    }
+
+    @Override
+    public TableDefinition disassociateReplica(Scope scope, String tableName) {
         throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
     }
 

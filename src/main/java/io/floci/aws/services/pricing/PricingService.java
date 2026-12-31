@@ -431,8 +431,8 @@ public class PricingService {
                 return parts;
             }
         } catch (IllegalArgumentException e) {
-            LOG.debugv("NextToken {0} was not written by a page of AWS's price list files: {1}", token,
-                    e.getMessage());
+            LOG.debugv("NextToken {0} was not written by a page of AWS''s price list files: {1}", token,
+                    e.getClass().getSimpleName());
         }
         throw invalidNextToken();
     }

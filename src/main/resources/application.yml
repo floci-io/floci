@@ -135,36 +135,46 @@ quarkus:
         # JNA's dispatch library, which docker-java's named-pipe transport (Docker Desktop on
         # Windows) loads. Only the Windows build includes it, with -Dfloci.native.windows-jni-include=*.
         - com/sun/jna/win32-x86-64/${floci.native.windows-jni-include:none}
-      # snappy-java registers 27 JNI libraries, one per platform. Only the one
-      # for the running platform loads, so the others are dropped. Linux x86_64 and
-      # aarch64 cover the published images, Mac covers the macOS binaries. The
-      # Windows x86_64 library is kept only by the Windows build, which passes
-      # -Dfloci.native.windows-jni-exclude=none; every other build still excludes it.
-      excludes:
-        - org/xerial/snappy/native/AIX/**
-        - org/xerial/snappy/native/FreeBSD/**
-        - org/xerial/snappy/native/SunOS/**
-        - org/xerial/snappy/native/Windows/aarch64/**
-        - org/xerial/snappy/native/Windows/x86/**
-        - org/xerial/snappy/native/Windows/x86_64/${floci.native.windows-jni-exclude:**}
-        - org/xerial/snappy/native/Linux/android-aarch64/**
-        - org/xerial/snappy/native/Linux/android-arm/**
-        - org/xerial/snappy/native/Linux/arm/**
-        - org/xerial/snappy/native/Linux/armv6/**
-        - org/xerial/snappy/native/Linux/armv7/**
-        - org/xerial/snappy/native/Linux/loongarch64/**
-        - org/xerial/snappy/native/Linux/ppc/**
-        - org/xerial/snappy/native/Linux/ppc64/**
-        - org/xerial/snappy/native/Linux/ppc64le/**
-        - org/xerial/snappy/native/Linux/riscv64/**
-        - org/xerial/snappy/native/Linux/s390x/**
-        - org/xerial/snappy/native/Linux/x86/**
-        - org/xerial/snappy/native/Linux/x86_64-musl/**
     # No --allow-incomplete-classpath and no --report-unsupported-elements-at-runtime: both have
     # been no-ops since GraalVM 22.1 (incomplete classpaths are the default, and Quarkus passes
     # --link-at-build-time itself, so a reachable class missing from the classpath fails the build).
     additional-build-args:
       - --enable-url-protocols=http,https
+      # Vendored tables parsed only by a static initializer. Quarkus runs every static initializer
+      # while the image is built, so the parsed table is already in the image heap and the file would
+      # be a second copy nothing reads (the reason the managed-policy catalog is not in the includes).
+      # They are dropped here and not under quarkus.native.resources.excludes, which Quarkus no longer
+      # passes to native-image. Only tables of 50 KB or more are listed. A table read after startup
+      # must stay in the image: NativeImageResourceExcludesTest fails when a listed one is read
+      # anywhere but a static initializer. The option is experimental, hence the unlock around it.
+      - -H:+UnlockExperimentalVMOptions
+      - -H:ExcludeResources=aws/amplifygen3-request-shapes\.json
+      - -H:ExcludeResources=aws/bcm-data-exports-tables\.json
+      - -H:ExcludeResources=aws/cfn-handler-permissions\.json
+      - -H:ExcludeResources=aws/cfn-property-types\.json
+      - -H:ExcludeResources=aws/cloudwatch-otel-enrichment\.json
+      - -H:ExcludeResources=aws/config-request-shapes\.json
+      - -H:ExcludeResources=aws/control-catalog\.json
+      - -H:ExcludeResources=aws/dynamodb-request-shapes\.json
+      - -H:ExcludeResources=aws/ecs-request-shapes\.json
+      - -H:ExcludeResources=aws/firehose-request-shapes\.json
+      - -H:ExcludeResources=aws/iam-access-denied-forms\.json
+      - -H:ExcludeResources=aws/iam-authorized-actions\.json
+      - -H:ExcludeResources=aws/iam-condition-keys\.json
+      - -H:ExcludeResources=aws/iam-passed-roles\.json
+      - -H:ExcludeResources=aws/iam-request-resources\.json
+      - -H:ExcludeResources=aws/iam-request-shapes\.json
+      - -H:ExcludeResources=aws/iam-tag-on-create\.json
+      - -H:ExcludeResources=aws/iam-tagging-api-actions\.json
+      - -H:ExcludeResources=aws/kms-request-shapes\.json
+      - -H:ExcludeResources=aws/query-services\.json
+      - -H:ExcludeResources=aws/redshift-role-trust\.json
+      - -H:ExcludeResources=aws/request-condition-keys\.json
+      - -H:ExcludeResources=aws/rest-routes\.json
+      - -H:ExcludeResources=aws/rpcv2-cbor-shapes\.json
+      - -H:ExcludeResources=aws/s3-policy-refusals\.json
+      - -H:ExcludeResources=aws/tag-policy-resource-types\.json
+      - -H:-UnlockExperimentalVMOptions
       - --initialize-at-run-time=io.vertx.ext.mail.impl.sasl.NTLMEngineImpl
       # JNA, which docker-java's named-pipe socket loads on Windows, binds its native dispatch
       # library in Native's static initializer. Initialized at build time (the Quarkus default),
@@ -203,6 +213,35 @@ quarkus:
       # bundled JNI library from the static initializers of these two classes.
       - --initialize-at-run-time=org.xerial.snappy.Snappy
       - --initialize-at-run-time=org.xerial.snappy.SnappyLoader
+      # snappy-java ships a JNI library per platform. Only the one for the running platform
+      # loads, so the others are dropped. Linux x86_64 and aarch64 cover the published images, Mac
+      # covers the macOS binaries. The Windows x86_64 library is kept only by the Windows build, which
+      # passes -Dfloci.native.windows-jni-exclude=none. They are dropped here and not under
+      # quarkus.native.resources.excludes, which Quarkus no longer passes to native-image. The option
+      # is experimental, hence the unlock around it. NativeImageSnappyResourcesTest checks what is kept.
+      # One pattern per directory: the Windows build runs native-image.cmd, where an unquoted | in a
+      # pattern would be read by cmd.exe as a pipe.
+      - -H:+UnlockExperimentalVMOptions
+      - -H:ExcludeResources=org/xerial/snappy/native/AIX/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/FreeBSD/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/SunOS/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Windows/aarch64/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Windows/x86/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Windows/x86_64/${floci.native.windows-jni-exclude:.*}
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/android-aarch64/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/android-arm/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/arm/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/armv6/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/armv7/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/loongarch64/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/ppc/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/ppc64/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/ppc64le/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/riscv64/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/s390x/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/x86/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/x86_64-musl/.*
+      - -H:-UnlockExperimentalVMOptions
       - --initialize-at-run-time=org.postgresql.util.PasswordUtil$SecureRandomHolder
       - --initialize-at-run-time=org.postgresql.util.LazyCleanerImpl
       # Build-time property. The MySQL driver's AbandonedConnectionCleanupThread starts an
@@ -567,6 +606,7 @@ floci:
       gsi-backfill-ms: 0                   # FLOCI_SERVICES_DYNAMODB_GSI_BACKFILL_MS. Milliseconds a new index stays backfilling.
       ttl-change-interval-ms: 0            # FLOCI_SERVICES_DYNAMODB_TTL_CHANGE_INTERVAL_MS. Milliseconds after a TTL change before the table takes another.
       latest-restorable-lag-seconds: 300   # FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS. How far LatestRestorableDateTime trails now.
+      point-in-time-history-mb: 16         # FLOCI_SERVICES_DYNAMODB_POINT_IN_TIME_HISTORY_MB. MiB of point-in-time recovery history per table.
       stream-shard-count: 1                # FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT. Open shards per stream (native engine).
       stream-shard-rollover-seconds: 0     # FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_ROLLOVER_SECONDS. 0: shards stay open.
       stream-iterator-expiry-enabled: false   # FLOCI_SERVICES_DYNAMODB_STREAM_ITERATOR_EXPIRY_ENABLED. 15-minute iterators.
@@ -966,7 +1006,7 @@ floci:
       job-run-duration-seconds: 0   # 0 = job runs succeed as soon as they start
       crawler-run-duration-seconds: 0   # 0 = crawls finish as soon as they start
       runner-mode: immediate   # docker = run a glueetl job's script in a container of the image below
-      image: public.ecr.aws/glue/aws-glue-libs:5
+      image: amazon/aws-glue-libs:5
       # docker-network: floci_default
     ses:
       enabled: true
@@ -1330,8 +1370,8 @@ floci:
       enabled: true
     cloudcontrol:
       enabled: true
-      create-worker-threads: 4             # Threads that run CreateResource provisioning
-      create-queue-capacity: 64            # Creates that may wait for a thread before ThrottlingException
+      create-worker-threads: 4             # Threads that run creates and updates
+      create-queue-capacity: 64            # Creates and updates that may wait for a thread before ThrottlingException
     resourceexplorer2:
       enabled: true
     cloudfront:
@@ -1486,7 +1526,7 @@ floci:
       # The Prometheus each scraper's collector runs in agent mode; exact version for the same reason.
       scraper-image: "prom/prometheus:v3.17.0"   # FLOCI_SERVICES_APS_SCRAPER_IMAGE
       # The OpenTelemetry collector (AWS's ADOT build) of a scraper writing to a CloudWatch dataset; exact version too.
-      cloudwatch-collector-image: "public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0"   # FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
+      cloudwatch-collector-image: "amazon/aws-otel-collector:v0.51.0"   # FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
       # The kafka_exporter a scraper's managed Kafka exporter runs; exact version too.
       kafka-exporter-image: "danielqsj/kafka-exporter:v1.12.0"   # FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE
       # The elasticsearch_exporter a scraper's managed OpenSearch exporter runs; exact version too.

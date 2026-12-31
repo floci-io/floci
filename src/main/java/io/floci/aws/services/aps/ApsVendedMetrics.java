@@ -179,7 +179,7 @@ public class ApsVendedMetrics {
             targets.addAll(cortexTargets(now.toEpochMilli()));
         } catch (RuntimeException e) {
             // The detectors' activity is taken already, so Cortex's failure drops its readings alone, not the minute.
-            LOG.warnv(e, "Reading AMP''s metrics from Cortex failed; this minute''s Cortex readings are dropped");
+            LOG.warnv(e, "Reading AMP's metrics from Cortex failed; this minute's Cortex readings are dropped");
         }
         return targets;
     }

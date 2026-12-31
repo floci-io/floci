@@ -124,6 +124,9 @@
   "AWS::EC2::KeyPair": [
     "KeyName"
   ],
+  "AWS::ECR::PullTimeUpdateExclusion": [
+    "PrincipalArn"
+  ],
   "AWS::ECR::Repository": [
     "RepositoryName"
   ],

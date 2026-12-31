@@ -661,7 +661,7 @@ class ScheduleInvokerTest {
     @ParameterizedTest
     @CsvSource({
             "sns:publish,sns:Publish,AuthorizationError,403,SNS:Publish",
-            "sqs:sendMessage,sqs:SendMessage,AccessDenied,400,sqs:sendmessage",
+            "sqs:sendMessage,sqs:SendMessage,AccessDenied,403,sqs:sendmessage",
             "lambda:invoke,lambda:Invoke,AccessDeniedException,400,lambda:Invoke",
             "sfn:startExecution,states:StartExecution,AccessDeniedException,400,states:StartExecution",
             "cloudwatch:putMetricData,cloudwatch:PutMetricData,AccessDenied,400,cloudwatch:PutMetricData",

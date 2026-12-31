@@ -387,6 +387,24 @@
     "iam": "iam",
     "sts": "sts"
   },
+  "policyArnLimits": {
+    "AssumeRole": {
+      "member": "PolicyArns",
+      "limit": 10
+    },
+    "AssumeRoleWithSAML": {
+      "member": "PolicyArns",
+      "limit": 10
+    },
+    "AssumeRoleWithWebIdentity": {
+      "member": "PolicyArns",
+      "limit": 10
+    },
+    "GetFederationToken": {
+      "member": "PolicyArns",
+      "limit": 10
+    }
+  },
   "mfaMembers": {
     "sts:AssumeRole": {
       "device": "SerialNumber",

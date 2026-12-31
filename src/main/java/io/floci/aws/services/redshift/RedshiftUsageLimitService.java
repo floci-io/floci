@@ -25,6 +25,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 
+import static io.floci.aws.services.redshift.RedshiftParameters.given;
+
 /**
  * Usage limits of provisioned Redshift clusters. They are stored and echoed, not enforced: Floci does not
  * meter Redshift Spectrum scans, concurrency scaling time or any other feature, so no {@code BreachAction}
@@ -69,8 +71,8 @@ public class RedshiftUsageLimitService implements Resettable, RedshiftService.Ta
                 new TypeReference<Map<String, UsageLimit>>() {});
         this.redshift = redshift;
         this.regionResolver = regionResolver;
-        this.owned = new ClusterOwnedRecords<>(usageLimits, UsageLimit::getUsageLimitId,
-                UsageLimit::getClusterIdentifier, this::clusterExists);
+        this.owned = ClusterOwnedRecords.regional(usageLimits, UsageLimit::getUsageLimitId,
+                UsageLimit::getClusterIdentifier, UsageLimit::getRegion, redshift, regionResolver);
     }
 
     @PostConstruct
@@ -254,32 +256,14 @@ public class RedshiftUsageLimitService implements Resettable, RedshiftService.Ta
 
     /** The limit of that id in the request's Region, when its cluster is still there. */
     private Optional<UsageLimit> find(String usageLimitId) {
-        String region = regionResolver.getRegion();
-        return owned.find(usageLimitId).filter(limit -> region.equals(limit.getRegion()));
+        return owned.find(usageLimitId);
     }
 
     /** The request's Region's limits whose cluster is still there, by id. */
     private List<UsageLimit> live() {
-        String region = regionResolver.getRegion();
         return owned.live().stream()
-                .filter(limit -> region.equals(limit.getRegion()))
                 .sorted(Comparator.comparing(UsageLimit::getUsageLimitId))
                 .toList();
-    }
-
-    /**
-     * Whether the cluster of {@code limit} exists in the limit's own Region. An account's cluster identifiers
-     * are unique across Regions, so a cluster of that identifier in another Region means the limit's cluster
-     * is gone, and the limit with it.
-     */
-    private boolean clusterExists(UsageLimit limit) {
-        return redshift.clusterRegion(regionResolver.getAccountId(), limit.getClusterIdentifier())
-                .filter(region -> region.equals(limit.getRegion()))
-                .isPresent();
-    }
-
-    private static boolean given(String value) {
-        return value != null && !value.isBlank();
     }
 
     private static String requireOneOf(String parameter, String value, Set<String> allowed) {

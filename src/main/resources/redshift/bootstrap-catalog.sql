@@ -1810,3 +1810,442 @@ RETURNS integer LANGUAGE sql IMMUTABLE AS $floci$
 $floci$;
 
 GRANT EXECUTE ON FUNCTION floci_internal.decode_index(anyarray) TO PUBLIC;
+
+-- 24. LISTAGG, MEDIAN and RATIO_TO_REPORT
+-- The proxy rewrites a plain LISTAGG into string_agg inside this check of the maximum VARCHAR size.
+CREATE OR REPLACE FUNCTION floci_internal.listagg(result text)
+RETURNS character varying LANGUAGE plpgsql IMMUTABLE AS $floci$
+BEGIN
+    IF octet_length(result) > 65535 THEN
+        RAISE EXCEPTION 'Result size exceeds LISTAGG limit' USING ERRCODE = 'program_limit_exceeded';
+    END IF;
+    RETURN result;
+END
+$floci$;
+
+-- PostgreSQL takes neither ORDER BY nor DISTINCT in an aggregate used as a window function, and orders DISTINCT values
+-- only by themselves, so the proxy rewrites a LISTAGG with OVER or DISTINCT into the aggregate below, which collects
+-- its rows and orders them at the end.
+DO $floci$
+BEGIN
+    IF to_regtype('floci_internal.listagg_item') IS NULL THEN
+        CREATE TYPE floci_internal.listagg_item AS (
+            value text, delimiter text, is_distinct boolean, keys jsonb[], descending boolean[]);
+    END IF;
+END
+$floci$;
+
+-- A WITHIN GROUP expression as jsonb, which orders strings, numbers and booleans as their own types do. jsonb has no
+-- infinity or NaN, so these take a string, which sorts before every number, or a boolean, which sorts after.
+CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value text)
+RETURNS jsonb LANGUAGE sql IMMUTABLE AS $floci$
+    SELECT to_jsonb(value)
+$floci$;
+
+-- For every number type, and for BOOLEAN.
+CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value anyelement)
+RETURNS jsonb LANGUAGE sql STABLE AS $floci$
+    SELECT CASE value::text WHEN 'NaN' THEN 'true'::jsonb WHEN 'Infinity' THEN 'false'::jsonb ELSE to_jsonb(value) END
+$floci$;
+
+-- A point in time or an interval is its number of seconds, because its text does not always sort as it does.
+CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value date)
+RETURNS jsonb LANGUAGE sql STABLE AS $floci$
+    SELECT floci_internal.listagg_key(extract(epoch FROM value))
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value timestamp without time zone)
+RETURNS jsonb LANGUAGE sql STABLE AS $floci$
+    SELECT floci_internal.listagg_key(extract(epoch FROM value))
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value timestamp with time zone)
+RETURNS jsonb LANGUAGE sql STABLE AS $floci$
+    SELECT floci_internal.listagg_key(extract(epoch FROM value))
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value time without time zone)
+RETURNS jsonb LANGUAGE sql STABLE AS $floci$
+    SELECT floci_internal.listagg_key(extract(epoch FROM value))
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value time with time zone)
+RETURNS jsonb LANGUAGE sql STABLE AS $floci$
+    SELECT floci_internal.listagg_key(extract(epoch FROM value))
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value interval)
+RETURNS jsonb LANGUAGE sql STABLE AS $floci$
+    SELECT floci_internal.listagg_key(extract(epoch FROM value))
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.listagg_result(items floci_internal.listagg_item[])
+RETURNS character varying LANGUAGE plpgsql STABLE AS $floci$
+DECLARE
+    result text;
+    first_delimiter text := (items[1]).delimiter;
+BEGIN
+    -- Redshift documents the delimiter as a constant.
+    IF EXISTS (SELECT FROM unnest(items) AS i WHERE i.delimiter IS DISTINCT FROM first_delimiter) THEN
+        RAISE EXCEPTION 'LISTAGG delimiter must be a constant' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    WITH item AS MATERIALIZED (
+        -- Equal rows of a DISTINCT list are merged before the sort, which is the slow part.
+        SELECT i.value, i.delimiter, i.is_distinct, i.keys, i.descending, min(i.ord) AS ord
+        FROM unnest(items) WITH ORDINALITY AS i(value, delimiter, is_distinct, keys, descending, ord)
+        WHERE i.value <> ''
+        GROUP BY i.value, i.delimiter, i.is_distinct, i.keys, i.descending,
+                 CASE WHEN i.is_distinct THEN 0 ELSE i.ord END
+    ), key_rank AS (
+        SELECT item.ord, k.pos,
+               dense_rank() OVER (PARTITION BY k.pos ORDER BY k.key)
+                   * CASE WHEN item.descending[k.pos] THEN -1 ELSE 1 END AS place
+        FROM item CROSS JOIN LATERAL unnest(item.keys) WITH ORDINALITY AS k(key, pos)
+    ), sort_key AS (
+        SELECT key_rank.ord, array_agg(key_rank.place ORDER BY key_rank.pos) AS places
+        FROM key_rank GROUP BY key_rank.ord
+    ), ranked AS (
+        SELECT item.value, item.delimiter, item.is_distinct,
+               row_number() OVER (ORDER BY sort_key.places, item.ord) AS place
+        FROM item LEFT JOIN sort_key ON sort_key.ord = item.ord
+    ), numbered AS (
+        -- DISTINCT ignores trailing blanks and keeps the first of the values that are equal without them.
+        SELECT ranked.value, ranked.delimiter, ranked.place, ranked.is_distinct,
+               row_number() OVER (PARTITION BY rtrim(ranked.value, ' ') ORDER BY ranked.place) AS occurrence
+        FROM ranked
+    )
+    SELECT string_agg(numbered.value, coalesce(numbered.delimiter, '') ORDER BY numbered.place) INTO result
+    FROM numbered WHERE numbered.occurrence = 1 OR NOT numbered.is_distinct;
+    RETURN floci_internal.listagg(result);
+END
+$floci$;
+
+CREATE OR REPLACE AGGREGATE floci_internal.listagg(floci_internal.listagg_item) (
+    SFUNC = pg_catalog.array_append,
+    STYPE = floci_internal.listagg_item[],
+    FINALFUNC = floci_internal.listagg_result
+);
+
+-- The proxy adds the total, which a function of one row cannot read. A total of zero has no ratios.
+CREATE OR REPLACE FUNCTION floci_internal.ratio_to_report(value double precision, total double precision)
+RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT value / nullif(total, 0)
+$floci$;
+
+-- The ratios of a whole window in the order of its rows, for a value that must not be computed twice.
+CREATE OR REPLACE FUNCTION floci_internal.ratios(items double precision[])
+RETURNS double precision[] LANGUAGE sql IMMUTABLE AS $floci$
+    SELECT array_agg(floci_internal.ratio_to_report(i.v, (SELECT sum(u.v) FROM unnest(items) AS u(v))) ORDER BY i.ord)
+    FROM unnest(items) WITH ORDINALITY AS i(v, ord)
+$floci$;
+
+CREATE OR REPLACE AGGREGATE floci_internal.ratio_to_report(double precision) (
+    SFUNC = pg_catalog.array_append, STYPE = double precision[], FINALFUNC = floci_internal.ratios);
+
+-- percentile_cont is not a window function in PostgreSQL, so MEDIAN is an aggregate of its own.
+-- This returns the two middle values, which are the same one when their number is odd. It is PL/pgSQL to keep its plan
+-- between groups: PostgreSQL plans an SQL function called by another again for each group.
+CREATE OR REPLACE FUNCTION floci_internal.median_middle(items anyarray)
+RETURNS anyarray LANGUAGE plpgsql IMMUTABLE AS $floci$
+DECLARE
+    sorted items%TYPE := ARRAY(SELECT u.v FROM unnest(items) AS u(v) WHERE u.v IS NOT NULL ORDER BY u.v);
+    n integer := cardinality(sorted);
+BEGIN
+    RETURN ARRAY[sorted[(n + 1) / 2], sorted[n / 2 + 1]];
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.median_exact(items anyarray)
+RETURNS numeric LANGUAGE sql IMMUTABLE AS $floci$
+    SELECT low::text::numeric + (high::text::numeric - low::text::numeric) * 0.5
+    FROM (SELECT m.v[1] AS low, m.v[2] AS high FROM floci_internal.median_middle(items) AS m(v)) AS middle
+$floci$;
+
+-- The difference of two values with opposite signs can overflow, and the sum of two with the same sign.
+CREATE OR REPLACE FUNCTION floci_internal.median_float(items double precision[])
+RETURNS double precision LANGUAGE sql IMMUTABLE AS $floci$
+    SELECT CASE WHEN low = high THEN low
+                WHEN low < 0 AND high > 0 THEN (low + high) * 0.5
+                ELSE low + (high - low) * 0.5 END
+    FROM (SELECT m.v[1] AS low, m.v[2] AS high FROM floci_internal.median_middle(items) AS m(v)) AS middle
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.median_date(items date[])
+RETURNS date LANGUAGE sql IMMUTABLE AS $floci$
+    SELECT CASE WHEN low = high THEN low ELSE low + (high - low) / 2 END
+    FROM (SELECT m.v[1] AS low, m.v[2] AS high FROM floci_internal.median_middle(items) AS m(v)) AS middle
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.median_timestamp(items timestamp without time zone[])
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE AS $floci$
+    SELECT CASE WHEN low = high THEN low ELSE low + (high - low) * 0.5 END
+    FROM (SELECT m.v[1] AS low, m.v[2] AS high FROM floci_internal.median_middle(items) AS m(v)) AS middle
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.median_timestamptz(items timestamp with time zone[])
+RETURNS timestamp with time zone LANGUAGE sql STABLE AS $floci$
+    SELECT CASE WHEN low = high THEN low
+                ELSE low + make_interval(secs => extract(epoch FROM high - low)::double precision * 0.5) END
+    FROM (SELECT m.v[1] AS low, m.v[2] AS high FROM floci_internal.median_middle(items) AS m(v)) AS middle
+$floci$;
+
+CREATE OR REPLACE AGGREGATE pg_catalog.median(smallint) (
+    SFUNC = pg_catalog.array_append, STYPE = smallint[], FINALFUNC = floci_internal.median_exact);
+
+CREATE OR REPLACE AGGREGATE pg_catalog.median(integer) (
+    SFUNC = pg_catalog.array_append, STYPE = integer[], FINALFUNC = floci_internal.median_exact);
+
+CREATE OR REPLACE AGGREGATE pg_catalog.median(bigint) (
+    SFUNC = pg_catalog.array_append, STYPE = bigint[], FINALFUNC = floci_internal.median_exact);
+
+CREATE OR REPLACE AGGREGATE pg_catalog.median(numeric) (
+    SFUNC = pg_catalog.array_append, STYPE = numeric[], FINALFUNC = floci_internal.median_exact);
+
+CREATE OR REPLACE AGGREGATE pg_catalog.median(double precision) (
+    SFUNC = pg_catalog.array_append, STYPE = double precision[], FINALFUNC = floci_internal.median_float);
+
+CREATE OR REPLACE AGGREGATE pg_catalog.median(date) (
+    SFUNC = pg_catalog.array_append, STYPE = date[], FINALFUNC = floci_internal.median_date);
+
+CREATE OR REPLACE AGGREGATE pg_catalog.median(timestamp without time zone) (
+    SFUNC = pg_catalog.array_append, STYPE = timestamp without time zone[], FINALFUNC = floci_internal.median_timestamp);
+
+CREATE OR REPLACE AGGREGATE pg_catalog.median(timestamp with time zone) (
+    SFUNC = pg_catalog.array_append, STYPE = timestamp with time zone[], FINALFUNC = floci_internal.median_timestamptz);
+
+GRANT USAGE ON TYPE floci_internal.listagg_item TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(text) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(anyelement) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg(text) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(time without time zone) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(date) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(timestamp without time zone) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(timestamp with time zone) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(time with time zone) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(interval) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg_result(floci_internal.listagg_item[]) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.listagg(floci_internal.listagg_item) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.ratio_to_report(double precision, double precision) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.ratios(double precision[]) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.ratio_to_report(double precision) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.median_middle(anyarray) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.median_exact(anyarray) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.median_float(double precision[]) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.median_date(date[]) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.median_timestamp(timestamp without time zone[]) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.median_timestamptz(timestamp with time zone[]) TO PUBLIC;
+
+-- 25. SUPER PartiQL navigation and lax casting
+CREATE OR REPLACE FUNCTION floci_internal.super_field(doc pg_catalog.super, field text)
+RETURNS pg_catalog.super LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(doc) <> 'object' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (doc -> field)::pg_catalog.super;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_subscript(doc pg_catalog.super, field text)
+RETURNS pg_catalog.super LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(doc) = 'array' THEN
+        IF field ~ '^[0-9]+$' THEN
+            RETURN floci_internal.super_subscript(doc, field::bigint);
+        END IF;
+        RETURN NULL;
+    END IF;
+    RETURN floci_internal.super_field(doc, field);
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_subscript(doc pg_catalog.super, idx bigint)
+RETURNS pg_catalog.super LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF idx < 0 OR jsonb_typeof(doc) <> 'array'
+       OR idx >= jsonb_array_length(doc) THEN
+        RETURN NULL;
+    END IF;
+    RETURN (doc -> idx::integer)::pg_catalog.super;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_text(value pg_catalog.super)
+RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    CASE jsonb_typeof(value)
+        WHEN 'string' THEN
+            RETURN value #>> '{}';
+        WHEN 'number', 'boolean' THEN
+            RETURN value::text;
+        ELSE
+            RETURN NULL;
+    END CASE;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_int2(value pg_catalog.super)
+RETURNS smallint LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'number' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value::text)::numeric::smallint;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_int4(value pg_catalog.super)
+RETURNS integer LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'number' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value::text)::numeric::integer;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_int8(value pg_catalog.super)
+RETURNS bigint LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'number' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value::text)::numeric::bigint;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_numeric(value pg_catalog.super)
+RETURNS numeric LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'number' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value::text)::numeric;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_numeric(value pg_catalog.super,
+                                                           precision_arg integer,
+                                                           scale_arg integer)
+RETURNS numeric LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    num numeric;
+    rounded numeric;
+BEGIN
+    IF jsonb_typeof(value) <> 'number' OR precision_arg <= 0 THEN
+        RETURN NULL;
+    END IF;
+    num := (value::text)::numeric;
+    rounded := round(num, scale_arg);
+    IF abs(rounded) >= power(10::numeric, precision_arg - scale_arg) THEN
+        RETURN NULL;
+    END IF;
+    RETURN rounded;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_float4(value pg_catalog.super)
+RETURNS real LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'number' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value::text)::real;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_float8(value pg_catalog.super)
+RETURNS double precision LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'number' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value::text)::double precision;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_bool(value pg_catalog.super)
+RETURNS boolean LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    num numeric;
+BEGIN
+    IF jsonb_typeof(value) = 'boolean' THEN
+        RETURN (value::text)::boolean;
+    END IF;
+    IF jsonb_typeof(value) = 'number' THEN
+        num := (value::text)::numeric;
+        IF scale(num) = 0 THEN
+            RETURN num <> 0;
+        END IF;
+    END IF;
+    RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_date(value pg_catalog.super)
+RETURNS date LANGUAGE plpgsql STABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'string' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value #>> '{}')::date;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_timestamp(value pg_catalog.super)
+RETURNS timestamp without time zone LANGUAGE plpgsql STABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'string' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value #>> '{}')::timestamp without time zone;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_timestamptz(value pg_catalog.super)
+RETURNS timestamp with time zone LANGUAGE plpgsql STABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'string' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value #>> '{}')::timestamp with time zone;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.super_field(pg_catalog.super, text) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_subscript(pg_catalog.super, text) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_subscript(pg_catalog.super, bigint) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_text(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_int2(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_int4(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_int8(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_numeric(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_numeric(pg_catalog.super, integer, integer) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_float4(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_float8(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_bool(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_date(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_timestamp(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_timestamptz(pg_catalog.super) TO PUBLIC;

@@ -90,8 +90,10 @@ to the region, bucket, namespace and prefix of the listing that produced it, so 
 under another filter is refused rather than silently reinterpreted. Tables are
 listed in name order, and a bucket-wide listing that holds one name in two namespaces keeps them
 apart on the resume, so a page boundary costs neither table. `ListTableBuckets` and
-`ListNamespaces` take the same two members on AWS and are not paged here yet; each
-returns everything it holds.
+`ListNamespaces` use `maxBuckets` and `maxNamespaces` respectively with the same 1 to 1000
+range, in name order, and return `continuationToken` only when more results remain. Without
+an explicit page size they retain the unbounded listing. Their tokens are scoped to the
+operation, account, region and prefix, and for namespaces to the table bucket as well.
 
 `GetTableBucketEncryption` returns the encryption configuration stored by
 `CreateTableBucket`, including a configured KMS key ARN. Buckets created

@@ -1,5 +1,6 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
@@ -21,6 +22,7 @@ import java.util.Base64;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -157,10 +159,11 @@ public class EksPodIdentityWebhook {
     private final EksService eks;
     private final EksAddonService addons;
     private final EksPodIdentityAssociationService associations;
-    private final Supplier<String> flociEndpoint;
+    private final Function<Cluster, String> flociEndpoint;
     private final ServiceAccountReader serviceAccounts;
     private final Function<Cluster, String> regionOf;
     private final Duration lookupTimeout;
+
     private final Map<String, KnownAccounts> knownAccounts = new ConcurrentHashMap<>();
     // A read runs apart from the admission request, so a Docker call that hangs before kubectl even starts still
     // leaves the webhook answering within lookupTimeout.
@@ -168,18 +171,24 @@ public class EksPodIdentityWebhook {
     private final ScheduledExecutorService refresher = Executors.newSingleThreadScheduledExecutor(
             r -> new Thread(r, "eks-pod-identity-service-accounts"));
 
-    /** The endpoint is the Docker host address a launched container gets, when a pod can reach it. */
+    /**
+     * The endpoint is the Docker host address a launched container gets when it is an IP address, else Floci's
+     * hostname where the cluster's pods resolve it through Floci's embedded DNS.
+     */
     @Inject
     public EksPodIdentityWebhook(EksService eks, EksAddonService addons,
                                  EksPodIdentityAssociationService associations,
                                  ContainerReachableEndpoint endpoint, EksClusterManager clusterManager) {
-        this(eks, addons, associations, () -> podReachableEndpoint(endpoint.baseUrl(false)),
+        this(eks, addons, associations, cluster -> podReachableEndpoint(endpoint.baseUrl(false),
+                        // baseUrl(true) names Floci only while its DNS server has an address, else the Docker host.
+                        () -> clusterManager.podsResolveThroughFloci(cluster) && clusterManager.privateEndpointResolves()
+                                ? endpoint.baseUrl(true) : null),
                 cluster -> clusterManager.serviceAccounts(cluster, SERVICE_ACCOUNTS_READ_SECONDS),
                 clusterManager::clusterRegion, Duration.ofSeconds(SERVICE_ACCOUNT_LOOKUP_SECONDS));
     }
 
     EksPodIdentityWebhook(EksService eks, EksAddonService addons,
-                          EksPodIdentityAssociationService associations, Supplier<String> flociEndpoint,
+                          EksPodIdentityAssociationService associations, Function<Cluster, String> flociEndpoint,
                           ServiceAccountReader serviceAccounts, Function<Cluster, String> regionOf,
                           Duration lookupTimeout) {
         this.eks = eks;
@@ -248,16 +257,17 @@ public class EksPodIdentityWebhook {
             boolean podIdentity = (addon || builtInAgent(cluster.get()))
                     && hasAssociation(cluster.get(), namespace, serviceAccount);
             if (podIdentity && (addon || EksClusterManager.nodeIsAutoMode(cluster.get()))) {
-                return buildPatch(pod, flociEndpoint.get());
+                return buildPatch(pod, endpointFor(cluster.get(), pod));
             }
             // With only Auto Mode's built-in agent, a cluster node kept from before compute was turned on doesn't
             // answer the Pod Identity address, while IAM roles for service accounts answer on every node: those keep
             // working there. Everywhere else Pod Identity takes precedence, as on AWS.
             Optional<WebIdentity> webIdentity = webIdentity(cluster.get(), lookup, namespace, serviceAccount, pod);
             if (webIdentity.isPresent()) {
-                return buildWebIdentityPatch(pod, webIdentity.get(), regionOf.apply(cluster.get()), flociEndpoint.get());
+                return buildWebIdentityPatch(pod, webIdentity.get(), regionOf.apply(cluster.get()),
+                        endpointFor(cluster.get(), pod));
             }
-            return podIdentity ? buildPatch(pod, flociEndpoint.get()) : List.<Map<String, Object>>of();
+            return podIdentity ? buildPatch(pod, endpointFor(cluster.get(), pod)) : List.<Map<String, Object>>of();
         });
     }
 
@@ -393,7 +403,7 @@ public class EksPodIdentityWebhook {
             try {
                 readKnownAccounts();
             } catch (RuntimeException e) {
-                LOG.warnv(e, "EKS pod-identity-webhook: could not read the clusters'' service accounts again");
+                LOG.warnv(e, "EKS pod-identity-webhook: could not read the clusters' service accounts again");
             }
         }, SERVICE_ACCOUNT_REFRESH.toSeconds(), SERVICE_ACCOUNT_REFRESH.toSeconds(), TimeUnit.SECONDS);
     }
@@ -462,17 +472,71 @@ public class EksPodIdentityWebhook {
     }
 
     /**
+     * The endpoint for this pod: the cluster's, unless that is a name and the pod names its own nameservers
+     * ({@link #usesClusterResolvers}), which needn't answer Floci's names.
+     */
+    private String endpointFor(Cluster cluster, Map<String, Object> pod) {
+        try {
+            String endpoint = flociEndpoint.apply(cluster);
+            if (endpoint == null || isIpEndpoint(endpoint) || usesClusterResolvers(pod)) {
+                return endpoint;
+            }
+            return null;
+        } catch (RuntimeException e) {
+            // The credentials still go in: without them the pod has no identity at all.
+            LOG.warnv("EKS pod-identity-webhook: Floci''s endpoint for cluster {0} failed: {1}; this pod gets no "
+                    + "endpoint", cluster.getName(), e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Whether {@code url}'s host is one a pod resolves to itself, before asking any DNS server: {@code localhost}, a
+     * {@code .localhost} name or a loopback address, as {@code ContainerBuilder.inLoopbackRegistry} reads a registry
+     * host. A {@code FLOCI_HOSTNAME} of that kind names Floci only to its own host.
+     */
+    static boolean namesThePodItself(String url) {
+        String host = URI.create(url).getHost();
+        if (host == null) {
+            return false;
+        }
+        return host.toLowerCase(Locale.ROOT).endsWith(".localhost") || NetworkExposureGuard.isLoopback(host);
+    }
+
+    /** Whether {@code url}'s host is an IPv4 address; a host {@link URI} can't parse is a name. */
+    private static boolean isIpEndpoint(String url) {
+        String host = URI.create(url).getHost();
+        return host != null && EksClusterManager.isIpv4Literal(host);
+    }
+
+    /**
+     * Whether the pod resolves through the cluster's resolvers: cluster DNS, which forwards to the kubelet's resolver
+     * file, or that file itself, which kubelet hands a {@code Default} pod and a host network one under
+     * {@code ClusterFirst}. Only a {@code None} pod names its own nameservers.
+     */
+    static boolean usesClusterResolvers(Map<String, Object> pod) {
+        Map<String, Object> spec = asMap(pod.get("spec"));
+        return spec == null || !"None".equals(spec.get("dnsPolicy"));
+    }
+
+    /**
      * A pod resolves names through CoreDNS, which never sees the cluster container's
      * {@code /etc/hosts}, where {@code host.docker.internal} lives on Linux. Floci's hostname resolves
      * in a pod only when the cluster hands its pods Floci's embedded DNS server: without it, a custom
      * Docker network's resolver is {@code 127.0.0.11}, which k3s rejects as loopback and replaces with
      * a public resolver, so the name resolves to {@code 127.0.0.1}. An IP address is reachable either
-     * way, and that is what {@code baseUrl(false)} returns whenever Floci runs in a container. No endpoint is injected
-     * otherwise, which leaves the SDK default.
+     * way, and that is what {@code baseUrl(false)} returns whenever Floci runs in a container, unless the Docker
+     * host is configured as a name. Only then is {@code embeddedDnsUrl} asked: where the pods resolve through
+     * Floci's DNS it gives the base URL by the name that DNS answers ({@code baseUrl(true)}), else null. No
+     * endpoint is injected otherwise, which leaves the SDK default.
      */
-    static String podReachableEndpoint(String baseUrl) {
-        if (EksClusterManager.isIpv4Literal(URI.create(baseUrl).getHost())) {
+    static String podReachableEndpoint(String baseUrl, Supplier<String> embeddedDnsUrl) {
+        if (isIpEndpoint(baseUrl)) {
             return baseUrl;
+        }
+        String byName = embeddedDnsUrl.get();
+        if (byName != null && !namesThePodItself(byName)) {
+            return byName;
         }
         LOG.debugv("EKS pod-identity-webhook: pods cannot resolve {0}, injecting no endpoint", baseUrl);
         return null;

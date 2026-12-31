@@ -23,7 +23,8 @@ public class IdentityPool {
     private String identityPoolId;
     private String identityPoolName;
     private boolean allowUnauthenticatedIdentities;
-    private boolean allowClassicFlow;
+    // Null when the request left it out, which allows the flow and is not reported.
+    private Boolean allowClassicFlow;
     private Map<String, String> supportedLoginProviders = new LinkedHashMap<>();
     private String developerProviderName;
     private List<String> openIdConnectProviderArns = new ArrayList<>();
@@ -67,11 +68,11 @@ public class IdentityPool {
         this.allowUnauthenticatedIdentities = allowUnauthenticatedIdentities;
     }
 
-    public boolean isAllowClassicFlow() {
+    public Boolean getAllowClassicFlow() {
         return allowClassicFlow;
     }
 
-    public void setAllowClassicFlow(boolean allowClassicFlow) {
+    public void setAllowClassicFlow(Boolean allowClassicFlow) {
         this.allowClassicFlow = allowClassicFlow;
     }
 

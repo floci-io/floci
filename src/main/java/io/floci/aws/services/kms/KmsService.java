@@ -764,11 +764,13 @@ public class KmsService implements ResourceProvider {
                     "Either GrantToken or both KeyId and GrantId must be provided", 400);
         }
 
-        // Token-based retirement: scan all grants in the region for matching token
+        // Token-based retirement: scan all grants in the region for matching token. A token no grant of the region
+        // has, whether KMS never gave it or gave it for a grant already retired or revoked, is refused as
+        // InvalidGrantTokenException with no message member, as AWS refuses a token it never gave, a dry run
+        // included (measured).
         if (hasToken) {
             KmsGrant found = findGrantByToken(grantToken, region)
-                    .orElseThrow(() -> new AwsException("NotFoundException",
-                            "Grant not found for the given grant token", 400));
+                    .orElseThrow(() -> new AwsException("InvalidGrantTokenException", null, 400));
 
             // Cross-verify GrantId if provided
             if (grantId != null && !grantId.isBlank() && !grantId.equals(found.getGrantId())) {
@@ -973,21 +975,19 @@ public class KmsService implements ResourceProvider {
     }
 
     /**
-     * A key whose material was never imported, or was deleted or expired while it sat pending
-     * deletion, has nothing to come back to: it returns to PendingImport rather than to a usable
-     * state that no cryptographic operation could actually serve.
+     * Leaves the key disabled until EnableKey. One whose material was never imported, or was deleted or expired while
+     * it sat pending deletion, returns to PendingImport.
      */
     public void cancelKeyDeletion(String keyId, String region) {
         String storedKeyId = resolveStoredKeyId(keyId, region);
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey key = resolveKey(keyId, storedKeyId, region);
             requireCustomerManaged(key, "kms:CancelKeyDeletion");
-            if (lacksImportedKeyMaterial(key)) {
-                key.setKeyState(PENDING_IMPORT);
-                key.setEnabled(false);
-            } else {
-                key.setKeyState("Enabled");
+            if (!isPendingDeletion(key)) {
+                throw new AwsException("KMSInvalidStateException", key.getArn() + " is not pending deletion.", 400);
             }
+            key.setKeyState(lacksImportedKeyMaterial(key) ? PENDING_IMPORT : "Disabled");
+            key.setEnabled(false);
             key.setDeletionDate(0);
             key.setPendingDeletionWindowInDays(null);
             keyStore.put(region + "::" + key.getKeyId(), key);
@@ -3243,8 +3243,9 @@ public class KmsService implements ResourceProvider {
      * grant its {@code GrantToken} names when the request carries one, and otherwise the grant
      * its {@code GrantId} names, or empty when the account holds no such grant in the region.
      * The enforcement filter reads this rather than {@link #retireGrant} and
-     * {@link #revokeGrant}: a request naming no grant the account holds answers its own
-     * {@code NotFoundException} whether a policy allows it or not, so the check keeps its
+     * {@link #revokeGrant}: a request naming no grant the account holds answers its own error
+     * ({@code InvalidGrantTokenException} for a token, {@code NotFoundException} for an id) whether a
+     * policy allows it or not, so the check keeps its
      * permissive fallback instead of refusing the request before the handler can. The token wins
      * over the id exactly as {@link #retireGrant} resolves the grant it deletes.
      */

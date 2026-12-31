@@ -180,7 +180,9 @@ class AutoScalingStandbyStorageTest {
     }
 
     private static AutoScalingQueryHandler handler(AutoScalingService service) {
-        return new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        return new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class), mock(AutoScalingInstanceLauncher.class),
+                mock(PredictiveScalingForecasts.class));
     }
 
     private static XmlPath ok(Response response) {

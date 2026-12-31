@@ -25,7 +25,7 @@ Floci implements the CodeDeploy API — stored-state management for applications
 | `BatchGetApplications` | Returns info for multiple applications |
 
 `ListApplications`, `ListDeploymentGroups`, `ListDeploymentConfigs`,
-`ListDeployments` and `ListOnPremisesInstances` return results in stable order with opaque `nextToken`
+`ListDeployments`, `ListDeploymentTargets` and `ListOnPremisesInstances` return results in stable order with opaque `nextToken`
 continuation. Floci uses 100 names per page as an emulator choice; the AWS API
 does not expose a page-size input or document a fixed page size. Continue with
 the returned token until it is absent. Empty and final pages omit `nextToken`.
@@ -104,7 +104,7 @@ Stack deletion removes the owned configuration.
 | `ContinueDeployment` | Accepted (no-op for fully automated deployments) |
 | `ListDeployments` | Returns deployment IDs filtered by application, group, status, or creation time range, with `nextToken` continuation |
 | `BatchGetDeployments` | Returns info for multiple deployments |
-| `ListDeploymentTargets` | Returns target IDs for a deployment |
+| `ListDeploymentTargets` | Filters target IDs by `TargetStatus` before pagination. `ServerInstanceLabel` requires labeled blue/green instances. Floci runs Server deployments in place. |
 | `BatchGetDeploymentTargets` | Returns target details including lifecycle event status |
 | `GetDeploymentTarget` | Returns one target of a deployment |
 | `PutLifecycleEventHookExecutionStatus` | Called by lifecycle hook Lambda to report `Succeeded` or `Failed`; failure triggers auto-rollback |

@@ -78,6 +78,7 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     public void beforeReset() {
         ttlService.pause();
         dynamoDbService.suspendTableStateWindows();
+        dynamoDbService.suspendPointInTimePacking();
     }
 
     @Override
@@ -87,6 +88,7 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
 
     @Override
     public void afterReset() {
+        dynamoDbService.resumePointInTimePacking();
         dynamoDbService.finishSuspendedTableStateWindows();
         ttlService.resume();
     }
@@ -364,6 +366,18 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
                                                List<String> removeRegions) {
         return RequestScopes.callAs(scope.accountId(),
                 () -> dynamoDbService.applyReplicaUpdates(tableName, addRegions, removeRegions, scope.region()));
+    }
+
+    @Override
+    public TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.setDisassociationProtection(tableName, enabled, scope.region()));
+    }
+
+    @Override
+    public TableDefinition disassociateReplica(Scope scope, String tableName) {
+        return RequestScopes.callAs(scope.accountId(),
+                () -> dynamoDbService.disassociateReplica(tableName, scope.region()));
     }
 
     @Override

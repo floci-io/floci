@@ -107,6 +107,53 @@ class RdsStorageTypeIntegrationTest {
                 "DescribeDBInstancesResponse.DescribeDBInstancesResult.DBInstances.DBInstance." + field);
     }
 
+    /**
+     * DescribeDBSnapshots' Iops is "the Provisioned IOPS (I/O operations per second) value of the DB instance at the
+     * time of the snapshot", which a copy keeps; a snapshot of an instance without them has none. A restore giving no
+     * Iops takes the snapshot's ("If this parameter isn't specified, the IOPS value is taken from the backup."), and
+     * one giving them has them.
+     */
+    @Test
+    void aSnapshotKeepsTheIopsOfItsInstanceAndARestoreTakesThem() {
+        String gp2 = "storage-snap-gp2";
+        String io1 = "storage-snap-io1";
+        String taken = "storage-snap-taken";
+        String given = "storage-snap-given";
+        try {
+            create(gp2).formParam("StorageType", "gp2").post("/").then().statusCode(200);
+            create(io1, "postgres", "100").formParam("StorageType", "io1").formParam("Iops", "2000").post("/")
+                    .then().statusCode(200);
+            for (String id : List.of(gp2, io1)) {
+                query("CreateDBSnapshot").formParam("DBInstanceIdentifier", id)
+                        .formParam("DBSnapshotIdentifier", id + "-snap").post("/").then().statusCode(200);
+            }
+            query("CopyDBSnapshot").formParam("SourceDBSnapshotIdentifier", io1 + "-snap")
+                    .formParam("TargetDBSnapshotIdentifier", io1 + "-copy").post("/").then().statusCode(200);
+            query("RestoreDBInstanceFromDBSnapshot").formParam("DBSnapshotIdentifier", io1 + "-snap")
+                    .formParam("DBInstanceIdentifier", taken).post("/").then().statusCode(200);
+            query("RestoreDBInstanceFromDBSnapshot").formParam("DBSnapshotIdentifier", io1 + "-snap")
+                    .formParam("DBInstanceIdentifier", given).formParam("Iops", "3000").post("/")
+                    .then().statusCode(200);
+            assertAll(() -> assertTrue(snapshotIops(gp2 + "-snap").isEmpty()),
+                    () -> assertEquals(List.of("2000"), snapshotIops(io1 + "-snap")),
+                    () -> assertEquals(List.of("2000"), snapshotIops(io1 + "-copy")),
+                    () -> assertEquals(List.of("2000"), described(taken, "Iops")),
+                    () -> assertEquals(List.of("3000"), described(given, "Iops")));
+        } finally {
+            for (String snapshot : List.of(gp2 + "-snap", io1 + "-snap", io1 + "-copy")) {
+                query("DeleteDBSnapshot").formParam("DBSnapshotIdentifier", snapshot).post("/");
+            }
+            for (String instance : List.of(gp2, io1, taken, given)) {
+                delete(instance);
+            }
+        }
+    }
+
+    private static List<String> snapshotIops(String id) {
+        return query("DescribeDBSnapshots").formParam("DBSnapshotIdentifier", id).post("/").xmlPath()
+                .getList("DescribeDBSnapshotsResponse.DescribeDBSnapshotsResult.DBSnapshots.DBSnapshot.Iops");
+    }
+
     @Test
     void iopsAndStorageThroughputAreStoredAndTheGp3BaselineFillsOmissions() {
         String gp2 = "storage-iops-gp2";

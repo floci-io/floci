@@ -206,8 +206,8 @@
 # src/main/resources/aws/emr-serverless-shapes.json, the shapes the Step Functions emr-serverless
 # integrations recase against, is generated from botocore's EMR Serverless model by
 # tools/aws/regen_emr_serverless_shapes.py.
-# src/main/aws-sdk-models/<service>.json, what a request to an action of an AWS JSON, REST JSON, REST XML or Query service
-# is written from, is generated from the botocore model of each such service in the catalog by
+# src/main/aws-sdk-models/<service>.json, what a request to any action of a service in the catalog
+# is written from, is generated from the botocore model of each such service by
 # tools/aws/regen_sdk_models.py.
 # src/main/resources/aws/rest-routes.json, the REST routes IamActionRegistry checks a request no rule maps by,
 # and IamRestRouteCoverageTest checks the rules against, is generated from every botocore model that speaks a
@@ -306,9 +306,13 @@
 # vendors, the refusals a published measurement on AWS records (tools/aws/fetch_ses_address_conditions.py), and
 # botocore, by tools/aws/regen_iam_access_denied_forms.py (make iam-access-denied-forms-sync).
 # src/main/resources/aws/cloudcontrol-handler-requests.json, the request each Cloud Control API resource handler makes,
-# is generated from the calls AWS's emulator publishes, which tools/aws/fetch_cloudcontrol_handler_calls.py vendors, the
-# vendored handler permissions and the request resources table, by tools/aws/regen_cloudcontrol_handler_requests.py
+# is generated from the calls AWS's emulator publishes and how it words a refused one, and the refusal of a role AWS's
+# evaluation suite records, which tools/aws/fetch_cloudcontrol_handler_calls.py vendors, the vendored handler
+# permissions and the request resources table, by tools/aws/regen_cloudcontrol_handler_requests.py
 # (make cloudcontrol-handler-requests-sync).
+# src/main/resources/aws/cfn-handler-refusals.json, how CloudFormation reports a stack resource whose handler's call was
+# refused, is vendored from AWS's emulator of CloudFormation and what AWS's evaluation suite records on AWS by
+# tools/aws/fetch_cfn_handler_refusals.py (make cfn-handler-refusals-fetch).
 # src/main/resources/aws/iot-policy-variables.json, the policy variables AWS IoT Core gives a connection
 # and where the connection carries each, is generated from the IoT developer guide's pages, which
 # tools/aws/fetch_iot_policy_variables.py vendors, and botocore's IoT model by
@@ -346,7 +350,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify identity-center-guide-fetch identity-center-guide-verify cross-account-pass-role-fetch cross-account-pass-role-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify memorydb-parameters-fetch memorydb-parameters-verify amazonmq-configurations-fetch amazonmq-configurations-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify scheduler-role-trust-fetch scheduler-role-trust-verify \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify identity-center-guide-fetch identity-center-guide-verify cross-account-pass-role-fetch cross-account-pass-role-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify memorydb-parameters-fetch memorydb-parameters-verify amazonmq-configurations-fetch amazonmq-configurations-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify sts-policy-arn-answers-fetch sts-policy-arn-answers-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify scheduler-role-trust-fetch scheduler-role-trust-verify \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -358,6 +362,7 @@ PREFIX ?= $(HOME)/.local
         cfn-handler-permissions-test cfn-property-gaps-sync \
         cloudcontrol-handler-requests-sync cloudcontrol-handler-requests-check \
         cloudcontrol-handler-requests-verify cloudcontrol-handler-requests-test \
+        cfn-handler-refusals-fetch cfn-handler-refusals-verify cfn-handler-refusals-test \
         iam-authorized-actions-verify iam-authorized-actions-test iam-passed-roles-sync iam-passed-roles-check \
         iam-passed-roles-verify iam-passed-roles-test iam-passed-network-connectors-sync \
         iam-passed-network-connectors-check iam-passed-network-connectors-verify \
@@ -668,6 +673,12 @@ s3-policy-refusals-fetch: ## Read the size the S3 user guide limits each kind of
 
 s3-policy-refusals-verify: ## Fail when the pages, checks and record src/main/resources/aws/s3-policy-refusals.json vendors no longer say what the file does (network)
 	$(PYTHON) tools/aws/fetch_s3_policy_refusals.py --verify
+
+sts-policy-arn-answers-fetch: ## Read what AWS's evaluation suite records STS answering the managed session policies a request names, into src/main/resources/aws/sts-policy-arn-answers.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_sts_policy_arn_answers.py
+
+sts-policy-arn-answers-verify: ## Fail when AWS's evaluation suite no longer records what src/main/resources/aws/sts-policy-arn-answers.json says (network)
+	$(PYTHON) tools/aws/fetch_sts_policy_arn_answers.py --verify
 
 dynamodb-stream-view-type-fetch: ## Read what AWS says of changing a DynamoDB stream's view type into tools/aws/sources/dynamodb-stream-view-type.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_dynamodb_stream_view_type.py
@@ -1493,6 +1504,11 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_rds_data_secret_permissions.py \
 	tools/aws/sources/vended-log-delivery-permissions.json tools/aws/fetch_vended_log_delivery_permissions.py \
 	tools/aws/test_fetch_vended_log_delivery_permissions.py \
+	tools/aws/sources/wafv2-association-permissions.json tools/aws/fetch_wafv2_association_permissions.py \
+	tools/aws/test_fetch_wafv2_association_permissions.py \
+	tools/aws/sources/amplifygen3-integration-permissions.json \
+	tools/aws/fetch_amplifygen3_integration_permissions.py \
+	tools/aws/test_fetch_amplifygen3_integration_permissions.py \
 	tools/aws/sources/secretsmanager-kms-permissions.json tools/aws/fetch_secretsmanager_kms_permissions.py \
 	tools/aws/test_fetch_secretsmanager_kms_permissions.py \
 	tools/aws/sources/ssm-kms-permissions.json tools/aws/fetch_ssm_kms_permissions.py \
@@ -1545,6 +1561,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/fetch_sts_session_tags.py tools/aws/test_fetch_sts_session_tags.py \
 	tools/aws/sources/sts-oidc-claim-keys.json tools/aws/fetch_sts_oidc_claim_keys.py \
 	tools/aws/test_fetch_sts_oidc_claim_keys.py \
+	tools/aws/sources/iam-shared-oidc-providers.json tools/aws/fetch_iam_shared_oidc_providers.py \
+	tools/aws/test_fetch_iam_shared_oidc_providers.py \
 	tools/aws/sources/sts-web-identity-session-claims.json tools/aws/fetch_sts_web_identity_session_claims.py \
 	tools/aws/test_fetch_sts_web_identity_session_claims.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \
@@ -2014,6 +2032,13 @@ CODEBUILD_SHARING_ACTIONS_PATHS := src/main/resources/aws/codebuild-sharing-acti
 # are reached through their importers.
 S3_POLICY_REFUSALS_PATHS := src/main/resources/aws/s3-policy-refusals.json tools/aws/fetch_s3_policy_refusals.py \
 	tools/aws/test_fetch_s3_policy_refusals.py tools/aws/requirements.txt
+# The fetcher places each answer by the limit the STS shapes give, the policy type's format the request resources table
+# gives and the bounds IAM's shapes give, so those tables are its sources too; it names each operation as botocore
+# does, so the pin is one as well, and the modules it imports are reached through their importers.
+STS_POLICY_ARN_ANSWERS_PATHS := src/main/resources/aws/sts-policy-arn-answers.json \
+	tools/aws/fetch_sts_policy_arn_answers.py tools/aws/test_fetch_sts_policy_arn_answers.py \
+	src/main/resources/aws/sts-request-shapes.json src/main/resources/aws/iam-request-shapes.json \
+	src/main/resources/aws/iam-request-resources.json tools/aws/requirements.txt
 REDSHIFT_ROLE_TRUST_PATHS := src/main/resources/aws/redshift-role-trust.json tools/aws/fetch_redshift_role_trust.py \
 	tools/aws/test_fetch_redshift_role_trust.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/fetch_bedrock_reranking_permissions.py tools/aws/fetch_bedrock_guardrail_conditions.py \
@@ -2057,7 +2082,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@roletrust=0; taggingapi=0; redshifttrust=0; delegationowner=0; fullawsaccess=0; schedulertrust=0; namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; bcmtables=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; crossaccount=0; resourcepolicies=0; accessdenied=0; iamquotas=0; tagpolicytypes=0; streamviewtype=0; s3policyrefusals=0; codebuildsharing=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; controlcatalog=0; identitycenter=0; memorydbparameters=0; amazonmq=0; flinkwindows=0; \
+	@roletrust=0; taggingapi=0; redshifttrust=0; delegationowner=0; fullawsaccess=0; schedulertrust=0; namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; bcmtables=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; crossaccount=0; resourcepolicies=0; accessdenied=0; iamquotas=0; tagpolicytypes=0; streamviewtype=0; s3policyrefusals=0; stspolicyarns=0; codebuildsharing=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; controlcatalog=0; identitycenter=0; memorydbparameters=0; amazonmq=0; flinkwindows=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -2226,6 +2251,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(S3_POLICY_REFUSALS_PATHS)" "what S3 answers a policy it refuses"; then \
 		$(MAKE) --no-print-directory s3-policy-refusals-verify || s3policyrefusals=$$?; \
 	fi; \
+	if covers "$(STS_POLICY_ARN_ANSWERS_PATHS)" "what STS answers the managed session policies a request names"; then \
+		$(MAKE) --no-print-directory sts-policy-arn-answers-verify || stspolicyarns=$$?; \
+	fi; \
 	if covers "$(DYNAMODB_STREAM_VIEW_TYPE_PATHS)" "what a DynamoDB stream allows of its view type"; then \
 		$(MAKE) --no-print-directory dynamodb-stream-view-type-verify || streamviewtype=$$?; \
 	fi; \
@@ -2267,7 +2295,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
 			|| [ $$slrrefusals -ne 0 ] || [ $$identitycenter -ne 0 ] || [ $$crossaccount -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$accessdenied -ne 0 ] || [ $$iamquotas -ne 0 ] \
 			|| [ $$tagpolicytypes -ne 0 ] || [ $$controlcatalog -ne 0 ] || [ $$memorydbparameters -ne 0 ] || [ $$amazonmq -ne 0 ] || [ $$redshifttrust -ne 0 ] || [ $$delegationowner -ne 0 ] || [ $$flinkwindows -ne 0 ] || [ $$fullawsaccess -ne 0 ] || [ $$schedulertrust -ne 0 ] \
-			|| [ $$s3policyrefusals -ne 0 ] || [ $$codebuildsharing -ne 0 ] || [ $$sampolicies -ne 0 ] || [ $$streamviewtype -ne 0 ] \
+			|| [ $$s3policyrefusals -ne 0 ] || [ $$stspolicyarns -ne 0 ] || [ $$codebuildsharing -ne 0 ] || [ $$sampolicies -ne 0 ] || [ $$streamviewtype -ne 0 ] \
 			|| [ $$principaltypes -ne 0 ] || [ $$deniedforms -ne 0 ] \
 			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$schedulerunsupported -ne 0 ] || [ $$snssourceowner -ne 0 ] || [ $$lambdaconditions -ne 0 ] \
 			|| [ $$snsdefaultpolicy -ne 0 ] || [ $$roletrust -ne 0 ] \
@@ -2338,6 +2366,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$sampolicies -ne 0 ]; then echo "       the policies the SAM translator writes, see its message above"; fi; \
 		if [ $$codebuildsharing -ne 0 ]; then echo "       the actions a CodeBuild resource policy may allow, see its message above"; fi; \
 		if [ $$s3policyrefusals -ne 0 ]; then echo "       what S3 answers a policy it refuses, see its message above"; fi; \
+		if [ $$stspolicyarns -ne 0 ]; then echo "       what STS answers the managed session policies a request names, see its message above"; fi; \
 		if [ $$streamviewtype -ne 0 ]; then echo "       what a DynamoDB stream allows of its view type, see its message above"; fi; \
 		if [ $$principaltypes -ne 0 ]; then echo "       the principal types the IAM policy grammar gives, see its message above"; fi; \
 		if [ $$deniedforms -ne 0 ]; then echo "       the access denied messages AWS's evaluation suite records, see its message above"; fi; \
@@ -2572,10 +2601,10 @@ cfn-schema-surface-test: ## Run the CloudFormation schema surface generator's un
 cfn-property-gaps-sync: ## Regenerate the rows of writable-property-gaps.tsv from the schema surface and the provisioners (commit the result)
 	./mvnw test -Dtest=CfnSchemaCoverageTest#syncPropertyGaps -Dcfn.property-gaps.sync=true -Dsurefire.failIfNoSpecifiedTests=false
 
-cfn-create-only-sync: ## Regenerate CloudFormation create-only properties and primary identifiers from AWS's resource schemas
+cfn-create-only-sync: ## Regenerate CloudFormation create-only properties, primary identifiers and update rules from AWS's resource schemas
 	$(PYTHON) tools/aws/regen_cfn_create_only.py
 
-cfn-create-only-verify: ## CI gate (online): CloudFormation create-only properties and primary identifiers must match AWS's schemas
+cfn-create-only-verify: ## CI gate (online): CloudFormation create-only properties, primary identifiers and update rules must match AWS's schemas
 	@$(PYTHON) tools/aws/regen_cfn_create_only.py --verify; status=$$?; \
 	if [ $$status -eq 2 ]; then \
 		echo ""; \
@@ -2583,7 +2612,7 @@ cfn-create-only-verify: ## CI gate (online): CloudFormation create-only properti
 		exit 1; \
 	elif [ $$status -ne 0 ]; then \
 		echo ""; \
-		echo "error: Vendored CloudFormation create-only properties or primary identifiers differ from AWS's schemas."; \
+		echo "error: Vendored CloudFormation create-only properties, primary identifiers or update rules differ from AWS's schemas."; \
 		echo "       Run 'make cfn-create-only-sync' and commit the result."; \
 		exit 1; \
 	fi
@@ -2624,11 +2653,20 @@ cloudcontrol-handler-requests-sync: ## Regenerate src/main/resources/aws/cloudco
 cloudcontrol-handler-requests-check: ## CI gate (offline): the Cloud Control handler requests must be what their vendored sources give
 	@$(PYTHON) tools/aws/regen_cloudcontrol_handler_requests.py --check
 
-cloudcontrol-handler-requests-verify: ## CI gate (online): the vendored Cloud Control handler calls must still be what AWS's emulator publishes
+cloudcontrol-handler-requests-verify: ## CI gate (online): the vendored Cloud Control handler calls must still be what AWS's emulator and evaluation suite publish
 	@$(PYTHON) tools/aws/fetch_cloudcontrol_handler_calls.py --verify
 
 cloudcontrol-handler-requests-test: ## Run the unit tests of the Cloud Control handler call fetcher and handler request generator
 	$(PYTHON) -m pytest tools/aws/test_fetch_cloudcontrol_handler_calls.py tools/aws/test_regen_cloudcontrol_handler_requests.py -q
+
+cfn-handler-refusals-fetch: ## Read how CloudFormation reports a resource whose handler's call was refused, from AWS's emulator and evaluation suite, into src/main/resources/aws/cfn-handler-refusals.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_cfn_handler_refusals.py
+
+cfn-handler-refusals-verify: ## CI gate (online): src/main/resources/aws/cfn-handler-refusals.json must still be what AWS's emulator and evaluation suite give
+	@$(PYTHON) tools/aws/fetch_cfn_handler_refusals.py --verify
+
+cfn-handler-refusals-test: ## Run the unit tests of the CloudFormation handler refusal fetcher
+	$(PYTHON) -m pytest tools/aws/test_fetch_cfn_handler_refusals.py -q
 
 .PHONY: dynamodb-condition-keys-sync dynamodb-condition-keys-check dynamodb-condition-keys-verify \
 	dynamodb-condition-keys-test

@@ -164,7 +164,8 @@ class GlueJsonHandlerTest {
         if (tableType != null) {
             view.put("TableType", tableType);
         }
-        assertEquals(mapper.createArrayNode().add(untyped).add(view), tablesWith(attributes));
+        assertEquals(mapper.createArrayNode().add(untyped).add(view),
+                responseWith("GetTables", attributes).get("TableList"));
     }
 
     @ParameterizedTest
@@ -175,45 +176,96 @@ class GlueJsonHandlerTest {
         JsonNode whole = mapper.valueToTree(body(handler.handle("GetTables",
                 mapper.createObjectNode().put("DatabaseName", "attributes_db"), REGION))).get("TableList");
         assertEquals("a view", whole.get(1).get("Description").asString());
-        assertEquals(whole, tablesWith(attributes));
+        assertEquals(whole, responseWith("GetTables", attributes).get("TableList"));
+    }
+
+    /** Floci's databases have no TargetDatabase, so TARGET_DATABASE adds nothing. */
+    @ParameterizedTest
+    @ValueSource(strings = {"[\"NAME\"]", "[\"NAME\",\"NAME\"]", "[\"NAME\",\"TARGET_DATABASE\"]",
+            "[\"TARGET_DATABASE\",\"NAME\"]"})
+    void getDatabasesReturnsTheNameCatalogAndEmptyDefaultPermissions(String attributes) throws Exception {
+        createDescribedDatabase();
+
+        assertEquals(mapper.createArrayNode().add(mapper.createObjectNode().put("Name", "described_db")
+                .put("CatalogId", ACCOUNT_ID).set("CreateTableDefaultPermissions", mapper.createArrayNode())),
+                responseWith("GetDatabases", attributes).get("DatabaseList"));
     }
 
     @Test
-    void getTablesContinuesATokenWithOtherAttributes() throws Exception {
-        createDatabaseWithViewAndUntypedTable();
-        ObjectNode request = mapper.createObjectNode().put("DatabaseName", "attributes_db").put("MaxResults", 1);
-        request.putArray("AttributesToGet").add("NAME");
-        JsonNode first = mapper.valueToTree(body(handler.handle("GetTables", request, REGION)));
-        assertEquals(List.of("untyped"), first.get("TableList").findValuesAsString("Name"));
+    void getDatabasesReturnsWholeDatabasesWithoutAttributes() throws Exception {
+        createDescribedDatabase();
 
-        request.remove("MaxResults");
-        request.put("NextToken", first.get("NextToken").asString()).withArray("AttributesToGet").add("TABLE_TYPE");
-        JsonNode last = mapper.valueToTree(body(handler.handle("GetTables", request, REGION)));
-        assertEquals(List.of("view"), last.get("TableList").findValuesAsString("Name"));
-        assertEquals("VIRTUAL_VIEW", last.get("TableList").get(0).get("TableType").asString());
-        assertFalse(last.has("NextToken"));
+        JsonNode whole = mapper.valueToTree(body(handler.handle("GetDatabases", mapper.createObjectNode(), REGION)));
+        ObjectNode database = (ObjectNode) whole.get("DatabaseList").get(0).deepCopy();
+        assertTrue(database.path("CreateTime").isNumber());
+        database.remove("CreateTime");
+        assertEquals(mapper.createObjectNode().put("Name", "described_db").put("Description", "described")
+                .put("LocationUri", "s3://described/").put("CatalogId", ACCOUNT_ID)
+                .set("Parameters", mapper.createObjectNode().put("owner", "x")), database);
+        assertEquals(whole, responseWith("GetDatabases", "null"));
     }
 
-    /** The database does not exist, and the attributes are refused first. AWS's order of the two is not known. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
-            []                 | InvalidInputException  | If provided, attributesToGet cannot be empty.
-            ["name"]           | InvalidInputException  | Attribute name is not a valid attribute to get.
-            ["NAME","name"]    | InvalidInputException  | Attribute name is not a valid attribute to get.
-            ["TABLE_TYPE"]     | InvalidInputException  | AttributesToGet must contain NAME.
-            ["DEFAULT"]        | InvalidInputException  | AttributesToGet must contain NAME.
-            "NAME"             | SerializationException | AttributesToGet must be a list of strings
-            ["NAME",null]      | SerializationException | AttributesToGet must be a list of strings
+            GetTables    | TableList    | untyped       | TABLE_TYPE      | {"Name":"view","DatabaseName":"attributes_db","Retention":0,"IsRegisteredWithLakeFormation":false,"TableType":"VIRTUAL_VIEW"}
+            GetDatabases | DatabaseList | attributes_db | TARGET_DATABASE | {"Name":"described_db","CatalogId":"000000000000","CreateTableDefaultPermissions":[]}
             """)
-    void getTablesRefusesAttributesItCannotReturn(String attributes, String code, String message) {
-        AwsRefusals.assertRefused(code, message, () -> tablesWith(attributes));
+    void aTokenContinuesWithOtherAttributes(String action, String list, String first, String addedAttribute,
+                                            String last) throws Exception {
+        createDatabaseWithViewAndUntypedTable();
+        createDescribedDatabase();
+        ObjectNode request = mapper.createObjectNode().put("DatabaseName", "attributes_db").put("MaxResults", 1);
+        request.putArray("AttributesToGet").add("NAME");
+        JsonNode firstPage = mapper.valueToTree(body(handler.handle(action, request, REGION)));
+        assertEquals(List.of(first), firstPage.get(list).findValuesAsString("Name"));
+
+        request.remove("MaxResults");
+        request.put("NextToken", firstPage.get("NextToken").asString()).withArray("AttributesToGet")
+                .add(addedAttribute);
+        JsonNode lastPage = mapper.valueToTree(body(handler.handle(action, request, REGION)));
+        assertEquals(mapper.createArrayNode().add(mapper.readTree(last)), lastPage.get(list));
+        assertFalse(lastPage.has("NextToken"));
     }
 
-    /** The TableList of {@code attributes_db} for a request with {@code attributes}, a JSON value. */
-    private JsonNode tablesWith(String attributes) throws Exception {
+    /**
+     * The database GetTables names does not exist, and the attributes are refused first. AWS's order of the two is not
+     * known. The messages are recorded on AWS for GetTables; that GetDatabases answers the same is inferred.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            GetTables    | []                    | InvalidInputException  | If provided, attributesToGet cannot be empty.
+            GetTables    | ["name"]              | InvalidInputException  | Attribute name is not a valid attribute to get.
+            GetTables    | ["NAME","name"]       | InvalidInputException  | Attribute name is not a valid attribute to get.
+            GetTables    | ["TABLE_TYPE"]        | InvalidInputException  | AttributesToGet must contain NAME.
+            GetTables    | ["DEFAULT"]           | InvalidInputException  | AttributesToGet must contain NAME.
+            GetTables    | "NAME"                | SerializationException | AttributesToGet must be a list of strings
+            GetTables    | ["NAME",null]         | SerializationException | AttributesToGet must be a list of strings
+            GetDatabases | []                    | InvalidInputException  | If provided, attributesToGet cannot be empty.
+            GetDatabases | ["name"]              | InvalidInputException  | Attribute name is not a valid attribute to get.
+            GetDatabases | ["NAME","TABLE_TYPE"] | InvalidInputException  | Attribute name is not a valid attribute to get.
+            GetDatabases | ["TARGET_DATABASE"]   | InvalidInputException  | AttributesToGet must contain NAME.
+            GetDatabases | "NAME"                | SerializationException | AttributesToGet must be a list of strings
+            """)
+    void attributesThatCannotBeReturnedAreRefused(String action, String attributes, String code, String message) {
+        AwsRefusals.assertRefused(code, message, () -> responseWith(action, attributes));
+    }
+
+    /**
+     * The response of {@code action} with {@code attributes}, a JSON value. GetTables reads {@code attributes_db};
+     * GetDatabases ignores the name.
+     */
+    private JsonNode responseWith(String action, String attributes) throws Exception {
         ObjectNode request = mapper.createObjectNode().put("DatabaseName", "attributes_db");
         request.set("AttributesToGet", mapper.readTree(attributes));
-        return mapper.valueToTree(body(handler.handle("GetTables", request, REGION))).get("TableList");
+        return mapper.valueToTree(body(handler.handle(action, request, REGION)));
+    }
+
+    private void createDescribedDatabase() throws Exception {
+        ObjectNode create = mapper.createObjectNode();
+        ObjectNode input = create.putObject("DatabaseInput").put("Name", "described_db")
+                .put("Description", "described").put("LocationUri", "s3://described/");
+        input.putObject("Parameters").put("owner", "x");
+        assertEquals(200, handler.handle("CreateDatabase", create, REGION).getStatus());
     }
 
     private void createDatabaseWithViewAndUntypedTable() throws Exception {

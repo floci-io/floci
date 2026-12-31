@@ -116,6 +116,11 @@ class Route53HealthChecksPaginationIntegrationTest {
         }
     }
 
+    @Test
+    void listHealthChecksWithANonPositiveMaxItemsIsInvalidInput() {
+        Route53PaginationTestSupport.assertNonPositiveMaxItemsIsInvalidInput("/2013-04-01/healthcheck");
+    }
+
     private List<String> createHealthChecks(int count) {
         HealthCheckConfig config = new HealthCheckConfig();
         config.setType("HTTPS");

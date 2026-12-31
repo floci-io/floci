@@ -80,7 +80,8 @@ class DynamoDbBlockItemsInServiceTest {
         DynamoDbService service = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), backups, changes,
                 new RegionResolver(REGION, "000000000000"), null, null, null, mapper, 0, 0, 0, Clock.systemUTC(),
-                Runnable::run, DynamoDbService.TableStateWindows.NONE, 0, DynamoDbNativeEngine.V2);
+                Runnable::run, DynamoDbService.TableStateWindows.NONE, 0, DynamoDbNativeEngine.V2, false,
+                DynamoDbPointInTimeRecovery.DEFAULT_MAX_HISTORY_BYTES);
         service.createTable("Recovered", List.of(new KeySchemaElement("text", "HASH")),
                 List.of(new AttributeDefinition("text", "S")), 5L, 5L, REGION);
         service.updateContinuousBackups("Recovered", true, null, REGION);

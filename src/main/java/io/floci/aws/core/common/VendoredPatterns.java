@@ -2,40 +2,35 @@ package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
 
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Compiles a pattern a vendored AWS model declares, in the dialect the model writes it in rather
- * than in Java's, and answers which text a violation on it quotes.
+ * Compiles a pattern a vendored AWS model declares, as AWS reads it, and answers which text a
+ * violation on it quotes.
  *
- * <p>One thing differs between the two. A model writes a code point above U+FFFF as a backslash-u
- * escape of five or six hex digits, the U+10000 to U+10FFFF range on STS's {@code arnType} among
- * them, where Java reads exactly four digits and takes the rest as literals. Compiled as written,
- * that range becomes the single character U+1000, a literal zero, a hyphen, the character U+10FF
- * and two literal Fs, so the character class around it gains a range from {@code 0} to U+10FF: it
- * admits characters the model excludes, U+0081 among them, and refuses every supplementary
- * character the model admits. Each wide escape is read here as the code point it spells, which is
- * what the model means by it, and written in Java's own {@code x} form.
- *
- * <p>Five or six hex digits naming no code point are left as the model wrote them, as is an escape
- * of four, which is Java's own: nothing vendored here carries either case, and compiling what the
- * model wrote answers what it has always answered.
+ * <p>A pattern is compiled as the model writes it, which is how AWS reads it where the two could
+ * differ. STS's {@code arnType} ends in the U+10000 to U+10FFFF range written as backslash-u
+ * escapes of five and six hex digits, where such an escape is read as exactly four digits and the
+ * rest as literals: the class gains a range from {@code 0} to U+10FF, which takes in DEL and the
+ * C1 controls, and holds no supplementary character. AWS's evaluation suite records STS reading it
+ * that way three times. An entry of {@code PolicyArns} ending in U+0084 "passes the character
+ * check" ({@code wire/sts/assume-role-policy-arns-arn-character-pattern.json}), a
+ * {@code TaskPolicyArn} holding DEL "passes the pattern"
+ * ({@code wire/sts/assume-root-task-policy-arn-character-pattern.json}), and a
+ * {@code PrincipalArn} ending in DEL is refused as "Principal ARN is invalid" rather than for the
+ * pattern
+ * ({@code behavioral/sts/check_assume_role_with_saml_principal_arn_control_character_rejected.py}).
+ * Read as the code point it spells, the escape would refuse all three. {@code arnType} is the only
+ * shape of any vendored file that carries such an escape.
  */
 public final class VendoredPatterns {
-
-    /** A backslash-u escape wider than the four digits Java reads, the longest run first. */
-    private static final Pattern WIDE_ESCAPE = Pattern.compile("\\\\u([0-9a-fA-F]{5,6})");
-
-    /** The narrowest run this reads: four digits are Java's own escape. */
-    private static final int NARROWEST_WIDE_ESCAPE = 5;
 
     private VendoredPatterns() {
     }
 
-    /** {@code pattern} compiled as the model means it. */
+    /** {@code pattern} compiled as the model writes it. */
     public static Pattern compile(String pattern) {
-        return Pattern.compile(rewrite(pattern));
+        return Pattern.compile(pattern);
     }
 
     /**
@@ -51,33 +46,5 @@ public final class VendoredPatterns {
      */
     public static String quoted(JsonNode shape) {
         return JsonNodes.asText(shape.path("quotedPattern"), JsonNodes.asText(shape.path("pattern"), null));
-    }
-
-    /**
-     * {@code pattern} with every wide escape written in Java's form. The digits are read longest
-     * first, so six of them name the top of Unicode rather than five of them and a stray F, and a
-     * run naming no code point at any width is handed back as it was written.
-     */
-    static String rewrite(String pattern) {
-        Matcher escape = WIDE_ESCAPE.matcher(pattern);
-        StringBuilder rewritten = new StringBuilder();
-        int from = 0;
-        while (escape.find()) {
-            rewritten.append(pattern, from, escape.start()).append(asCodePoint(escape.group()));
-            from = escape.end();
-        }
-        return from == 0 ? pattern : rewritten.append(pattern, from, pattern.length()).toString();
-    }
-
-    /** The escape as a code point, or as the model wrote it where no run of its digits names one. */
-    private static String asCodePoint(String escape) {
-        String digits = escape.substring(2);
-        for (int width = digits.length(); width >= NARROWEST_WIDE_ESCAPE; width--) {
-            int codePoint = Integer.parseInt(digits.substring(0, width), 16);
-            if (codePoint >= Character.MIN_SUPPLEMENTARY_CODE_POINT && codePoint <= Character.MAX_CODE_POINT) {
-                return "\\x{" + digits.substring(0, width) + "}" + digits.substring(width);
-            }
-        }
-        return escape;
     }
 }

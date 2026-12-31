@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 
@@ -20,6 +21,10 @@ import java.util.function.Supplier;
  * <p>The owning service decides what "the cluster is still there" means through {@code clusterLive}, and
  * does its own locking: nothing here takes a lock, which is what lets {@link #removeOfCluster} run as a
  * cluster removal listener, under the cluster's lock.
+ *
+ * <p>Records that are kept in the Region of their cluster, such as usage limits and endpoint access, come
+ * from {@link #regional}: {@link #find} and {@link #live} then answer only with those of the request's
+ * Region, and a record's cluster counts as gone once that identifier names a cluster of another Region.
  */
 final class ClusterOwnedRecords<T> {
 
@@ -27,13 +32,37 @@ final class ClusterOwnedRecords<T> {
     private final Function<T, String> keyOf;
     private final Function<T, String> clusterOf;
     private final Predicate<T> clusterLive;
+    private final Predicate<T> inScope;
 
     ClusterOwnedRecords(AccountAwareStorageBackend<T> store, Function<T, String> keyOf,
                         Function<T, String> clusterOf, Predicate<T> clusterLive) {
+        this(store, keyOf, clusterOf, clusterLive, record -> true);
+    }
+
+    private ClusterOwnedRecords(AccountAwareStorageBackend<T> store, Function<T, String> keyOf,
+                                Function<T, String> clusterOf, Predicate<T> clusterLive, Predicate<T> inScope) {
         this.store = store;
         this.keyOf = keyOf;
         this.clusterOf = clusterOf;
         this.clusterLive = clusterLive;
+        this.inScope = inScope;
+    }
+
+    /**
+     * Records that each keep, under {@code regionOf}, the Region of their cluster. A record's cluster is still
+     * there while the account has a cluster of that identifier in the record's own Region: an account's cluster
+     * identifiers are unique across Regions, so one in another Region means the record's cluster is gone, and
+     * the record with it. {@link #find} and {@link #live} leave out the records of other Regions than the
+     * request's, without deleting them.
+     */
+    static <T> ClusterOwnedRecords<T> regional(AccountAwareStorageBackend<T> store, Function<T, String> keyOf,
+                                               Function<T, String> clusterOf, Function<T, String> regionOf,
+                                               RedshiftService redshift, RegionResolver regionResolver) {
+        return new ClusterOwnedRecords<>(store, keyOf, clusterOf,
+                record -> redshift.clusterRegion(regionResolver.getAccountId(), clusterOf.apply(record))
+                        .filter(region -> region.equals(regionOf.apply(record)))
+                        .isPresent(),
+                record -> regionResolver.getRegion().equals(regionOf.apply(record)));
     }
 
     /** Deletes the records of {@code clusterIdentifier} in {@code accountId}; a cluster removal listener. */
@@ -45,7 +74,10 @@ final class ClusterOwnedRecords<T> {
         }
     }
 
-    /** The request's account's records whose cluster is still there; any other is deleted as it is found. */
+    /**
+     * The request's account's records whose cluster is still there, those of the request's Region when the
+     * records are Regional; a record whose cluster is gone is deleted as it is found.
+     */
     List<T> live() {
         return store.scan(key -> true).stream()
                 .filter(record -> {
@@ -55,17 +87,21 @@ final class ClusterOwnedRecords<T> {
                     store.delete(keyOf.apply(record));
                     return false;
                 })
+                .filter(inScope)
                 .toList();
     }
 
-    /** The record under {@code key}, when its cluster is still there; otherwise it is deleted as it is found. */
+    /**
+     * The record under {@code key}, when its cluster is still there, and the record is of the request's Region
+     * when the records are Regional; a record whose cluster is gone is deleted as it is found.
+     */
     Optional<T> find(String key) {
         Optional<T> record = store.get(key);
         if (record.isPresent() && !clusterLive.test(record.get())) {
             store.delete(key);
             return Optional.empty();
         }
-        return record;
+        return record.filter(inScope);
     }
 
     /**

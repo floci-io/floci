@@ -105,6 +105,8 @@ public class StepFunctionsJsonHandler {
             case "StopExecution" -> handleStopExecution(request);
             case "GetExecutionHistory" -> handleGetExecutionHistory(request, keyCheck);
             case "DescribeMapRun" -> handleDescribeMapRun(request);
+            case "ListMapRuns" -> handleListMapRuns(request);
+            case "UpdateMapRun" -> handleUpdateMapRun(request);
             case "SendTaskSuccess" -> handleSendTaskSuccess(request);
             case "SendTaskFailure" -> handleSendTaskFailure(request);
             case "SendTaskHeartbeat" -> handleSendTaskHeartbeat(request);
@@ -499,12 +501,49 @@ public class StepFunctionsJsonHandler {
         return Response.ok(describeMapRunResponse(objectMapper, mapRun)).build();
     }
 
+    private Response handleListMapRuns(JsonNode request) {
+        StepFunctionsRequestShapes.check("ListMapRuns", request);
+        PaginatedResult<MapRun> page = service.listMapRuns(requiredText(request, "executionArn"),
+                parseOptionalInt(request, "maxResults"), optionalText(request, "nextToken"));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode mapRuns = response.putArray("mapRuns");
+        for (MapRun mapRun : page.items()) {
+            ObjectNode item = mapRuns.addObject();
+            item.put("executionArn", mapRun.getExecutionArn());
+            item.put("mapRunArn", mapRun.getMapRunArn());
+            item.put("stateMachineArn", mapRun.stateMachineArn());
+            item.put("startDate", mapRun.getStartDate());
+            putStopDate(item, mapRun);
+        }
+        if (page.nextToken() != null) {
+            response.put("nextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    private Response handleUpdateMapRun(JsonNode request) {
+        StepFunctionsRequestShapes.check("UpdateMapRun", request);
+        JsonNode count = request.get("toleratedFailureCount");
+        JsonNode percentage = request.get("toleratedFailurePercentage");
+        service.updateMapRun(requiredText(request, "mapRunArn"), parseOptionalInt(request, "maxConcurrency"),
+                count == null || count.isNull() ? null : JsonNodes.longValue(count),
+                percentage == null || percentage.isNull() ? null : JsonNodes.decimalValue(percentage));
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    /** A run in progress has no stop date. */
+    private static void putStopDate(ObjectNode node, MapRun mapRun) {
+        if (!ActiveMapRun.RUNNING.equals(mapRun.getStatus())) {
+            node.put("stopDate", mapRun.getStopDate());
+        }
+    }
+
     /**
      * The wire response of {@code DescribeMapRun}, measured against us-east-1. The
      * {@code arn:aws:states:::aws-sdk:sfn:describeMapRun} Task integration renders the same node in
      * PascalCase, so this is the one place the response is described.
      *
-     * <p>The tolerances are the ones the Map state declared, and default to zero.
+     * <p>The tolerances are the ones the Map state declared or {@code UpdateMapRun} set, and default to zero.
      * {@code redriveCount} is zero because Floci does not implement redrive, and
      * {@code redriveDate} is absent until a run is redriven, which no run here ever is.
      */
@@ -514,27 +553,34 @@ public class StepFunctionsJsonHandler {
         response.put("executionArn", mapRun.getExecutionArn());
         response.put("status", mapRun.getStatus());
         response.put("startDate", mapRun.getStartDate());
-        response.put("stopDate", mapRun.getStopDate());
+        putStopDate(response, mapRun);
         response.put("maxConcurrency", mapRun.getMaxConcurrency());
         response.put("toleratedFailurePercentage", mapRun.getToleratedFailurePercentage());
         response.put("toleratedFailureCount", mapRun.getToleratedFailureCount());
-        putMapRunCounts(response.putObject("itemCounts"), mapRun.getItemCount(),
-                mapRun.getSucceededCount(), mapRun.getFailedCount());
+        boolean running = ActiveMapRun.RUNNING.equals(mapRun.getStatus());
+        putMapRunCounts(response.putObject("itemCounts"), running, mapRun.getItemCount(),
+                mapRun.getRunningCount(), mapRun.getSucceededCount(), mapRun.getFailedCount());
         // An ItemBatcher run has one execution per batch, so the two blocks differ there.
-        putMapRunCounts(response.putObject("executionCounts"), mapRun.getExecutionCount(),
-                mapRun.getSucceededExecutionCount(), mapRun.getFailedExecutionCount());
+        putMapRunCounts(response.putObject("executionCounts"), running, mapRun.getExecutionCount(),
+                mapRun.getRunningExecutionCount(), mapRun.getSucceededExecutionCount(),
+                mapRun.getFailedExecutionCount());
         response.put("redriveCount", 0);
         return response;
     }
 
-    /** A failed item's result counts as written, as on AWS. */
-    private static void putMapRunCounts(ObjectNode counts, int total, int succeeded, int failed) {
-        counts.put("pending", 0);
-        counts.put("running", 0);
+    /**
+     * A failed item's result counts as written, as on AWS. What has not ended is pending or running while the run is
+     * in progress, and was aborted once it is over.
+     */
+    private static void putMapRunCounts(ObjectNode counts, boolean inProgress, int total, int running,
+                                        int succeeded, int failed) {
+        int unfinished = total - succeeded - failed;
+        counts.put("pending", inProgress ? unfinished - running : 0);
+        counts.put("running", inProgress ? running : 0);
         counts.put("succeeded", succeeded);
         counts.put("failed", failed);
         counts.put("timedOut", 0);
-        counts.put("aborted", total - succeeded - failed);
+        counts.put("aborted", inProgress ? 0 : unfinished);
         counts.put("total", total);
         counts.put("resultsWritten", succeeded + failed);
         counts.put("failuresNotRedrivable", 0);
@@ -555,7 +601,7 @@ public class StepFunctionsJsonHandler {
         Integer maxResults = parseOptionalInt(request, "maxResults");
         String nextToken = optionalText(request, "nextToken");
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> page = service.listExecutions(
-                stateMachineArn, statusFilter, maxResults, nextToken);
+                stateMachineArn, statusFilter, request.hasNonNull("redriveFilter"), maxResults, nextToken);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("executions");
         for (StepFunctionsService.ExecutionSnapshot snapshot : page.items()) {

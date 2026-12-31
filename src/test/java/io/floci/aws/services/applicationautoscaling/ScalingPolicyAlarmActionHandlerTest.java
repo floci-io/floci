@@ -413,15 +413,8 @@ class ScalingPolicyAlarmActionHandlerTest {
         verify(adjuster, times(3)).setCapacity(anyString(), anyInt(), anyString());
     }
 
-    /** A percentage of the capacity rounds as AWS's examples do: toward zero, but a change below one is one. */
     @Test
-    void aPercentChangeRoundsTowardZeroButNeverToNothing() {
-        assertEquals(12, ScalingPolicyAlarmActionHandler.percentOf(127, 10));
-        assertEquals(1, ScalingPolicyAlarmActionHandler.percentOf(67, 1));
-        assertEquals(-1, ScalingPolicyAlarmActionHandler.percentOf(58, -1));
-        assertEquals(-6, ScalingPolicyAlarmActionHandler.percentOf(667, -1));
-        assertEquals(0, ScalingPolicyAlarmActionHandler.percentOf(0, 50));
-
+    void aPercentChangeBelowOneInstanceAddsOne() {
         stub(stepPolicy("PercentChangeInCapacity", step(0.0, null, 10)), target(1, 10), 4);
 
         handler.handle(POLICY_ARN, alarm("GreaterThanThreshold", 50.0), 80.0, REGION);

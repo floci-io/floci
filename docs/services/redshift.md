@@ -176,6 +176,10 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `ModifyUsageLimit` | Change the `Amount`, the `BreachAction` or both of a limit; the feature type, limit type and period stay as created. A change that would make it identical to another limit of the cluster is `InvalidUsageLimit` |
 | `DeleteUsageLimit` | Remove a limit; `UsageLimitNotFound` when there is none |
 | `DescribeUsageLimits` | List the limits of the Region filtered by `UsageLimitId`, `ClusterIdentifier`, `FeatureType`, `TagKeys` and `TagValues`, paged with `MaxRecords` (20 to 100) and `Marker` |
+| `CreateEndpointAccess` | Record a Redshift-managed VPC endpoint to a cluster of the caller's account, in the VPC of `SubnetGroupName`, with optional `VpcSecurityGroupIds`; `Address` and `Port` are the cluster's own. A name the Region already has is `EndpointAlreadyExists`, and a `ResourceOwner` that is another account is `AccessToClusterDenied` |
+| `ModifyEndpointAccess` | Replace the `VpcSecurityGroupIds` of an endpoint, the only member that can change; `EndpointNotFound` when there is none |
+| `DeleteEndpointAccess` | Remove an endpoint and return it with `EndpointStatus` `deleting`; `EndpointNotFound` when there is none |
+| `DescribeEndpointAccess` | List the endpoints of the Region filtered by `EndpointName`, `ClusterIdentifier`, `ResourceOwner` and `VpcId`, paged with `MaxRecords` (20 to 100) and `Marker`; an `EndpointName` that names nothing is `EndpointNotFound` |
 | `CreateSnapshotSchedule` | Create a UTC rate or cron schedule that takes automated snapshots on associated clusters, with optional tags; with `DryRun=true`, answers with the schedule it would create after the same checks, and creates nothing |
 | `ModifySnapshotSchedule` | Replace a schedule's definitions |
 | `DescribeSnapshotSchedules` | List schedules filtered by `ScheduleIdentifier`, `ClusterIdentifier`, `TagKeys` and `TagValues`, paged with `MaxRecords` and `Marker`, with their associated clusters |
@@ -418,13 +422,19 @@ INSERT INTO events VALUES (1, JSON_PARSE('{"a":[1,2]}'), TO_VARBYTE('6162', 'hex
 SELECT JSON_SERIALIZE(doc), FROM_VARBYTE(raw, 'utf8') FROM events;
 ```
 
+Floci supports PartiQL dot and bracket navigation into `SUPER` values (`doc.a[0].b`, `doc['k']`, `doc."MixedCase"`, `JSON_PARSE(...).a`)
+in `SELECT`, `WHERE`, `JOIN`, `GROUP BY`, `HAVING`, `ORDER BY`, CTEs, subqueries, and DML, for both Simple Query and Extended Query.
+Navigation runs in lax mode: missing keys, out-of-bounds or negative array subscripts, and navigation through non-objects or non-arrays
+return SQL `NULL`. Scalar casts on navigated or bare `SUPER` expressions (`::varchar`, `::int`, `::bigint`, `::numeric`, `::boolean`, `::date`,
+`::timestamp`, `CAST(... AS ...)`) unquote strings, map JSON `null` to SQL `NULL`, and return SQL `NULL` when the value cannot be cast.
+
 Floci keeps both as PostgreSQL domains, `varbyte` over `bytea` and `super` over `jsonb`, so some things differ from Amazon Redshift:
 
 - The length of `VARBYTE(n)` is not enforced.
 - A `SUPER` object's keys are in `jsonb` order, shorter keys first and then by bytes, not in the order the JSON gave them.
 - A `VARBYTE` column read as it is comes back in PostgreSQL's `bytea` form (`\x6162`), not as `6162`. Read it with `FROM_VARBYTE(value, 'hex')`.
 - A `VARCHAR` or an integer does not cast to `VARBYTE`: use `TO_VARBYTE`.
-- PartiQL navigation into a `SUPER` value (`doc.a[0]`), `JSON_SIZE`, `IS_OBJECT`, `IS_ARRAY` and the other `SUPER` functions are not supported.
+- `FROM` array unnesting (`FROM orders o, o.items i`), object unpivoting, `JSON_SIZE`, `IS_OBJECT`, `IS_ARRAY`, untyped dynamic comparisons without casts, and the other `SUPER` functions are not supported.
 - `JSON_TYPEOF` of an untyped literal is ambiguous with PostgreSQL's own `json_typeof`: give it a `JSON_PARSE` result or a `::super` cast.
 
 See AWS's [SUPER type](https://docs.aws.amazon.com/redshift/latest/dg/r_SUPER_type.html),
@@ -511,6 +521,31 @@ The proxy rewrites Redshift's conditional expressions into PostgreSQL's `COALESC
 
 Calls inside `CREATE PROCEDURE`, `CREATE FUNCTION`, and `DO` dollar-quoted SQL/PL/pgSQL bodies are rewritten recursively. With more than one search value, `DECODE` becomes a `CASE` over `floci_internal.decode_index(ARRAY[expr, search, ...])`, which evaluates `expr` once. Only the selected result is evaluated, but every search value is. Calls nested more than 100 levels deep are not rewritten.
 
+## Aggregate and window functions
+
+These Redshift functions work as an aggregate or with an `OVER` clause, except where noted:
+
+| Function | Behavior |
+| --- | --- |
+| `LISTAGG([DISTINCT] expr [, 'delimiter']) [WITHIN GROUP (ORDER BY ...)]` | Skips `NULL` values and empty strings. `DISTINCT` ignores trailing blanks and keeps the first value in the sort order. A result over 65,535 bytes fails with `Result size exceeds LISTAGG limit` (SQLSTATE `54000`). |
+| `MEDIAN(expr)` | Ignores `NULL` values and interpolates between the two middle values. Integers and `DECIMAL` return `DECIMAL`, `REAL` and `DOUBLE PRECISION` return `DOUBLE PRECISION`, and `DATE`, `TIMESTAMP` and `TIMESTAMPTZ` return their own type. |
+| `RATIO_TO_REPORT(expr) OVER (...)` | Window function only. Returns `DOUBLE PRECISION`, and `NULL` when the total is zero. |
+| `APPROXIMATE COUNT(DISTINCT expr)` | Aggregate only. Counts exactly, where Redshift allows a relative error of about 2%. |
+
+```sql
+SELECT buyerid, LISTAGG(salesid, ',') WITHIN GROUP (ORDER BY salesid) FROM sales GROUP BY buyerid;
+SELECT sellerid, qty, MEDIAN(qty) OVER (PARTITION BY sellerid), RATIO_TO_REPORT(qty) OVER () FROM sales;
+SELECT APPROXIMATE COUNT(DISTINCT buyerid) FROM sales;
+```
+
+Floci accepts some queries that Redshift refuses: several of these functions with different `ORDER BY` values in one
+query, together with other `DISTINCT` aggregates, or with an `ORDER BY` in their `OVER` clause. Redshift documents the
+`LISTAGG` delimiter as a string constant. Floci checks it by value: a delimiter that differs between the rows of a group
+fails with `LISTAGG delimiter must be a constant` (SQLSTATE `22023`), while a column with one value is accepted. The
+`enable_large_strings_opt_in` parameter, which raises the `LISTAGG` limit, is not supported. All of them except
+`MEDIAN` are rewritten by the proxy, which does not read the query of an `UNLOAD` or a string that a procedure runs
+with `EXECUTE`, so they fail there.
+
 ## Cross-region snapshot copy
 
 `EnableSnapshotCopy` makes a background sweep (`FLOCI_SERVICES_REDSHIFT_SNAPSHOT_COPY_SWEEP_INTERVAL_SECONDS`, 60 by default) copy the cluster's snapshots to the destination Region.
@@ -539,6 +574,20 @@ A usage limit caps how much of a feature a provisioned cluster may use in a peri
 - **Tags.** `CreateTags`, `DeleteTags` and `DescribeTags` take a limit's ARN, `arn:aws:redshift:<region>:<account>:usagelimit:<usage-limit-id>`, and `DescribeTags` lists limits under the resource type `usagelimit`.
 - **Lifetime.** Limits belong to the Region of their cluster and are removed with it.
 - **Not modeled.** The quota on the number of limits of a feature (`LimitExceededFault`) and the cluster state check (`InvalidClusterState`) are not applied: a paused cluster takes a limit.
+
+## Redshift-managed VPC endpoints
+
+A Redshift-managed VPC endpoint gives clients in another VPC a private address for a provisioned cluster. Floci records an endpoint and returns it in the shape of the API model, within one account. It creates no VPC endpoint and no network interface in EC2, so nothing is routed through the endpoint: its `Address` and `Port` are the cluster's own, read again on every answer, which is where a client can actually connect.
+
+- **Names.** An endpoint name is unique in a Region of an account: 1 to 30 letters, digits or hyphens, starting with a letter, with no consecutive or trailing hyphens. Any other name is `InvalidParameterValue`, and a name already taken is `EndpointAlreadyExists`.
+- **Cluster and subnet group.** `CreateEndpointAccess` needs a `ClusterIdentifier` and a `SubnetGroupName` of the Region: an unknown cluster is `ClusterNotFound` and an unknown subnet group is `ClusterSubnetGroupNotFoundFault`.
+- **VPC endpoint.** `VpcEndpoint` carries a generated `VpcEndpointId`, the `VpcId` of the subnet group, and one network interface with a generated id in the group's first subnet, with that subnet's Availability Zone. A subnet group over subnets EC2 does not know has no `VpcId` and no zone. `PrivateIpAddress` is not reported.
+- **Security groups.** `VpcSecurityGroups` lists the groups given, each `active`. None is assumed when the request leaves them out, and the ids are not checked against EC2. `ModifyEndpointAccess` replaces the whole list, and a request without groups leaves it as it was.
+- **Status.** An endpoint is `active` as soon as it is created or modified, and `DeleteEndpointAccess` returns it as `deleting` and removes it at once.
+- **Lookups.** `DescribeEndpointAccess` with an `EndpointName` that names nothing returns `EndpointNotFound`, and with an unknown `ClusterIdentifier` returns `ClusterNotFound`. `VpcId` matches the VPC of the endpoint's subnet group.
+- **One account.** `ResourceOwner` is the caller's account. Endpoint authorizations (`AuthorizeEndpointAccess`, `RevokeEndpointAccess`, `DescribeEndpointAuthorization`) are not supported, so `CreateEndpointAccess` with another account as `ResourceOwner` is `AccessToClusterDenied`, and `DescribeEndpointAccess` with one lists nothing.
+- **Lifetime.** Endpoints belong to the Region of their cluster and are removed with it. An endpoint keeps the VPC it was created with when its subnet group is changed or deleted.
+- **Not modeled.** The requirement that the cluster has cluster relocation or Multi-AZ turned on, the cluster state check (`InvalidClusterState`), the endpoint quotas (`EndpointsPerClusterLimitExceeded`) and the cluster's `Endpoint.VpcEndpoints` member are not applied: a paused single-AZ cluster takes an endpoint.
 
 ## Automated snapshots
 
@@ -893,6 +942,9 @@ For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyC
 | `FLOCI_SERVICES_REDSHIFT_SCHEDULED_ACTION_SWEEP_INTERVAL_SECONDS` | `60` | Delay between scheduled action sweeps |
 | `FLOCI_SERVICES_REDSHIFT_IMAGE_VERSION` | `postgres:15-alpine` | PostgreSQL Docker image backing each cluster |
 | `FLOCI_SERVICES_REDSHIFT_DEFAULT_PORT` | `5439` | Reported Redshift port hint (the real host port is dynamic and comes from `DescribeClusters`) |
+| `FLOCI_SERVICES_REDSHIFT_DEFAULT_CREDENTIAL_DURATION_SECONDS` | `900` | Lifetime of `GetClusterCredentials` and `GetClusterCredentialsWithIAM` credentials when the request omits `DurationSeconds` (AWS allows 900 to 3600) |
+| `FLOCI_SERVICES_REDSHIFT_SPECTRUM_MAX_ROWS` | `1000000` | Most rows Floci loads from one external table; a query that needs more fails |
+| `FLOCI_SERVICES_REDSHIFT_POLL_INTERVAL_MS` | `1000` | How often (ms) S3 auto-copy jobs and DynamoDB zero-ETL integrations look for new data; auto-copy rounds down to whole seconds, at least one |
 | `FLOCI_SERVICES_REDSHIFT_PROXY_BASE_PORT` | `7100` | Lowest host port the per-cluster auth proxies bind |
 | `FLOCI_SERVICES_REDSHIFT_PROXY_MAX_PORT` | `7199` | Highest host port the per-cluster auth proxies bind |
 | `FLOCI_SERVICES_REDSHIFT_ENDPOINT_HOST` | _(unset)_ | Hostname advertised in `DescribeClusters`; unset resolves from the Docker host |
@@ -1003,8 +1055,12 @@ Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire pro
 
 ### Redshift Spectrum Phase 1
 
-The PostgreSQL wire proxy supports a bounded Spectrum subset for CSV data in S3. The supported
-statements are:
+This section describes external schemas whose database does not exist in Glue. A schema over a Glue
+database supports much more: see [Relational queries](#relational-queries-over-glue-backed-external-csv-tables)
+and [Glue-backed external table lifecycle](#glue-backed-external-table-lifecycle).
+
+For a database that is not in Glue, the PostgreSQL wire proxy supports a bounded Spectrum subset for
+CSV data in S3. The supported statements are:
 
 ```sql
 CREATE EXTERNAL SCHEMA <schema>
@@ -1031,11 +1087,11 @@ session-scoped and is cleaned up when the connection terminates, avoiding race c
 with the streaming backend-to-client pump. Each query materializes its own table, so a
 long-lived or pooled connection holds one copy per query until it closes.
 
-`IAM_ROLE` is parsed and retained in the external schema metadata. Phase 1 does not yet assume
-the role or evaluate its IAM policy for Spectrum reads. S3 authorization therefore follows the
-current S3 emulator authorization mode, and role-specific Spectrum access enforcement is a
-future phase. Parquet, JSON, Avro, ORC, partition discovery, `ALTER`, and `DROP` lifecycle
-operations are not supported in Phase 1.
+For these schemas `IAM_ROLE` is parsed and retained in the external schema metadata, but Floci does not
+assume the role or evaluate its IAM policy for reads. S3 authorization follows the current S3
+emulator authorization mode. Formats other than CSV, partitions, `ALTER` and `DROP` are not supported
+for them. A schema over a Glue database checks its role and adds Parquet, JSON through a JSON SerDe,
+partitions, `ALTER TABLE ... ADD PARTITION` and `DROP`.
 
 ### Relational queries over Glue-backed external CSV tables
 
@@ -1060,6 +1116,30 @@ SELECT c.country, SUM(e.amount) AS total
 FROM lake.events e JOIN public.customers c ON e.customer_id = c.id
 GROUP BY c.country ORDER BY total DESC;
 ```
+
+`IAM_ROLE` reads the data and, unless the schema names a `CATALOG_ROLE`, the Glue Data Catalog. Both take one
+role or a comma-separated chain of up to 10 roles without spaces:
+
+```sql
+CREATE EXTERNAL SCHEMA shared FROM DATA CATALOG
+DATABASE 'analytics' IAM_ROLE '<associated-role-arn>'
+CATALOG_ROLE '<associated-role-arn>,arn:aws:iam::111122223333:role/CatalogReader';
+```
+
+The catalog is the one of the account that the last role reading it belongs to, so the schema above reads the
+`analytics` database of account `111122223333`. An `IAM_ROLE` chain that ends in another account reads that
+account's catalog too. To chain into another account for the data only, name a role of the cluster's own
+account as `CATALOG_ROLE`. A `CATALOG_ROLE`, or a chain that reads the catalog, that Redshift cannot assume is
+refused with SQLSTATE `42501`. So is a single role of another account, which must be chained from a role of the
+cluster's account. When a schema also names a `CATALOG_ROLE`, creating it checks only the format of
+its `IAM_ROLE` chain, and a query fails if that chain cannot be assumed. When a schema names a `CATALOG_ROLE` or
+reads another account's catalog and its database does not exist, the statement fails with `42P01` unless it
+creates the database.
+
+The role is checked before cached data is used. The `svv_external_*` views are filled when a statement refreshes the
+schema, and list no tables or partitions when Redshift cannot assume the role. Floci does not check whether the role's
+policies allow the Glue actions a statement needs. `IAM_ROLE 'SESSION'`, `CATALOG_ROLE 'SESSION'` and `CATALOG_ID` are
+not supported.
 
 This path needs Docker for PostgreSQL and the existing floci-duck runtime used to read external
 data. Use the `floci.duck` configuration described under [Athena](athena.md) to supply a reachable
@@ -1134,7 +1214,8 @@ matching on them decides as it would at S3.
 
 With `floci.services.redshift.spectrum-lake-formation-enforcement=true`
 (`FLOCI_SERVICES_REDSHIFT_SPECTRUM_LAKE_FORMATION_ENFORCEMENT`, default `false`), a query on an external
-table also needs a Lake Formation `SELECT` grant for the IAM role bound to its external schema. The grant can
+table also needs a Lake Formation `SELECT` grant for the role that reads its external schema's Data
+Catalog: the `CATALOG_ROLE`, or the `IAM_ROLE` when the schema names none. The grant can
 be on the table, on every table of its database (`TableWildcard`), or on the whole table through a column
 wildcard without exclusions; `ALL` also counts. A grant to `IAM_ALLOWED_PRINCIPALS` leaves the table to IAM
 alone, so only the S3 checks above apply to it, as in AWS's IAM-only and hybrid modes. Floci's Glue never
@@ -1724,7 +1805,7 @@ runs the `COPY` over a connection to the cluster proxy. See [Firehose](firehose.
 - DDL rewriting works in both Simple Query (`'Q'`) and Extended Query (`Parse`) flows. COPY and
   UNLOAD interception in Extended Query is limited to zero-parameter statements fully present in
   `Parse`; parameterized statements fail open to PostgreSQL.
-- The rewrite is textual (regex-based). It masks single-quoted string literals first, so `DEFAULT` / `CHECK` string values are safe, but it is **not** comment-aware and does not recognize escape strings (`E'...'`): an apostrophe inside a `--` or `/* */` comment can make the rewrite skip a Redshift clause. That fails safe: the statement then reaches PostgreSQL, which returns its own syntax error, but avoid apostrophes-in-comments in `CREATE TABLE` / `ALTER TABLE`.
+- The table DDL rewrite is textual (regex-based), while statement splitting, statement-probe comment stripping, and string-literal masking are comment-aware and handle nested block comments, `--` line comments, double-quoted identifiers, escape strings (`E'...'`), and dollar-quoted literals (`$$...$$`, `$tag$...$tag$`). `DEFAULT` / `CHECK` string values are masked before DDL regexes run, and apostrophes or semicolons inside comments, literals, or quoted identifiers do not confuse literal masking or statement splitting. Comments and double-quoted identifiers remain in place so the DDL and `pg_attrdef` rewrites can see them; any unrecognized clause fails safe and reaches PostgreSQL, which returns its own syntax error.
 - A `rewrite` failure or any statement the interceptor does not recognize is forwarded unmodified (fail-open); PostgreSQL then rejects the Redshift-only syntax itself.
 - Simple Query ('Q') messages larger than 16 MiB bypass the interceptor and stream through verbatim without heap buffering; non-query traffic also streams through with no size limit.
 - `GetClusterCredentials` / `GetClusterCredentialsWithIAM` mint a short-lived password held in memory (lost on restart). As in AWS, `GetClusterCredentials` prefixes the returned `DbUser` with `IAM:` when `AutoCreate` is false and `IAMA:` when it is true; that prefixed name is what the auth proxy and Data API accept, and the session runs as the unprefixed PostgreSQL role (`<DbUser>`), creating it as a non-superuser login role when `AutoCreate` is true and failing when it is false and missing. The session authenticates to PostgreSQL as that role itself (Floci sets a random password on the role for the life of the session and restores the stored one afterwards), so PostgreSQL, not Floci, refuses any switch to another user, the role's own `ALTER USER ... SET` defaults apply, and a master or superuser `DbUser` runs with its own permissions. Every user gets `CREATE` and `USAGE` on the `public` schema, as in Redshift. A password login by that role is refused while a temporary credential session holds it. `GetClusterCredentialsWithIAM` runs as the `IAM:<user>` or `IAMR:<role>` PostgreSQL role (auto-created if missing). `DbGroups` grants temporary session-scoped membership in existing database groups (`GRANT ...` while the session is open, revoked on close) and fails if a named group does not exist.
@@ -1831,11 +1912,11 @@ These views expose the documented Redshift column names, types, and ordering map
 
 ## Out of Scope
 
-- Real Redshift SQL semantics: the data plane is stock PostgreSQL. Redshift-only table DDL keywords (DISTSTYLE / DISTKEY / SORTKEY / ENCODE) are stripped so CREATE TABLE / ALTER TABLE executes (see [SQL Interceptor](#sql-interceptor)), but the distribution/sort behavior they request is not; SUPER and Spectrum features outside the documented [Phase 1 subset](#redshift-spectrum-phase-1) are not emulated.
-- Multi-node clusters: `NodeType` and `NumberOfNodes` are stored as metadata; every cluster is a single PostgreSQL container.
+- Real Redshift SQL semantics: the data plane is stock PostgreSQL. Redshift-only table DDL keywords (DISTSTYLE / DISTKEY / SORTKEY / ENCODE) are stripped so CREATE TABLE / ALTER TABLE executes (see [SQL Interceptor](#sql-interceptor)), but the distribution/sort behavior they request is not; SUPER and Spectrum features outside those documented under [SUPER and VARBYTE](#super-and-varbyte) and [Redshift Spectrum](#redshift-spectrum-phase-1) are not emulated.
+- Multi-node clusters: `NodeType` is stored as metadata and `NumberOfNodes` is accepted but not stored; every cluster is a single PostgreSQL container.
 - Parameter groups apply no real engine settings; values are stored and echoed back only.
 - Subnet groups, VPC routing, and security groups are metadata only. A subnet group still records its tags, and takes its VPC and each subnet's availability zone from EC2 when the subnets exist there; subnets EC2 does not know are kept as given.
-- Resize, pause/resume, and IAM authentication.
+- Resizing a cluster.
 - A role of another account is supported for COPY, UNLOAD, Spectrum external schemas and Lambda UDFs only as a later
   role of a chain, `IAM_ROLE '<cluster-account-role>,<other-account-role>'`. The first role must be associated with
   the cluster. AWS does not allow role chaining with

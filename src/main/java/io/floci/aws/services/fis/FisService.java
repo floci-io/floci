@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.TagHandler;
@@ -1309,7 +1310,7 @@ public class FisService implements TagHandler, StoredResourceArns {
 
     /** Whether Floci applies the action's fault, rather than only recording it. */
     private static boolean isFaultAction(String actionId) {
-        return FisApiFault.isInjectApiAction(actionId) || FisStreamFault.ACTION_ID.equals(actionId);
+        return FisApiFault.isInjectApiAction(actionId) || FisStreamFault.isStreamAction(actionId);
     }
 
     /**
@@ -1447,9 +1448,10 @@ public class FisService implements TagHandler, StoredResourceArns {
                 JsonNode parameters = action.path("parameters");
                 double endTime = JsonNodes.asDouble(action.path("startTime"), 0.0) + durationSeconds(parameters);
                 validUntil = Math.min(validUntil, endTime);
-                if (FisStreamFault.ACTION_ID.equals(actionId)) {
-                    streamFaults.add(new FisStreamFault(percentage(parameters), resolvedArns.getOrDefault(
-                            JsonNodes.asText(action.path("targets").path("KinesisStreams")), Set.of())));
+                if (FisStreamFault.isStreamAction(actionId)) {
+                    streamFaults.add(new FisStreamFault(FisStreamFault.Kind.of(actionId), percentage(parameters),
+                            resolvedArns.getOrDefault(
+                                    JsonNodes.asText(action.path("targets").path("KinesisStreams")), Set.of())));
                     continue;
                 }
                 String service = JsonNodes.asText(parameters.path("service"));
@@ -1667,10 +1669,8 @@ public class FisService implements TagHandler, StoredResourceArns {
 
     private ObjectNode page(String field, List<ObjectNode> all, Integer maxResults, String nextToken,
                             String scope, Function<ObjectNode, String> cursorFunction) {
-        if (maxResults != null && (maxResults < 1 || maxResults > MAX_PAGE_SIZE)) {
-            throw validation("maxResults must be between 1 and 100.");
-        }
-        int limit = maxResults == null ? MAX_PAGE_SIZE : maxResults;
+        int limit = Pagination.validatePageSize(maxResults, MAX_PAGE_SIZE, MAX_PAGE_SIZE,
+                "ValidationException", "maxResults must be between 1 and 100.");
         String after = decodeToken(nextToken, scope);
         List<ObjectNode> sorted = new ArrayList<>(all);
         sorted.sort(Comparator.comparing(cursorFunction));

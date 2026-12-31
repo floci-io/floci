@@ -58,6 +58,8 @@ class SamTransformProcessor {
 
     /** What SAM accepts as a logical id. */
     private static final Pattern ALPHANUMERIC = Pattern.compile("[A-Za-z0-9]+");
+    /** The stage of an HTTP API that names none, served at the root of its URL. */
+    private static final String DEFAULT_HTTP_STAGE = "$default";
 
     private final ObjectMapper objectMapper;
 
@@ -119,11 +121,9 @@ class SamTransformProcessor {
         // VersionDescription are two of them: one value there would name, or describe, every
         // function's version.
         for (String property : List.of("AutoPublishCodeSha256", "VersionDescription")) {
-            if (globals.path("Function").has(property)) {
-                throw new AwsException("ValidationError", "'Globals' section is invalid. '" + property
-                        + "' is not a supported property of 'Function'.", 400);
-            }
+            refuseGlobal(globals, "Function", property);
         }
+        refuseGlobal(globals, "HttpApi", "StageName");
 
         JsonNode resources = expanded.path("Resources");
         if (!resources.isObject()) {
@@ -188,8 +188,9 @@ class SamTransformProcessor {
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::HttpApi" -> {
-                    expandServerlessHttpApi(logicalId, mergeGlobals(globals, "HttpApi", properties),
-                            httpApiRoutes, expandedResources);
+                    String stageId = expandServerlessHttpApi(logicalId, mergeGlobals(globals, "HttpApi", properties),
+                            httpApiRoutes, expandedResources, apiStageDependencies);
+                    generatedReferences.put(logicalId + ".Stage", stageId);
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::StateMachine" ->
@@ -220,6 +221,13 @@ class SamTransformProcessor {
         }
         rewriteGeneratedReferences(expanded, generatedReferences);
         return expanded;
+    }
+
+    private static void refuseGlobal(JsonNode globals, String section, String property) {
+        if (globals.path(section).has(property)) {
+            throw new AwsException("ValidationError", "'Globals' section is invalid. '" + property
+                    + "' is not a supported property of '" + section + "'.", 400);
+        }
     }
 
     private void rewriteGeneratedReferences(JsonNode node, Map<String, String> generatedReferences) {
@@ -364,7 +372,7 @@ class SamTransformProcessor {
             return null;
         }
         if (targets.size() > 1) {
-            throw new AwsException("ValidationError", "Ambiguous SAM REST API stage dependency '" + id + "'.", 400);
+            throw new AwsException("ValidationError", "Ambiguous SAM API stage dependency '" + id + "'.", 400);
         }
         return targets.getFirst();
     }
@@ -504,8 +512,9 @@ class SamTransformProcessor {
         return routes;
     }
 
-    private void expandServerlessHttpApi(String logicalId, JsonNode properties,
-                                         List<HttpApiRoute> allRoutes, ObjectNode resources) {
+    /** Returns the logical ID of the stage it generates. */
+    private String expandServerlessHttpApi(String logicalId, JsonNode properties, List<HttpApiRoute> allRoutes,
+                                           ObjectNode resources, Map<String, List<String>> stageDependencies) {
         resources.remove(logicalId);
 
         ObjectNode apiDef = objectMapper.createObjectNode();
@@ -550,7 +559,13 @@ class SamTransformProcessor {
         stageDef.put("Type", "AWS::ApiGatewayV2::Stage");
         ObjectNode stageProps = objectMapper.createObjectNode();
         stageProps.set("ApiId", ref(logicalId));
-        stageProps.put("StageName", "$default");
+        JsonNode declaredStageName = properties.path("StageName");
+        // SAM takes an empty name for an absent one.
+        boolean namesStage = !declaredStageName.isMissingNode() && !declaredStageName.isNull()
+                && !(declaredStageName.isString() && declaredStageName.asString().isEmpty());
+        JsonNode stageName = namesStage ? declaredStageName : StringNode.valueOf(DEFAULT_HTTP_STAGE);
+        stageProps.set("StageName", stageName.deepCopy());
+        addStageDependency(logicalId, stageName, stageLogicalId, stageDependencies);
         stageProps.put("AutoDeploy", true);
         stageDef.set("Properties", stageProps);
         resources.set(stageLogicalId, stageDef);
@@ -567,6 +582,29 @@ class SamTransformProcessor {
                 continue;
             }
             expandHttpApiRoute(logicalId, route, defaultAuthorizerLogicalId, resources);
+        }
+        return stageLogicalId;
+    }
+
+    /**
+     * Accepts the logical ID SAM gives an API's stage, which templates use in {@code DependsOn}, for the one it is
+     * deployed under. The deployed ID stays as it is, so an update of an existing stack keeps its stage. A name that
+     * is an intrinsic is not part of SAM's ID, and the hashed ID of a name with other characters is not accepted.
+     */
+    private static void addStageDependency(String apiLogicalId, JsonNode stageName, String stageLogicalId,
+                                           Map<String, List<String>> stageDependencies) {
+        String samStageId;
+        if (!stageName.isString()) {
+            samStageId = apiLogicalId + "Stage";
+        } else if (DEFAULT_HTTP_STAGE.equals(stageName.asString())) {
+            samStageId = apiLogicalId + "ApiGatewayDefaultStage";
+        } else if (ALPHANUMERIC.matcher(stageName.asString()).matches()) {
+            samStageId = apiLogicalId + stageName.asString() + "Stage";
+        } else {
+            return;
+        }
+        if (!samStageId.equals(stageLogicalId)) {
+            stageDependencies.computeIfAbsent(samStageId, ignored -> new ArrayList<>()).add(stageLogicalId);
         }
     }
 
@@ -2578,11 +2616,7 @@ class SamTransformProcessor {
 
         JsonNode stageName = properties.has("StageName") ? properties.get("StageName") : StringNode.valueOf("Prod");
         stageProps.set("StageName", stageName.deepCopy());
-        if (stageName.isString() && ALPHANUMERIC.matcher(stageName.asString()).matches()) {
-            // Keep the deployed stage's identity while accepting the name SAM templates use in DependsOn.
-            String samStageId = logicalId + stageName.asString() + "Stage";
-            stageDependencies.computeIfAbsent(samStageId, ignored -> new ArrayList<>()).add(stageLogicalId);
-        }
+        addStageDependency(logicalId, stageName, stageLogicalId, stageDependencies);
 
         stageDef.set("Properties", stageProps);
         ArrayNode stageDeps = objectMapper.createArrayNode();

@@ -66,9 +66,9 @@ class SpectrumKinesisViewPreparationTest {
         when(kinesis.describeStreamForAccount(ACCOUNT, "events", "us-east-1")).thenReturn(stream);
         backend = mock(BackendSql.class);
         when(backend.permitsCachePublication()).thenReturn(true);
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)), JacksonConfig.jsonMapper());
         preparation = new SpectrumQueryPreparation(mock(ExternalCatalogRegistry.class), kinesisSchemas,
-                mock(ExternalTableMaterializer.class), new ExternalStatementParser(), mock(GlueService.class), metadata,
+                mock(ExternalTableMaterializer.class), new ExternalStatementParser(), UncheckedGlueCatalog.of(mock(GlueService.class)), metadata,
                 new ExternalCatalogLocks(), views, (accountId, clusterIdentifier) -> null);
     }
 

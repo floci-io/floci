@@ -1549,21 +1549,21 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     "Deletion of aliases is not currently supported.", 400);
         }
         String name = fn.getFunctionName();
-        List<String> referencing = aliasStore == null ? List.of()
-                : aliasStore.list(region, name).stream()
-                        .filter(alias -> referencesVersion(alias, qualifier))
-                        .map(LambdaAlias::getName)
-                        .toList();
-        if (!referencing.isEmpty()) {
-            throw new AwsException("ResourceConflictException",
-                    "Unable to delete version because the following aliases reference it: "
-                            + referencing, 409);
-        }
-        Optional<LambdaFunction> version = functionStore.get(region, name, qualifier);
-        if (version.isEmpty()) {
-            return false;
-        }
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+            List<String> referencing = aliasStore == null ? List.of()
+                    : aliasStore.list(region, name).stream()
+                            .filter(alias -> referencesVersion(alias, qualifier))
+                            .map(LambdaAlias::getName)
+                            .toList();
+            if (!referencing.isEmpty()) {
+                throw new AwsException("ResourceConflictException",
+                        "Unable to delete version because the following aliases reference it: "
+                                + referencing, 409);
+            }
+            Optional<LambdaFunction> version = functionStore.get(region, name, qualifier);
+            if (version.isEmpty()) {
+                return false;
+            }
             warmPool.deleteProvisionedQualifier(fn, qualifier);
             warmPool.drainEnvironment(version.get());
             synchronized (lockForPolicyMutation(fn.getFunctionArn())) {
@@ -3775,23 +3775,62 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         validateAliasMembers(functionVersion, description);
         LambdaFunction fn = getFunction(region, functionName);
         functionName = fn.getFunctionName();
-        if (aliasStore != null && aliasStore.get(region, functionName, aliasName).isPresent()) {
-            throw new AwsException("ResourceConflictException", "Alias already exists: " + aliasName, 409);
+        synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+            fn = getFunction(region, functionName);
+            if (aliasStore != null && aliasStore.get(region, functionName, aliasName).isPresent()) {
+                throw new AwsException("ResourceConflictException", "Alias already exists: " + aliasName, 409);
+            }
+            validateWeightedAliasVersions(region, fn, functionVersion, routingConfig);
+            LambdaAlias alias = new LambdaAlias();
+            alias.setName(aliasName);
+            alias.setFunctionName(functionName);
+            alias.setFunctionVersion(functionVersion != null ? functionVersion : "$LATEST");
+            alias.setDescription(description);
+            alias.setRoutingConfig(routingConfig == null || routingConfig.isEmpty() ? null : routingConfig);
+            alias.setAliasArn(fn.getFunctionArn() + ":" + aliasName);
+            long now = System.currentTimeMillis() / 1000L;
+            alias.setCreatedDate(now);
+            alias.setLastModifiedDate(now);
+            alias.setRevisionId(UUID.randomUUID().toString());
+            if (aliasStore != null) aliasStore.save(region, alias);
+            LOG.infov("Created alias {0} for function {1} in {2}", aliasName, functionName, region);
+            return alias;
         }
-        LambdaAlias alias = new LambdaAlias();
-        alias.setName(aliasName);
-        alias.setFunctionName(functionName);
-        alias.setFunctionVersion(functionVersion != null ? functionVersion : "$LATEST");
-        alias.setDescription(description);
-        alias.setRoutingConfig(routingConfig == null || routingConfig.isEmpty() ? null : routingConfig);
-        alias.setAliasArn(fn.getFunctionArn() + ":" + aliasName);
-        long now = System.currentTimeMillis() / 1000L;
-        alias.setCreatedDate(now);
-        alias.setLastModifiedDate(now);
-        alias.setRevisionId(UUID.randomUUID().toString());
-        if (aliasStore != null) aliasStore.save(region, alias);
-        LOG.infov("Created alias {0} for function {1} in {2}", aliasName, functionName, region);
-        return alias;
+    }
+
+    /** Weighted aliases can route only between two published versions with matching configurations. */
+    private void validateWeightedAliasVersions(String region, LambdaFunction fn, String primaryVersion,
+                                               Map<String, Double> routingConfig) {
+        if (routingConfig == null || routingConfig.isEmpty()) {
+            return;
+        }
+        if (routingConfig.size() != 1) {
+            throw new AwsException("InvalidParameterValueException",
+                    "A weighted alias can have only one additional version.", 400);
+        }
+        String additionalVersion = routingConfig.keySet().iterator().next();
+        if (Objects.equals(primaryVersion, additionalVersion)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "The additional version must differ from the primary version.", 400);
+        }
+        LambdaFunction primary = weightedAliasVersion(region, fn, primaryVersion);
+        LambdaFunction additional = weightedAliasVersion(region, fn, additionalVersion);
+        if (!Objects.equals(primary.getRole(), additional.getRole())) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Both versions of a weighted alias must have the same execution role.", 400);
+        }
+        if (!Objects.equals(nonBlank(primary.getDeadLetterTargetArn()), nonBlank(additional.getDeadLetterTargetArn()))) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Both versions of a weighted alias must have the same dead-letter queue configuration.", 400);
+        }
+    }
+
+    private LambdaFunction weightedAliasVersion(String region, LambdaFunction fn, String version) {
+        if (version == null || !version.matches("[0-9]+")) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Weighted aliases require published function versions.", 400);
+        }
+        return targetResolver.resolveReadTarget(region, fn.getFunctionName(), version);
     }
 
     public LambdaAlias getAlias(String region, String functionName, String aliasName) {
@@ -3815,6 +3854,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                                    Map<String, Double> routingConfig) {
         return rewriteAlias(region, functionName, aliasName, functionVersion, description, (fn, alias) -> {
             warmPool.validateProvisionedAliasUpdate(fn, aliasName, functionVersion);
+            if (functionVersion != null || routingConfig != null) {
+                validateWeightedAliasVersions(region, fn,
+                        functionVersion != null ? functionVersion : alias.getFunctionVersion(),
+                        routingConfig != null ? routingConfig : alias.getRoutingConfig());
+            }
             if (functionVersion != null) alias.setFunctionVersion(functionVersion);
             if (description != null) alias.setDescription(description);
             if (routingConfig != null) alias.setRoutingConfig(routingConfig.isEmpty() ? null : routingConfig);

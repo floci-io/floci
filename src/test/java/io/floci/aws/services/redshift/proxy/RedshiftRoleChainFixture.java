@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Role chains from a role in the cluster's account to a role in another account, the buckets they reach, and an
  * UNLOAD run through one, for the tests that vary who owns the bucket and how its name resolves.
  */
-final class RedshiftRoleChainFixture {
+public final class RedshiftRoleChainFixture {
 
     static final String CLUSTER_ACCOUNT = "000000000000";
     static final String ROLE_ACCOUNT = "000000000972";
@@ -41,10 +41,10 @@ final class RedshiftRoleChainFixture {
         this.iam = iam;
     }
 
-    /** A chain whose first role is attached to the cluster and whose last role reaches S3. */
-    record RoleChain(String firstArn, String lastArn) {
+    /** A chain whose first role is attached to the cluster and whose last role reaches the data. */
+    public record RoleChain(String firstArn, String lastArn) {
 
-        String value() {
+        public String value() {
             return firstArn + "," + lastArn;
         }
 
@@ -55,15 +55,21 @@ final class RedshiftRoleChainFixture {
 
     /** Creates both roles of a chain, the last one allowed {@code s3Actions} on every resource. */
     RoleChain createChain(String name, String suffix, List<String> s3Actions) {
+        return createChain(cleanup, port, ROLE_ACCOUNT, name, suffix, s3Actions);
+    }
+
+    /** Creates both roles of a chain, the last one in {@code lastAccount} and allowed {@code actions} on every resource. */
+    public static RoleChain createChain(PartitionCleanup cleanup, int port, String lastAccount, String name,
+                                        String suffix, List<String> actions) {
         String lastName = name + "-last-" + suffix;
-        String lastArn = "arn:aws:iam::" + ROLE_ACCOUNT + ":role/" + lastName;
+        String lastArn = "arn:aws:iam::" + lastAccount + ":role/" + lastName;
         String firstArn = EnforcementFixtures.createRole(cleanup, port, CLUSTER_ACCOUNT, "/",
                 name + "-first-" + suffix,
                 EnforcementFixtures.trustPolicy("{\"Service\":\"redshift.amazonaws.com\"}"),
                 EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "sts:AssumeRole", lastArn)));
-        EnforcementFixtures.createRole(cleanup, port, ROLE_ACCOUNT, "/", lastName,
+        EnforcementFixtures.createRole(cleanup, port, lastAccount, "/", lastName,
                 EnforcementFixtures.trustPolicy("{\"AWS\":\"" + firstArn + "\"}"),
-                EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", s3Actions, "*")));
+                EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", actions, "*")));
         return new RoleChain(firstArn, lastArn);
     }
 

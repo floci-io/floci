@@ -73,8 +73,9 @@ public final class JacksonConfig {
     }
 
     /**
-     * Jackson 2 defaults and the large-payload string limit, for a handler that reads bodies real AWS accepts
-     * beyond Jackson's default (an inline Lambda ZipFile).
+     * Jackson 2 defaults without a string limit, for a check that reads a request's body before its operation does:
+     * it reads every body the operation can, whatever {@code floci.jackson.max-string-length} is. The size of a
+     * request bounds it. The setting is not read here, since a static mapper is built while the native image is.
      */
     public static JsonMapper.Builder largePayloadMapperBuilder() {
         JsonFactory factory = JsonFactory.builderWithJackson2Defaults()
@@ -254,8 +255,6 @@ public final class JacksonConfig {
     }
 
     private static StreamReadConstraints largePayloadConstraints() {
-        // floci.jackson.max-string-length: 100 MB by default, since Lambda accepts a 50 MB ZipFile inline, which
-        // base64 grows to about 67 MB.
-        return jackson2ReadConstraints().maxStringLength(CoreJackson.maxStringLength()).build();
+        return jackson2ReadConstraints().maxStringLength(Integer.MAX_VALUE).build();
     }
 }

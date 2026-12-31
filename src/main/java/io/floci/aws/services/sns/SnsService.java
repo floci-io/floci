@@ -19,6 +19,7 @@ import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StarWildcard;
+import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -71,6 +72,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -172,12 +174,14 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     private static final int MAX_BODY_POLICY_DEPTH = CoreJackson.JACKSON2_MAX_NESTING_DEPTH;
 
     /**
-     * Operator names that may not appear as a field name inside a {@code $or} array; their
-     * presence is one of the conditions AWS uses to decide whether {@code $or} is an operator.
+     * Reserved names used to distinguish a policy clause in a {@code $or} array from a leaf
+     * rule object. A genuine nested {@code $or} is allowed.
      */
     private static final Set<String> RESERVED_POLICY_KEYWORDS = Set.of(
             "$or", "anything-but", "exists", "prefix", "suffix", "numeric", "cidr",
             "equals-ignore-case", "wildcard");
+    private static final Set<String> NESTED_EXCLUSION_MATCH_TYPES = Set.of(
+            "prefix", "suffix", "equals-ignore-case", "wildcard", "cidr", "numeric");
 
     private final StorageBackend<String, Topic> topicStore;
     private final StorageBackend<String, Subscription> subscriptionStore;
@@ -1319,6 +1323,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             if (topicStore.get(topicKey(region, topicArn)).isEmpty()) {
                 throw new AwsException("NotFound", "Topic does not exist.", 404);
             }
+            validateFilterMatchTypes(attributes == null ? null : attributes.get("FilterPolicy"), "Attributes");
             for (Subscription existing : subscriptionsByTopic(topicArn, region)) {
                 if (protocol.equals(existing.getProtocol())
                         && Objects.equals(endpoint, existing.getEndpoint())) {
@@ -1942,13 +1947,25 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                     AwsArnUtils.accountOrDefault(subscriptionArn, caller));
         }
         asSubscriptionHolder(subscriptionArn, region, () -> {
-            updateSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region);
+            updateSubscriptionAttribute(subscriptionArn, attributeName, attributeValue, region, true);
+            return null;
+        });
+    }
+
+    /**
+     * Restores a filter captured from a live subscription by CloudFormation before an update.
+     * A policy persisted by older releases may not pass the current write-time validation.
+     * This is not an API entry point; ownership and locking are the same as for ordinary writes.
+     */
+    public void restoreSubscriptionFilterPolicy(String subscriptionArn, String policy, String region) {
+        asSubscriptionHolder(subscriptionArn, region, () -> {
+            updateSubscriptionAttribute(subscriptionArn, "FilterPolicy", policy, region, false);
             return null;
         });
     }
 
     private void updateSubscriptionAttribute(String subscriptionArn, String attributeName,
-                                             String attributeValue, String region) {
+                                             String attributeValue, String region, boolean validatePolicy) {
         if (attributeName == null || attributeName.isBlank()) {
             throw new AwsException("InvalidParameter", "AttributeName is required.", 400);
         }
@@ -1962,6 +1979,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                     .orElseThrow(() -> new AwsException("NotFound", "Subscription does not exist.", 404));
             if ("firehose".equals(sub.getProtocol()) && SUBSCRIPTION_ROLE_ARN.equals(attributeName)) {
                 requireFirehoseRoleArn(attributeValue);
+            }
+            if (validatePolicy && "FilterPolicy".equals(attributeName)) {
+                validateFilterMatchTypes(attributeValue, "FilterPolicy");
             }
             sub.getAttributes().put(attributeName, attributeValue);
             subscriptionStore.put(key, sub);
@@ -2229,6 +2249,67 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             LOG.warnv("Failed to parse filter policy for {0}: {1}", sub.getSubscriptionArn(), e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * Reject unknown match types before storing a policy. Property names are not match types:
+     * descend into nested policy objects and real $or clauses, but inspect object members in
+     * ordinary rule arrays. A nonempty policy must also parse as a JSON object.
+     */
+    private void validateFilterMatchTypes(String policyJson, String parameter) {
+        if (policyJson == null || policyJson.isBlank()) {
+            return;
+        }
+        JsonNode policy;
+        try {
+            policy = objectMapper.readTree(policyJson);
+        } catch (JacksonException ignored) {
+            throw invalidFilterPolicy(parameter, "failed to parse JSON.");
+        }
+        if (policy == null || !policy.isObject()) {
+            throw invalidFilterPolicy(parameter, "Filter is not an object");
+        }
+        Deque<JsonNode> pending = new ArrayDeque<>();
+        pending.add(policy);
+        while (!pending.isEmpty()) {
+            for (Map.Entry<String, JsonNode> entry : pending.removeFirst().properties()) {
+                JsonNode value = entry.getValue();
+                if (isOrOperator(entry.getKey(), value)) {
+                    for (JsonNode clause : value) {
+                        pending.addLast(clause);
+                    }
+                } else if (value.isObject()) {
+                    pending.addLast(value);
+                } else if (value.isArray()) {
+                    for (JsonNode rule : value) {
+                        if (rule.isObject()) {
+                            for (String name : rule.propertyNames()) {
+                                requireKnownMatchType(name, parameter);
+                            }
+                            JsonNode exclusion = rule.get("anything-but");
+                            if (exclusion != null && exclusion.isObject()) {
+                                for (String name : exclusion.propertyNames()) {
+                                    if (!NESTED_EXCLUSION_MATCH_TYPES.contains(name)) {
+                                        throw invalidFilterPolicy(parameter, "Unrecognized match type " + XmlBuilder.cleaned(name));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static void requireKnownMatchType(String name, String parameter) {
+        if (!RESERVED_POLICY_KEYWORDS.contains(name) || "$or".equals(name)) {
+            throw invalidFilterPolicy(parameter, "Unrecognized match type " + XmlBuilder.cleaned(name));
+        }
+    }
+
+    private static AwsException invalidFilterPolicy(String parameter, String reason) {
+        String prefix = "Attributes".equals(parameter) ? "Attributes Reason: FilterPolicy" : "FilterPolicy";
+        return new AwsException("InvalidParameter", "Invalid parameter: " + prefix + ": " + reason, 400);
     }
 
     /**
@@ -2726,7 +2807,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     /**
      * AWS reads {@code $or} as an operator only when its value is an array holding at least two
-     * objects, none of which use a reserved operator name as a field name. Anything else is an
+     * objects, none of which use a reserved match type as a field name. A genuine nested
+     * {@code $or} group is itself an operator, not a reserved field. Anything else is an
      * ordinary key named {@code $or} and is matched as one.
      */
     private static boolean isOrOperator(String key, JsonNode value) {
@@ -2739,7 +2821,8 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
             Iterator<String> names = clause.propertyNames().iterator();
             while (names.hasNext()) {
-                if (RESERVED_POLICY_KEYWORDS.contains(names.next())) {
+                String name = names.next();
+                if (RESERVED_POLICY_KEYWORDS.contains(name) && !isOrOperator(name, clause.get(name))) {
                     return false;
                 }
             }
@@ -2821,16 +2904,15 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             return false;
         }
         String name = operator.propertyNames().iterator().next();
+        if (!NESTED_EXCLUSION_MATCH_TYPES.contains(name)) {
+            return false;
+        }
         JsonNode operand = operator.get(name);
-        if ("prefix".equals(name) || "suffix".equals(name) || "equals-ignore-case".equals(name)
-                || "wildcard".equals(name) || "cidr".equals(name)) {
+        if (!"numeric".equals(name)) {
             if (operand == null || !operand.isString()) {
                 return false;
             }
             return !matchesStringOperator(name, operand, stringValue);
-        }
-        if (!"numeric".equals(name)) {
-            return false;
         }
         BigDecimal number = null;
         try {

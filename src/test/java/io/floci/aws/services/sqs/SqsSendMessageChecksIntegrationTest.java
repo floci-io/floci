@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.SendMessageBatchRequestEntry;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -36,6 +37,7 @@ class SqsSendMessageChecksIntegrationTest {
     private static final String FORM = "application/x-www-form-urlencoded; charset=utf-8";
     private static final String ROOT = "Root=1-5759e988-bd862e3fe1be46a994272793";
     private static final String TOO_LONG_ID = "d".repeat(129);
+    private static final String MISSING_PARAMETER_TYPE = "com.amazon.coral.service#MissingRequiredParameterException";
     private static final String MISSING_BODY = "The request must contain the parameter MessageBody.";
     private static final String LIST_SEND = "Message attribute list values in SendMessage operation are not supported.";
     private static final String LIST_BATCH =
@@ -401,7 +403,9 @@ class SqsSendMessageChecksIntegrationTest {
         String url = fifoQueue("checks-json-ids.fifo");
         String send = "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"x\"";
         String group = ",\"MessageGroupId\":\"g\"";
-        jsonError(json("SendMessage", send + "}"), "MissingParameter", "MissingParameter", MISSING_GROUP_ID);
+        jsonError(json("SendMessage", send + "}"), MISSING_PARAMETER_TYPE, "MissingParameter", MISSING_GROUP_ID);
+        jsonError(json("SendMessage", send + ",\"MessageGroupId\":\"\"}"),
+                "MissingParameter", "MissingParameter", MISSING_GROUP_ID);
         jsonError(json("SendMessage", send + group + "}"),
                 INVALID_PARAMETER_TYPE, "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
         jsonError(json("SendMessage", send + group + ",\"MessageDeduplicationId\":\"" + TOO_LONG_ID + "\"}"),
@@ -414,17 +418,22 @@ class SqsSendMessageChecksIntegrationTest {
                 + "{\"Id\":\"a\",\"MessageBody\":\"x\"" + group + ",\"MessageDeduplicationId\":\"d\"},"
                 + "{\"Id\":\"b\",\"MessageBody\":\"x\"" + group;
         jsonError(json("SendMessageBatch", batch + "}]}"),
-                "InvalidParameterValue", "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
+                INVALID_PARAMETER_TYPE, "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
         jsonError(json("SendMessageBatch", batch + ",\"MessageDeduplicationId\":\"" + TOO_LONG_ID + "\"}]}"),
                 "InvalidParameterValue", "InvalidParameterValue", invalidInBatch("MessageDeduplicationId"));
         assertEmpty(url);
     }
 
     @Test
-    void sdkKeepsTheQueryCodeForAnOverlongDeduplicationId() {
+    void sdkKeepsTheQueryCodesForFifoSendRefusals() {
         try (SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
             String url = fifoQueue("checks-sdk-" + UUID.randomUUID() + ".fifo");
             try {
+                assertAwsError("MissingParameter", 400, MISSING_GROUP_ID,
+                        () -> sqs.sendMessage(b -> b.queueUrl(url).messageBody("x")));
+                assertAwsError("InvalidParameterValue", 400, MISSING_DEDUPLICATION_ID,
+                        () -> sqs.sendMessageBatch(b -> b.queueUrl(url).entries(SendMessageBatchRequestEntry.builder()
+                                .id("a").messageBody("x").messageGroupId("g").build())));
                 AwsServiceException error = assertAwsError("InvalidParameterValue", 400,
                         invalid("MessageDeduplicationId", TOO_LONG_ID),
                         () -> sqs.sendMessage(b -> b.queueUrl(url).messageBody("x").messageGroupId("g")

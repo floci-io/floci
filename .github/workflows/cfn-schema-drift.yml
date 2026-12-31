@@ -1,8 +1,9 @@
 name: CloudFormation Schema Drift
 # Checks the vendored CloudFormation property types, the schema surface CfnSchemaCoverageTest
 # reads, the create-only properties and primary identifiers, and the handler permissions
-# CfnHandlerPermissions reads, against the resource schemas AWS publishes, and the calls of Cloud
-# Control's resource handlers against AWS's emulator. The handler permissions
+# CfnHandlerPermissions reads, against the resource schemas AWS publishes, the calls of Cloud
+# Control's resource handlers against AWS's emulator, and how CloudFormation reports a handler's
+# refused call against AWS's emulator and evaluation suite. The handler permissions
 # cover every published resource type: a change in one Floci does not provision is reported without failing.
 # They come from AWS's live schema archive rather than from a pinned dependency, so, as with the
 # IAM data in iam-data-drift.yml, this check can fail without anything in the repository having
@@ -30,6 +31,7 @@ on:
       - 'src/main/resources/cloudformation/create-only-properties.json'
       - 'src/main/resources/cloudformation/conditional-create-only-properties.json'
       - 'src/main/resources/cloudformation/primary-identifiers.json'
+      - 'src/main/resources/cloudformation/update-rules.json'
       - 'src/test/resources/cloudformation/supported-resource-types.tsv'
       - 'tools/aws/regen_cfn_create_only.py'
       - 'tools/aws/test_regen_cfn_create_only.py'
@@ -42,8 +44,15 @@ on:
       - 'tools/aws/test_fetch_cloudcontrol_handler_calls.py'
       - 'tools/aws/regen_cloudcontrol_handler_requests.py'
       - 'tools/aws/test_regen_cloudcontrol_handler_requests.py'
+      - 'src/main/resources/aws/cfn-handler-refusals.json'
+      - 'tools/aws/fetch_cfn_handler_refusals.py'
+      - 'tools/aws/test_fetch_cfn_handler_refusals.py'
+      - 'tools/aws/fetch_access_denied_forms.py'
       - 'tools/aws/vendored_sources.py'
       - 'tools/aws/fetch_eks_conditions.py'
+      - 'tools/aws/fetch_ses_sending_conditions.py'
+      - 'tools/aws/regen_partitions.py'
+      - 'tools/aws/request_shapes.py'
       - '.github/workflows/cfn-schema-drift.yml'
   schedule:
     # Mondays at 06:10 UTC, beside the IAM data drift check.
@@ -90,3 +99,7 @@ jobs:
       - name: Check the vendored Cloud Control handler calls still match AWS's emulator
         if: always()
         run: make cloudcontrol-handler-requests-verify
+
+      - name: Check how CloudFormation reports a handler's refused call still matches AWS's emulator and evaluation suite
+        if: always()
+        run: make cfn-handler-refusals-verify

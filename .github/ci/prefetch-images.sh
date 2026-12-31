@@ -255,7 +255,7 @@ starts EmrContainersGatewayNightlyIntegrationTest \
 # The nightly GlueRedshiftEtlDockerNightlyIntegrationTest runs a Glue Spark job in the image glue.image pins,
 # AWS's Glue 5.0 image, several GB, so its pull overlaps compilation rather than the test's wait.
 GLUE_IMAGE="$(bash .github/ci/service-image.sh glue image)"
-starts GlueRedshiftEtlDockerNightlyIntegrationTest && [ -n "$GLUE_IMAGE" ] && ecr "$GLUE_IMAGE"
+starts GlueRedshiftEtlDockerNightlyIntegrationTest && [ -n "$GLUE_IMAGE" ] && pull "$GLUE_IMAGE"
 
 # package token in shard.txt -> images its tests are known to launch
 # (measured inline pulls; update alongside image-catalog changes)

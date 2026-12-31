@@ -1,8 +1,10 @@
 package io.floci.aws.services.autoscaling.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -13,13 +15,19 @@ public class ScalingPolicy {
     private String policyName;
     private String policyArn;
     private String autoScalingGroupName;
-    private String policyType;          // SimpleScaling | StepScaling | TargetTrackingScaling
+    private String policyType;          // SimpleScaling | StepScaling | TargetTrackingScaling | PredictiveScaling
     private String adjustmentType;      // ChangeInCapacity | ExactCapacity | PercentChangeInCapacity
-    private int scalingAdjustment;
-    private int cooldown;
+    private Integer scalingAdjustment;
+    private Integer cooldown;
+    private Integer minAdjustmentMagnitude;
+    private List<StepAdjustment> stepAdjustments = new ArrayList<>();
+    // Null in a policy an earlier Floci saved, which is enabled.
+    private Boolean enabled;
     private String metricAggregationType;
     private Integer estimatedInstanceWarmup;
     private TargetTrackingConfiguration targetTrackingConfiguration;
+    private PredictiveScalingConfiguration predictiveScalingConfiguration;
+    private Instant predictiveSince;
     private String region;
 
     public ScalingPolicy() {}
@@ -39,11 +47,21 @@ public class ScalingPolicy {
     public String getAdjustmentType() { return adjustmentType; }
     public void setAdjustmentType(String v) { this.adjustmentType = v; }
 
-    public int getScalingAdjustment() { return scalingAdjustment; }
-    public void setScalingAdjustment(int v) { this.scalingAdjustment = v; }
+    public Integer getScalingAdjustment() { return scalingAdjustment; }
+    public void setScalingAdjustment(Integer v) { this.scalingAdjustment = v; }
 
-    public int getCooldown() { return cooldown; }
-    public void setCooldown(int v) { this.cooldown = v; }
+    /** The policy's own cooldown, or null for the group's default. */
+    public Integer getCooldown() { return cooldown; }
+    public void setCooldown(Integer v) { this.cooldown = v; }
+
+    public Integer getMinAdjustmentMagnitude() { return minAdjustmentMagnitude; }
+    public void setMinAdjustmentMagnitude(Integer v) { this.minAdjustmentMagnitude = v; }
+
+    public List<StepAdjustment> getStepAdjustments() { return stepAdjustments; }
+    public void setStepAdjustments(List<StepAdjustment> v) { this.stepAdjustments = v; }
+
+    public Boolean getEnabled() { return enabled; }
+    public void setEnabled(Boolean v) { this.enabled = v; }
 
     public String getMetricAggregationType() { return metricAggregationType; }
     public void setMetricAggregationType(String v) { this.metricAggregationType = v; }
@@ -54,8 +72,31 @@ public class ScalingPolicy {
     public TargetTrackingConfiguration getTargetTrackingConfiguration() { return targetTrackingConfiguration; }
     public void setTargetTrackingConfiguration(TargetTrackingConfiguration v) { this.targetTrackingConfiguration = v; }
 
+    public PredictiveScalingConfiguration getPredictiveScalingConfiguration() { return predictiveScalingConfiguration; }
+    public void setPredictiveScalingConfiguration(PredictiveScalingConfiguration v) {
+        this.predictiveScalingConfiguration = v;
+    }
+
+    /** When the policy became a predictive one. It has no forecast for the hours before. */
+    public Instant getPredictiveSince() { return predictiveSince; }
+    public void setPredictiveSince(Instant v) { this.predictiveSince = v; }
+
     public String getRegion() { return region; }
     public void setRegion(String v) { this.region = v; }
+
+    /** One step of a step scaling policy. A bound left out is infinite. */
+    @RegisterForReflection
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record StepAdjustment(Double metricIntervalLowerBound, Double metricIntervalUpperBound,
+                                 Integer scalingAdjustment) {
+    }
+
+    /** What {@code PutScalingPolicy} says of a step policy, and of whether the policy is enabled. */
+    public record Steps(List<StepAdjustment> adjustments, Integer minAdjustmentMagnitude,
+                        String metricAggregationType, Boolean enabled) {
+
+        public static final Steps NONE = new Steps(List.of(), null, null, null);
+    }
 
     @RegisterForReflection
     @JsonIgnoreProperties(ignoreUnknown = true)

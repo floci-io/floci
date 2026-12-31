@@ -94,8 +94,44 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.select.outputs.matrix) }}
     timeout-minutes: ${{ matrix.timeout }}
+    # id-token lets the job assume the ECR Public pull role below; a fork's pull request gets no token and no secret.
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ECR_PULL_ROLE_ARN: ${{ secrets.AWS_ECR_PULL_ROLE_ARN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # ECR Public limits anonymous pulls by data per source IP, and the checks' images (EMR Serverless, Glue, the EKS
+      # CSI driver) run to gigabytes, so a runner that shares an IP with others answers "Data limit exceeded" and the
+      # checks fail on a pull, not on Floci. An authenticated pull has a much larger allowance. The role needs only
+      # ecr-public:GetAuthorizationToken and sts:GetServiceBearerToken, so its token cannot push. The credentials stay
+      # in this step's outputs, not the job's environment, so the checks never see an AWS account. Without the secret
+      # (a fork, or before the role exists) the job pulls anonymously, as before.
+      - name: Assume the ECR Public pull role
+        id: ecr-role
+        if: env.ECR_PULL_ROLE_ARN != ''
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ env.ECR_PULL_ROLE_ARN }}
+          aws-region: us-east-1
+          output-credentials: true
+          output-env-credentials: false
+
+      # The docker CLI (the prefetch) and docker-java (Floci's own pulls, through ~/.docker/config.json) both read this.
+      - name: Log in to ECR Public
+        id: ecr-login
+        if: steps.ecr-role.outcome == 'success'
+        continue-on-error: true
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.ecr-role.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.ecr-role.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.ecr-role.outputs.aws-session-token }}
+        run: |
+          aws ecr-public get-login-password --region us-east-1 \
+            | docker login --username AWS --password-stdin public.ecr.aws
 
       - name: Write the group's checks
         env:
@@ -171,7 +207,10 @@ jobs:
 
       - name: Image prefetch results
         if: always()
+        env:
+          ECR_LOGIN: ${{ steps.ecr-login.outcome == 'success' && 'authenticated' || 'anonymous' }}
         run: |
+          echo "ECR Public pulls: $ECR_LOGIN"
           cat prefetch-images.log 2>/dev/null || echo "no prefetch log"
           grep -E 'stale prefetch key|prefetch skipped|prefetch failed' prefetch-images.log 2>/dev/null \
             | sed 's/^/::warning title=prefetch-images.sh::/' || true
@@ -186,3 +225,7 @@ jobs:
             prefetch-images.log
             target/surefire-reports/
           if-no-files-found: warn
+
+      - name: Log out of ECR Public
+        if: always()
+        run: docker logout public.ecr.aws || true

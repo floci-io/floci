@@ -8,6 +8,7 @@ import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -87,6 +88,7 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
@@ -969,9 +971,7 @@ public class IotService {
 
     /** The V2 principal lists accept 1 to 250 results per page, as on AWS. */
     private static void validateV2PageSize(Integer maxResults) {
-        if (maxResults != null && (maxResults < 1 || maxResults > 250)) {
-            throw new AwsException("InvalidRequestException", "maxResults must be between 1 and 250", 400);
-        }
+        Pagination.validatePageSize(maxResults, 250, 250, "InvalidRequestException");
     }
 
     /** Exclusive attachment is not modelled, so every attachment is {@code NON_EXCLUSIVE_THING}. */
@@ -2556,10 +2556,6 @@ public class IotService {
         updated.putAll(sent);
         updated.values().removeIf(String::isEmpty);
         return updated;
-    }
-
-    private String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private void validateJobExecutionStatus(String status) {

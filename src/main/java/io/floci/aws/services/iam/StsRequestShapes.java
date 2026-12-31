@@ -13,6 +13,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 
 /**
@@ -40,7 +41,9 @@ import java.util.Set;
  * <p>Beside them, the file's {@code sessionLimits} give what a session {@code GetFederationToken} or
  * {@code GetSessionToken} creates cannot call, from the API reference sentences
  * {@code tools/aws/fetch_sts_session_limits.py} vendors, and its {@code mfaMembers}, by action, the members a request
- * passes an MFA device and its code in, as the model documents them.
+ * passes an MFA device and its code in, as the model documents them. Its {@code policyArnLimits} give, by
+ * operation, how many managed policy ARNs a request may name, as botocore documents the member taking them ("You can
+ * provide up to 10 managed policy ARNs.").
  */
 final class StsRequestShapes {
 
@@ -78,6 +81,11 @@ final class StsRequestShapes {
     private static final class Mfa {
         static final Map<String, MfaMembers> BY_ACTION = VendoredResources.read(RESOURCE, DESCRIPTION,
                 in -> mfaMembers(JacksonConfig.jsonMapper().readTree(in)));
+    }
+
+    private static final class PolicyArns {
+        static final Map<String, Integer> LIMITS = VendoredResources.read(RESOURCE, DESCRIPTION,
+                in -> policyArnLimits(JacksonConfig.jsonMapper().readTree(in)));
     }
 
     private StsRequestShapes() {
@@ -128,6 +136,28 @@ final class StsRequestShapes {
     /** The namespaces the session limits' IAM operations and STS operations are authorized under. */
     static SessionNamespaces sessionNamespaces() {
         return Namespaces.OF_LIMITS;
+    }
+
+    /** How many managed policy ARNs {@code operation}'s request may name; empty for an operation taking none. */
+    static OptionalInt policyArnLimit(String operation) {
+        Integer limit = PolicyArns.LIMITS.get(operation);
+        return limit == null ? OptionalInt.empty() : OptionalInt.of(limit);
+    }
+
+    private static Map<String, Integer> policyArnLimits(JsonNode root) {
+        Map<String, Integer> limits = new HashMap<>();
+        root.path("policyArnLimits").properties().forEach(operation -> {
+            JsonNode limit = operation.getValue();
+            if (!limit.path("member").isString() || !limit.path("limit").isInt()) {
+                throw new IllegalStateException(RESOURCE + " has a malformed managed policy ARN limit for "
+                        + operation.getKey());
+            }
+            limits.put(operation.getKey(), limit.path("limit").intValue());
+        });
+        if (limits.isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " has no managed policy ARN limits");
+        }
+        return Map.copyOf(limits);
     }
 
     private static SessionNamespaces sessionNamespaces(JsonNode root) {

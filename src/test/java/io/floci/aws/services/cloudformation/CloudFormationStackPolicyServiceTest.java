@@ -52,11 +52,12 @@ class CloudFormationStackPolicyServiceTest {
     @BeforeEach
     void setUp() {
         provisioner = mock(CfnResourceDispatcher.class);
-        // The last three arguments are the permissions boundary a delegation registered for the caller,
+        // The last four arguments are the permissions boundary a delegation registered for the caller,
         // which a stack deployed by an ordinary caller carries as null, the previous deployment's
-        // engine, which only an update has, and the IAM user or role the operation acts for.
+        // engine, which only an update has, the IAM user or role the operation acts for, and what is
+        // told each name the provisioner generates, null where no handler call is decided.
         when(provisioner.provision(anyString(), anyString(), any(), any(), anyString(), anyString(), anyString(),
-                any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
+                any(), any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(invocation -> {
                     StackResource resource = new StackResource();
                     resource.setLogicalId(invocation.getArgument(0));
                     resource.setResourceType(invocation.getArgument(1));

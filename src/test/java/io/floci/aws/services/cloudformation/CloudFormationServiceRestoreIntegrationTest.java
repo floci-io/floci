@@ -101,6 +101,7 @@ class CloudFormationServiceRestoreIntegrationTest {
             Stack restored = service.describeStacks(targetStack, REGION).getFirst();
             assertEquals("REVIEW_IN_PROGRESS", restored.getStatus());
             assertNull(restored.getStackPolicyBody());
+            assertNull(restored.getTemplateBody());
             ChangeSet restoredChangeSet = service.describeChangeSet(targetStack, "initial", REGION);
             assertEquals("CREATE_COMPLETE", restoredChangeSet.getStatus());
             assertEquals("AVAILABLE", restoredChangeSet.getExecutionStatus());

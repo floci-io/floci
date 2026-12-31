@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codebuild.model.Build;
@@ -662,16 +663,14 @@ public class CodeBuildService {
 
     public ReportGroupPage listReportGroupsPage(String region, String sortBy, String sortOrder,
                                                 int maxResults, String nextToken) {
-        if (maxResults < 1 || maxResults > 100) {
-            throw new AwsException("InvalidInputException", "maxResults must be between 1 and 100", 400);
-        }
+        int pageSize = Pagination.validatePageSize(maxResults, 100, 100, "InvalidInputException");
         String criterion = sortBy == null ? "NAME" : sortBy;
         String order = sortOrder == null ? "ASCENDING" : sortOrder;
         List<ListSortKey> keys = reportGroupsFor(region).values().stream()
                 .map(group -> new ListSortKey(group.getCreated(), group.getLastModified(),
                         group.getName(), group.getArn()))
                 .toList();
-        CodeBuildPagination.Page<ListSortKey> page = paginateList(keys, region, criterion, order, maxResults, nextToken,
+        CodeBuildPagination.Page<ListSortKey> page = paginateList(keys, region, criterion, order, pageSize, nextToken,
                 "ListReportGroups", "lastArn");
         return new ReportGroupPage(page.items().stream().map(ListSortKey::id).toList(), page.nextToken());
     }

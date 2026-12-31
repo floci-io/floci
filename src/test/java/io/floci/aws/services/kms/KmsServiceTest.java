@@ -207,7 +207,8 @@ class KmsServiceTest {
     /**
      * The enforcement filter resolves the key a grant operation acts on through this lookup for
      * the same reason it reads {@code findKeyArn}: a request naming no grant the account holds
-     * answers its own {@code NotFoundException}, so the check must not refuse the request first.
+     * answers its own error ({@code InvalidGrantTokenException} for a token, {@code NotFoundException}
+     * for an id), so the check must not refuse the request first.
      * The token wins over the id, as {@code retireGrant} resolves the grant it deletes.
      */
     @Test
@@ -1000,11 +1001,13 @@ class KmsServiceTest {
     }
 
     @Test
-    void retireGrantUnknownTokenThrowsNotFound() {
+    void retireGrantUnknownTokenThrowsInvalidGrantToken() {
         AwsException ex = assertThrows(AwsException.class, () ->
                 kmsService.retireGrant("nonexistent-token-value", null, null, REGION));
 
-        assertEquals("NotFoundException", ex.getErrorCode());
+        // As AWS refuses a grant token KMS didn't give (measured): with no message member.
+        assertEquals("InvalidGrantTokenException", ex.getErrorCode());
+        assertNull(ex.getMessage());
     }
 
     @Test
@@ -1063,7 +1066,7 @@ class KmsServiceTest {
         kmsService.cancelKeyDeletion(keyId, REGION);
 
         KmsKey restored = kmsService.describeKey(keyId, REGION);
-        assertEquals("Enabled", restored.getKeyState());
+        assertEquals("Disabled", restored.getKeyState());
         assertNull(restored.getPendingDeletionWindowInDays());
     }
 
@@ -1074,8 +1077,21 @@ class KmsServiceTest {
         kmsService.cancelKeyDeletion(key.getKeyId(), REGION);
 
         KmsKey updated = kmsService.describeKey(key.getKeyId(), REGION);
-        assertEquals("Enabled", updated.getKeyState());
+        assertEquals("Disabled", updated.getKeyState());
+        assertFalse(updated.isEnabled());
         assertEquals(0, updated.getDeletionDate());
+    }
+
+    @Test
+    void cancelKeyDeletionRefusesAKeyThatIsNotPendingDeletion() {
+        KmsKey key = kmsService.createKey(null, REGION);
+
+        AwsException refused = assertThrows(AwsException.class, () ->
+                kmsService.cancelKeyDeletion(key.getKeyId(), REGION));
+
+        assertEquals("KMSInvalidStateException", refused.getErrorCode());
+        assertEquals(key.getArn() + " is not pending deletion.", refused.getMessage());
+        assertEquals("Enabled", kmsService.describeKey(key.getKeyId(), REGION).getKeyState());
     }
 
     /** The keys a test created. ListKeys also returns the region's AWS managed keys. */
@@ -3483,9 +3499,8 @@ class KmsServiceTest {
 
             kmsService.cancelKeyDeletion(key.getKeyId(), REGION);
 
-            KmsKey restored = kmsService.describeKey(key.getKeyId(), REGION);
-            assertEquals("Enabled", restored.getKeyState());
-            assertTrue(restored.isEnabled());
+            assertEquals("Disabled", kmsService.describeKey(key.getKeyId(), REGION).getKeyState());
+            kmsService.enableKey(key.getKeyId(), REGION);
             assertNotNull(kmsService.encrypt(key.getKeyId(), "hello".getBytes(StandardCharsets.UTF_8), REGION));
         }
 

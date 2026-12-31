@@ -1,10 +1,10 @@
 {
   "_source": {
     "suite": "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral",
-    "commit": "f50b34c641b6bf6672ece25e44e6ac269475d276",
+    "commit": "8105249defdbe2bc58a38aabfe5ac240df3eb4e3",
     "license": "CC0-1.0",
     "fetcher": "tools/aws/fetch_access_denied_forms.py",
-    "retrieved": "2026-12-23",
+    "retrieved": "2026-12-30",
     "note": "Each access denied message a check of AWS's evaluation suite compares an answer with, as the form it words the caller, the action, the resource and the reason in: `resource` says whether it names the resource as `*` or another, null for none, and `api` is the boto3 client of the action's service the check makes, null for none or several. A message naming no action, saying \"this operation\", has the action of the operation whose answer its check compares it with and `api` the client making it, both null where the Service Reference gives none or several. A message worded in none of the ways read has `form` null and `message`, each value in it as `{}`."
   },
   "observations": [
@@ -124,6 +124,14 @@
       "check": "behavioral/sns/check_topic_policy_protocol_condition_blocks_a_real_signed_subscribe.py",
       "api": "sns",
       "action": "SNS:Subscribe",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/acm-pca__cloudtrail/check_issue_certificate_denied_by_identity_policy_audited_under_the_caller.py",
+      "api": "acm-pca",
+      "action": "acm-pca:IssueCertificate",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
@@ -489,6 +497,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/autoscaling-plans__iam/check_resource_tag_grant_on_a_scaling_plan_denied.py",
+      "api": "autoscaling-plans",
+      "action": "autoscaling-plans:DescribeScalingPlans",
+      "resource": null,
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
+    },
+    {
       "check": "behavioral/autoscaling__ec2__elbv2/check_asg_target_group_attachment_denied_without_permission.py",
       "api": "autoscaling",
       "action": "autoscaling:AttachLoadBalancerTargetGroups",
@@ -604,6 +620,38 @@
       "check": "behavioral/backup__events/check_eventbridge_rule_target_missing_startbackupjob_permission_denied.py",
       "api": "backup",
       "action": "backup:StartBackupJob",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/batch__iam/check_submit_job_policy_granting_one_queue_denies_another_rejected.py",
+      "api": "batch",
+      "action": "batch:SubmitJob",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/batch__iam/check_submit_job_policy_naming_definition_without_revision_denied.py",
+      "api": "batch",
+      "action": "batch:SubmitJob",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/batch__iam/check_submit_job_policy_naming_one_revision_denies_another_rejected.py",
+      "api": "batch",
+      "action": "batch:SubmitJob",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/batch__iam/check_submit_job_revision_wildcard_policy_allows_every_revision.py",
+      "api": "batch",
+      "action": "batch:SubmitJob",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
@@ -745,6 +793,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/bedrock__bedrock-runtime__iam__sts/check_converse_with_a_guardrail_without_apply_guardrail_grant_denied.py",
+      "api": null,
+      "action": "bedrock:ApplyGuardrail",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/bedrock-data-automation/check_missing_permission_create_blueprint_rejected.py",
       "api": "bedrock-data-automation",
       "action": "bedrock:CreateBlueprint",
@@ -809,6 +865,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/bedrock__iam/check_list_imported_models_names_model_imported_through_service_role.py",
+      "api": "bedrock",
+      "action": "bedrock:GetImportedModel",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/bedrock-agent-runtime/check_cross_principal_get_session_denied.py",
       "api": "bedrock-agent-runtime",
       "action": "bedrock:GetSession",
@@ -841,9 +905,25 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/bedrock-runtime__iam__sts/check_converse_under_a_response_stream_only_role_denied.py",
+      "api": "bedrock-runtime",
+      "action": "bedrock:InvokeModel",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/bedrock-runtime/check_invoke_model_missing_permission_denied.py",
       "api": null,
       "action": "bedrock:InvokeModel",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/bedrock-runtime__iam__sts/check_converse_stream_under_an_invoke_model_only_role_denied.py",
+      "api": "bedrock-runtime",
+      "action": "bedrock:InvokeModelWithResponseStream",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
@@ -870,6 +950,38 @@
       "action": "chatbot:CreateCustomAction",
       "resource": "arn",
       "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/chatbot__iam/check_null_condition_on_chatbot_prefixed_key_explicitly_denied.py",
+      "api": "chatbot",
+      "action": "chatbot:GetCustomAction",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/chatbot__iam/check_resource_tag_condition_denies_custom_action_with_other_tag_value.py",
+      "api": "chatbot",
+      "action": "chatbot:GetCustomAction",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/chatbot__iam/check_requested_region_condition_denies_list_custom_actions_elsewhere.py",
+      "api": "chatbot",
+      "action": "chatbot:ListCustomActions",
+      "resource": "arn",
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/chatbot__iam/check_tagged_create_custom_action_without_tag_permission_denied.py",
+      "api": "chatbot",
+      "action": "chatbot:TagResource",
+      "resource": "arn",
+      "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
@@ -913,6 +1025,22 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/cloudformation/check_disable_validation_needs_only_create_change_set_permission.py",
+      "api": "cloudformation",
+      "action": "cloudformation:DeleteChangeSet",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/cloudformation/check_deregister_type_without_deregister_permission_denied.py",
+      "api": "cloudformation",
+      "action": "cloudformation:DeregisterType",
+      "resource": "arn",
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/cloudformation__lambda__s3__sqs/check_lambda_sdk_cfn_describe_stacks_missing_permission_negative.py",
       "api": "cloudformation",
       "action": "cloudformation:DescribeStacks",
@@ -942,6 +1070,22 @@
       "action": "cloudformation:ListStackResources",
       "resource": "arn",
       "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/cloudformation/check_list_types_without_list_types_permission_denied.py",
+      "api": "cloudformation",
+      "action": "cloudformation:ListTypes",
+      "resource": null,
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
+    },
+    {
+      "check": "behavioral/cloudformation/check_set_type_configuration_grant_scoped_to_another_type_arn_denied.py",
+      "api": "cloudformation",
+      "action": "cloudformation:SetTypeConfiguration",
+      "resource": "arn",
+      "actionHasResourceType": false,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
@@ -991,6 +1135,30 @@
       "resource": "arn",
       "actionHasResourceType": null,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/cloudhsmv2__iam__sts/check_assumed_role_session_credentials_sign_cloudhsm_calls_and_need_their_token.py",
+      "api": "cloudhsmv2",
+      "action": "cloudhsm:DescribeBackups",
+      "resource": null,
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
+    },
+    {
+      "check": "behavioral/cloudhsmv2__iam__sts/check_explicit_deny_overrides_cloudhsm_wildcard_allow_for_role_session_denied.py",
+      "api": "cloudhsmv2",
+      "action": "cloudhsm:DescribeBackups",
+      "resource": null,
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
+    },
+    {
+      "check": "behavioral/cloudhsmv2__iam__sts/check_session_policy_narrows_role_cloudhsm_permissions_denied.py",
+      "api": "cloudhsmv2",
+      "action": "cloudhsm:DescribeBackups",
+      "resource": null,
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
     },
     {
       "check": "behavioral/cloudtrail-data/check_put_audit_events_requires_the_cloudtrail_data_action_not_cloudtrail_wildcard.py",
@@ -1169,9 +1337,33 @@
       "form": "User: {caller} is not authorized to perform: {action} {reason}"
     },
     {
+      "check": "behavioral/codeconnections__iam__sts/check_provider_type_condition_denies_create_for_other_provider_rejected.py",
+      "api": "codeconnections",
+      "action": "codeconnections:CreateConnection",
+      "resource": "arn",
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/codeconnections__iam__sts/check_resource_tag_condition_denies_get_connection_until_tagged_rejected.py",
+      "api": "codeconnections",
+      "action": "codeconnections:GetConnection",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/codedeploy/check_list_deployments_group_scoped_grant_denies_unscoped_listing_rejected.py",
       "api": "codedeploy",
       "action": "codedeploy:ListDeployments",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/codeguruprofiler__iam__sts/check_agent_permissions_grant_on_one_group_post_to_other_group_denied.py",
+      "api": "codeguruprofiler",
+      "action": "codeguru-profiler:PostAgentProfile",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
@@ -1321,6 +1513,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/comprehendmedical__iam/check_detect_phi_outside_identity_policy_actions_denied.py",
+      "api": "comprehendmedical",
+      "action": "comprehendmedical:DetectPHI",
+      "resource": null,
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
+    },
+    {
       "check": "behavioral/config__iam/check_stored_query_tags_on_create_denied_without_tag_resource.py",
       "api": "config",
       "action": "config:TagResource",
@@ -1377,6 +1577,30 @@
       "form": "User: {caller} is not authorized to perform: {action} {reason}"
     },
     {
+      "check": "behavioral/docdb-elastic__iam/check_delete_cluster_explicit_deny_on_one_arn_rejected_beside_allow_all.py",
+      "api": "docdb-elastic",
+      "action": "docdb-elastic:DeleteCluster",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/docdb-elastic__iam/check_update_cluster_missing_cluster_refused_before_shard_capacity_is_validated.py",
+      "api": "docdb-elastic",
+      "action": "docdb-elastic:UpdateCluster",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/docdb-elastic__iam/check_update_cluster_role_scoped_to_one_cluster_arn_rejected_on_another.py",
+      "api": "docdb-elastic",
+      "action": "docdb-elastic:UpdateCluster",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/ds/check_remove_region_access_denied.py",
       "api": "ds",
       "action": "ds:RemoveRegion",
@@ -1417,9 +1641,33 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/dynamodb/check_bulk_put_items_under_table_policy_deny_rejected.py",
+      "api": "dynamodb",
+      "action": "dynamodb:BulkPutItems",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/dynamodb/check_bulk_put_items_without_table_bulk_put_grant_rejected.py",
+      "api": "dynamodb",
+      "action": "dynamodb:BulkPutItems",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/dynamodb__iam__sts/check_create_table_request_tag_explicit_deny_rejected.py",
       "api": "dynamodb",
       "action": "dynamodb:CreateTable",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/dynamodb/check_delete_item_on_a_partition_a_resource_policy_denies_rejected.py",
+      "api": "dynamodb",
+      "action": "dynamodb:DeleteItem",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
@@ -1482,6 +1730,14 @@
     },
     {
       "check": "behavioral/cognito-identity__dynamodb/check_leading_keys_condition_scopes_query_to_the_callers_identity_id.py",
+      "api": "dynamodb",
+      "action": "dynamodb:GetItem",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/dynamodb/check_confirmed_self_lockout_policy_refuses_the_callers_next_policy_put_rejected.py",
       "api": "dynamodb",
       "action": "dynamodb:GetItem",
       "resource": "arn",
@@ -1721,6 +1977,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/dynamodb/check_confirmed_self_lockout_policy_refuses_the_callers_next_policy_put_rejected.py",
+      "api": "dynamodb",
+      "action": "dynamodb:PutResourcePolicy",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/accessanalyzer__dynamodb__iam__sts/check_invalid_select_value_error_and_query_grant_has_no_effect_rejected.py",
       "api": "dynamodb",
       "action": "dynamodb:Query",
@@ -1738,6 +2002,14 @@
     },
     {
       "check": "behavioral/cognito-identity__dynamodb/check_leading_keys_condition_scopes_query_to_the_callers_identity_id.py",
+      "api": "dynamodb",
+      "action": "dynamodb:Query",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/dynamodb/check_table_policy_deny_on_table_arn_leaves_index_query_served_rejected.py",
       "api": "dynamodb",
       "action": "dynamodb:Query",
       "resource": "arn",
@@ -1791,6 +2063,22 @@
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/dynamodb/check_bulk_put_items_under_table_policy_deny_rejected.py",
+      "api": "dynamodb",
+      "action": "dynamodb:StartBulkOperation",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/dynamodb/check_bulk_put_items_without_table_bulk_put_grant_rejected.py",
+      "api": "dynamodb",
+      "action": "dynamodb:StartBulkOperation",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
     },
     {
       "check": "behavioral/accessanalyzer__dynamodb__iam__sts/check_attributes_condition_on_put_item_warned_and_put_drops_unlisted_attribute.py",
@@ -1953,6 +2241,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/ecs__iam/check_register_task_definition_with_tags_without_tag_resource_rejected.py",
+      "api": "ecs",
+      "action": "ecs:TagResource",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/eks/check_register_cluster_access_denied.py",
       "api": "eks",
       "action": "eks:{}",
@@ -2044,6 +2340,46 @@
       "check": "behavioral/autoscaling__ecs__elbv2/check_ecs_service_create_without_elb_permission_fails_target_group_attachment.py",
       "api": "elbv2",
       "action": "elasticloadbalancing:RegisterTargets",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/emr__iam/check_add_job_flow_steps_allow_scoped_to_another_cluster_denied.py",
+      "api": "emr",
+      "action": "elasticmapreduce:AddJobFlowSteps",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/emr__iam/check_add_job_flow_steps_execution_role_outside_condition_denied.py",
+      "api": "emr",
+      "action": "elasticmapreduce:AddJobFlowSteps",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/emr__iam/check_create_studio_with_tags_without_add_tags_permission_rejected.py",
+      "api": "emr",
+      "action": "elasticmapreduce:AddTags",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/emr__iam/check_delete_studio_arn_scoped_deny_rejected.py",
+      "api": "emr",
+      "action": "elasticmapreduce:DeleteStudio",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/emr__iam/check_get_cluster_session_credentials_denied_runtime_role_explicitly_denied.py",
+      "api": "emr",
+      "action": "elasticmapreduce:GetClusterSessionCredentials",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
@@ -2361,6 +2697,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/apigatewayv2__lambda/check_websocket_iam_route_grant_without_connect_grant_rejected.py",
+      "api": null,
+      "action": "execute-api:Invoke",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/apigatewaymanagementapi/check_forbidden_without_manage_connections_permission_rejected.py",
       "api": "apigatewaymanagementapi",
       "action": "execute-api:ManageConnections",
@@ -2449,11 +2793,75 @@
       "form": "User: {caller} is not authorized to perform: {action} {reason}"
     },
     {
+      "check": "behavioral/grafana/check_create_workspace_request_tag_condition_denies_untagged_request_rejected.py",
+      "api": "grafana",
+      "action": "grafana:CreateWorkspace",
+      "resource": "arn",
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/grafana/check_missing_iam_permission_create_workspace_rejected.py",
       "api": "grafana",
       "action": "grafana:CreateWorkspace",
       "resource": "arn",
       "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/grafana__iam/check_explicit_deny_on_workspace_arn_overrides_wildcard_allow.py",
+      "api": "grafana",
+      "action": "grafana:DeleteWorkspace",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/grafana/check_list_versions_for_workspace_needs_describe_workspace_rejected.py",
+      "api": "grafana",
+      "action": "grafana:DescribeWorkspace",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/grafana__iam/check_describe_workspace_outside_policy_resource_denied.py",
+      "api": "grafana",
+      "action": "grafana:DescribeWorkspace",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/grafana__iam/check_explicit_deny_list_versions_overrides_allow_denied.py",
+      "api": "grafana",
+      "action": "grafana:ListVersions",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/grafana__iam/check_permissions_boundary_without_list_versions_denied.py",
+      "api": "grafana",
+      "action": "grafana:ListVersions",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/grafana__sts/check_session_policy_without_list_versions_denied.py",
+      "api": "grafana",
+      "action": "grafana:ListVersions",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/grafana/check_create_workspace_request_tag_condition_denies_untagged_request_rejected.py",
+      "api": "grafana",
+      "action": "grafana:TagResource",
+      "resource": "arn",
+      "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
@@ -2497,12 +2905,44 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/healthlake/check_agent_turn_needs_update_profile_with_agent_action.py",
+      "api": "healthlake",
+      "action": "healthlake:UpdateProfileWithAgent",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/cloudformation__iam/check_deploy_stack_role_creates_and_deletes_an_iam_policy_the_caller_cannot.py",
+      "api": "iam",
+      "action": "iam:CreatePolicy",
+      "resource": "named",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: policy {} {reason}"
+    },
+    {
+      "check": "behavioral/cloudformation__iam/check_deploy_via_aws_service_only_grant_admits_stacks_with_and_without_a_role_direct_call_denied.py",
+      "api": "iam",
+      "action": "iam:CreatePolicy",
+      "resource": "named",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: policy {}-direct {reason}"
+    },
+    {
       "check": "behavioral/sts/check_mfa_gated_deactivate_mfa_device_rejected_without_an_mfa_session.py",
       "api": "iam",
       "action": "iam:DeactivateMFADevice",
       "resource": "named",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: user {} {reason}"
+    },
+    {
+      "check": "behavioral/cloudformation__iam/check_deploy_stack_role_creates_and_deletes_an_iam_policy_the_caller_cannot.py",
+      "api": "iam",
+      "action": "iam:DeletePolicy",
+      "resource": "named",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: policy arn:{}:iam::{}:policy/{} {reason}"
     },
     {
       "check": "behavioral/iam/check_iam_access_key_crud.py",
@@ -2537,6 +2977,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: role {} {reason}"
     },
     {
+      "check": "behavioral/cloudformation__iam/check_deploy_role_embedded_policy_lands_with_the_role_and_governs_its_session.py",
+      "api": "iam",
+      "action": "iam:GetRole",
+      "resource": "named",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: role {} {reason}"
+    },
+    {
       "check": "behavioral/cognito-identity__iam/check_identity_type_picks_the_role_iam_enforces_and_the_other_role_denied.py",
       "api": "iam",
       "action": "iam:GetRole",
@@ -2561,6 +3009,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: role {} {reason}"
     },
     {
+      "check": "behavioral/iam/check_null_condition_on_an_empty_valued_principal_tag_denied.py",
+      "api": "iam",
+      "action": "iam:GetRole",
+      "resource": "named",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: role {} {reason}"
+    },
+    {
       "check": "behavioral/iam__sts/check_recursive_scoped_credentials_keep_the_parent_session_token_issue_time.py",
       "api": "iam",
       "action": "iam:GetRole",
@@ -2578,6 +3034,30 @@
     },
     {
       "check": "behavioral/sts/check_assume_role_with_web_identity_session_policy_withholds_a_role_permission_rejected.py",
+      "api": "iam",
+      "action": "iam:GetRole",
+      "resource": "named",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: role {} {reason}"
+    },
+    {
+      "check": "behavioral/sts/check_chained_assume_role_drops_the_caller_session_policy_while_scoped_credentials_keep_it.py",
+      "api": "iam",
+      "action": "iam:GetRole",
+      "resource": "named",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: role {} {reason}"
+    },
+    {
+      "check": "behavioral/sts/check_chained_role_own_tag_replaced_by_an_inherited_transitive_tag_denied.py",
+      "api": "iam",
+      "action": "iam:GetRole",
+      "resource": "named",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: role {} {reason}"
+    },
+    {
+      "check": "behavioral/sts/check_role_tag_key_named_transitive_never_reaches_a_chained_session_denied.py",
       "api": "iam",
       "action": "iam:GetRole",
       "resource": "named",
@@ -2641,6 +3121,38 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/sts/check_chained_assume_role_drops_the_caller_session_policy_while_scoped_credentials_keep_it.py",
+      "api": "iam",
+      "action": "iam:ListRoleTags",
+      "resource": "named",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: role {} {reason}"
+    },
+    {
+      "check": "behavioral/sts/check_chained_role_own_tag_replaced_by_an_inherited_transitive_tag_denied.py",
+      "api": "iam",
+      "action": "iam:ListRoleTags",
+      "resource": "named",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: role {} {reason}"
+    },
+    {
+      "check": "behavioral/sts/check_scoped_credentials_ignore_a_source_identity_sent_with_the_request.py",
+      "api": "iam",
+      "action": "iam:ListRoleTags",
+      "resource": "named",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: role {} {reason}"
+    },
+    {
+      "check": "behavioral/sts/check_scoped_credentials_ignore_session_tags_sent_with_the_request.py",
+      "api": "iam",
+      "action": "iam:ListRoleTags",
+      "resource": "named",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: role {} {reason}"
+    },
+    {
       "check": "behavioral/sts/check_scoped_credentials_layer_a_narrower_policy_on_the_same_session.py",
       "api": "iam",
       "action": "iam:ListRoleTags",
@@ -2689,7 +3201,23 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/bedrock-agent__iam/check_create_knowledge_base_role_the_caller_may_not_pass_rejected.py",
+      "api": "iam",
+      "action": "iam:PassRole",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/bedrock-agentcore-control__iam/check_create_gateway_without_pass_role_on_execution_role_denied.py",
+      "api": "iam",
+      "action": "iam:PassRole",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/bedrock__iam/check_create_model_import_job_without_pass_role_rejected.py",
       "api": "iam",
       "action": "iam:PassRole",
       "resource": "arn",
@@ -2721,7 +3249,47 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/comprehend__iam/check_pii_job_caller_without_pass_role_rejected.py",
+      "api": "iam",
+      "action": "iam:PassRole",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/comprehendmedical__iam/check_start_job_without_pass_role_permission_denied.py",
+      "api": "iam",
+      "action": "iam:PassRole",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/dlm__iam__sts/check_create_policy_execution_role_without_pass_role_rejected.py",
+      "api": "iam",
+      "action": "iam:PassRole",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/dlm__iam__sts/check_update_policy_execution_role_without_pass_role_rejected.py",
+      "api": "iam",
+      "action": "iam:PassRole",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/ecr__ecs__elbv2/check_ecs_service_create_rejects_nonexistent_role_arn.py",
+      "api": "iam",
+      "action": "iam:PassRole",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/emr__iam/check_create_studio_without_pass_role_on_service_role_rejected.py",
       "api": "iam",
       "action": "iam:PassRole",
       "resource": "arn",
@@ -2745,12 +3313,68 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/gamelift__iam/check_create_container_fleet_without_pass_role_rejected.py",
+      "api": "iam",
+      "action": "iam:PassRole",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/glue__iam/check_create_job_with_pass_role_conditioned_on_another_service_denied.py",
+      "api": "iam",
+      "action": "iam:PassRole",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/glue__iam/check_create_job_without_pass_role_on_its_role_denied_until_granted.py",
+      "api": "iam",
+      "action": "iam:PassRole",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/glue__iam/check_update_job_to_a_role_without_pass_role_denied_and_keeps_its_role.py",
+      "api": "iam",
+      "action": "iam:PassRole",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/healthlake/check_start_transformation_job_untrusted_role_rejected.py",
       "api": "iam",
       "action": "iam:PassRole",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
+    },
+    {
+      "check": "behavioral/iam__iot__sts/check_republish_topic_rule_denied_without_pass_role_on_its_action_role.py",
+      "api": "iam",
+      "action": "iam:PassRole",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__personalize/check_metric_attribution_caller_without_pass_role_denied.py",
+      "api": "iam",
+      "action": "iam:PassRole",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__personalize/check_metric_attribution_pass_role_scoped_to_another_service_denied.py",
+      "api": "iam",
+      "action": "iam:PassRole",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
       "check": "behavioral/iam__scheduler__sqs__sts/check_create_schedule_caller_without_passrole_denied.py",
@@ -2833,6 +3457,22 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/iam__interconnect__sts/check_list_connections_refused_until_role_policy_grants_it.py",
+      "api": "interconnect",
+      "action": "interconnect:ListConnections",
+      "resource": null,
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
+    },
+    {
+      "check": "behavioral/iam__interconnect__sts/check_explicit_deny_on_list_environments_overrides_wildcard_allow_rejected.py",
+      "api": "interconnect",
+      "action": "interconnect:ListEnvironments",
+      "resource": null,
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
+    },
+    {
       "check": "behavioral/iot__lambda/check_lambda_iot_create_thing_missing_permission_negative.py",
       "api": "iot",
       "action": "iot:CreateThing",
@@ -2844,6 +3484,14 @@
       "check": "behavioral/iot__lambda/check_lambda_sdk_iot_create_thing_missing_permission_negative.py",
       "api": "iot",
       "action": "iot:CreateThing",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__iot__sts/check_detach_thing_principal_from_missing_thing_not_found_inside_thing_arn_grant_denied_outside.py",
+      "api": "iot",
+      "action": "iot:DetachThingPrincipal",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
@@ -2881,9 +3529,25 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
     },
     {
+      "check": "behavioral/kafka/check_cluster_create_client_broker_encryption_outside_enum_refused.py",
+      "api": "kafka",
+      "action": "kafka:CreateCluster",
+      "resource": "*",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
+    },
+    {
       "check": "behavioral/kafka/check_cluster_create_enhanced_monitoring_outside_enum_refused.py",
       "api": "kafka",
       "action": "kafka:CreateCluster",
+      "resource": "*",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
+    },
+    {
+      "check": "behavioral/kafka/check_cluster_v2_rebalancing_status_outside_enum_refused.py",
+      "api": "kafka",
+      "action": "kafka:CreateClusterV2",
       "resource": "*",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
@@ -2929,12 +3593,28 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
     },
     {
+      "check": "behavioral/iam__kafka/check_explicit_deny_on_delete_configuration_overrides_allow_and_keeps_it.py",
+      "api": "kafka",
+      "action": "kafka:DeleteConfiguration",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/kafka/check_cluster_describe_malformed_arn_rejected.py",
       "api": "kafka",
       "action": "kafka:DescribeClusterV2",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
+    },
+    {
+      "check": "behavioral/iam__kafka/check_describe_configuration_granted_on_one_arn_denied_on_its_sibling.py",
+      "api": "kafka",
+      "action": "kafka:DescribeConfiguration",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
       "check": "behavioral/kafka/check_e2e_cluster_policy_cross_account_grant_then_revoke_flow.py",
@@ -2972,6 +3652,14 @@
       "check": "behavioral/iam__kafka/check_create_replicator_tags_without_tag_resource_permission_denied.py",
       "api": "kafka",
       "action": "kafka:TagResource",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__kafka/check_update_configuration_without_the_action_denied_and_revision_unchanged.py",
+      "api": "kafka",
+      "action": "kafka:UpdateConfiguration",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
@@ -3118,6 +3806,22 @@
       "action": "kms:CreateGrant",
       "resource": "arn",
       "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/kms__mwaa-serverless/check_create_workflow_caller_without_kms_create_grant_rejected.py",
+      "api": "kms",
+      "action": "kms:CreateGrant",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__kms/check_create_key_and_generate_random_under_key_scoped_policy_denied.py",
+      "api": "kms",
+      "action": "kms:CreateKey",
+      "resource": "*",
+      "actionHasResourceType": false,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
@@ -3274,6 +3978,14 @@
     },
     {
       "check": "behavioral/kms__lambda__s3/check_sse_kms_object_unreadable_when_key_policy_denies_role.py",
+      "api": "kms",
+      "action": "kms:Decrypt",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/kms__s3/check_key_policy_decrypt_deny_on_a_stored_context_value_rejects_get_object_until_lifted.py",
       "api": "kms",
       "action": "kms:Decrypt",
       "resource": "arn",
@@ -3609,6 +4321,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/kms__s3/check_key_policy_encryption_context_condition_rejects_put_object_with_another_context_value.py",
+      "api": "kms",
+      "action": "kms:GenerateDataKey",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/kms__s3/check_kmsenvelope_deny_of_generate_data_key_blocks_the_default_encrypted_write_while_earlier_objects_stay_readable.py",
       "api": "kms",
       "action": "kms:GenerateDataKey",
@@ -3626,6 +4346,14 @@
     },
     {
       "check": "behavioral/kms__secretsmanager/check_via_service_condition_permits_the_secrets_manager_read_and_denies_the_direct_call.py",
+      "api": "kms",
+      "action": "kms:GenerateDataKey",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/kms__sqs/check_send_to_a_queue_whose_key_policy_denies_generate_data_key_rejected_until_allowed.py",
       "api": "kms",
       "action": "kms:GenerateDataKey",
       "resource": "arn",
@@ -3670,6 +4398,14 @@
       "action": "kms:GenerateDataKey",
       "resource": "arn",
       "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__kms/check_create_key_and_generate_random_under_key_scoped_policy_denied.py",
+      "api": "kms",
+      "action": "kms:GenerateRandom",
+      "resource": "*",
+      "actionHasResourceType": false,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
@@ -3734,6 +4470,14 @@
       "action": "kms:{}",
       "resource": "arn",
       "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/lambda/check_runtime_policy_deny_refuses_create_and_runtime_switch_not_code_update_rejected.py",
+      "api": null,
+      "action": "lambda:AssociateRuntimeAlias",
+      "resource": "arn",
+      "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
@@ -3889,12 +4633,60 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/lambda/check_add_permission_reusing_a_put_resource_policy_statement_id_rejected.py",
+      "api": "lambda",
+      "action": "lambda:InvokeFunction",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/lambda/check_delete_resource_policy_on_alias_keeps_version_grant_denied.py",
+      "api": "lambda",
+      "action": "lambda:InvokeFunction",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/lambda/check_get_resource_policy_reads_add_permission_statements_and_they_keep_granting.py",
+      "api": "lambda",
+      "action": "lambda:InvokeFunction",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/lambda/check_put_resource_policy_overwrites_add_permission_grants_and_their_invokes.py",
+      "api": "lambda",
+      "action": "lambda:InvokeFunction",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/lambda/check_remove_permission_drops_one_statement_of_a_put_resource_policy_document.py",
+      "api": "lambda",
+      "action": "lambda:InvokeFunction",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/lambda/check_remove_permission_revokes_one_statement_removed_principal_denied.py",
       "api": "lambda",
       "action": "lambda:InvokeFunction",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
+    },
+    {
+      "check": "behavioral/lambda/check_resource_policy_explicit_deny_overrides_identity_allow_invoke_denied.py",
+      "api": "lambda",
+      "action": "lambda:InvokeFunction",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
       "check": "behavioral/lambda__stepfunctions/check_task_credentials_dynamic_rolearn_on_legacy_lambda_arn_task_assumes_task_role.py",
@@ -3948,6 +4740,38 @@
       "check": "behavioral/iam__lambda__sts/check_layer_outside_the_lambda_layer_condition_rejected_on_update.py",
       "api": "lambda",
       "action": "lambda:UpdateFunctionConfiguration",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__launch-wizard/check_create_deployment_request_tag_outside_policy_condition_denied.py",
+      "api": "launch-wizard",
+      "action": "launchwizard:CreateDeployment",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__launch-wizard/check_explicit_deny_on_create_deployment_overrides_wildcard_allow_rejected.py",
+      "api": "launch-wizard",
+      "action": "launchwizard:CreateDeployment",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__launch-wizard/check_get_workload_outside_role_policy_denied_beside_granted_twin.py",
+      "api": "launch-wizard",
+      "action": "launchwizard:GetWorkload",
+      "resource": "arn",
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__launch-wizard/check_create_deployment_with_tags_without_tag_resource_permission_denied.py",
+      "api": "launch-wizard",
+      "action": "launchwizard:TagResource",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
@@ -4049,6 +4873,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/logs/check_kms_log_group_api_key_ingest_ignores_user_kms_deny_but_bearer_deny_rejected.py",
+      "api": "logs",
+      "action": "logs:CallWithBearerToken",
+      "resource": "arn",
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/logs/check_create_delivery_missing_iam_permission_denied.py",
       "api": "logs",
       "action": "logs:CreateDelivery",
@@ -4145,6 +4977,22 @@
       "form": "User with accountId: {account} is not authorized to perform: {action} on resource: {resource}"
     },
     {
+      "check": "behavioral/logs/check_destination_policy_naming_a_role_arn_principal_rejected.py",
+      "api": "logs",
+      "action": "logs:PutSubscriptionFilter",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User with accountId: {account} is not authorized to perform: {action} on resource: {resource}"
+    },
+    {
+      "check": "behavioral/logs/check_filter_log_events_unmask_granted_on_one_group_denied_on_another.py",
+      "api": "logs",
+      "action": "logs:Unmask",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/logs/check_unmask_without_permission_denied_while_masked_read_still_served.py",
       "api": "logs",
       "action": "logs:Unmask",
@@ -4190,6 +5038,22 @@
       "action": "networkmonitor:CreateMonitor",
       "resource": "arn",
       "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__notifications/check_requested_region_condition_matches_us_east_1_endpoint.py",
+      "api": "notifications",
+      "action": "notifications:ListNotificationConfigurations",
+      "resource": "arn",
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__notifications/check_explicit_deny_overrides_wildcard_allow_on_notification_hubs_denied.py",
+      "api": "notifications",
+      "action": "notifications:ListNotificationHubs",
+      "resource": "arn",
+      "actionHasResourceType": false,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
@@ -4281,6 +5145,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/cloudtrail__payment-cryptography/check_import_key_denied_to_a_role_without_the_permission_audited_under_the_role_session.py",
+      "api": "payment-cryptography",
+      "action": "payment-cryptography:ImportKey",
+      "resource": "arn",
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/payments/check_account_balance_malformed_request_denied_before_validation.py",
       "api": "payments",
       "action": "payments:GetAccountBalance",
@@ -4329,6 +5201,46 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/iam__polly/check_get_lexicon_outside_resource_tag_condition_denied.py",
+      "api": "polly",
+      "action": "polly:GetLexicon",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__polly/check_put_lexicon_request_tag_outside_condition_denied.py",
+      "api": "polly",
+      "action": "polly:PutLexicon",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__polly/check_synthesize_speech_scoped_to_one_lexicon_denied_without_it.py",
+      "api": "polly",
+      "action": "polly:SynthesizeSpeech",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__polly/check_put_lexicon_with_tags_without_tag_resource_denied.py",
+      "api": "polly",
+      "action": "polly:TagResource",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/pricing/check_list_price_lists_without_permission_denied.py",
+      "api": "pricing",
+      "action": "pricing:ListPriceLists",
+      "resource": null,
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
+    },
+    {
       "check": "behavioral/rds-data/check_missing_iam_permission_access_denied_rejected.py",
       "api": "rds-data",
       "action": "rds-data:ExecuteStatement",
@@ -4353,9 +5265,49 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/iam__rds/check_blue_green_green_instance_copies_blue_tags_and_tag_scoped_role_reads_it.py",
+      "api": "rds",
+      "action": "rds:ListTagsForResource",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__rds/check_blue_green_switchover_blue_tags_replace_green_tags_for_tag_scoped_role.py",
+      "api": "rds",
+      "action": "rds:ListTagsForResource",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/events__rds__scheduler/check_xsvc_rds_scheduler_stop_db_instance_denied_without_permission_reaches_rds_with_it.py",
       "api": null,
       "action": "rds:StopDBInstance",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__rds/check_blue_green_switchover_by_role_without_approval_tag_rejected.py",
+      "api": "rds",
+      "action": "rds:SwitchoverBlueGreenDeployment",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__redshift-data__redshift-serverless/check_describe_statement_granted_only_on_a_workgroup_arn_denied.py",
+      "api": "redshift-data",
+      "action": "redshift-data:{}",
+      "resource": null,
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
+    },
+    {
+      "check": "behavioral/iam__redshift/check_get_cluster_credentials_autocreate_without_create_cluster_user_denied.py",
+      "api": "redshift",
+      "action": "redshift:CreateClusterUser",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
@@ -4372,6 +5324,14 @@
       "check": "behavioral/redshift/check_failover_primary_compute_unauthorized_denied.py",
       "api": "redshift",
       "action": "redshift:FailoverPrimaryCompute",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__redshift/check_get_cluster_credentials_db_groups_without_join_group_denied.py",
+      "api": "redshift",
+      "action": "redshift:JoinGroup",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
@@ -4457,9 +5417,41 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/iam__s3outposts__sts/check_list_endpoints_outside_permissions_boundary_rejected.py",
+      "api": "s3outposts",
+      "action": "s3-outposts:ListEndpoints",
+      "resource": null,
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform this operation"
+    },
+    {
+      "check": "behavioral/iam__s3outposts__sts/check_list_endpoints_outside_session_policy_rejected.py",
+      "api": "s3outposts",
+      "action": "s3-outposts:ListEndpoints",
+      "resource": null,
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform this operation"
+    },
+    {
+      "check": "behavioral/iam__s3outposts__sts/check_list_outposts_with_s3_principal_tag_condition_mismatch_rejected.py",
+      "api": "s3outposts",
+      "action": "s3-outposts:ListOutpostsWithS3",
+      "resource": null,
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform this operation"
+    },
+    {
       "check": "behavioral/s3/check_deep_s3_immutability_governance_bypass_without_permission_denied.py",
       "api": "s3",
       "action": "s3:BypassGovernanceRetention",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/s3/check_bucket_namespace_condition_key_denied_global_create.py",
+      "api": "s3",
+      "action": "s3:CreateBucket",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
@@ -4529,6 +5521,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
     },
     {
+      "check": "behavioral/s3/check_batch_delete_under_if_match_policy_denies_only_unconditional_entries.py",
+      "api": "s3",
+      "action": "s3:DeleteObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
       "check": "behavioral/s3/check_delete_object_policy_requires_if_match_header.py",
       "api": "s3",
       "action": "s3:DeleteObject",
@@ -4547,6 +5547,14 @@
     {
       "check": "behavioral/s3__sagemaker/check_cfn_deploy_sagemaker_notebook_instance_s3_role_positive.py",
       "api": "s3",
+      "action": "s3:DeleteObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/gamelift__s3/check_upload_credentials_refused_beyond_their_own_build_key.py",
+      "api": null,
       "action": "s3:DeleteObject",
       "resource": "arn",
       "actionHasResourceType": true,
@@ -4596,6 +5604,14 @@
       "check": "behavioral/ecs__iam__s3/check_task_role_get_bucket_wildcard_reads_bucket_config_but_is_denied_get_bucket_encryption.py",
       "api": "s3",
       "action": "s3:GetEncryptionConfiguration",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/bedrock-agent__iam/check_start_ingestion_job_reads_a_source_only_the_knowledge_base_role_may_read.py",
+      "api": "s3",
+      "action": "s3:GetObject",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
@@ -4697,6 +5713,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
     },
     {
+      "check": "behavioral/eks-auth/check_pod_identity_pod_session_tags_scope_object_keys_per_pod_rejected.py",
+      "api": "s3",
+      "action": "s3:GetObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
       "check": "behavioral/eks-auth/check_pod_identity_session_tags_gate_an_abac_scoped_s3_read.py",
       "api": "s3",
       "action": "s3:GetObject",
@@ -4722,6 +5746,14 @@
     },
     {
       "check": "behavioral/gamelift/check_create_build_stays_initialized_until_upload.py",
+      "api": "s3",
+      "action": "s3:GetObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/gamelift__s3/check_build_upload_to_minted_location_lands_encrypted_and_readies_build.py",
       "api": "s3",
       "action": "s3:GetObject",
       "resource": "arn",
@@ -4762,6 +5794,14 @@
     },
     {
       "check": "behavioral/iam__s3__sagemaker/check_render_ui_template_url_from_role_without_get_object_rejected.py",
+      "api": "s3",
+      "action": "s3:GetObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/iam__s3__sts/check_role_session_get_object_denied_until_attached_policy_applies_and_again_after_detach.py",
       "api": "s3",
       "action": "s3:GetObject",
       "resource": "arn",
@@ -4825,7 +5865,39 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
     },
     {
+      "check": "behavioral/s3/check_bucket_policy_auth_type_condition_presigned_get_rejected.py",
+      "api": "s3",
+      "action": "s3:GetObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
       "check": "behavioral/s3/check_bucket_policy_deny_enforcement.py",
+      "api": "s3",
+      "action": "s3:GetObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/s3/check_bucket_policy_deny_on_resource_tag_rejects_reads_from_the_frozen_bucket_only.py",
+      "api": "s3",
+      "action": "s3:GetObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/s3/check_bucket_resource_tag_grant_ignored_until_abac_is_enabled_rejected.py",
+      "api": "s3",
+      "action": "s3:GetObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/s3/check_bucket_tag_condition_key_admits_reads_only_from_the_matching_tagged_bucket_rejected_elsewhere.py",
       "api": "s3",
       "action": "s3:GetObject",
       "resource": "arn",
@@ -4850,6 +5922,14 @@
     },
     {
       "check": "behavioral/s3/check_identity_policy_s3_prefix_condition_scopes_listbucket_and_getobject_to_a_home_prefix.py",
+      "api": "s3",
+      "action": "s3:GetObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/s3/check_object_tags_do_not_satisfy_a_bucket_resource_tag_condition_get_denied.py",
       "api": "s3",
       "action": "s3:GetObject",
       "resource": "arn",
@@ -4993,6 +6073,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
     },
     {
+      "check": "behavioral/s3/check_version_id_condition_denies_reads_of_one_version_rejected.py",
+      "api": "s3",
+      "action": "s3:GetObjectVersion",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
       "check": "behavioral/sts/check_get_federation_token_without_policy_denies_actions.py",
       "api": "s3",
       "action": "s3:ListAllMyBuckets",
@@ -5065,6 +6153,14 @@
       "form": "User: {caller} is not authorized to perform: {action} {reason}"
     },
     {
+      "check": "behavioral/athena__s3/check_query_results_written_by_a_role_without_list_bucket.py",
+      "api": "s3",
+      "action": "s3:ListBucket",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
       "check": "behavioral/ec2__s3__sqs__ssm/check_sqsjob_poisoned_job_leaves_no_partial_result_and_returns_to_the_queue_until_its_input_exists.py",
       "api": "s3",
       "action": "s3:ListBucket",
@@ -5089,7 +6185,23 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
     },
     {
+      "check": "behavioral/s3/check_bucket_policy_delimiter_condition_listing_rejected.py",
+      "api": "s3",
+      "action": "s3:ListBucket",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
       "check": "behavioral/s3/check_bucket_policy_prefix_condition_listing_denied.py",
+      "api": "s3",
+      "action": "s3:ListBucket",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/s3/check_bucket_tag_condition_list_on_a_differently_tagged_twin_denied.py",
       "api": "s3",
       "action": "s3:ListBucket",
       "resource": "arn",
@@ -5107,6 +6219,14 @@
     {
       "check": "behavioral/sts/check_e2e_session_tag_propagation_through_role_chain.py",
       "api": "s3",
+      "action": "s3:ListBucket",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/gamelift__s3/check_upload_credentials_refused_beyond_their_own_build_key.py",
+      "api": null,
       "action": "s3:ListBucket",
       "resource": "arn",
       "actionHasResourceType": true,
@@ -5289,7 +6409,23 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
     },
     {
+      "check": "behavioral/deadline__s3__sts/check_queue_read_credentials_write_denied_by_their_session_policy.py",
+      "api": "s3",
+      "action": "s3:PutObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
       "check": "behavioral/ec2__iam/check_instance_profile_role_swap_changes_the_credentials_imds_serves.py",
+      "api": "s3",
+      "action": "s3:PutObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/ec2__iam__s3__ssm/check_send_command_output_reaches_s3_through_the_node_role_while_the_caller_cannot_write.py",
       "api": "s3",
       "action": "s3:PutObject",
       "resource": "arn",
@@ -5369,6 +6505,38 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
     },
     {
+      "check": "behavioral/s3/check_bucket_policy_metadata_directive_condition_replace_copy_rejected.py",
+      "api": "s3",
+      "action": "s3:PutObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/s3/check_bucket_policy_request_object_tag_keys_unlisted_key_rejected.py",
+      "api": "s3",
+      "action": "s3:PutObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/s3/check_bucket_policy_resource_tag_deny_put_object_denied_once_abac_is_enabled.py",
+      "api": "s3",
+      "action": "s3:PutObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/s3/check_bucket_policy_storage_class_condition_put_denied.py",
+      "api": "s3",
+      "action": "s3:PutObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
       "check": "behavioral/s3/check_copy_object_under_if_none_match_policy.py",
       "api": "s3",
       "action": "s3:PutObject",
@@ -5378,6 +6546,14 @@
     },
     {
       "check": "behavioral/s3/check_encryption_enforcement_reject_unencrypted.py",
+      "api": "s3",
+      "action": "s3:PutObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/s3/check_metadata_directive_condition_denies_replace_copies_rejected.py",
       "api": "s3",
       "action": "s3:PutObject",
       "resource": "arn",
@@ -5410,6 +6586,22 @@
     },
     {
       "check": "behavioral/s3/check_reblocking_sse_c_keeps_existing_ssec_objects_readable.py",
+      "api": "s3",
+      "action": "s3:PutObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/s3/check_request_object_tag_condition_denies_tagged_upload_rejected.py",
+      "api": "s3",
+      "action": "s3:PutObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/s3/check_resource_tag_scoped_put_object_into_a_bucket_tagged_otherwise_rejected_and_nothing_written.py",
       "api": "s3",
       "action": "s3:PutObject",
       "resource": "arn",
@@ -5457,6 +6649,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
     },
     {
+      "check": "behavioral/s3/check_storage_class_condition_denies_archive_class_writes_rejected.py",
+      "api": "s3",
+      "action": "s3:PutObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
       "check": "behavioral/s3__sqs/check_a_denied_put_creates_no_object_and_emits_no_notification.py",
       "api": "s3",
       "action": "s3:PutObject",
@@ -5475,6 +6675,14 @@
     {
       "check": "behavioral/sts/check_permissions_boundary_denies_an_action_the_roles_own_identity_policy_allows.py",
       "api": "s3",
+      "action": "s3:PutObject",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: \"{resource}\" {reason}"
+    },
+    {
+      "check": "behavioral/gamelift__s3/check_upload_credentials_refused_beyond_their_own_build_key.py",
+      "api": null,
       "action": "s3:PutObject",
       "resource": "arn",
       "actionHasResourceType": true,
@@ -5673,6 +6881,30 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/iam__savingsplans__sts/check_offerings_only_grant_denies_plan_describe.py",
+      "api": "savingsplans",
+      "action": "savingsplans:DescribeSavingsPlans",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__savingsplans__sts/check_list_tags_grant_scoped_to_one_plan_arn_denies_another.py",
+      "api": "savingsplans",
+      "action": "savingsplans:ListTagsForResource",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__savingsplans__sts/check_tag_resource_request_tag_condition_gates_tag_values.py",
+      "api": "savingsplans",
+      "action": "savingsplans:TagResource",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/lambda__scheduler/check_lambda_scheduler_create_schedule_missing_permission_negative.py",
       "api": "scheduler",
       "action": "scheduler:CreateSchedule",
@@ -5698,6 +6930,14 @@
     },
     {
       "check": "behavioral/iam__secretsmanager__sts/check_create_secret_tagged_with_another_session_tag_value_rejected.py",
+      "api": "secretsmanager",
+      "action": "secretsmanager:CreateSecret",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/secretsmanager/check_name_condition_key_refuses_create_secret_outside_the_granted_prefix.py",
       "api": "secretsmanager",
       "action": "secretsmanager:CreateSecret",
       "resource": "arn",
@@ -5793,6 +7033,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/rds__rds-data__secretsmanager/check_secret_resource_policy_deny_blocks_batch_execute_statement_until_removed.py",
+      "api": "secretsmanager",
+      "action": "secretsmanager:GetSecretValue",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/secretsmanager/check_batch_get_secret_value_returns_partial_results_with_a_per_secret_error_for_a_denied_secret.py",
       "api": "secretsmanager",
       "action": "secretsmanager:GetSecretValue",
@@ -5857,6 +7105,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/secretsmanager/check_secret_id_condition_key_scopes_a_wildcard_grant_to_one_secret_rejected_for_another.py",
+      "api": "secretsmanager",
+      "action": "secretsmanager:GetSecretValue",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/secretsmanager/check_server_side_resource_policy_blocks_get_secret_value.py",
       "api": "secretsmanager",
       "action": "secretsmanager:GetSecretValue",
@@ -5866,6 +7122,14 @@
     },
     {
       "check": "behavioral/secretsmanager/check_server_side_resource_policy_enforced_on_access.py",
+      "api": "secretsmanager",
+      "action": "secretsmanager:GetSecretValue",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/secretsmanager/check_version_id_condition_key_refuses_reads_of_any_other_version.py",
       "api": "secretsmanager",
       "action": "secretsmanager:GetSecretValue",
       "resource": "arn",
@@ -5921,6 +7185,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/secretsmanager/check_description_condition_key_refuses_update_secret_without_the_granted_text.py",
+      "api": "secretsmanager",
+      "action": "secretsmanager:UpdateSecret",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/serverlessrepo/check_sar_deploy_denied_for_role_scoped_to_another_application.py",
       "api": "serverlessrepo",
       "action": "serverlessrepo:CreateCloudFormationChangeSet",
@@ -5929,9 +7201,33 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/iam__serverlessrepo/check_sar_role_without_policy_denied_granted_twin_allowed.py",
+      "api": "serverlessrepo",
+      "action": "serverlessrepo:GetApplication",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/serverlessrepo/check_sar_deploy_denied_for_role_scoped_to_another_application.py",
       "api": "serverlessrepo",
       "action": "serverlessrepo:GetApplication",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__servicecatalog/check_user_level_policy_refuses_account_access_level_filter.py",
+      "api": "servicecatalog",
+      "action": "servicecatalog:ListRecordHistory",
+      "resource": "arn",
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__servicecatalog/check_provision_rejected_when_only_launch_role_grants_provision.py",
+      "api": "servicecatalog",
+      "action": "servicecatalog:ProvisionProduct",
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
@@ -5969,6 +7265,54 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/iam__mailmanager/check_create_ingress_point_of_a_type_outside_its_type_condition_denied.py",
+      "api": "mailmanager",
+      "action": "ses:CreateIngressPoint",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__mailmanager/check_create_ingress_point_outside_rule_set_arn_condition_denied.py",
+      "api": "mailmanager",
+      "action": "ses:CreateIngressPoint",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__mailmanager/check_create_ingress_point_outside_traffic_policy_arn_condition_denied.py",
+      "api": "mailmanager",
+      "action": "ses:CreateIngressPoint",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/mailmanager/check_create_ingress_point_of_a_type_outside_its_condition_denied.py",
+      "api": "mailmanager",
+      "action": "ses:CreateIngressPoint",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/mailmanager/check_create_ingress_point_outside_rule_set_arn_condition_denied.py",
+      "api": "mailmanager",
+      "action": "ses:CreateIngressPoint",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/mailmanager/check_create_ingress_point_outside_traffic_policy_arn_condition_denied.py",
+      "api": "mailmanager",
+      "action": "ses:CreateIngressPoint",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/lambda__sesv2/check_lambda_sesv2_delete_contact_missing_permission_negative.py",
       "api": "sesv2",
       "action": "ses:DeleteContact",
@@ -5999,6 +7343,22 @@
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User '{caller}' is not authorized to perform '{action}' on resource '{resource}'"
+    },
+    {
+      "check": "behavioral/iam__mailmanager/check_create_ingress_point_with_tags_without_tag_resource_permission_denied.py",
+      "api": "mailmanager",
+      "action": "ses:TagResource",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__mailmanager/check_update_ingress_point_outside_traffic_policy_arn_condition_denied.py",
+      "api": "mailmanager",
+      "action": "ses:UpdateIngressPoint",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
       "check": "behavioral/signer/check_access_denied_rejected.py",
@@ -6113,6 +7473,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/sqs/check_receive_denied_by_queue_policy_neither_hides_nor_counts_the_message_rejected.py",
+      "api": "sqs",
+      "action": "sqs:receivemessage",
+      "resource": "arn",
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/apigatewayv2__sqs/check_aws_proxy_subtype_sqs_sendmessage_without_send_permission_rejected_until_granted.py",
       "api": "sqs",
       "action": "sqs:sendmessage",
@@ -6194,6 +7562,22 @@
     },
     {
       "check": "behavioral/iam__sqs/check_sep_policy_composition_sqs_identity_or_queue_policy_each_suffice_denied_with_neither.py",
+      "api": "sqs",
+      "action": "sqs:sendmessage",
+      "resource": "arn",
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__sqs__sts/check_queue_policy_naming_one_role_session_admits_it_and_a_sibling_session_rejected.py",
+      "api": "sqs",
+      "action": "sqs:sendmessage",
+      "resource": "arn",
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__sqs__sts/check_queue_policy_source_identity_condition_admits_chained_session_and_session_without_one_rejected.py",
       "api": "sqs",
       "action": "sqs:sendmessage",
       "resource": "arn",
@@ -6330,6 +7714,14 @@
     },
     {
       "check": "behavioral/sqs/check_recreated_queue_does_not_inherit_the_deleted_queues_policy.py",
+      "api": "sqs",
+      "action": "sqs:sendmessage",
+      "resource": "arn",
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/sqs/check_send_outside_the_vpc_endpoint_a_queue_policy_requires_rejected.py",
       "api": "sqs",
       "action": "sqs:sendmessage",
       "resource": "arn",
@@ -6489,6 +7881,22 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/sts/check_assume_role_managed_session_policy_with_incomplete_arn_grants_as_completed.py",
+      "api": "ssm",
+      "action": "ssm:GetParameter",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/sts/check_assume_role_with_web_identity_eleventh_managed_session_policy_rejected.py",
+      "api": "ssm",
+      "action": "ssm:GetParameter",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/iam__ssm__sts/check_get_parameter_wildcard_deny_blocks_all_four_reads_rejected.py",
       "api": "ssm",
       "action": "ssm:GetParameterHistory",
@@ -6601,6 +8009,22 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/sso-admin/check_update_instance_allow_source_ip_length_out_of_bounds_rejected.py",
+      "api": "sso-admin",
+      "action": "sso:UpdateInstance",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/sso-admin/check_update_instance_allow_source_ips_over_fifty_entries_rejected.py",
+      "api": "sso-admin",
+      "action": "sso:UpdateInstance",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/stepfunctions/check_iam_resource_prefix_on_state_machine_scopes_sm_ops_not_executions.py",
       "api": "stepfunctions",
       "action": "states:CreateActivity",
@@ -6706,6 +8130,14 @@
     },
     {
       "check": "behavioral/stepfunctions/check_denied_states_action_names_resource_by_api_category.py",
+      "api": "stepfunctions",
+      "action": "states:DescribeExecution",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/stepfunctions/check_describe_execution_grant_on_state_machine_arn_rejected.py",
       "api": "stepfunctions",
       "action": "states:DescribeExecution",
       "resource": "arn",
@@ -6826,6 +8258,14 @@
     },
     {
       "check": "behavioral/stepfunctions/check_denied_states_action_names_resource_by_api_category.py",
+      "api": "stepfunctions",
+      "action": "states:ListActivities",
+      "resource": "arn",
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/stepfunctions/check_list_activities_denied_under_a_grant_scoped_to_one_activity_arn.py",
       "api": "stepfunctions",
       "action": "states:ListActivities",
       "resource": "arn",
@@ -7233,12 +8673,36 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
     },
     {
+      "check": "behavioral/iam__sts/check_account_principal_trust_without_an_identity_grant_assume_role_denied.py",
+      "api": "sts",
+      "action": "sts:AssumeRole",
+      "resource": "named",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {}. Go to {}{}{}"
+    },
+    {
       "check": "behavioral/iam__sts/check_role_session_assume_role_on_a_service_linked_role_rejected.py",
       "api": "sts",
       "action": "sts:AssumeRole",
       "resource": "named",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {}. Go to {} for complete details, or call the GetRequestAuthorizationDetails API {reason}"
+    },
+    {
+      "check": "behavioral/iam__sts/check_trust_naming_a_deleted_user_does_not_admit_its_recreated_namesake_denied.py",
+      "api": "sts",
+      "action": "sts:AssumeRole",
+      "resource": "named",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {}. Go to {}{}{}"
+    },
+    {
+      "check": "behavioral/iam__sts/check_trust_policy_naming_a_user_admits_that_user_without_an_identity_grant.py",
+      "api": "sts",
+      "action": "sts:AssumeRole",
+      "resource": "named",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {}. Go to {}{}{}"
     },
     {
       "check": "behavioral/lambda__rds__secretsmanager/check_lambda_role_trust_policy_wrong_principal_denied.py",
@@ -7441,6 +8905,14 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
     },
     {
+      "check": "behavioral/sts/check_mfa_assumed_role_session_still_served_after_its_device_is_deleted.py",
+      "api": "sts",
+      "action": "sts:AssumeRole",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource}"
+    },
+    {
       "check": "behavioral/sts/check_mfa_conditioned_role_assumable_only_with_a_real_virtual_mfa_device_token.py",
       "api": "sts",
       "action": "sts:AssumeRole",
@@ -7487,6 +8959,14 @@
       "resource": "arn",
       "actionHasResourceType": false,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/sts/check_issue_workload_identity_context_from_a_customer_role_session_rejected.py",
+      "api": "sts",
+      "action": "sts:IssueWorkloadIdentityContext",
+      "resource": null,
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action}"
     },
     {
       "check": "behavioral/sts/check_role_chain_with_a_conflicting_source_identity_denied_and_the_matching_one_permitted.py",
@@ -7713,12 +9193,68 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/iam__sts__workspaces/check_create_ip_group_request_tag_condition_mismatch_denied.py",
+      "api": "workspaces",
+      "action": "workspaces:CreateIpGroup",
+      "resource": "arn",
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__workspaces/check_create_tags_grant_scoped_to_ip_group_arn_tags_that_group_other_arn_denied.py",
+      "api": "workspaces",
+      "action": "workspaces:CreateTags",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__sts__workspaces/check_delete_ip_group_resource_tag_condition_mismatch_denied.py",
+      "api": "workspaces",
+      "action": "workspaces:DeleteIpGroup",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__sts__workspaces/check_delete_tags_grant_on_one_ip_group_arn_other_group_denied.py",
+      "api": "workspaces",
+      "action": "workspaces:DeleteTags",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__workspaces/check_delete_workspace_image_grant_scoped_to_image_arn_reaches_image_other_arn_denied.py",
+      "api": "workspaces",
+      "action": "workspaces:DeleteWorkspaceImage",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__workspaces/check_list_management_cidr_ranges_grant_on_account_arn_pattern_denied_grant_on_star_lists.py",
+      "api": "workspaces",
+      "action": "workspaces:ListAvailableManagementCidrRanges",
+      "resource": null,
+      "actionHasResourceType": false,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
+    },
+    {
       "check": "behavioral/iam__xray/check_otlp_traces_endpoint_rejects_an_api_key_whose_user_lacks_call_with_bearer_token.py",
       "api": null,
       "action": "xray:CallWithBearerToken",
       "resource": null,
       "actionHasResourceType": false,
       "form": "User: {caller} is not authorized to perform: {action} {reason}"
+    },
+    {
+      "check": "behavioral/iam__xray/check_delete_group_policy_naming_the_arn_without_its_id_denied.py",
+      "api": "xray",
+      "action": "xray:DeleteGroup",
+      "resource": "arn",
+      "actionHasResourceType": true,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
       "check": "behavioral/lambda__xray/check_function_role_without_get_encryption_config_denied_reading_tracing_encryption.py",
@@ -7775,6 +9311,24 @@
       "resource": "arn",
       "actionHasResourceType": true,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/account/check_alternate_contact_unknown_type_denied.py",
+      "api": "account",
+      "action": null,
+      "resource": null,
+      "actionHasResourceType": null,
+      "form": null,
+      "message": "User: {} is not authorized to perform: account:{} (You specified an invalid Alternate Contact type.)"
+    },
+    {
+      "check": "behavioral/account/check_region_opt_status_invalid_region_name_denied.py",
+      "api": "account",
+      "action": null,
+      "resource": null,
+      "actionHasResourceType": null,
+      "form": null,
+      "message": "User: {} is not authorized to perform: account:GetRegionOptStatus (You specified an invalid target region.)"
     },
     {
       "check": "behavioral/events/check_sns_target_on_a_kms_encrypted_topic_dead_letters_as_no_permissions_until_the_key_policy_grants_events.py",
@@ -7849,6 +9403,39 @@
       "message": "User: arn:aws:iam::{}:user/{} is not authorized to perform: neptune-graph:DeleteDataViaQuery, neptune-graph:ReadDataViaQuery, neptune-graph:WriteDataViaQuery on resource: arn:aws:neptune-graph:{}:{}:graph/{}"
     },
     {
+      "check": "behavioral/iam__polly/check_synthesize_speech_scoped_to_one_lexicon_denied_without_it.py",
+      "api": "polly",
+      "action": null,
+      "resource": null,
+      "actionHasResourceType": null,
+      "form": null,
+      "message": "User: {} is not authorized to perform: polly:SynthesizeSpeech{} because no identity-based policy allows the polly:SynthesizeSpeech action"
+    },
+    {
+      "check": "behavioral/acm-pca__iam/check_describe_ca_outside_the_policy_resource_arn_denied.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/acm-pca__iam/check_get_certificate_outside_the_permissions_boundary_denied.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/acm-pca__iam__sts/check_issue_certificate_outside_the_session_policy_denied.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/apigateway/check_resource_policy_update_takes_effect_only_after_redeploy.py",
       "api": null,
       "action": null,
@@ -7867,12 +9454,44 @@
       "message": "User: anonymous is not authorized to perform: execute-api:Invoke on resource: "
     },
     {
+      "check": "behavioral/autoscaling-plans__iam/check_arn_scoped_scaling_plan_grant_denied.py",
+      "api": null,
+      "action": null,
+      "resource": null,
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
+    },
+    {
+      "check": "behavioral/autoscaling-plans__iam/check_service_prefixed_condition_key_grant_denied.py",
+      "api": null,
+      "action": null,
+      "resource": null,
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
+    },
+    {
       "check": "behavioral/autoscaling__iam/check_tag_scoped_update_of_a_group_tagged_outside_the_scope_rejected.py",
       "api": null,
       "action": null,
       "resource": "arn",
       "actionHasResourceType": null,
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/bedrock__iam/check_get_model_invocation_job_policy_naming_another_job_rejected.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/bedrock__iam/check_list_foundation_models_after_identity_policy_removed_rejected.py",
+      "api": null,
+      "action": null,
+      "resource": null,
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
     },
     {
       "check": "behavioral/codedeploy__lambda/check_hook_role_without_report_permission_denied_and_traffic_held.py",
@@ -7907,7 +9526,23 @@
       "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
     },
     {
+      "check": "behavioral/cognito-idp__iam/check_admin_add_user_to_group_denied_while_the_policy_names_another_pool.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/config__iam/check_delete_config_rule_denied_for_a_rule_outside_the_policy_resource.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/config__iam/check_put_config_rule_update_denied_for_a_rule_outside_the_policy_resource.py",
       "api": null,
       "action": null,
       "resource": "arn",
@@ -8022,6 +9657,118 @@
       "message": "User with accountId: {} is not authorized to perform StopQuery on resources ."
     },
     {
+      "check": "behavioral/iam__notifications/check_get_configuration_outside_role_policy_resource_denied.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__notifications/check_list_tags_outside_role_policy_configuration_arn_denied.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__notifications/check_role_with_no_policies_is_denied_user_notifications_actions.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__payment-cryptography/check_create_key_with_tags_lacking_tag_resource_permission_denied.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__payment-cryptography/check_explicit_deny_on_one_alias_overrides_allow_for_delete_alias.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__payment-cryptography/check_request_tag_condition_deny_refuses_create_key_with_other_team_tag_denied.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__payment-cryptography/check_role_policy_scoped_to_alias_prefix_refuses_alias_outside_prefix.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__personalize-runtime/check_get_action_recommendations_campaign_arn_scoped_allow_rejected.py",
+      "api": null,
+      "action": null,
+      "resource": null,
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
+    },
+    {
+      "check": "behavioral/iam__personalize-runtime/check_get_personalized_ranking_explicit_deny_on_campaign_rejected.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__personalize-runtime/check_get_recommendations_campaign_prefix_allow_other_campaign_rejected.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__polly/check_listings_allowed_only_on_lexicon_arns_denied.py",
+      "api": null,
+      "action": null,
+      "resource": null,
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} {reason}"
+    },
+    {
+      "check": "behavioral/iam__route53/check_change_rrsets_grant_on_name_type_and_action_denies_a_type_it_does_not_list.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__s3outposts__sts/check_list_endpoints_explicit_deny_overrides_allow_rejected.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/iam__savingsplans__sts/check_explicit_deny_on_offering_rates_overrides_wildcard_allow.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/lambda/check_list_durable_executions_qualified_grant_refuses_an_unqualified_request_rejected.py",
       "api": null,
       "action": null,
@@ -8047,6 +9794,38 @@
       "message": "User: {} is not authorized to perform: null"
     },
     {
+      "check": "behavioral/notifications/check_delete_notification_configuration_outside_granted_arn_rejected.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/notifications/check_explicit_deny_on_one_configuration_overrides_wildcard_allow.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/notifications/check_get_managed_child_event_other_subcategory_arn_rejected.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/notifications/check_list_managed_channel_associations_other_configuration_rejected.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
       "check": "behavioral/s3tables/check_put_table_bucket_encryption_with_unsupported_kms_key_rejected.py",
       "api": null,
       "action": null,
@@ -8057,6 +9836,14 @@
     },
     {
       "check": "behavioral/ssm/check_deregister_default_host_management_refused_for_role_without_its_grant.py",
+      "api": null,
+      "action": null,
+      "resource": "arn",
+      "actionHasResourceType": null,
+      "form": "User: {caller} is not authorized to perform: {action} on resource: {resource} {reason}"
+    },
+    {
+      "check": "behavioral/stepfunctions/check_validate_definition_grant_scoped_to_state_machine_arns_denied.py",
       "api": null,
       "action": null,
       "resource": "arn",

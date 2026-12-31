@@ -1578,6 +1578,20 @@ class RdsCfnProvisionerTest {
         verify(rdsService, never()).createDbClusterParameterGroup(any(), any(), any(), any());
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "DBParameterGroup | Description | {\"Family\":\"postgres16\"}",
+            "DBParameterGroup | Family | {\"Description\":\"params\"}",
+            "DBClusterParameterGroup | Description | {\"Family\":\"aurora-postgresql16\",\"Parameters\":{}}",
+            "DBClusterParameterGroup | Family | {\"Description\":\"params\",\"Parameters\":{}}"})
+    void aParameterGroupWithoutARequiredPropertyIsRefused(String type, String property, String properties) {
+        StackResource r = provision("Pg", "AWS::RDS::" + type, properties);
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals("Model validation failed (#: required key [" + property + "] not found)", r.getStatusReason());
+        verifyNoInteractions(rdsService);
+    }
+
     @Test
     void parametersThatAreNoMapAreRefusedBeforeTheGroupIsCreated() {
         StackResource r = provision("Pg", "AWS::RDS::DBParameterGroup", """

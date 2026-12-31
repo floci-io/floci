@@ -21,14 +21,12 @@ import tools.jackson.databind.node.ObjectNode;
 import java.net.URI;
 import java.time.Duration;
 
+import static io.floci.aws.services.cloudcontrol.CloudControlRequests.JSON;
+import static io.floci.aws.services.cloudcontrol.CloudControlRequests.cloudControl;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
-import static io.restassured.RestAssured.given;
-import static io.restassured.config.EncoderConfig.encoderConfig;
-import static io.restassured.config.RestAssuredConfig.config;
-import static io.restassured.http.ContentType.TEXT;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
@@ -51,7 +49,6 @@ class CloudControlHandlerAuthorizationIntegrationTest {
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final String JSON = "application/x-amz-json-1.0";
     private static final String ACCOUNT = "000000000000";
     private static final String ROOT = auth(ACCOUNT, "cloudcontrol");
     private static final String CLOUD_CONTROL = statement("Allow", "cloudformation:*", "*");
@@ -136,8 +133,10 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         String role = role(cloudFormationTrust(), statement("Allow", "*", "*"));
         ObjectNode named = request("AWS::Logs::LogGroup", role).put("Identifier", uniqueName("cc-group"));
 
-        for (String operation : new String[]{"CreateResource", "GetResource", "DeleteResource", "ListResources"}) {
-            cloudControl(operation, named.deepCopy().put("DesiredState", "{}"), auth(key, "cloudcontrol"))
+        for (String operation : new String[]{"CreateResource", "GetResource", "UpdateResource", "DeleteResource",
+                "ListResources"}) {
+            cloudControl(operation, named.deepCopy().put("DesiredState", "{}").put("PatchDocument", "[]"),
+                    auth(key, "cloudcontrol"))
                     .statusCode(400)
                     .body("__type", equalTo("AccessDeniedException"))
                     .body("message", containsString("is not authorized to perform: iam:PassRole on resource: " + role));
@@ -195,6 +194,23 @@ class CloudControlHandlerAuthorizationIntegrationTest {
     }
 
     @Test
+    void anUpdateNeedsItsHandlersCallAllowedToTheRole() {
+        String name = uniqueName("cc-param");
+        String arn = "arn:aws:ssm:us-east-1:" + ACCOUNT + ":parameter/" + name;
+        create("AWS::SSM::Parameter", properties("Name", name).put("Type", "String").put("Value", "v"), null, ROOT);
+        String reader = role(cloudFormationTrust(), statement("Allow", "ssm:GetParameter", arn));
+        String writer = role(cloudFormationTrust(), statement("Allow", "ssm:PutParameter", arn));
+
+        JsonNode denied = update("AWS::SSM::Parameter", name, reader);
+        assertEquals("FAILED", denied.path("OperationStatus").asString(), denied::toString);
+        assertEquals("GeneralServiceException", denied.path("ErrorCode").asString());
+        assertEquals("Error occurred during operation 'PutParameter'.", denied.path("StatusMessage").asString());
+
+        JsonNode updated = update("AWS::SSM::Parameter", name, writer);
+        assertEquals("SUCCESS", updated.path("OperationStatus").asString(), updated::toString);
+    }
+
+    @Test
     void aRoleCloudFormationCannotAssumeIsRefusedBeforeItsHandlerRuns() {
         String role = role("""
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
@@ -204,9 +220,10 @@ class CloudControlHandlerAuthorizationIntegrationTest {
                 + "CloudFormation permission to assume it";
         ObjectNode named = request("AWS::Logs::LogGroup", role).put("Identifier", uniqueName("cc-group"));
 
-        for (String operation : new String[]{"CreateResource", "GetResource", "DeleteResource", "ListResources"}) {
-            cloudControl(operation, named.deepCopy().put("DesiredState", "{}"), ROOT)
-                    .statusCode(400)
+        for (String operation : new String[]{"CreateResource", "GetResource", "UpdateResource", "DeleteResource",
+                "ListResources"}) {
+            cloudControl(operation, named.deepCopy().put("DesiredState", "{}").put("PatchDocument", "[]"), ROOT)
+                    .statusCode(403)
                     .body("__type", equalTo("AccessDeniedException"))
                     .body("message", equalTo(message));
         }
@@ -221,13 +238,33 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         String withDescribe = role(cloudFormationTrust(), statement("Allow", "logs:DescribeLogGroups", "*"));
 
         cloudControl("GetResource", request("AWS::Logs::LogGroup", withoutDescribe).put("Identifier", group), ROOT)
-                .statusCode(400)
+                .statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
                 .body("message", matchesPattern("AWS::Logs::LogGroup Handler returned status FAILED: Access denied for "
                         + "operation 'logs:DescribeLogGroups'\\. \\(HandlerErrorCode: AccessDenied, RequestToken: "
                         + UUID_PATTERN + "\\)"));
         cloudControl("GetResource", request("AWS::Logs::LogGroup", withDescribe).put("Identifier", group), ROOT)
                 .statusCode(200);
+    }
+
+    @Test
+    void aListingNeedsItsHandlersCallAllowedToTheRoleAndRelaysTheServicesRefusal() {
+        String withoutDescribe = role(cloudFormationTrust(), statement("Allow", "logs:ListTagsForResource", "*"));
+        String withDescribe = role(cloudFormationTrust(), statement("Allow", "logs:DescribeLogGroups", "*"));
+        String roleName = withoutDescribe.substring(withoutDescribe.lastIndexOf('/') + 1);
+
+        cloudControl("ListResources", request("AWS::Logs::LogGroup", withoutDescribe), ROOT)
+                .statusCode(400)
+                .body("__type", equalTo("InvalidRequestException"))
+                .body("message", matchesPattern("AWS::Logs::LogGroup Handler returned status FAILED: User: "
+                        + "arn:aws:sts::" + ACCOUNT + ":assumed-role/" + roleName + "/\\S+ is not authorized to "
+                        + "perform: logs:DescribeLogGroups .+ \\(Service: CloudWatchLogs, Status Code: 400, "
+                        + "Request ID: " + UUID_PATTERN + "\\) \\(SDK Attempt Count: 1\\) \\(HandlerErrorCode: "
+                        + "InvalidRequest, RequestToken: " + UUID_PATTERN + "\\)"));
+        // Allowed, the listing goes on to enumerate, which Floci does not do for this type.
+        cloudControl("ListResources", request("AWS::Logs::LogGroup", withDescribe), ROOT)
+                .statusCode(400)
+                .body("__type", equalTo("UnsupportedActionException"));
     }
 
     @Test
@@ -308,23 +345,19 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         return ended;
     }
 
+    /** The terminal event of an update, made as {@code role}, that replaces the resource's {@code Value}. */
+    private static JsonNode update(String type, String identifier, String role) {
+        JsonNode accepted = event(cloudControl("UpdateResource", request(type, role).put("Identifier", identifier)
+                .put("PatchDocument", "[{\"op\":\"replace\",\"path\":\"/Value\",\"value\":\"w\"}]"), ROOT));
+        assertEquals("IN_PROGRESS", accepted.path("OperationStatus").asString(), accepted::toString);
+        return CloudControlWaits.awaitCreateProgress(accepted.path("RequestToken").asString(), JSON, ROOT, TIMEOUT);
+    }
+
     private static JsonNode delete(String type, String identifier, String role, String authorization) {
         return event(cloudControl("DeleteResource", request(type, role).put("Identifier", identifier), authorization));
     }
 
     private static JsonNode event(ValidatableResponse response) {
         return MAPPER.readTree(response.statusCode(200).extract().asString()).path("ProgressEvent");
-    }
-
-    private static ValidatableResponse cloudControl(String operation, ObjectNode request, String authorization) {
-        return given()
-                .config(config().encoderConfig(encoderConfig().encodeContentTypeAs(JSON, TEXT)))
-                .contentType(JSON)
-                .header("X-Amz-Target", "CloudApiService." + operation)
-                .header("Authorization", authorization)
-                .body(request.toString())
-        .when()
-                .post("/")
-        .then();
     }
 }

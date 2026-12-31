@@ -12,6 +12,7 @@ import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.IdentityPoolTokenKeys;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.OidcIssuerKeyLookup;
 import io.floci.aws.core.common.QueryConstraintCheck;
@@ -59,8 +60,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -91,6 +94,7 @@ public class StsQueryHandler {
     private final WebIdentityTrustPolicyEvaluator webIdentityTrustEvaluator;
     private final WebIdentityTokenVerifier tokenVerifier;
     private final OidcIssuerKeyLookup oidcIssuerKeys;
+    private final IdentityPoolTokenKeys identityPoolKeys;
     private final JwtSignatureVerifier registeredIssuerKeys;
     private final SAMLProviderService samlProviderService;
     private final SAMLTrustPolicyEvaluator samlTrustEvaluator;
@@ -116,6 +120,7 @@ public class StsQueryHandler {
                            WebIdentityTrustPolicyEvaluator webIdentityTrustEvaluator,
                            WebIdentityTokenVerifier tokenVerifier,
                            OidcIssuerKeyLookup oidcIssuerKeys,
+                           IdentityPoolTokenKeys identityPoolKeys,
                            JwtSignatureVerifier registeredIssuerKeys,
                            SAMLProviderService samlProviderService,
                            SAMLTrustPolicyEvaluator samlTrustEvaluator,
@@ -125,9 +130,9 @@ public class StsQueryHandler {
                            RequestContext requestContext,
                            CurrentVertxRequest currentRequest) {
         this(iamService, accountResolver, regionResolver, config, trustPolicyEvaluator, webIdentityTrustEvaluator,
-                tokenVerifier, oidcIssuerKeys, registeredIssuerKeys, samlProviderService, samlTrustEvaluator,
-                delegationRequestService, centralRootAccess, tokenIssuer, requestContext, currentRequest,
-                Clock.systemUTC());
+                tokenVerifier, oidcIssuerKeys, identityPoolKeys, registeredIssuerKeys, samlProviderService,
+                samlTrustEvaluator, delegationRequestService, centralRootAccess, tokenIssuer, requestContext,
+                currentRequest, Clock.systemUTC());
     }
 
     StsQueryHandler(IamService iamService, AccountResolver accountResolver, RegionResolver regionResolver,
@@ -135,6 +140,7 @@ public class StsQueryHandler {
                     WebIdentityTrustPolicyEvaluator webIdentityTrustEvaluator,
                     WebIdentityTokenVerifier tokenVerifier,
                     OidcIssuerKeyLookup oidcIssuerKeys,
+                    IdentityPoolTokenKeys identityPoolKeys,
                     JwtSignatureVerifier registeredIssuerKeys,
                     SAMLProviderService samlProviderService,
                     SAMLTrustPolicyEvaluator samlTrustEvaluator,
@@ -152,6 +158,7 @@ public class StsQueryHandler {
         this.webIdentityTrustEvaluator = webIdentityTrustEvaluator;
         this.tokenVerifier = tokenVerifier;
         this.oidcIssuerKeys = oidcIssuerKeys;
+        this.identityPoolKeys = identityPoolKeys;
         this.registeredIssuerKeys = registeredIssuerKeys;
         this.samlProviderService = samlProviderService;
         this.samlTrustEvaluator = samlTrustEvaluator;
@@ -202,6 +209,10 @@ public class StsQueryHandler {
         Response validation = validateDeclaredConstraints("AssumeRole", params);
         if (validation != null) {
             return validation;
+        }
+        Response policyArns = policyArnRefusal("AssumeRole", params, arn -> true);
+        if (policyArns != null) {
+            return policyArns;
         }
         Response duplicateTags = refuseDuplicateTagKeys(params);
         if (duplicateTags != null) {
@@ -270,6 +281,11 @@ public class StsQueryHandler {
         Response collision = refuseInheritedTagCollision(inheritedTags, params);
         if (collision != null) {
             return collision;
+        }
+        Response missingPolicy = policyArnRefusal("AssumeRole", params,
+                arn -> iamService.managedSessionPolicyExists(roleArn, arn));
+        if (missingPolicy != null) {
+            return missingPolicy;
         }
 
         String sessionRoleArn = canonicalRoleArn(role, accountId, roleName);
@@ -985,6 +1001,10 @@ public class StsQueryHandler {
         if (validation != null) {
             return validation;
         }
+        Response policyArns = policyArnRefusal("AssumeRoleWithWebIdentity", params, arn -> true);
+        if (policyArns != null) {
+            return policyArns;
+        }
         Response roleArnShape = validateIamRoleArn(getParam(params, "RoleArn"));
         if (roleArnShape != null) {
             return roleArnShape;
@@ -1049,6 +1069,11 @@ public class StsQueryHandler {
         Instant expiration = clock.instant().plusSeconds(claimedDuration == null ? durationSeconds
                 : Math.min(durationSeconds, claimedDuration));
 
+        Response missingPolicy = policyArnRefusal("AssumeRoleWithWebIdentity", params,
+                arn -> iamService.managedSessionPolicyExists(roleArn, arn));
+        if (missingPolicy != null) {
+            return missingPolicy;
+        }
         String sessionRoleArn = canonicalRoleArn(role, accountId, roleName);
         String assumedRoleArn = assumedRoleArn(sessionRoleArn, accountId, roleName, sessionName);
         String assumedRoleId = assumedRoleId(role, sessionName);
@@ -1071,6 +1096,7 @@ public class StsQueryHandler {
         String sourceIdentity = verified != null ? verified.sourceIdentity() : null;
         recordSourceIdentity(accessKeyId, federatedSourceIdentity("sts:AssumeRoleWithWebIdentity").orElse(null),
                 sourceIdentity);
+        iamService.recordWebIdentityKeys(accessKeyId, verified != null ? verified.sessionKeys() : Map.of());
         iamService.recordWebIdentityProvider(accessKeyId,
                 webIdentityProvider(verified, provider, sessionRoleArn, accountId));
 
@@ -1105,6 +1131,9 @@ public class StsQueryHandler {
             return provider;
         }
         String issuerName = stripScheme(verified.issuer());
+        if (verified.ofIdentityPool()) {
+            return issuerName;
+        }
         String oidcProviderArn = AwsArnUtils.Arn.global(
                 AwsArnUtils.partitionOrDefault(roleArn, regionResolver.getPartition()),
                 "iam", accountId, "oidc-provider/" + issuerName).toString();
@@ -1135,7 +1164,8 @@ public class StsQueryHandler {
     private record VerifiedWebIdentity(String issuer, String subject, String audience,
                                        Map<String, String> principalTags,
                                        List<String> transitiveTagKeys, String sourceIdentity,
-                                       String sessionName, Integer sessionDuration) {}
+                                       String sessionName, Integer sessionDuration,
+                                       Map<String, List<String>> sessionKeys, boolean ofIdentityPool) {}
 
     private record WebIdentityOutcome(VerifiedWebIdentity verified, IamRole role, Response denial) {
 
@@ -1176,6 +1206,17 @@ public class StsQueryHandler {
         return keys;
     }
 
+    /** Those of the token's keys that its session's requests carry on, each under its full name. */
+    private static Map<String, List<String>> sessionKeys(String issuerKeyPrefix,
+                                                         IamAuthorizedActions.WebIdentityClaims mapping,
+                                                         Map<String, List<String>> conditionClaims) {
+        Map<String, List<String>> keys = new LinkedHashMap<>();
+        mapping.keys().stream()
+                .filter(key -> key.session() && conditionClaims.containsKey(key.key()))
+                .forEach(key -> keys.put(issuerKeyPrefix + ":" + key.key(), conditionClaims.get(key.key())));
+        return keys;
+    }
+
     /** A claim's value, or each value of an array claim, as text; none for a claim missing, null or an object. */
     private static List<String> claimValues(JsonNode claim) {
         if (claim.isArray()) {
@@ -1205,16 +1246,25 @@ public class StsQueryHandler {
                 AwsArnUtils.partitionOrDefault(role.map(IamRole::getArn).orElse(roleArn),
                         regionResolver.getPartition()),
                 "iam", roleAccountId, "oidc-provider/" + issuerKeyPrefix).toString();
-        Optional<RSAPublicKey> key = oidcIssuerKeys.findVerificationKey(issuer.get());
-        List<String> acceptedAudiences = List.of(STS_AUDIENCE);
+        // An identity pool's token is trusted as its issuer's name, which AWS provides, and is for that pool.
+        // It is found by the audience, so a token claiming a pool Floci has is never taken unverified.
+        Optional<IdentityPoolTokenKeys.PoolKey> poolKey = identityPoolKey(token, issuer.get());
+        if (poolKey.isPresent() && poolKey.get().key() == null) {
+            return WebIdentityOutcome.deny(AwsQueryResponse.error("InvalidIdentityToken",
+                    "The web identity token signature is invalid", AwsNamespaces.STS, 400));
+        }
+        String federatedPrincipal = poolKey.isPresent() ? issuerKeyPrefix : oidcProviderArn;
+        Optional<RSAPublicKey> key = poolKey.map(IdentityPoolTokenKeys.PoolKey::key)
+                .or(() -> oidcIssuerKeys.findVerificationKey(issuer.get()));
+        List<String> acceptedAudiences = List.of(poolKey.map(IdentityPoolTokenKeys.PoolKey::identityPoolId)
+                .orElse(STS_AUDIENCE));
         // IAM stores a provider's URL without its scheme and accepts only https, so only an https
         // issuer names one.
         Optional<OpenIDConnectProvider> provider = key.isPresent() || !config.services().iam().enforcementEnabled()
                 || !issuer.get().startsWith("https://")
                 ? Optional.empty() : iamService.findOpenIDConnectProvider(roleAccountId, oidcProviderArn);
         if (provider.isPresent()) {
-            key = tokenVerifier.namesNoKey(token) ? registeredIssuerKey(issuer.get(), null)
-                    : tokenVerifier.peekKeyId(token).flatMap(keyId -> registeredIssuerKey(issuer.get(), keyId));
+            key = FederatedLoginVerifier.publishedKey(tokenVerifier, registeredIssuerKeys, issuer.get(), token);
             if (key.isEmpty()) {
                 return WebIdentityOutcome.deny(AwsQueryResponse.error("InvalidIdentityToken",
                         "Couldn't retrieve verification key from your identity provider, please reference "
@@ -1254,7 +1304,7 @@ public class StsQueryHandler {
         String roleAuthorizedByIdp = webIdentityRoleAuthorized(claims.claims(), roleArn);
 
         if (role.isEmpty() || !IamService.roleArnMatches(roleArn, role.get())) {
-            logStsRefusal(oidcProviderArn, claims.subject(), iamAction, "role", roleArn,
+            logStsRefusal(federatedPrincipal, claims.subject(), iamAction, "role", roleArn,
                     unmatchedRole(role.orElse(null)));
             return WebIdentityOutcome.deny(accessDenied(iamAction, roleArn));
         }
@@ -1285,28 +1335,53 @@ public class StsQueryHandler {
                 sourceIdentity), claims.principalTags()));
         requestKeys.put(IamAuthorizedActions.webIdentitySession().role().key(), List.of(roleAuthorizedByIdp));
         if (sourceIdentity != null && !webIdentityTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
-                role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
+                role.get().getAssumeRolePolicyDocument(), federatedPrincipal, issuerKeyPrefix, conditionClaims,
                 sessionName, requestKeys)) {
-            return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
+            return WebIdentityOutcome.deny(webIdentityTrustRefusal(federatedPrincipal, claims.subject(),
                     sourceIdentityKey.action(), roleArn));
         }
-        if (!webIdentityTrustEvaluator.allows(role.get().getAssumeRolePolicyDocument(),
-                oidcProviderArn, issuerKeyPrefix, conditionClaims, sessionName, requestKeys)) {
-            return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
+        if (!webIdentityTrustEvaluator.allows(role.get().getAssumeRolePolicyDocument(), federatedPrincipal,
+                issuerKeyPrefix, conditionClaims, sessionName, requestKeys,
+                poolKey.map(pool -> crossAccountPoolKeys(pool, roleAccountId, issuerKeyPrefix)).orElse(List.of()))) {
+            return WebIdentityOutcome.deny(webIdentityTrustRefusal(federatedPrincipal, claims.subject(),
                     IamAuthorizedActions.actionFor("sts", "AssumeRoleWithWebIdentity"), roleArn));
         }
         if (!claims.principalTags().isEmpty() && taggingKey != null
                 && !webIdentityTrustEvaluator.allowsCompanion(taggingKey.action(),
-                        role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
+                        role.get().getAssumeRolePolicyDocument(), federatedPrincipal, issuerKeyPrefix, conditionClaims,
                         sessionName, requestKeys)) {
-            return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
+            return WebIdentityOutcome.deny(webIdentityTrustRefusal(federatedPrincipal, claims.subject(),
                     taggingKey.action(), roleArn));
         }
 
         return WebIdentityOutcome.allow(
                 new VerifiedWebIdentity(claims.issuer(), claims.subject(), audience,
                         claims.principalTags(), claims.transitiveTagKeys(), sourceIdentity, sessionName,
-                        sessionDuration), role.get());
+                        sessionDuration, sessionKeys(issuerKeyPrefix, claimKeys, conditionClaims),
+                        poolKey.isPresent()), role.get());
+    }
+
+    private Optional<IdentityPoolTokenKeys.PoolKey> identityPoolKey(String token, String issuer) {
+        return tokenVerifier.peekClaims(token).stream()
+                .flatMap(claims -> IamAuthorizedActions.webIdentityClaims().audience().stream().map(claims::path))
+                .flatMap(claim -> claimValues(claim).stream())
+                .flatMap(audience -> identityPoolKeys.findSigningKey(issuer, audience).stream())
+                .findFirst();
+    }
+
+    /**
+     * The condition keys a role has to evaluate one of to be assumed with the token of another account's pool: "If AWS
+     * STS determines that the request is cross-account, it checks to see if the role trust policy has an aud condition.
+     * The assume-role call fails if no such condition is present in the role trust policy." (Cognito Developer Guide,
+     * IAM roles). None in the pool's own account, where "AWS STS doesn't enforce this restriction".
+     */
+    private static List<String> crossAccountPoolKeys(IdentityPoolTokenKeys.PoolKey pool, String roleAccountId,
+                                                     String issuerKeyPrefix) {
+        if (roleAccountId.equals(pool.accountId())) {
+            return List.of();
+        }
+        return IamAuthorizedActions.sharedOidcProviderKeys(pool.listedIssuer()).stream()
+                .map(key -> issuerKeyPrefix + key.substring(key.lastIndexOf(':'))).toList();
     }
 
     /**
@@ -1421,23 +1496,6 @@ public class StsQueryHandler {
     }
 
     /**
-     * The key an issuer registered with {@code CreateOpenIDConnectProvider} publishes under
-     * {@code keyId}, fetched from its {@code jwks_uri}; for a token naming no key (a null {@code keyId}: no
-     * {@code kid}, or a null one), the key it publishes when its set holds only one. A {@code kid} that is no key id
-     * names a key no issuer publishes, so its token gets none. The IAM User Guide names no {@code kid} rule, so this
-     * follows OpenID Connect Core 1.0, which asks for one only where the key set holds several. Empty when the keys
-     * cannot be fetched or none is that key, which AWS answers as {@code InvalidIdentityToken}.
-     */
-    private Optional<RSAPublicKey> registeredIssuerKey(String issuer, String keyId) {
-        try {
-            return registeredIssuerKeys.signingKey(issuer, keyId);
-        } catch (JwtSignatureVerifier.JwtVerificationException e) {
-            LOG.debugv("Cannot fetch the keys of OIDC issuer {0}: {1}", issuer, e.getMessage());
-            return Optional.empty();
-        }
-    }
-
-    /**
      * The tags of the role being assumed under the keys the generated table gives its type, as a trust policy reads
      * them on that role; empty for a role with none.
      */
@@ -1489,6 +1547,10 @@ public class StsQueryHandler {
         Response validation = validateDeclaredConstraints("AssumeRoleWithSAML", params);
         if (validation != null) {
             return validation;
+        }
+        Response policyArns = policyArnRefusal("AssumeRoleWithSAML", params, arn -> true);
+        if (policyArns != null) {
+            return policyArns;
         }
         String roleArn = getParam(params, "RoleArn");
         String principalArn = getParam(params, "PrincipalArn");
@@ -1586,6 +1648,11 @@ public class StsQueryHandler {
         if (session.tooLarge()) {
             return session.refusal();
         }
+        Response missingPolicy = policyArnRefusal("AssumeRoleWithSAML", params,
+                arn -> iamService.managedSessionPolicyExists(getParam(params, "RoleArn"), arn));
+        if (missingPolicy != null) {
+            return missingPolicy;
+        }
 
         Instant requestedExpiration = clock.instant().plusSeconds(durationSeconds);
         Instant expiration = verified.expiration().isBefore(requestedExpiration) ? verified.expiration() : requestedExpiration;
@@ -1647,8 +1714,17 @@ public class StsQueryHandler {
         if (validation != null) {
             return validation;
         }
+        Response policyArns = policyArnRefusal("GetFederationToken", params, arn -> true);
+        if (policyArns != null) {
+            return policyArns;
+        }
         String name = getParam(params, "Name");
         int durationSeconds = longTermTokenDuration(params);
+        Response missingPolicy = policyArnRefusal("GetFederationToken", params,
+                arn -> iamService.managedSessionPolicyExists(null, arn));
+        if (missingPolicy != null) {
+            return missingPolicy;
+        }
 
         String accessKeyId = "ASIA" + randomId(16);
         String secretKey = randomSecret(40);
@@ -2084,6 +2160,27 @@ public class StsQueryHandler {
         return AwsQueryLists.members(params, "Audience", null).stream()
                 .map(member -> Objects.requireNonNullElse(params.getFirst(member.prefix()), ""))
                 .toList();
+    }
+
+    /**
+     * The refusal of the managed session policies {@code operation}'s request names, where AWS's evaluation suite
+     * records STS refusing such a request ({@link StsPolicyArnAnswers}); null where it records none. Whether a policy
+     * exists is answered by {@code exists}: each handler asks it of every ARN, "it does", before anything else it
+     * reads, so only the number and the form of the ARNs are refused there, and asks again of the policies the session
+     * is to have once the caller may have it, so a caller the role does not trust learns nothing of its account's
+     * policies. Where the suite records it, it records neither order apart.
+     */
+    private Response policyArnRefusal(String operation, MultivaluedMap<String, String> params,
+                                      Predicate<String> exists) {
+        OptionalInt limit = StsRequestShapes.policyArnLimit(operation);
+        if (limit.isEmpty()) {
+            return null;
+        }
+        return StsPolicyArnAnswers.refusal(operation, managedSessionPolicyArns(params), limit.getAsInt(),
+                        exists)
+                .map(refusal -> AwsQueryResponse.error(refusal.code(), refusal.message(), AwsNamespaces.STS,
+                        refusal.status()))
+                .orElse(null);
     }
 
     /** The ARNs of the managed session policies the request names, whether or not a policy has them. */

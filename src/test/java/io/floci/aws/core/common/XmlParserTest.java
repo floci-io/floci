@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -226,6 +227,7 @@ class XmlParserTest {
         assertNull(XmlParser.parseDocumentElementTree(trailingElement));
         assertNull(XmlParser.parseDocumentElementTree(trailingText));
         assertNull(XmlParser.parseDocumentElementTree("<Root><Item></Root>"));
+        assertNull(XmlParser.parseDocumentElementTree("<Root><Item>a&unknown;</Item></Root>"));
         assertNull(XmlParser.parseDocumentElementTree(""));
         assertNull(XmlParser.parseDocumentElementTree(null));
     }
@@ -241,7 +243,7 @@ class XmlParserTest {
                 </Delete>
                 """;
 
-        List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(xml);
+        List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(XmlParser.parseDocumentElementTree(xml));
 
         assertEquals(2, entries.size());
         assertEquals(new XmlParser.KeyVersion("a.txt", "v1"), entries.get(0));
@@ -258,7 +260,7 @@ class XmlParserTest {
                 </Delete>
                 """;
 
-        List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(xml);
+        List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(XmlParser.parseDocumentElementTree(xml));
 
         assertEquals(List.of(
                 new XmlParser.KeyVersion("a.txt", null, "\"abc\""),
@@ -300,7 +302,7 @@ class XmlParserTest {
                 </Delete>
                 """;
 
-        List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(xml);
+        List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(XmlParser.parseDocumentElementTree(xml));
 
         assertEquals(1, entries.size());
         assertEquals("no-version.txt", entries.get(0).key());
@@ -317,7 +319,7 @@ class XmlParserTest {
                 </Delete>
                 """;
 
-        List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(xml);
+        List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(XmlParser.parseDocumentElementTree(xml));
 
         assertEquals(2, entries.size());
         assertEquals("v1", entries.get(0).versionId());
@@ -326,9 +328,9 @@ class XmlParserTest {
 
     @Test
     void extractDeleteObjectEntriesEmptyWhenNoObjects() {
-        assertTrue(XmlParser.extractDeleteObjectEntries("<Delete><Quiet>true</Quiet></Delete>").isEmpty());
-        assertTrue(XmlParser.extractDeleteObjectEntries(null).isEmpty());
-        assertTrue(XmlParser.extractDeleteObjectEntries("").isEmpty());
+        for (String xml : Arrays.asList("<Delete><Quiet>true</Quiet></Delete>", null, "")) {
+            assertTrue(XmlParser.extractDeleteObjectEntries(XmlParser.parseDocumentElementTree(xml)).isEmpty());
+        }
     }
 
     // --- extractPairsPerGroup ---

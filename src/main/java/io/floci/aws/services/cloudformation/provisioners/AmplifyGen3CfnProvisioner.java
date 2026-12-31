@@ -13,7 +13,6 @@ import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -41,7 +40,7 @@ import java.util.regex.Pattern;
  * update needs a new {@code AppName} to replace it.
  */
 @ApplicationScoped
-public class AmplifyGen3CfnProvisioner implements CfnResourceProvisioner {
+public class AmplifyGen3CfnProvisioner implements CfnSnapshotUndo {
 
     private static final String APP = "AWS::AmplifyGen3::App";
     private static final String ENVIRONMENT = "AWS::AmplifyGen3::Environment";
@@ -345,43 +344,23 @@ public class AmplifyGen3CfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT);
-        ReplacementCleanup.clear(resource);
+    public String snapshotAttribute() {
+        return SNAPSHOT;
     }
 
-    @Override
-    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT);
-    }
-
-    /** With neither a replacement nor a snapshot the update failed before it changed anything. */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (!ReplacementCleanup.rollback(resource, this::delete)) {
-            restoreSnapshot(resource);
-        }
-        return true;
+        return undoUpdate(resource);
     }
 
-    /** The snapshot is spent only once it was written back, so that a restore that fails can be tried again. */
-    private void restoreSnapshot(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
-        if (snapshot == null) {
-            return;
-        }
+    @Override
+    public void restore(StackResource resource, JsonNode snapshot) {
         Named named = Named.of(resource.getPhysicalId());
-        try {
-            if (APP.equals(resource.getResourceType())) {
-                gen3.restore(MAPPER.treeToValue(snapshot, Gen3App.class), named.region());
-            } else {
-                gen3.restore(named.app(), MAPPER.treeToValue(snapshot, Gen3Environment.class), named.region());
-            }
-        } catch (JacksonException e) {
-            throw new IllegalStateException("Could not read the Amplify Gen 3 update snapshot for "
-                    + resource.getLogicalId(), e);
+        if (APP.equals(resource.getResourceType())) {
+            gen3.restore(MAPPER.treeToValue(snapshot, Gen3App.class), named.region());
+        } else {
+            gen3.restore(named.app(), MAPPER.treeToValue(snapshot, Gen3Environment.class), named.region());
         }
-        resource.getAttributes().remove(SNAPSHOT);
     }
 
     /** What an ARN names: {@code app/<app>}, followed by {@code /environment/<environment>} for an environment. */

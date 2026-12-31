@@ -310,15 +310,12 @@ class SnsHttpDeliveryRetryTest {
         await().atMost(Duration.ofSeconds(10)).until(() -> attempts.get() == expected);
     }
 
-    private void awaitPendingRetries(int expected) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (snsService.pendingRetryCount() != expected) {
-            if (System.nanoTime() > deadline) {
-                throw new AssertionError("expected " + expected + " pending retries, found "
-                        + snsService.pendingRetryCount());
-            }
-            Thread.sleep(10);
-        }
+    /** The service counts a retry before it hands it to the scheduler, so the held one is waited for too. */
+    private void awaitPendingRetries(int expected) {
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            assertEquals(expected, snsService.pendingRetryCount(), "retries the service counts");
+            assertEquals(expected, heldRetries.size(), "retries the scheduler holds");
+        });
     }
 
     private void runHeldRetries() {

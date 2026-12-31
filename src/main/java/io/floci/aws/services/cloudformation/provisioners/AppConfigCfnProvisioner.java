@@ -43,7 +43,7 @@ import java.util.Set;
  * accepted and not stored. So is the {@code DeletionProtectionCheck} of an environment or profile.
  */
 @ApplicationScoped
-public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
+public class AppConfigCfnProvisioner implements CfnSnapshotUndo {
 
     private static final String APPLICATION = "AWS::AppConfig::Application";
     private static final String ENVIRONMENT = "AWS::AppConfig::Environment";
@@ -145,7 +145,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
         String applicationId = requiredText(ENVIRONMENT, props, "ApplicationId", 0, ctx);
         String name = requiredText(ENVIRONMENT, props, "Name", NAME_MAX_LENGTH, ctx);
         String description = optionalText(ENVIRONMENT, props, "Description", DESCRIPTION_MAX_LENGTH, ctx);
-        Object monitors = jsonValue(resolved(props, "Monitors", ctx));
+        Object monitors = jsonValue(ctx.resolvedProperty(props, "Monitors"));
         allowed(ENVIRONMENT, "DeletionProtectionCheck", text(props, "DeletionProtectionCheck", ctx),
                 DELETION_PROTECTION_CHECKS);
         ObjectNode createOnly = MAPPER.createObjectNode().put("ApplicationId", applicationId);
@@ -210,7 +210,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static Object validators(JsonNode props, ProvisionContext ctx) {
-        JsonNode validators = resolved(props, "Validators", ctx);
+        JsonNode validators = ctx.resolvedProperty(props, "Validators");
         if (validators == null) {
             return null;
         }
@@ -292,22 +292,11 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The resolved property, or null when it is absent or {@code AWS::NoValue}, directly or as the
-     * {@code Fn::If} branch its condition chooses. Every other value is kept as resolved, so a blank
-     * string a parameter supplies is a value, as the same string written literally is. The stack
-     * engine already leaves such properties out before provisioning; omitting them here as well keeps
-     * the same answer for callers that hand over properties directly.
+     * The resolved property as text, or null when the template leaves it out. A blank string a parameter
+     * supplies is a value, as the same string written literally is.
      */
-    private static JsonNode resolved(JsonNode props, String name, ProvisionContext ctx) {
-        if (props == null || !props.has(name)) {
-            return null;
-        }
-        JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
-        return resolved == null || resolved.isNull() || resolved.isMissingNode() ? null : resolved;
-    }
-
     private static String text(JsonNode props, String name, ProvisionContext ctx) {
-        JsonNode value = resolved(props, name, ctx);
+        JsonNode value = ctx.resolvedProperty(props, name);
         return value == null ? null : JsonNodes.asText(value);
     }
 
@@ -352,7 +341,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
      * schema types it as a number, and a parameter supplies it as a string.
      */
     private static Integer minutes(JsonNode props, String name, ProvisionContext ctx) {
-        JsonNode value = resolved(props, name, ctx);
+        JsonNode value = ctx.resolvedProperty(props, name);
         if (value == null) {
             return null;
         }
@@ -367,7 +356,7 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
 
     /** The percentage of targets per interval, from 1 to 100, as AppConfig takes it. */
     private static float growthFactor(JsonNode props, ProvisionContext ctx) {
-        JsonNode value = resolved(props, "GrowthFactor", ctx);
+        JsonNode value = ctx.resolvedProperty(props, "GrowthFactor");
         if (value == null) {
             throw new AwsException("ValidationError", STRATEGY + " requires GrowthFactor", 400);
         }
@@ -423,71 +412,17 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public boolean hasReplacementUpdate(StackResource resource) {
-        return ReplacementCleanup.hasReplacement(resource);
+    public String snapshotAttribute() {
+        return CfnRollback.APPCONFIG_UPDATE_SNAPSHOT_ATTR;
     }
 
-    @Override
-    public String updateCleanupPhysicalId(StackResource resource) {
-        return ReplacementCleanup.cleanupPhysicalId(resource);
-    }
-
-    @Override
-    public UpdateCleanupResult completeUpdate(StackResource resource) {
-        return ReplacementCleanup.complete(resource, this::delete);
-    }
-
-    @Override
-    public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(CfnRollback.APPCONFIG_UPDATE_SNAPSHOT_ATTR);
-        ReplacementCleanup.clear(resource);
-    }
-
-    /**
-     * Keeps the snapshot of an in-place update whose own undo did not complete. The engine restores
-     * the previous resource and reports the rollback failure once; with the snapshot of the state
-     * the update started from, a ContinueUpdateRollback restores that state, instead of finding
-     * nothing to undo or an older snapshot a committed update left on the previous resource.
-     */
-    @Override
-    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        CfnRollback.carryFailedUndoSnapshot(previous, attempted, CfnRollback.APPCONFIG_UPDATE_SNAPSHOT_ATTR);
-    }
-
-    /**
-     * A replacement is undone through the cleanup record and an in-place update from the snapshot
-     * taken before it, which every mutable property is written back from. With neither on the
-     * resource the provision failed before it changed anything, so there is nothing to undo.
-     */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (ReplacementCleanup.rollback(resource, this::delete)) {
-            return true;
-        }
-        restoreSnapshot(resource);
-        return true;
+        return undoUpdate(resource);
     }
 
-    /**
-     * Writes back what the snapshot holds, if the resource carries one. It is spent only once the
-     * restore succeeded: a restore that throws leaves it in place for the next attempt instead of
-     * reporting a rollback that never happened.
-     */
-    private void restoreSnapshot(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.APPCONFIG_UPDATE_SNAPSHOT_ATTR);
-        if (snapshot == null) {
-            return;
-        }
-        try {
-            restore(resource, snapshot);
-        } catch (JacksonException e) {
-            throw new IllegalStateException("Could not read the AppConfig update snapshot for "
-                    + resource.getLogicalId(), e);
-        }
-        resource.getAttributes().remove(CfnRollback.APPCONFIG_UPDATE_SNAPSHOT_ATTR);
-    }
-
-    private void restore(StackResource resource, JsonNode snapshot) {
+    @Override
+    public void restore(StackResource resource, JsonNode snapshot) {
         switch (resource.getResourceType()) {
             case APPLICATION -> {
                 Application prior = MAPPER.treeToValue(snapshot, Application.class);

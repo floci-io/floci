@@ -9,6 +9,7 @@ config.TlsCertificateManager	no account state: the hostnames of Floci's own serv
 core.common.kafka.KarapaceManager	to do: REST proxy containers for the Kafka clusters of its pipes
 services.account.AccountRegions	storage only
 services.account.AccountService	storage only
+services.account.MpaConfigurationService	storage only
 services.amplify.AmplifyDeploymentService	storage only
 services.amplifybackend.AmplifyBackendService	storage only
 services.amplifygen3.AmplifyGen3Service	storage only
@@ -132,6 +133,7 @@ services.rds.telemetry.PostgresTelemetryCollector	to do: the telemetry history i
 services.rdsdata.RdsDataService	to do: open transactions
 services.redshift.RedshiftCredentialBroker	to do: temporary database credentials
 services.redshift.RedshiftDynamoDbZeroEtlConsumer	to do: integration timers and stream positions
+services.redshift.RedshiftEndpointAccessService	storage only
 services.redshift.RedshiftS3AutoCopyConsumer	to do: queued COPY jobs
 services.redshift.RedshiftScheduledActionScheduler	no account state: a sweep over stored records
 services.redshift.RedshiftScheduledActionService	storage only

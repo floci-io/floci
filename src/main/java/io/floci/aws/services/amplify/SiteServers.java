@@ -12,6 +12,8 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RunLabelledContainers;
+import io.floci.aws.services.amplify.RoleCredentials.Access;
+import io.floci.aws.services.amplify.RoleCredentials.Role;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.FlociLabels;
@@ -28,6 +30,8 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -63,17 +67,20 @@ public class SiteServers implements ContainerTeardown, AccountPurgeable {
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerLogStreamer logStreamer;
     private final AmplifySiteFiles files;
+    private final RoleCredentials credentials;
     private final EmulatorConfig config;
     private final RunLabelledContainers runContainers;
     private final Map<String, Server> servers = new ConcurrentHashMap<>();
 
     @Inject
     public SiteServers(ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                       ContainerLogStreamer logStreamer, AmplifySiteFiles files, EmulatorConfig config) {
+                       ContainerLogStreamer logStreamer, AmplifySiteFiles files, RoleCredentials credentials,
+                       EmulatorConfig config) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
         this.files = files;
+        this.credentials = credentials;
         this.config = config;
         this.runContainers = new RunLabelledContainers(lifecycleManager, config, SERVICE, RUN_LABEL, LOG);
     }
@@ -87,17 +94,20 @@ public class SiteServers implements ContainerTeardown, AccountPurgeable {
      * @param resource    names the server on its container
      * @param title       names the server in what is told of it
      * @param image       has {@code node}
-     * @param environment {@code KEY=value} entries
+     * @param role        what it calls AWS as, or null for the placeholder credentials of its account
+     * @param environment {@code KEY=value} entries beside those to call AWS with
      * @param folder      the prefix of the server's files in {@code bucket}
      */
     public record Program(String key, String version, long order, String accountId, String region, String resource,
-                          String title, String image, List<String> environment, String entrypoint, String bucket,
-                          String folder, String logGroup, String logStream) {
+                          String title, String image, Role role, List<String> environment, String entrypoint,
+                          String bucket, String folder, String logGroup, String logStream) {
     }
 
     /** The server of one version. It is known before it starts, so that visitors who come meanwhile wait for it. */
     public static class Server {
         private final Program program;
+        // Of its session.
+        private final String owner = "amplify-server:" + UUID.randomUUID();
         private final CompletableFuture<EndpointInfo> endpoint = new CompletableFuture<>();
         private final AtomicReference<String> containerId = new AtomicReference<>();
         private final AtomicReference<Closeable> log = new AtomicReference<>();
@@ -215,6 +225,8 @@ public class SiteServers implements ContainerTeardown, AccountPurgeable {
             }
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not remove the container {0} of an Amplify server", containerId);
+        } finally {
+            credentials.takeBack(server.owner);
         }
     }
 
@@ -237,7 +249,7 @@ public class SiteServers implements ContainerTeardown, AccountPurgeable {
     private EndpointInfo run(Server server) throws IOException {
         Program program = server.program;
         runContainers.removeLeftovers();
-        ContainerSpec spec = container(program);
+        ContainerSpec spec = container(server);
         String containerId = lifecycleManager.create(spec);
         server.containerId.set(containerId);
         RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
@@ -265,18 +277,24 @@ public class SiteServers implements ContainerTeardown, AccountPurgeable {
         }
     }
 
-    private ContainerSpec container(Program program) {
+    private ContainerSpec container(Server server) throws IOException {
+        Program program = server.program;
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels(SERVICE,
                 program.resource(), program.accountId(), program.region()));
         labels.putAll(runContainers.labels());
+        Optional<String> network = config.services().amplify().dockerNetwork();
+        Access access = credentials.give(server.owner, program.role(), program.accountId(), program.region(),
+                containerBuilder.resolveDockerNetwork(network));
         return containerBuilder.newContainer(program.image())
+                .withEnv(access.environment())
                 .withEnv(program.environment())
+                .withLinkLocalIp(access.linkLocalAddress())
                 .withEntrypoint(List.of("node"))
                 .withCmd(List.of(program.entrypoint()))
                 .withWorkingDir("/" + FOLDER)
                 .withLoopbackPortBinding(PORT, 0)
                 .withInit()
-                .withDockerNetwork(config.services().amplify().dockerNetwork())
+                .withDockerNetwork(network)
                 .withEmbeddedDns()
                 .withHostDockerInternalOnLinux()
                 .withLogRotation()

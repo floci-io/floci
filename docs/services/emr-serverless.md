@@ -6,8 +6,7 @@ EMR Serverless is an AWS service that provides serverless data analytics environ
 
 | Key | Description | Default |
 |-----|-------------|---------|
-| `floci.emrserverless.enabled` | Whether the EMR Serverless API is enabled | `true` |
-| `floci.emrserverless.port` | The port the service is exposed on | `4566` |
+| `floci.services.emrserverless.enabled` | Whether the EMR Serverless API is enabled | `true` |
 | `floci.services.emrserverless.job-run-duration-seconds` | How long a `BATCH` job run stays `RUNNING` before it succeeds; `0` makes it `SUCCESS` as soon as it starts | `0` |
 | `floci.services.emrserverless.runner-mode` | `immediate` moves job runs and sessions through their states without running anything; `docker` runs each job run, and each session's Spark Connect server, in a container (see [Running Spark job runs](#running-spark-job-runs), [Running Hive job runs](#running-hive-job-runs) and [Running a session's Spark Connect server](#running-a-sessions-spark-connect-server)) | `immediate` |
 | `floci.services.emrserverless.docker-network` | Docker network for job run containers | the global default |

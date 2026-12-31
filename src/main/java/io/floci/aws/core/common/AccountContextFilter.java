@@ -63,7 +63,7 @@ public class AccountContextFilter implements ContainerRequestFilter {
     private static final Logger LOG = Logger.getLogger(AccountContextFilter.class);
 
     /** The signing names S3 answers to; an S3 client expects S3's XML error document. */
-    private static final Set<String> S3_SIGNING_NAMES = Set.of("s3", "s3express");
+    static final Set<String> S3_SIGNING_NAMES = Set.of("s3", "s3express");
 
     @Context
     ResourceInfo resourceInfo;

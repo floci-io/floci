@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DeadlineCharSequence;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.ZipEntryStreams;
@@ -723,10 +724,8 @@ public class CodePipelineService implements StoredResourceArns {
             if (!maxResultsNode.isIntegralNumber()) {
                 throw new AwsException("ValidationException", "maxResults must be an integer", 400);
             }
-            int maxResults = JsonNodes.asInt(maxResultsNode, 0);
-            if (maxResults < 1 || maxResults > 100) {
-                throw new AwsException("ValidationException", "maxResults must be between 1 and 100", 400);
-            }
+            Pagination.validatePageSize(JsonNodes.asInt(maxResultsNode, 0),
+                    100, 100, "ValidationException");
         }
         Page page = page(request, executions.size(), 100);
         ObjectNode response = mapper.createObjectNode();

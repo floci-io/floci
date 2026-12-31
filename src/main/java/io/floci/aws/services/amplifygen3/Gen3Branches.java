@@ -30,7 +30,7 @@ import java.util.function.Consumer;
 public class Gen3Branches {
 
     private static final Logger LOG = Logger.getLogger(Gen3Branches.class);
-    private static final String PRODUCTION = "production";
+    static final String PRODUCTION = "production";
     private static final String SOURCE_UPLOAD = "source-upload";
     private static final int MAX_NAME = 128;
 
@@ -188,7 +188,7 @@ public class Gen3Branches {
                 .map(Gen3Branches::again).orElseGet(() -> new Gen3Branch(deployment.accountId(), deployment.region(),
                         deployment.appName(), environment.name(), name, arn(deployment, name),
                         UUID.randomUUID().toString(), gitBranch, EpochSeconds.fromInstant(clock.instant()),
-                        Gen3Branch.CREATING, null, List.of(), null, null));
+                        Gen3Branch.CREATING, null, List.of(), null, null, null, null));
     }
 
     static String arn(Gen3Deployment deployment, String name) {
@@ -242,19 +242,21 @@ public class Gen3Branches {
         }
     }
 
-    /** Has the branch of a deployment that went live use its sign-in settings. Called with the service's lock. */
+    /**
+     * Has the branch of a deployment that went live use its sign-in settings, and notes when the first one did. Called
+     * with the service's lock.
+     */
     void live(Gen3Deployment deployment) {
         if (deployment.backend() == null) {
             return;
         }
         JsonNode auth = deployment.backend().auth();
         Map<String, String> emails = deployment.backend().emailTemplates();
-        if (auth == null && emails == null) {
-            return;
-        }
         store.find(deployment.region(), deployment.appName(), deployment.environmentName(),
                 deployment.backend().branchName()).ifPresent(branch -> {
-                    Gen3Branch changed = auth == null ? branch : branch.withAuth(auth.stringValue(null));
+                    Gen3Branch noted = branch.deployedAt() == null ? branch.deployed(deployment.endedAt()) : branch;
+                    Gen3Branch changed = auth == null ? noted : noted.withAuth(auth.stringValue(null),
+                            Gen3AuthSettings.secrets(auth.stringValue(null), deployment.variables()));
                     store.put(emails == null ? changed : changed.withEmailTemplates(emails));
                 });
     }
@@ -279,7 +281,7 @@ public class Gen3Branches {
         return AmplifyGen3Service.notFound("Branch with name '" + name + "' not found");
     }
 
-    private static boolean isProduction(Gen3Environment environment) {
+    static boolean isProduction(Gen3Environment environment) {
         return Gen3Settings.PRODUCTION.equals(environment.type());
     }
 

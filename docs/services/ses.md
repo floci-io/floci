@@ -697,10 +697,11 @@ APIs its table names.
 A request of the SES API v2 holds `ses:ApiVersion` `2`, on every action it is checked as: the developer guide gives
 that value in a policy allowing "the SES actions of API version 2" and names that version by the `aws sesv2`
 commands, and a measurement on AWS, published with the calls it made, has that policy pass a SendEmail through the
-`sesv2` client and refuse one through `ses`. A request of the SES API v1, the `aws ses` commands, holds `1`: the
-measurement published as the file its probe wrote has a policy on `1` pass a SendEmail through the `ses` client and
-refuse one through `sesv2`, and one allowing them only where the key is absent refuse both. A Query request declaring
-v2's API version in its form, or none, holds `1`, as v1's handler runs it and its members are read as v1's. A request
+`sesv2` client and refuse one through `ses`. A request of the SES API v1, the `aws ses` commands, holds `1`: AWS's
+data perimeter examples restrict v1's sends by a statement on `1` over `SendBulkTemplatedEmail`, `SendEmail`,
+`SendRawEmail` and `SendTemplatedEmail`, all operations of the `ses` client and three of them absent from `sesv2`.
+A Query request declaring v2's API version in its form, or none, holds `1`, as v1's handler runs it and its members
+are read as v1's. A request
 another service sends SES as a role, a state
 machine's `aws-sdk:sesv2` task among them, is not given the key yet. A v2 templated send
 is checked on the template its `Content.Template` (`DefaultContent.Template` for `SendBulkEmail`) names by

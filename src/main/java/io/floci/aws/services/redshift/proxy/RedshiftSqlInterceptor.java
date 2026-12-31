@@ -13,10 +13,12 @@ import java.util.regex.Pattern;
 
 /**
  * Rewrites Redshift-specific table DDL so a plain PostgreSQL backend accepts it, reads of
- * {@code pg_attrdef.adsrc} (which Redshift keeps and PostgreSQL 12 removed), Redshift date
+ * {@code pg_attrdef.adsrc} (which Redshift keeps and PostgreSQL 12 removed), Redshift
+ * {@code QUALIFY} clauses via {@link RedshiftQualifySqlRewriter}, Redshift date
  * syntax ({@code DATEADD}, {@code DATEDIFF} bare datepart keywords and bare {@code SYSDATE}) via
- * {@link RedshiftDateSqlRewriter}, and Redshift conditional expressions ({@code NVL}, {@code NVL2},
- * {@code DECODE}) via {@link RedshiftConditionalSqlRewriter}.
+ * {@link RedshiftDateSqlRewriter}, Redshift conditional expressions ({@code NVL}, {@code NVL2},
+ * {@code DECODE}) via {@link RedshiftConditionalSqlRewriter}, and the aggregate syntax PostgreSQL lacks
+ * ({@code LISTAGG}, {@code RATIO_TO_REPORT}, {@code APPROXIMATE COUNT}) via {@link RedshiftAggregateSqlRewriter}.
  *
  * <p>The rewrite is deliberately narrow so the "fail-open" contract stays honest:
  * we must never silently drop a column or clause from a statement we do not
@@ -37,12 +39,16 @@ import java.util.regex.Pattern;
  *       encoding (or {@code AUTO}), so a column literally named {@code encode} of
  *       an ordinary type survives.</li>
  * </ul>
- * String-literal masking recognizes both single-quoted literals and
- * dollar-quoted literals ({@code $$ ... $$}, {@code $tag$ ... $tag$}). It is
- * <em>not</em> comment-aware and does not recognise escape strings ({@code E'...'}); an
- * apostrophe inside a {@code --} or block comment can therefore make the rewrite
- * skip a real clause. Every such case fails safe: the unrewritten statement
- * reaches PostgreSQL, which returns its own syntax error. The residual ambiguity
+ * Statement splitting, comment stripping for statement probes, and string-literal
+ * masking delegate to {@link SqlParameterParser} with {@link SqlParameterParser.Options#REDSHIFT},
+ * so comments (including nested block comments), double-quoted identifiers,
+ * escape strings ({@code E'...'}), and dollar-quoted literals
+ * ({@code $$ ... $$}, {@code $tag$ ... $tag$}) are handled consistently.
+ * Comments and double-quoted identifiers are kept in place so table DDL and
+ * {@code pg_attrdef} rewrites continue to see them, while semicolons inside
+ * comments, literals, or quoted identifiers never split a statement.
+ * Any unrecognized clause fails safe: the unrewritten statement reaches
+ * PostgreSQL, which returns its own syntax error. The residual ambiguity
  * (a column named {@code distkey}/{@code sortkey}/{@code encode} whose declared
  * type is itself the bare keyword that would follow such a constraint)
  * describes no valid PostgreSQL type, so in practice nothing legitimate is
@@ -120,7 +126,8 @@ public final class RedshiftSqlInterceptor {
             "(?s)/\\*.*?\\*/|--[^\\n]*|\"[^\"]*\"|[()]|[A-Za-z_][\\w$]*");
     private static final Set<String> CLAUSE_KEYWORDS = Set.of(
             "SELECT", "FROM", "WHERE", "GROUP", "ORDER", "HAVING", "ON", "JOIN", "USING", "VALUES",
-            "RETURNING", "WINDOW", "PARTITION", "LIMIT", "OFFSET", "SET", "INTO", "UNION", "INTERSECT", "EXCEPT");
+            "RETURNING", "WINDOW", "QUALIFY", "PARTITION", "LIMIT", "OFFSET", "SET", "INTO",
+            "UNION", "INTERSECT", "EXCEPT");
 
     /** Non-word, non-whitespace control char that cannot occur in a PostgreSQL statement. */
     private static final String MASK_SENTINEL = String.valueOf((char) 1);
@@ -138,17 +145,19 @@ public final class RedshiftSqlInterceptor {
         List<String> literals = new ArrayList<>();
         String masked = maskStringLiterals(sql, literals);
 
-        String[] statements = masked.split(";", -1);
+        List<String> statements = SqlParameterParser.splitStatements(masked, SqlParameterParser.Options.REDSHIFT);
         boolean anyRewritten = false;
-        for (int i = 0; i < statements.length; i++) {
-            String rewritten = statements[i];
-            if (TABLE_DDL_PROBE.matcher(rewritten).find()) {
-                rewritten = rewriteTableDdl(rewritten);
-            } else if (PG_ATTRDEF_PROBE.matcher(rewritten).find()) {
-                rewritten = rewriteDefaultSource(rewritten);
+        for (int i = 0; i < statements.size(); i++) {
+            String statement = statements.get(i);
+            String probe = SqlParameterParser.stripComments(statement, SqlParameterParser.Options.REDSHIFT);
+            String rewritten = statement;
+            if (TABLE_DDL_PROBE.matcher(probe).find()) {
+                rewritten = rewriteTableDdl(statement);
+            } else if (PG_ATTRDEF_PROBE.matcher(probe).find()) {
+                rewritten = rewriteDefaultSource(statement);
             }
-            if (!rewritten.equals(statements[i])) {
-                statements[i] = rewritten;
+            if (!rewritten.equals(statement)) {
+                statements.set(i, rewritten);
                 anyRewritten = true;
             }
         }
@@ -156,7 +165,9 @@ public final class RedshiftSqlInterceptor {
         String result = anyRewritten
                 ? unmaskStringLiterals(String.join(";", statements), literals).trim()
                 : sql;
-        return RedshiftConditionalSqlRewriter.rewrite(RedshiftDateSqlRewriter.rewrite(result));
+        return RedshiftAggregateSqlRewriter.rewrite(
+                RedshiftConditionalSqlRewriter.rewrite(
+                        RedshiftDateSqlRewriter.rewrite(RedshiftQualifySqlRewriter.rewrite(result))));
     }
 
     private static String rewriteTableDdl(String maskedDdl) {

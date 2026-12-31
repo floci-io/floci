@@ -178,7 +178,7 @@ public class EcsServiceConnectProxy {
         if (containerAddress == null || !IPV4.matcher(containerAddress).matches()
                 || containerAddress.startsWith("127.")) {
             LOG.warnv("Could not send the Service Connect aliases of {0} to its proxy from container {1}, which has "
-                    + "no IPv4 address on the task's network; that container's aliases go nowhere", taskArn,
+                    + "no IPv4 address on the task''s network; that container''s aliases go nowhere", taskArn,
                     containerId);
             return false;
         }
@@ -198,7 +198,7 @@ public class EcsServiceConnectProxy {
             failure = e.getMessage();
         }
         LOG.warnv(cause, "Could not send the Service Connect aliases of {0} to its proxy from container {1} ({2}); "
-                + "that container's aliases go nowhere", taskArn, containerId, failure);
+                + "that container''s aliases go nowhere", taskArn, containerId, failure);
         return false;
     }
 
@@ -246,7 +246,7 @@ public class EcsServiceConnectProxy {
         }
         LOG.warnv("Could not send the Service Connect alias ports of {0} to its proxy ({1}); its proxy listens on "
                 + "the alias ports themselves, so an application of the task listening on every address on one of "
-                + "them can't start", taskArn, failure);
+                + "them can''t start", taskArn, failure);
         return outcome;
     }
 

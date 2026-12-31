@@ -52,9 +52,11 @@ public class Gen3Auth {
     /** Answers with the cookies to keep, a JSON array of {@code Set-Cookie} lines. */
     static final String SET_SESSION = "X-AmplifyGen3-Set-Session";
     private static final String TRUSTED = "x-trusted-origins";
+    private static final String SIGNED = "x-signed";
+    private static final String KEY = "x-floci-key";
     /** The sidecar's, on an answer to a request that ran nothing. */
     private static final String INSTANCE = "x-instance";
-    private static final Set<String> KEPT_BACK = Set.of("apikey", "authorization", SESSION, TRUSTED);
+    private static final Set<String> KEPT_BACK = Set.of("apikey", "authorization", SESSION, TRUSTED, SIGNED, KEY);
     // The first installs Better Auth.
     private static final Duration SET_UP_TIMEOUT = Duration.ofMinutes(3);
     private static final Duration VERIFY_TIMEOUT = Duration.ofSeconds(30);
@@ -65,6 +67,7 @@ public class Gen3Auth {
     private final Gen3BackendHost host;
     private final SiteServerProxy proxy;
     private final Gen3AuthEmails emails;
+    private final Gen3AuthProviders providers;
     private final ObjectMapper mapper;
     private final Map<String, Instance> instances = new ConcurrentHashMap<>();
     /** Where the sidecar was last asked, or null before that and after it was not there. */
@@ -72,13 +75,14 @@ public class Gen3Auth {
 
     @Inject
     public Gen3Auth(Gen3AuthSidecar sidecar, Gen3Databases databases, Gen3BranchStore branches, Gen3BackendHost host,
-                    SiteServerProxy proxy, Gen3AuthEmails emails, ObjectMapper mapper) {
+                    SiteServerProxy proxy, Gen3AuthEmails emails, Gen3AuthProviders providers, ObjectMapper mapper) {
         this.sidecar = sidecar;
         this.databases = databases;
         this.branches = branches;
         this.host = host;
         this.proxy = proxy;
         this.emails = emails;
+        this.providers = providers;
         this.mapper = mapper;
     }
 
@@ -87,7 +91,7 @@ public class Gen3Auth {
         private volatile SetUp last;
     }
 
-    private record SetUp(String settings, String url) {
+    private record SetUp(String settings, Map<String, String> secrets, String url, boolean ownPool) {
     }
 
     /** Whether a token is a user's. {@code claims} is null for one that is refused, and {@code ended} says why. */
@@ -102,8 +106,10 @@ public class Gen3Auth {
      * @param call    the request, with its whole path
      * @param body    its whole body, or null for none
      * @param trusted the origins it names that are sites of the environment
+     * @param signed  whether AWS credentials signed it, so that it may ask as an admin
      */
-    Response.ResponseBuilder answer(Gen3Branch branch, Call call, byte[] body, List<String> trusted) {
+    Response.ResponseBuilder answer(Gen3Branch branch, Call call, byte[] body, List<String> trusted,
+                                    boolean signed) {
         Optional<String> unsupported = Gen3AuthEmails.unsupported(call.headers());
         if (unsupported.isPresent()) {
             return Gen3DataApi.error(400, "UNSUPPORTED_LOCALE",
@@ -129,6 +135,9 @@ public class Gen3Auth {
         }
         if (!trusted.isEmpty()) {
             headers.add(Map.entry(TRUSTED, array(trusted)));
+        }
+        if (signed) {
+            headers.add(Map.entry(SIGNED, "true"));
         }
         try {
             Reply reply = emails.send(branch, call.headers(), ask(branch, new Call(call.method(), call.host(),
@@ -206,7 +215,8 @@ public class Gen3Auth {
     /** Asks the instance of the branch, once more after it is set up when it has run nothing of the request. */
     private Reply ask(Gen3Branch branch, Call call, byte[] body) throws IOException, SQLException {
         Instance instance = instances.computeIfAbsent(branch.id(), id -> new Instance());
-        SetUp wanted = new SetUp(branch.auth(), host.url(branch));
+        SetUp wanted = new SetUp(branch.auth(), branch.authSecrets(), host.url(branch),
+                providers.haveOwnPool(Gen3AuthSettings.of(branch.auth())));
         SetUp known = instance.last;
         if (wanted.equals(known)) {
             try {
@@ -223,7 +233,7 @@ public class Gen3Auth {
             // Another request can have set it up meanwhile.
             if (instance.last == known || !wanted.equals(instance.last)) {
                 setUp(branch, wanted);
-                instance.last = new SetUp(wanted.settings(), wanted.url());
+                instance.last = wanted;
             }
         }
         Reply reply = send(call, body);
@@ -241,8 +251,11 @@ public class Gen3Auth {
         request.putObject("database").put("host", database.host()).put("port", 5432).put("user", Gen3Databases.AUTH)
                 .put("database", Gen3Databases.DATABASE);
         JsonNode settings = Gen3AuthSettings.of(wanted.settings());
-        request.set("options", Gen3AuthSettings.options(settings, wanted.url()));
-        request.set("plugins", Gen3AuthSettings.plugins(settings));
+        ObjectNode options = Gen3AuthSettings.options(settings, wanted.url());
+        ObjectNode plugins = Gen3AuthSettings.plugins(settings, wanted.url());
+        providers.add(settings, wanted.secrets(), options, plugins);
+        request.set("options", options);
+        request.set("plugins", plugins);
         try (Reply reply = send(new Call("PUT", "localhost", instance(branch), List.of(), null, -1, SET_UP_TIMEOUT),
                 request.toString().getBytes(StandardCharsets.UTF_8))) {
             if (reply.status() != 200) {
@@ -260,8 +273,10 @@ public class Gen3Auth {
             known = locate();
             endpoint = known;
         }
+        List<Map.Entry<String, String>> headers = new ArrayList<>(call.headers());
+        headers.add(Map.entry(KEY, sidecar.key()));
         try {
-            return proxy.send(known, new Call(call.method(), call.host(), call.uri(), call.headers(),
+            return proxy.send(known, new Call(call.method(), call.host(), call.uri(), headers,
                     body == null ? null : new ByteArrayInputStream(body), body == null ? -1 : body.length,
                     call.timeout()));
         } catch (Unreachable e) {

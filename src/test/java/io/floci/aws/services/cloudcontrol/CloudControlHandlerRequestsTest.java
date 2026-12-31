@@ -2,7 +2,10 @@ package io.floci.aws.services.cloudcontrol;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.services.cloudcontrol.CloudControlHandlerRequests.Account;
+import io.floci.aws.services.cloudcontrol.CloudControlHandlerRequests.ArnMember;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerRequests.HandlerRequest;
+import io.floci.aws.services.cloudcontrol.CloudControlHandlerRequests.TagChange;
 import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -30,6 +33,31 @@ class CloudControlHandlerRequestsTest {
                 List.of("BucketName"), List.of("BucketName"), null)), CloudControlHandlerRequests.of("AWS::S3::Bucket", Handler.CREATE));
         assertEquals(Optional.of(new HandlerRequest("sqs:DeleteQueue", Map.of("QueueUrl", "QueueUrl"), Map.of(),
                 List.of(), List.of("QueueUrl"), "Sqs")), CloudControlHandlerRequests.of("AWS::SQS::Queue", Handler.DELETE));
+    }
+
+    @Test
+    void anUpdateChangingTagsMakesTheTaggingCallOfEachSide() {
+        HandlerRequest tag = CloudControlHandlerRequests.tagging("AWS::SQS::Queue", TagChange.TAG).orElseThrow()
+                .request();
+        assertEquals("sqs:TagQueue", tag.call());
+        assertEquals(Map.of("QueueUrl", "QueueUrl"), tag.members());
+        assertEquals("sqs:UntagQueue", CloudControlHandlerRequests.tagging("AWS::SQS::Queue", TagChange.UNTAG)
+                .orElseThrow().request().call());
+
+        CloudControlHandlerRequests.TaggingRequest untag = CloudControlHandlerRequests
+                .tagging("AWS::DynamoDB::Table", TagChange.UNTAG).orElseThrow();
+        assertEquals("dynamodb:UntagResource", untag.request().call());
+        assertEquals(Map.of("ResourceArn", new ArnMember("table", Map.of("TableName", "TableName"))), untag.arns());
+        assertEquals(Map.of("ResourceArn", "TopicArn"), CloudControlHandlerRequests
+                .tagging("AWS::SNS::Topic", TagChange.TAG).orElseThrow().request().members());
+        assertEquals(Optional.empty(), CloudControlHandlerRequests.tagging("AWS::SSM::Parameter", TagChange.TAG));
+    }
+
+    @Test
+    void aTypeWhoseHandlerAccountsForAWithheldCallHasItsClientAndStatus() {
+        assertEquals(Optional.of(new Account("CloudWatchLogs", 400)), CloudControlHandlerRequests.account(
+                "AWS::Logs::LogStream"));
+        assertEquals(Optional.empty(), CloudControlHandlerRequests.account("AWS::SQS::Queue"));
     }
 
     @Test
@@ -62,6 +90,8 @@ class CloudControlHandlerRequestsTest {
             "AWS::CloudWatch::Alarm, DELETE, arn:aws:cloudwatch:us-east-1:111111111111:alarm:v",
             "AWS::Logs::LogGroup, CREATE, arn:aws:logs:us-east-1:111111111111:log-group:v",
             "AWS::Logs::LogStream, CREATE, arn:aws:logs:us-east-1:111111111111:log-group:v:log-stream:v",
+            "AWS::Logs::LogGroup, LIST, *",
+            "AWS::Logs::LogStream, LIST, arn:aws:logs:us-east-1:111111111111:log-group:v",
             "AWS::Logs::Destination, CREATE, arn:aws:logs:us-east-1:111111111111:destination:v",
             "AWS::Scheduler::ScheduleGroup, CREATE, arn:aws:scheduler:us-east-1:111111111111:schedule-group/v",
             "AWS::StepFunctions::StateMachine, CREATE, arn:aws:states:us-east-1:111111111111:stateMachine:v",

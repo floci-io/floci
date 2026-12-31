@@ -66,6 +66,37 @@ tests:
             seccompProfile:
               type: RuntimeDefault
 
+  - it: applies nodeSelector and tolerations to the test pods and the cleanup hook
+    templates:
+      - templates/tests/test-api.yaml
+      - templates/tests/test-lambda.yaml
+      - templates/cleanup-hook.yaml
+    set:
+      tests.lambda.enabled: true
+      nodeSelector:
+        pool: ci
+      tolerations:
+        - key: dedicated
+          operator: Equal
+          value: ci
+          effect: NoSchedule
+    documentSelector:
+      path: kind
+      value: Pod
+      matchMany: true
+    asserts:
+      - equal:
+          path: spec.nodeSelector
+          value:
+            pool: ci
+      - equal:
+          path: spec.tolerations
+          value:
+            - key: dedicated
+              operator: Equal
+              value: ci
+              effect: NoSchedule
+
   - it: expects https response URLs when TLS is on
     template: templates/tests/test-api.yaml
     set:
