@@ -188,6 +188,32 @@ class KinesisStreamingForwarderTest {
         assertTrue(forwarder.forwardingStats().isEmpty());
     }
 
+    // ──────────────────────────── SizeBytes ────────────────────────────
+
+    /** The item and size of the sample record in Powertools for AWS Lambda (TypeScript), events/kinesis/dynamodb-stream.json. */
+    @Test
+    void sizeBytesCountsTheKeysAndImages() throws Exception {
+        TableDefinition table = new TableDefinition("test-table",
+                List.of(new KeySchemaElement("id", "HASH")),
+                List.of(new AttributeDefinition("id", "S")));
+        table.getKinesisStreamingDestinations().add(new KinesisStreamingDestination(STREAM_ARN));
+        List<byte[]> sent = new ArrayList<>();
+        when(kinesisService.putRecordForAccount(anyString(), anyString(), any(byte[].class), anyString(), anyString()))
+                .thenAnswer(inv -> {
+                    sent.add(inv.getArgument(2));
+                    return "seq-1";
+                });
+        JsonNode item = objectMapper.readTree(
+                "{\"id\":{\"S\":\"record-1qit2y819gi\"},\"data\":{\"S\":\"data-x6aq7ckdpgk\"}}");
+
+        forwarder.forward("INSERT", null, item, table, "us-east-1", ACCOUNT);
+        forwarder.forward("MODIFY", item, item, table, "us-east-1", ACCOUNT);
+        scheduler.runUntilQuiet();
+
+        assertEquals(60, objectMapper.readTree(sent.get(0)).path("dynamodb").path("SizeBytes").asInt());
+        assertEquals(100, objectMapper.readTree(sent.get(1)).path("dynamodb").path("SizeBytes").asInt());
+    }
+
     // ──────────────────────────── ApproximateCreationDateTimePrecision ────────────────────────────
 
     @Test

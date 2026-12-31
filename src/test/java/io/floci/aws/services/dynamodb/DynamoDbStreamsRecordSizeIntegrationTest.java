@@ -53,13 +53,18 @@ class DynamoDbStreamsRecordSizeIntegrationTest {
     /** The insert, modify and remove records of the Lambda developer guide's "Using AWS Lambda with DynamoDB". */
     @Test
     void sizeCountsTheKeysAndBothImages() {
-        createTable(StreamViewType.NEW_AND_OLD_IMAGES, ScalarAttributeType.N, "Id");
-        AttributeValue id = AttributeValue.fromN("101");
-        put(Map.of("Id", id, "Message", AttributeValue.fromS("New item!")));
-        put(Map.of("Id", id, "Message", AttributeValue.fromS("This item has changed")));
-        delete(Map.of("Id", id));
+        assertSizesOfInsertModifyAndRemove(StreamViewType.NEW_AND_OLD_IMAGES, 26L, 59L, 38L);
+    }
 
-        assertEquals(List.of(26L, 59L, 38L), recordSizes());
+    /** The insert, modify and remove above, counted with the one image each of these view types includes. */
+    @Test
+    void sizeCountsOnlyTheNewImageOfANewImageStream() {
+        assertSizesOfInsertModifyAndRemove(StreamViewType.NEW_IMAGE, 26L, 38L, 5L);
+    }
+
+    @Test
+    void sizeCountsOnlyTheOldImageOfAnOldImageStream() {
+        assertSizesOfInsertModifyAndRemove(StreamViewType.OLD_IMAGE, 5L, 26L, 38L);
     }
 
     /** The sample response of the GetRecords API reference. */
@@ -92,6 +97,16 @@ class DynamoDbStreamsRecordSizeIntegrationTest {
                 "stores", AttributeValue.fromN("5")));
 
         assertEquals(List.of(174L), recordSizes());
+    }
+
+    private void assertSizesOfInsertModifyAndRemove(StreamViewType viewType, Long insert, Long modify, Long remove) {
+        createTable(viewType, ScalarAttributeType.N, "Id");
+        AttributeValue id = AttributeValue.fromN("101");
+        put(Map.of("Id", id, "Message", AttributeValue.fromS("New item!")));
+        put(Map.of("Id", id, "Message", AttributeValue.fromS("This item has changed")));
+        delete(Map.of("Id", id));
+
+        assertEquals(List.of(insert, modify, remove), recordSizes());
     }
 
     private void createTable(StreamViewType viewType, ScalarAttributeType keyAttributeType, String... keys) {

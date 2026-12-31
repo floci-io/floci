@@ -234,9 +234,8 @@ public class NativeDynamoDbStreamsJsonHandler {
             dynamodb.set("OldImage", record.getOldImage());
         }
         dynamodb.put("SequenceNumber", record.getSequenceNumber());
-        dynamodb.put("SizeBytes", DynamoDbItemSize.calculateItemSize(record.getKeys())
-                + DynamoDbItemSize.calculateItemSize(record.getNewImage())
-                + DynamoDbItemSize.calculateItemSize(record.getOldImage()));
+        dynamodb.put("SizeBytes", DynamoDbItemSize.streamRecordSize(
+                record.getKeys(), record.getNewImage(), record.getOldImage()));
         dynamodb.put("StreamViewType", record.getStreamViewType());
         node.set("dynamodb", dynamodb);
 
