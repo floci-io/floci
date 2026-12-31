@@ -130,6 +130,15 @@ class RedshiftAggregateFunctionsDockerNightlyIntegrationTest extends RedshiftSql
                             + "(4, 'NaN'::double precision, 2), "
                             + "(5, 'Infinity'::double precision, 2), "
                             + "(6, '-Infinity'::double precision, 2)) AS t(ord, v, d) ORDER BY ord"));
+            assertEquals(List.of("9007199254740992", "9007199254740991", "1000000000000000", "1000000000000010"),
+                    column(statement,
+                            "SELECT ROUND(v, d)::bigint FROM (VALUES "
+                                    + "(1, 9007199254740992::double precision, 0), "
+                                    + "(2, 9007199254740991::double precision, 2), "
+                                    + "(3, 1000000000000004::double precision, -1), "
+                                    + "(4, 1000000000000006::double precision, -1)) AS t(ord, v, d) ORDER BY ord"));
+            assertEquals(List.of("123456789012345.8"), column(statement,
+                    "SELECT ROUND(123456789012345.75::double precision, 1)"));
         }
     }
 

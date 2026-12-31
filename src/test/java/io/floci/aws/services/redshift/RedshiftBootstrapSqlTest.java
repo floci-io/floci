@@ -366,7 +366,9 @@ class RedshiftBootstrapSqlTest {
         assertTrue(body.contains("'NaN'::double precision"));
         assertTrue(body.contains("'Infinity'::double precision"));
         assertTrue(body.contains("'-Infinity'::double precision"));
-        assertTrue(body.contains("pg_catalog.round(value::numeric, digits)::double precision"));
+        assertTrue(body.contains("digits >= 0 AND pg_catalog.trunc(value) = value"));
+        assertTrue(body.contains("pg_catalog.trunc(value)::bigint::numeric"));
+        assertTrue(body.contains("pg_catalog.round(exact, digits)::double precision"));
     }
 
     private static String functionHeader(String sql, String signature) {

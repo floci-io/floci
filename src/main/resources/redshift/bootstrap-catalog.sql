@@ -2253,12 +2253,22 @@ GRANT EXECUTE ON FUNCTION floci_internal.super_to_timestamptz(pg_catalog.super) 
 -- 26. Math functions PostgreSQL 15 does not have
 CREATE OR REPLACE FUNCTION pg_catalog.round(value double precision, digits integer)
 RETURNS double precision LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    exact numeric;
 BEGIN
     IF value = 'NaN'::double precision
             OR value = 'Infinity'::double precision
             OR value = '-Infinity'::double precision THEN
         RETURN value;
     END IF;
-    RETURN pg_catalog.round(value::numeric, digits)::double precision;
+    IF digits >= 0 AND pg_catalog.trunc(value) = value THEN
+        RETURN value;
+    END IF;
+    IF pg_catalog.abs(value) < 9223372036854775808::double precision THEN
+        exact := pg_catalog.trunc(value)::bigint::numeric + (value - pg_catalog.trunc(value))::numeric;
+    ELSE
+        exact := (value::text)::numeric;
+    END IF;
+    RETURN pg_catalog.round(exact, digits)::double precision;
 END
 $floci$;
