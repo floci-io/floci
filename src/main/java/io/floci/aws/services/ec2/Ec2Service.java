@@ -123,6 +123,7 @@ import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageSettings;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -1513,6 +1514,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     @PostConstruct
     void restoreMetadataRegistrations() {
+        reportSeededVolumes();
         migrateTagsToRegionKeys();
         Consumer<Instance> persister = inst -> {
             if (inst != null && inst.getRegion() != null && inst.getInstanceId() != null) {
@@ -2386,6 +2388,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     // ─── Default resource seeding ──────────────────────────────────────────────
+
+    /** Once more, with what was made since the teardown: the records are gone when the volume manager clears. */
+    @Override
+    public void beforeReset() {
+        reportStoredVolumes();
+    }
 
     // Storage is wiped before clear() runs, so the seeded-scope memory must go too or the default
     // VPC and subnets would never come back.
@@ -7824,6 +7832,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // A reset: the copies started so far belong to the state it wipes. Before the helper is removed (its
             // teardown runs after this one), which cuts short the copies still running.
             ebsDataCopyEpoch.incrementAndGet();
+            reportStoredVolumes();
         }
         if (config.services().ec2().mock()) {
             return;
@@ -7849,8 +7858,45 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
         if (shuttingDown.get() && volumeBlockDeviceManager != null) {
+            reportStoredVolumes();
+            if (keepsRecordsInMemory()) {
+                volumeBlockDeviceManager.forgottenAtShutdown();
+            }
             reportAttachedVolumesForShutdown();
         }
+    }
+
+    /** Tells the volume manager which volumes and snapshots of its storage are this Floci's: those with a record. */
+    private void reportStoredVolumes() {
+        if (volumeBlockDeviceManager != null && blockDevicesConfigured()) {
+            volumeBlockDeviceManager.stored(storedVolumeIds(), storedSnapshotIds());
+        }
+    }
+
+    /** Before this run stores any: records that EC2 has in memory now are those of seed files, which outlive it. */
+    private void reportSeededVolumes() {
+        if (volumeBlockDeviceManager != null && blockDevicesConfigured() && keepsRecordsInMemory()) {
+            volumeBlockDeviceManager.seeded(storedVolumeIds(), storedSnapshotIds());
+        }
+    }
+
+    private boolean keepsRecordsInMemory() {
+        return StorageSettings.MEMORY.equals(
+                config.storage().services().ec2().mode().orElse(config.storage().mode()));
+    }
+
+    /** The IDs of every account's volumes. */
+    private List<String> storedVolumeIds() {
+        return entriesOfEveryAccount(volumes).stream().map(AccountAwareStorageBackend.AccountEntry::value)
+                .filter(Objects::nonNull).map(Volume::getVolumeId).toList();
+    }
+
+    /** The IDs of every account's snapshots, and those of deleted ones whose file a copy still reads. */
+    private List<String> storedSnapshotIds() {
+        return Stream.concat(
+                entriesOfEveryAccount(snapshots).stream().map(AccountAwareStorageBackend.AccountEntry::value)
+                        .filter(Objects::nonNull).map(Snapshot::getSnapshotId),
+                snapshotFileHolds.deletedWhileHeld().stream()).toList();
     }
 
     /**

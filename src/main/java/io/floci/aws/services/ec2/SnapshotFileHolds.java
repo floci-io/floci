@@ -43,6 +43,11 @@ final class SnapshotFileHolds {
         return snapshotId;
     }
 
+    /** The snapshots whose file is still there for its last reader, though they were deleted. */
+    synchronized Set<String> deletedWhileHeld() {
+        return Set.copyOf(deletedWhileHeld);
+    }
+
     /** Forgets every read, a reset having deleted every file. */
     synchronized void clear() {
         snapshotIdsByHolder.clear();
