@@ -88,7 +88,8 @@ class SageMakerArchiveRetryTest {
         S3Object input = new S3Object("bucket", "input/nested/data.csv", payload, "text/plain");
         when(s3.getObject("bucket", "model.bin"))
                 .thenReturn(new S3Object("bucket", "model.bin", payload, "application/octet-stream"));
-        when(s3.listObjects("bucket", "input/", null, 1000)).thenReturn(List.of(input));
+        when(s3.listObjectsWithPrefixes("bucket", "input/", null, 1000, null, null))
+                .thenReturn(new S3Service.ListObjectsResult(List.of(input), List.of(), false, null));
         when(s3.getObject("bucket", "input/nested/data.csv")).thenReturn(input);
         when(lifecycle.create(any(ContainerSpec.class))).thenReturn("container");
         when(lifecycle.getDockerClient()).thenReturn(docker);
@@ -128,7 +129,7 @@ class SageMakerArchiveRetryTest {
                 "{\"train\":{\"ContentType\":\"application/octet-stream\",\"TrainingInputMode\":\"File\"}}"
                         .getBytes(StandardCharsets.UTF_8),
                 "opt/ml/input/data/train/nested/data.csv", payload));
-        verify(s3).listObjects("bucket", "input/", null, 1000);
+        verify(s3).listObjectsWithPrefixes("bucket", "input/", null, 1000, null, null);
         verify(s3).getObject("bucket", "input/nested/data.csv");
     }
 
