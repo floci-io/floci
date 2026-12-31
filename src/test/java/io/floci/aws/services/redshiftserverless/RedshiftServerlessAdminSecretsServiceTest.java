@@ -109,7 +109,7 @@ class RedshiftServerlessAdminSecretsServiceTest {
         config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(tempDir.toString());
         service = new RedshiftServerlessService(storageFactory, regions, endpoints, runtime, config,
-                new RedshiftServerlessAdminSecrets(secrets, mapper));
+                new RedshiftServerlessAdminSecrets(secrets, mapper), false);
     }
 
     @Test
@@ -368,7 +368,7 @@ class RedshiftServerlessAdminSecretsServiceTest {
         RedshiftServerlessRuntime realRuntime = new RedshiftServerlessRuntime(containers,
                 mock(RedshiftProxyManager.class), mock(RedshiftCredentialBroker.class));
         service = new RedshiftServerlessService(storageFactory, regions, endpoints, realRuntime, config,
-                new RedshiftServerlessAdminSecrets(secrets, mapper));
+                new RedshiftServerlessAdminSecrets(secrets, mapper), false);
         AwsException failure = new AwsException("InvalidRequestException", "Secret has replicas", 400);
         doThrow(failure).when(secrets).deleteSecret(SECRET_ARN, null, true, REGION);
 

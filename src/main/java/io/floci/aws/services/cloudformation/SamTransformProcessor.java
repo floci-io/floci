@@ -2250,7 +2250,8 @@ class SamTransformProcessor {
                 linkEventPolicies(target, eventType);
             }
             case "SNS" -> expandSnsEvent(target, eventName, eventProps);
-            case "EventBridgeRule", "CloudWatchEvent" -> expandRuleEvent(target, eventName, eventType, eventProps);
+            case "EventBridgeRule", "CloudWatchEvent", "Schedule" ->
+                    expandRuleEvent(target, eventName, eventType, eventProps);
             case "Api" ->
                     LOG.debugv("SAM Api event for {0}.{1} — handled by Api resource",
                             functionLogicalId, eventName);
@@ -2383,12 +2384,17 @@ class SamTransformProcessor {
     }
 
     /**
-     * An {@code EventBridgeRule} or {@code CloudWatchEvent} event as SAM's translator expands it: a rule targeting the
-     * function, the permission it gives EventBridge, and a dead-letter queue of the target with its policy.
+     * An {@code EventBridgeRule}, {@code CloudWatchEvent} or {@code Schedule} event as SAM's translator expands it: a
+     * rule targeting the function, the permission it gives EventBridge, and a dead-letter queue of the target with its
+     * policy. SAM names a {@code Schedule} event's rule by {@code Name}, the others' by {@code RuleName}.
      */
     private void expandRuleEvent(EventTarget target, String eventName, String type, JsonNode eventProps) {
         String functionLogicalId = target.functionLogicalId();
         String eventLogicalId = functionLogicalId + eventName;
+        boolean scheduled = "Schedule".equals(type);
+        if (scheduled && !isPropertyPresent(eventProps.path("Schedule"))) {
+            throw invalidResource(eventLogicalId, "Missing required property 'Schedule'.");
+        }
         JsonNode deadLetterConfig = eventProps.path("DeadLetterConfig");
         JsonNode deadLetterArn = null;
         if (!deadLetterConfig.isMissingNode() && !deadLetterConfig.isNull()) {
@@ -2401,9 +2407,15 @@ class SamTransformProcessor {
             throw invalidEvent(functionLogicalId, eventName, "State and Enabled Properties cannot both be specified.");
         }
         ObjectNode rule = eventResource(target, eventLogicalId, "AWS::Events::Rule");
-        copyIfPresent(eventProps, "EventBusName", rule);
-        copyRenamed(eventProps, "Pattern", rule, "EventPattern");
-        copyRenamed(eventProps, "RuleName", rule, "Name");
+        if (scheduled) {
+            copyRenamed(eventProps, "Schedule", rule, "ScheduleExpression");
+            copyIfPresent(eventProps, "Name", rule);
+            copyIfPresent(eventProps, "Description", rule);
+        } else {
+            copyIfPresent(eventProps, "EventBusName", rule);
+            copyRenamed(eventProps, "Pattern", rule, "EventPattern");
+            copyRenamed(eventProps, "RuleName", rule, "Name");
+        }
         if (isTruthy(state)) {
             rule.set("State", state.deepCopy());
         }

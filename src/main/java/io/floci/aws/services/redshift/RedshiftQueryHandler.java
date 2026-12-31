@@ -543,9 +543,8 @@ public class RedshiftQueryHandler {
         case "DescribeTags" -> {
             String resourceName = params.getFirst("ResourceName");
             String resourceType = params.getFirst("ResourceType");
-            List<String> tagValues = AwsQueryLists.sentValues(params, "TagValues", memberName("TagValues"));
             List<RedshiftService.TaggedResource> tagged = service.describeTags(resourceName, resourceType,
-                    memberList(params, "TagKeys"), tagValues);
+                    memberList(params, "TagKeys"), memberList(params, "TagValues"));
             XmlBuilder xmlBuilder = new XmlBuilder()
                     .start("DescribeTagsResponse")
                       .start("DescribeTagsResult")
@@ -2151,7 +2150,11 @@ public class RedshiftQueryHandler {
     }
 
     private static List<String> memberList(MultivaluedMap<String, String> params, String baseName) {
-        return AwsQueryLists.values(params, baseName, memberName(baseName));
+        String member = memberName(baseName);
+        // An explicitly blank TagValue is a filter for that exact value.
+        return "TagValues".equals(baseName)
+                ? AwsQueryLists.sentValues(params, baseName, member)
+                : AwsQueryLists.values(params, baseName, member);
     }
 
     /**

@@ -788,9 +788,10 @@ As in SAM, an `SNS` event subscribes the function to its `Topic` and creates an 
 SAM creates (FIFO when the template's topic is), with a queue policy letting the topic send to it, and the function polls
 the queue through an event source mapping (batch size 10); a map names an existing queue by its `QueueArn` and `QueueUrl`.
 An `EventBridgeRule` or `CloudWatchEvent` event creates an `AWS::Events::Rule` targeting the function and a permission
-letting `events.amazonaws.com` invoke it from that rule. Its `DeadLetterConfig` names a queue by `Arn`, or with
-`Type: SQS` has SAM create one, with a queue policy letting the rule send to it. The events of a function with
-`AutoPublishAlias` reach its alias. The principals, source ARNs and policies are the ones SAM's translator writes, read
+letting `events.amazonaws.com` invoke it from that rule. A `Schedule` event creates the same, with its `Schedule` as the
+rule's `ScheduleExpression`. The `DeadLetterConfig` of these events names a queue by `Arn`, or with `Type: SQS` has SAM
+create one, with a queue policy letting the rule send to it. The events of a function with `AutoPublishAlias` reach its
+alias. The principals, source ARNs and policies are the ones SAM's translator writes, read
 from its source.
 
 ## SAM execution roles

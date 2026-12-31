@@ -201,6 +201,11 @@ public final class DynamoDbItemSize {
         return size;
     }
 
+    /** The {@code SizeBytes} of a stream record: its keys plus the images it includes, null for one it does not. */
+    static int streamRecordSize(JsonNode keys, JsonNode newImage, JsonNode oldImage) {
+        return calculateItemSize(keys) + calculateItemSize(newImage) + calculateItemSize(oldImage);
+    }
+
     public static int calculateItemSize(JsonNode item) {
         if (item == null || !item.isObject()) return 0;
         if (item instanceof DynamoDbHeldItem held) {

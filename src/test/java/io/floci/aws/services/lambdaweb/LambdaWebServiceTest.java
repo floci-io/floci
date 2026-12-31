@@ -1163,6 +1163,30 @@ class LambdaWebServiceTest {
         assertFalse(Files.exists(code.file(ACCOUNT_ID, REGION, "app", revisionId)));
     }
 
+    // Catches: a start, a reset or a delete in memory mode that takes the code of the revisions another run kept.
+    @Test
+    void aRunInMemoryLeavesTheCopiesAnotherRunKept() throws IOException {
+        LambdaWebCode kept = new LambdaWebCode(storageDir);
+        kept.store(ACCOUNT_ID, REGION, "app", "rev-kept", new ByteArrayInputStream(new byte[] {1}));
+        LambdaWebCode memory = new LambdaWebCode(storageDir, true);
+
+        memory.retainOnly(List.of());
+        memory.clear();
+        assertFalse(Files.exists(storageDir.resolve("@memory")), "a run without functions leaves nothing behind");
+        memory.store(ACCOUNT_ID, REGION, "app", "rev-memory", new ByteArrayInputStream(new byte[] {2}));
+        memory.retainOnly(List.of());
+        assertFalse(Files.exists(memory.file(ACCOUNT_ID, REGION, "app", "rev-memory")));
+        memory.store(ACCOUNT_ID, REGION, "app", "rev-memory", new ByteArrayInputStream(new byte[] {2}));
+        memory.deleteRevision(ACCOUNT_ID, REGION, "app", "rev-kept");
+        memory.deleteFunction(ACCOUNT_ID, REGION, "app");
+        memory.clear();
+
+        assertFalse(Files.exists(memory.file(ACCOUNT_ID, REGION, "app", "rev-memory")));
+        assertEquals(1, Files.readAllBytes(kept.file(ACCOUNT_ID, REGION, "app", "rev-kept"))[0]);
+        assertEquals(kept.file(ACCOUNT_ID, REGION, "app", "rev-kept"),
+                memory.file(ACCOUNT_ID, REGION, "app", "rev-kept"), "a seeded record finds its code");
+    }
+
     @Test
     void regionsThatLookAlikeKeepTheirOwnCopies() throws IOException {
         LambdaWebCode code = new LambdaWebCode(storageDir.resolve("code"));
