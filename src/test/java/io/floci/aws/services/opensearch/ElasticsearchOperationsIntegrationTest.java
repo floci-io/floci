@@ -1,7 +1,6 @@
 package io.floci.aws.services.opensearch;
 
 import io.floci.aws.services.ec2.Ec2Service;
-import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.AfterEach;
@@ -161,29 +160,18 @@ class ElasticsearchOperationsIntegrationTest {
 
     @Test
     void theServiceRoleIsKeptWhileADomainUsesAVpc() {
-        String role = ServiceLinkedRoles.roleName("es.amazonaws.com").orElseThrow();
-        iam("CreateServiceLinkedRole", "AWSServiceName", "es.amazonaws.com").statusCode(200);
         createDomain(",\"VPCOptions\":{\"SubnetIds\":[\"" + SUBNET + "\"],\"SecurityGroupIds\":[\"sg-one\"]}");
 
         es(REGION).when().delete("/2015-01-01/es/role").then().statusCode(400)
                 .body("__type", equalTo("ValidationException"))
                 .body("message", containsString(DOMAIN));
-        iam("GetRole", "RoleName", role).statusCode(200);
 
         es(REGION).when().delete("/2015-01-01/es/domain/" + DOMAIN).then().statusCode(200);
         es(REGION).when().delete("/2015-01-01/es/role").then().statusCode(200);
-        iam("GetRole", "RoleName", role).statusCode(404);
 
-        // A role the account has deleted already is not an error.
+        // A domain outside a VPC doesn't hold the role.
         createDomain("");
         es(REGION).when().delete("/2015-01-01/es/role").then().statusCode(200);
-    }
-
-    private static ValidatableResponse iam(String action, String name, String value) {
-        return given().contentType("application/x-www-form-urlencoded")
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=AKID/20260101/" + REGION + "/iam/aws4_request")
-                .formParam("Action", action).formParam(name, value)
-                .when().post("/").then();
     }
 
     @Test

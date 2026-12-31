@@ -6,10 +6,7 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.aws.services.opensearch.model.ReservedInstance;
 import io.floci.aws.services.opensearch.model.ReservedInstanceOffering;
 import jakarta.inject.Inject;
@@ -62,25 +59,20 @@ public class ElasticsearchController {
     private static final int MAX_TOKEN_LENGTH = 8192;
     private static final List<String> CLONE_OPTIONS =
             List.of("TrafficSplitOptions", "CutoverOptions", "RetentionOptions");
-    /** The principal the legacy API's service-linked role belongs to. */
-    private static final String SERVICE_PRINCIPAL = ServicePrincipals.of("es");
 
     private final OpenSearchController delegate;
     private final OpenSearchService service;
     private final OpenSearchReservedInstanceService reservedInstances;
-    private final IamService iamService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public ElasticsearchController(OpenSearchService service, OpenSearchVpcEndpointService vpcEndpoints,
                                    OpenSearchReservedInstanceService reservedInstances,
-                                   IamService iamService,
                                    RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.delegate = new OpenSearchController(service, vpcEndpoints, regionResolver, objectMapper);
         this.service = service;
         this.reservedInstances = reservedInstances;
-        this.iamService = iamService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -341,8 +333,8 @@ public class ElasticsearchController {
     }
 
     /**
-     * The service-linked role is the account's: AWS keeps it while a domain of the account uses a VPC, and
-     * deletes it from IAM otherwise.
+     * The service-linked role is the account's: AWS keeps it while a domain of the account uses a VPC. The
+     * role itself stays in IAM here.
      */
     @DELETE
     @Path("/es/role")
@@ -351,7 +343,6 @@ public class ElasticsearchController {
             throw new AwsException("ValidationException", "The service-linked role is in use by the VPC domain "
                     + domain.getDomainName() + ". Delete the VPC domains before the role.", 400);
         });
-        ServiceLinkedRoles.roleName(SERVICE_PRINCIPAL).ifPresent(iamService::deleteServiceLinkedRoleIfPresent);
         return Response.ok().build();
     }
 
