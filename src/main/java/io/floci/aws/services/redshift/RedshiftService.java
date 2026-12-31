@@ -1422,6 +1422,12 @@ public class RedshiftService implements ManagedSecretRotator {
         return regionalCluster(identifier);
     }
 
+    /** The cluster {@code identifier} of {@code accountId}, when {@code region} has it. */
+    public Optional<Cluster> findCluster(String accountId, String region, String identifier) {
+        return clusters.getForAccount(accountId, identifier)
+                .filter(cluster -> clusterRegion(cluster).equals(region));
+    }
+
     /** The caller's cluster an ARN names, when the ARN is exactly that cluster's in this Region. */
     public Optional<Cluster> findClusterByArn(String clusterArn) {
         return findClusterByArn(clusterArn, regionResolver.getRegion());
