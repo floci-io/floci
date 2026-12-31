@@ -9,6 +9,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.Ec2ErrorResponses;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.PlannedResources;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SshPublicKeys;
@@ -2516,6 +2517,11 @@ public class Ec2QueryHandler {
 
     // ─── Flow Logs ────────────────────────────────────────────────────────────
 
+    /** The filters of DescribeFlowLogs; {@code tag-key} also admits every {@code tag:<key>}. */
+    private static final Set<String> FLOW_LOG_FILTERS = Set.of("deliver-log-status", "flow-log-id",
+            "log-destination-type", "log-group-name", "resource-id", "tag-key", "traffic-type");
+    private static final int FLOW_LOG_MAX_PAGE = 1000;
+
     private Response handleCreateFlowLogs(MultivaluedMap<String, String> p, String region) {
         String resourceType = p.getFirst("ResourceType");
         List<String> resourceIds = getList(p, "ResourceId");
@@ -2574,12 +2580,19 @@ public class Ec2QueryHandler {
         if (ids.isEmpty()) {
             ids = getList(p, "FlowLogIds.member");
         }
-        List<FlowLog> logs = flowLogService.describeFlowLogs(region, ids);
+        List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
+        Ec2Service.requireSupportedFilters(filters.stream().map(Map.Entry::getKey).toList(), FLOW_LOG_FILTERS);
+        List<FlowLog> matching = flowLogService.describeFlowLogs(region, ids).stream()
+                .filter(flowLog -> filters.stream().allMatch(filter -> matchesFlowLogFilter(region, flowLog,
+                        filter.getKey(), filter.getValue())))
+                .toList();
+        PaginatedResult<FlowLog> page = Pagination.paginate(matching, FlowLog::getFlowLogId,
+                intParam(p, "MaxResults"), p.getFirst("NextToken"), FLOW_LOG_MAX_PAGE, "InvalidParameterValue");
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeFlowLogsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("flowLogSet");
-        for (FlowLog fl : logs) {
+        for (FlowLog fl : page.items()) {
             xml.start("item")
                     .elem("flowLogId", fl.getFlowLogId())
                     .elem("resourceId", fl.getResourceId())
@@ -2604,8 +2617,25 @@ public class Ec2QueryHandler {
             xml.raw(tagSetXml(service.resourceTags(region, fl.getFlowLogId())))
                     .end("item");
         }
-        xml.end("flowLogSet").end("DescribeFlowLogsResponse");
+        xml.end("flowLogSet");
+        if (page.nextToken() != null) {
+            xml.elem("nextToken", page.nextToken());
+        }
+        xml.end("DescribeFlowLogsResponse");
         return xmlResponse(xml.build());
+    }
+
+    private boolean matchesFlowLogFilter(String region, FlowLog flowLog, String filter, List<String> values) {
+        return switch (filter) {
+            case "deliver-log-status" -> Ec2Service.matchesFilterValue(values, flowLog.getDeliverLogsStatus());
+            case "flow-log-id" -> Ec2Service.matchesFilterValue(values, flowLog.getFlowLogId());
+            case "log-destination-type" -> Ec2Service.matchesFilterValue(values, flowLog.getLogDestinationType());
+            case "log-group-name" -> Ec2Service.matchesFilterValue(values, flowLog.getLogGroupName());
+            case "resource-id" -> Ec2Service.matchesFilterValue(values, flowLog.getResourceId());
+            case "traffic-type" -> Ec2Service.matchesFilterValue(values, flowLog.getTrafficType());
+            default -> Ec2Service.matchesTagFilter(service.resourceTags(region, flowLog.getFlowLogId()), filter,
+                    values, Ec2Service::matchesFilterValue);
+        };
     }
 
     private Response handleDeleteFlowLogs(MultivaluedMap<String, String> p, String region) {
