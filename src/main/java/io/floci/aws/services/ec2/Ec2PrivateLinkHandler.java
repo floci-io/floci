@@ -29,7 +29,8 @@ class Ec2PrivateLinkHandler {
     private static final Set<String> SERVICE_FILTERS = Set.of("service-name", "service-id", "service-state",
             "supported-ip-address-types", "tag-key");
     private static final Set<String> PERMISSION_FILTERS = Set.of("principal", "principal-type");
-    private static final int MAX_PAGE = 1000;
+    /** The largest MaxResults of the EC2 listings that accept 1 to 1000. */
+    static final int MAX_PAGE = 1000;
     private static final String STATE = "Available";
 
     private final Ec2PrivateLinkService privateLink;

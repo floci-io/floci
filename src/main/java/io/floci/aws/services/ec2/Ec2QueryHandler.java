@@ -2520,7 +2520,6 @@ public class Ec2QueryHandler {
     /** The filters of DescribeFlowLogs; {@code tag-key} also admits every {@code tag:<key>}. */
     private static final Set<String> FLOW_LOG_FILTERS = Set.of("deliver-log-status", "flow-log-id",
             "log-destination-type", "log-group-name", "resource-id", "tag-key", "traffic-type");
-    private static final int FLOW_LOG_MAX_PAGE = 1000;
 
     private Response handleCreateFlowLogs(MultivaluedMap<String, String> p, String region) {
         String resourceType = p.getFirst("ResourceType");
@@ -2586,8 +2585,12 @@ public class Ec2QueryHandler {
                 .filter(flowLog -> filters.stream().allMatch(filter -> matchesFlowLogFilter(region, flowLog,
                         filter.getKey(), filter.getValue())))
                 .toList();
+        // Without MaxResults everything comes in one response.
+        int pageSize = Pagination.validatePageSize(intParam(p, "MaxResults"), Integer.MAX_VALUE,
+                Ec2PrivateLinkHandler.MAX_PAGE, "InvalidParameterValue");
         PaginatedResult<FlowLog> page = Pagination.paginate(matching, FlowLog::getFlowLogId,
-                intParam(p, "MaxResults"), p.getFirst("NextToken"), FLOW_LOG_MAX_PAGE, "InvalidParameterValue");
+                pageSize, p.getFirst("NextToken"), "ec2-flow-logs",
+                token -> new AwsException("InvalidParameterValue", "Invalid NextToken", 400));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeFlowLogsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())

@@ -23,8 +23,10 @@ import software.amazon.awssdk.services.ec2.model.ResourceType;
 import software.amazon.awssdk.services.ec2.model.TrafficType;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -78,10 +80,11 @@ class Ec2FlowLogFiltersIntegrationTest {
 
     @AfterAll
     void deleteFlowLogs() {
-        client.deleteFlowLogs(r -> r.flowLogIds(vpcFlowLog, subnetFlowLog, s3FlowLog));
-        client.deleteSubnet(r -> r.subnetId(subnetId));
-        client.deleteVpc(r -> r.vpcId(vpcId));
-        client.close();
+        try (Ec2Client ec2 = client) {
+            ec2.deleteFlowLogs(r -> r.flowLogIds(vpcFlowLog, subnetFlowLog, s3FlowLog));
+            ec2.deleteSubnet(r -> r.subnetId(subnetId));
+            ec2.deleteVpc(r -> r.vpcId(vpcId));
+        }
     }
 
     @Test
@@ -140,6 +143,15 @@ class Ec2FlowLogFiltersIntegrationTest {
     void aPageSizeOutOfRangeIsRefused(int maxResults) {
         Ec2Exception refused = assertThrows(Ec2Exception.class,
                 () -> client.describeFlowLogs(r -> r.maxResults(maxResults)));
+        assertEquals("InvalidParameterValue", refused.awsErrorDetails().errorCode());
+    }
+
+    @Test
+    void aTokenOfAnotherListingIsRefused() {
+        String token = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("ec2-volume-status:vol-0123456789abcdef0".getBytes(StandardCharsets.UTF_8));
+        Ec2Exception refused = assertThrows(Ec2Exception.class,
+                () -> client.describeFlowLogs(r -> r.maxResults(1).nextToken(token)));
         assertEquals("InvalidParameterValue", refused.awsErrorDetails().errorCode());
     }
 
