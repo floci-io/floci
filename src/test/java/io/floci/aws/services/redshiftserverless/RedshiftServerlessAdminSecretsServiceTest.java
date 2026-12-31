@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
@@ -220,6 +221,21 @@ class RedshiftServerlessAdminSecretsServiceTest {
         assertSame(previous, service.getNamespace(NAME, REGION));
         verify(namespaces).delete(STORAGE_KEY);
         verify(namespaces).put(STORAGE_KEY, previous);
+    }
+
+    @Test
+    void secretDeletionFailureDiscardsTheFinalSnapshotSoTheDeletionCanBeRetried() {
+        createManaged();
+        AwsException failure = new AwsException("AccessDeniedException", "Cannot delete secret", 400);
+        doThrow(failure).doReturn(null).when(secrets).deleteSecret(SECRET_ARN, null, true, REGION);
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> service.deleteNamespace(NAME, "final-snap", 7, REGION)));
+        assertEquals(NAME, service.getNamespace(NAME, REGION).getNamespaceName());
+        assertTrue(service.findSnapshot("final-snap", REGION).isEmpty());
+
+        assertEquals("DELETING", service.deleteNamespace(NAME, "final-snap", 7, REGION).getStatus());
+        assertEquals(7, service.getSnapshot("final-snap", REGION).getRetentionPeriod());
     }
 
     @Test

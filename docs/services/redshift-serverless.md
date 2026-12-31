@@ -16,7 +16,7 @@ For the upstream API shape, see the [Amazon Redshift Serverless API Reference](h
 | `GetNamespace` | Return a namespace by name |
 | `ListNamespaces` | Page through the namespaces in the account and Region |
 | `UpdateNamespace` | Apply the supplied fields to an existing namespace and return it |
-| `DeleteNamespace` | Remove a namespace and return it with `status` `DELETING` |
+| `DeleteNamespace` | Remove a namespace and return it with `status` `DELETING`, taking the snapshot `finalSnapshotName` names first |
 | `CreateWorkgroup` | Create a workgroup in a namespace that has none, applying AWS defaults, starting its container and proxy, and returning its `endpoint` |
 | `GetWorkgroup` | Return a workgroup by name |
 | `ListWorkgroups` | Page through the workgroups in the account and Region |
@@ -90,6 +90,7 @@ Namespace and workgroup state is account and Region scoped and persisted through
   this service.)
 - **`namespaceId` is a generated UUID** and `namespaceArn` is `arn:aws:redshift-serverless:<region>:<account>:namespace/<namespaceId>`.
 - **`DeleteNamespace` returns the deleted namespace with `status` `DELETING`** and removes it in the same call, so the next `GetNamespace` returns `ResourceNotFoundException`.
+- **`DeleteNamespace` takes a final snapshot when `finalSnapshotName` is given.** It is created and validated like `CreateSnapshot` does, with `finalSnapshotRetentionPeriod` as its retention, and stays after the namespace is gone. A name that is taken (`ConflictException`) or a name or period that is invalid (`ValidationException`) refuses the call and leaves the namespace in place. The final snapshot is always metadata only: a namespace is deleted after its workgroup, and Floci's data goes with the workgroup's container. To keep the data, call `CreateSnapshot` before `DeleteWorkgroup`. A snapshot copy configuration does not copy the final snapshot, because it ends with its namespace. `finalSnapshotRetentionPeriod` without a name is ignored; AWS does not document that case. The CloudFormation properties `FinalSnapshotName` and `FinalSnapshotRetentionPeriod` are accepted and ignored.
 - **`UpdateNamespace` applies only the fields present in the request.** An omitted field keeps its stored value; an explicitly empty `iamRoles` or `logExports` array clears it.
 - **`logExports` exports the audit logs of a running workgroup to CloudWatch Logs.** Each selected log type (`connectionlog`, `userlog`, `useractivitylog`) is written to `/aws/redshift/<namespace>/<log_type>`, in the `serverless` log stream, for connections through the wire proxy and for Data API statements. `UpdateNamespace` takes effect at once: an emptied `logExports` stops the records. The user activity log also needs the workgroup's `enable_user_activity_logging` config parameter set to `true`, as on AWS. Passwords in statements are redacted, and a user change appears in `userlog` only once its transaction commits. A namespace whose workgroup is not running exports nothing, and the logs are not delivered to S3.
 - **A namespace has at most one workgroup, and a workgroup belongs to exactly one namespace.** A second `CreateWorkgroup` for a namespace returns `ConflictException`, and so does `DeleteNamespace` while the namespace still has a workgroup. AWS documents the one-to-one relationship; the `DeleteNamespace` refusal is the one rule here that is inferred rather than documented, because the API reference lists `ConflictException` for that call without naming its trigger.
@@ -104,7 +105,7 @@ Namespace and workgroup state is account and Region scoped and persisted through
 
 ## AWS-compatible failures
 
-Every request is checked against the AWS model constraints before dispatch: required members, string lengths and patterns (including resource names and tag keys and values), list sizes (including subnets, security groups, and tag lists), number ranges, and enum values. Floci returns `ValidationException` for a malformed request or one breaking these model constraints, `ConflictException` when a namespace or workgroup name is already taken, when a namespace already has a workgroup, or when a namespace being deleted still has one, and `ResourceNotFoundException` for an unknown namespace or workgroup.
+Every request is checked against the AWS model constraints before dispatch: required members, string lengths and patterns (including resource names and tag keys and values), list sizes (including subnets, security groups, and tag lists), number ranges, and enum values. Floci returns `ValidationException` for a malformed request or one breaking these model constraints, `ConflictException` when a namespace or workgroup name is already taken, when a namespace already has a workgroup, when a namespace being deleted still has one, or when a snapshot name, `finalSnapshotName` included, is already in use, and `ResourceNotFoundException` for an unknown namespace or workgroup.
 
 AWS also models `AccessDeniedException`, `InternalServerException`, and `ThrottlingException`. Floci does not inject provider-side failures that cannot be derived from the request or emulator state.
 
