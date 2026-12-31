@@ -80,14 +80,15 @@ public class RedshiftScheduledActionService implements Resettable {
     }
 
     @PostConstruct
-    void registerClusterRemoval() {
+    void registerWithClusters() {
         redshift.onClusterRemoved(owned::removeOfCluster);
+        redshift.registerScheduledActionLookup(name -> owned.find(name).isPresent());
     }
 
-    // Observing startup builds this lazy bean at boot, so its removal listener is registered before any
-    // cluster can be deleted, also when the sweep is disabled or has not ticked yet.
+    // Observing startup builds this lazy bean at boot, so its removal listener and lookup are registered before
+    // any cluster can be deleted or event subscription made, also when the sweep is disabled or has not ticked yet.
     void onStart(@Observes StartupEvent ignored) {
-        LOG.debug("Redshift scheduled actions registered for cluster removal");
+        LOG.debug("Redshift scheduled actions registered for cluster removal and event sources");
     }
 
     /** Creates {@code request}. The target cluster must exist and the name must be unused. */

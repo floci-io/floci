@@ -1,7 +1,12 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.services.redshift.container.RedshiftContainerManager;
+import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
+import io.floci.aws.testing.RedshiftContainerMocks;
+import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -13,6 +18,7 @@ import software.amazon.awssdk.services.redshift.model.EventCategoriesMap;
 import software.amazon.awssdk.services.redshift.model.EventSubscription;
 import software.amazon.awssdk.services.redshift.model.Parameter;
 import software.amazon.awssdk.services.redshift.model.RedshiftException;
+import software.amazon.awssdk.services.redshift.model.SourceNotFoundException;
 import software.amazon.awssdk.services.redshift.model.Tag;
 import software.amazon.awssdk.services.redshift.model.TaggedResource;
 import software.amazon.awssdk.services.sns.SnsClient;
@@ -40,6 +46,17 @@ class RedshiftEventsIntegrationTest {
 
     @TestHTTPResource
     URI endpoint;
+
+    @InjectMock
+    RedshiftContainerManager containers;
+
+    @InjectMock
+    RedshiftProxyManager proxies;
+
+    @BeforeEach
+    void prepareRuntime() {
+        RedshiftContainerMocks.startWithoutDocker(containers);
+    }
 
     @Test
     void sdkSubscriptionLifecyclePreservesNamedListsTagsAndTimestamps() {
@@ -174,6 +191,39 @@ class RedshiftEventsIntegrationTest {
                 sns.unsubscribe(request -> request.subscriptionArn(snsSubscription));
                 sns.deleteTopic(request -> request.topicArn(topic));
                 sqs.deleteQueue(request -> request.queueUrl(queue));
+            }
+        }
+    }
+
+    @Test
+    void sdkSubscribesToAnExistingScheduledActionOnly() {
+        String name = name();
+        String sourceType = "scheduled-action";
+        try (RedshiftClient redshift = redshift(Region.US_EAST_1); SnsClient sns = sns(Region.US_EAST_1)) {
+            String topic = sns.createTopic(request -> request.name(name)).topicArn();
+            redshift.createCluster(request -> request.clusterIdentifier(name).nodeType("ra3.xlplus")
+                    .masterUsername("admin").masterUserPassword("Secret123"));
+            try {
+                redshift.createScheduledAction(request -> request.scheduledActionName(name)
+                        .schedule("cron(0 22 * * ? *)").iamRole("arn:aws:iam::" + ACCOUNT + ":role/scheduler")
+                        .targetAction(target -> target.pauseCluster(pause -> pause.clusterIdentifier(name))));
+                EventSubscription created = redshift.createEventSubscription(request -> request.subscriptionName(name)
+                        .snsTopicArn(topic).sourceType(sourceType).sourceIds(name)).eventSubscription();
+                try {
+                    assertEquals(sourceType, created.sourceType());
+                    assertEquals(List.of(name), created.sourceIdsList());
+                    assertEquals(404, assertThrows(SourceNotFoundException.class, () -> redshift.modifyEventSubscription(
+                            request -> request.subscriptionName(name).sourceType(sourceType)
+                                    .sourceIds(name + "-absent"))).statusCode());
+                    redshift.deleteScheduledAction(request -> request.scheduledActionName(name));
+                    assertThrows(SourceNotFoundException.class, () -> redshift.modifyEventSubscription(request -> request
+                            .subscriptionName(name).sourceType(sourceType).sourceIds(name)));
+                } finally {
+                    redshift.deleteEventSubscription(request -> request.subscriptionName(name));
+                }
+            } finally {
+                redshift.deleteCluster(request -> request.clusterIdentifier(name).skipFinalClusterSnapshot(true));
+                sns.deleteTopic(request -> request.topicArn(topic));
             }
         }
     }
