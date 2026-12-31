@@ -1284,6 +1284,9 @@ public class CodeDeployService {
 
     /** AddTags/RemoveTags check every name before touching any, and word the refusal "Host X is not registered". */
     private List<OnPremisesInstance> requireRegistered(String region, List<String> instanceNames) {
+        if (instanceNames.isEmpty()) {
+            throw instanceNameMissing();
+        }
         instanceNames.forEach(CodeDeployService::requireValidOnPremisesName);
         // One lookup per name, so a concurrent deregister cannot remove a record between check and use.
         List<OnPremisesInstance> found = new ArrayList<>();

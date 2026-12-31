@@ -1084,6 +1084,15 @@ class CodeDeployServiceTest {
     }
 
     @Test
+    void onPremisesTagOpsRefuseAnEmptyNameList() {
+        List<Map<String, String>> tags = List.of(Map.of("Key", "k", "Value", "v"));
+        assertRefused("InstanceNameRequiredException", "Instance name is missing",
+                () -> service.addTagsToOnPremisesInstances(REGION, List.of(), tags));
+        assertRefused("InstanceNameRequiredException", "Instance name is missing",
+                () -> service.removeTagsFromOnPremisesInstances(REGION, List.of(), tags));
+    }
+
+    @Test
     void onPremisesBatchGetOmitsUnknownAndTagOpsUseHostNotRegisteredMessage() {
         service.registerOnPremisesInstance(REGION, "h1", null, "arn:aws:iam::000000000000:user/u");
         assertEquals(List.of("h1"), service.batchGetOnPremisesInstances(REGION, List.of("h1", "gone")).stream()
