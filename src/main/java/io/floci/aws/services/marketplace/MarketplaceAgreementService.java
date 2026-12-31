@@ -271,52 +271,40 @@ public class MarketplaceAgreementService implements Resettable {
         // Convert on the response copy so previously stored Catalog dates work too.
         for (JsonNode term : page.path("terms")) {
             for (JsonNode charge : term.at("/paymentScheduleTerm/schedule")) {
-                if (!(charge instanceof ObjectNode item) || !item.path("chargeDate").isString()) {
-                    continue;
-                }
-                try {
-                    String rawDate = item.get("chargeDate").stringValue();
-                    Instant date;
-
-                    try {
-                        date = Instant.parse(rawDate);
-                    } catch (DateTimeParseException e) {
-                        date = LocalDate.parse(rawDate)
-                                .atStartOfDay(ZoneOffset.UTC)
-                                .toInstant();
-                    }
-
-                    item.put("chargeDate", EpochSeconds.fromInstant(date));
-                } catch (DateTimeParseException | ArithmeticException ignored) {
-                    // Preserve unrecognized or out-of-range Catalog values.
+                if (charge instanceof ObjectNode item) {
+                    convertCatalogDate(item, "chargeDate", false);
                 }
             }
             if (term.path("validityTerm") instanceof ObjectNode validity) {
                 for (String field : List.of("agreementStartDate", "agreementEndDate")) {
-                    if (!validity.path(field).isString()) {
-                        continue;
-                    }
-                    try {
-                        String rawDate = validity.get(field).stringValue();
-                        Instant date;
-                        try {
-                            date = Instant.parse(rawDate);
-                        } catch (DateTimeParseException e) {
-                            date = LocalDate.parse(rawDate)
-                                    .atStartOfDay(ZoneOffset.UTC)
-                                    .toInstant();
-                            if (field.equals("agreementEndDate")) {
-                                date = date.plusSeconds(86400).minusMillis(1);
-                            }
-                        }
-                        validity.put(field, EpochSeconds.fromInstant(date));
-                    } catch (DateTimeParseException | ArithmeticException ignored) {
-                        // Preserve unrecognized or out-of-range Catalog values.
-                    }
+                    convertCatalogDate(validity, field, field.equals("agreementEndDate"));
                 }
             }
         }
         return page;
+    }
+
+    private static void convertCatalogDate(ObjectNode item, String field, boolean endOfDay) {
+        if (!item.path(field).isString()) {
+            return;
+        }
+        try {
+            String rawDate = item.get(field).stringValue();
+            Instant date;
+            try {
+                date = Instant.parse(rawDate);
+            } catch (DateTimeParseException e) {
+                date = LocalDate.parse(rawDate)
+                        .atStartOfDay(ZoneOffset.UTC)
+                        .toInstant();
+                if (endOfDay) {
+                    date = date.plusSeconds(86400).minusMillis(1);
+                }
+            }
+            item.put(field, EpochSeconds.fromInstant(date));
+        } catch (DateTimeParseException | ArithmeticException ignored) {
+            // Preserve unrecognized or out-of-range Catalog values.
+        }
     }
 
     private static int requestPageSize(JsonNode request, int minimum, int defaultSize) {
