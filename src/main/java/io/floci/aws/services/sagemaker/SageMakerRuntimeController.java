@@ -180,7 +180,7 @@ public class SageMakerRuntimeController {
         }
     }
 
-    // SageMaker Runtime maps model-container 5xx responses to ModelError (HTTP 424).
+    // SageMaker Runtime maps model-container 4xx and 5xx responses to ModelError (HTTP 424).
     private static Map<String, Object> modelError(SageMakerModelErrorException e) {
         if (e.originalStatusCode() == null) {
             return Map.of("__type", "ModelError", "message", e.getMessage());
