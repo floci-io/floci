@@ -117,7 +117,7 @@ a request with a token for a group that has user groups has to remove them (`Rem
 | `ValidateIamAuthToken` | Validate an IAM auth token (data-plane auth) |
 | `CreateReplicationGroup` | Start a new Redis/Valkey cluster; `AtRestEncryptionEnabled`, `KmsKeyId` (resolved to the key ARN), `SnapshotRetentionLimit`, `SnapshotWindow`, `Tags`, `UserGroupIds` and `LogDeliveryConfigurations` are kept and returned, with the group `ARN`. Each enabled log delivery configuration reads back as `active`, or as `error` with a `Message` when it names a CloudWatch Logs group that does not exist (the group is not created); Floci delivers no logs. `UserGroupIds` needs `TransitEncryptionEnabled` or an `AuthToken` |
 | `DescribeReplicationGroups` | List clusters and their connection info |
-| `ModifyReplicationGroup` | Modify `SnapshotRetentionLimit` and `SnapshotWindow`, and the associated user groups (`UserGroupIdsToAdd`, `UserGroupIdsToRemove`, `RemoveUserGroups`). A cache with user groups no longer takes its AUTH token, `AuthTokenUpdateStrategy=DELETE` removes the token when adding a user group, and removing the last user group leaves the cache without access control. `AuthToken` changes the AUTH token, see [Changing the AUTH token](#changing-the-auth-token) |
+| `ModifyReplicationGroup` | Modify `SnapshotRetentionLimit`, `SnapshotWindow` and `CacheParameterGroupName` (see [Cache Parameter Groups](#cache-parameter-groups)), and the associated user groups (`UserGroupIdsToAdd`, `UserGroupIdsToRemove`, `RemoveUserGroups`). A cache with user groups no longer takes its AUTH token, `AuthTokenUpdateStrategy=DELETE` removes the token when adding a user group, and removing the last user group leaves the cache without access control. `AuthToken` changes the AUTH token, see [Changing the AUTH token](#changing-the-auth-token) |
 | `IncreaseReplicaCount` | Raise a cluster-mode-disabled group's replicas to `NewReplicaCount` (up to 5), with `ApplyImmediately=true`. See [Replicas and failover](#replicas-and-failover) |
 | `DecreaseReplicaCount` | Lower a cluster-mode-disabled group's replicas to `NewReplicaCount`, with `ApplyImmediately=true`; `ReplicasToRemove` is not supported |
 | `TestFailover` | Promote the next member of node group `0001` of a cluster-mode-disabled group with automatic failover enabled |
@@ -373,9 +373,18 @@ AWS accepts. `DescribeCacheParameters` returns those parameters; a request for `
 A replication group that names a parameter group is refused with `CacheParameterGroupNotFound` when
 no such group exists, and a parameter group still referenced by a replication group cannot be
 deleted: `DeleteCacheParameterGroup` answers `InvalidCacheParameterGroupState` until that
-replication group is gone. The reference counts from the moment `CreateReplicationGroup` accepts
-the name, not from when the group is stored, so a delete that lands while that create is still
-provisioning its container is refused too.
+replication group is gone or uses another parameter group. The reference counts from the moment
+`CreateReplicationGroup` accepts the name, not from when the group is stored, so a delete that lands
+while that create is still provisioning its container is refused too.
+
+`ModifyReplicationGroup` moves a replication group to the `CacheParameterGroupName` it names at once,
+also without `ApplyImmediately`, and the group it had can then be deleted. One of another family than the
+engine version's is refused with `InvalidParameterCombination`; an `EngineVersion` in the same request
+decides the family, although Floci keeps the version the group has. Without one, the family of the
+current parameter group is accepted too, so it stays valid after such an upgrade. A parameter group
+that would turn cluster mode on or off is refused with `InvalidParameterValue`. Floci does not change
+the cluster mode of an existing replication group, so it ignores `ClusterMode` in the request and
+refuses such a parameter group with it too.
 
 ### IAM enforcement
 

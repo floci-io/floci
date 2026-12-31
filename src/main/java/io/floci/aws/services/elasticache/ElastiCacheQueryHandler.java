@@ -21,6 +21,7 @@ import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.ElastiCacheUserGroup;
 import io.floci.aws.services.elasticache.model.Endpoint;
 import io.floci.aws.services.elasticache.model.LogDeliveryConfiguration;
+import io.floci.aws.services.elasticache.model.ParameterGroupChange;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
 import io.floci.aws.services.elasticache.model.ReplicationGroupStatus;
@@ -293,7 +294,9 @@ public class ElastiCacheQueryHandler {
                     optionalInt(params.getFirst("SnapshotRetentionLimit")), params.getFirst("SnapshotWindow"),
                     params.getFirst("TransitEncryptionMode"),
                     params.containsKey("TransitEncryptionEnabled")
-                            ? Boolean.parseBoolean(params.getFirst("TransitEncryptionEnabled")) : null);
+                            ? Boolean.parseBoolean(params.getFirst("TransitEncryptionEnabled")) : null,
+                    ParameterGroupChange.of(params.getFirst("CacheParameterGroupName"), params.getFirst("Engine"),
+                            params.getFirst("EngineVersion")));
             ReplicationGroup group = service.modifyReplicationGroup(groupId,
                     userGroupIdsToAdd.isEmpty() ? null : userGroupIdsToAdd,
                     userGroupIdsToRemove.isEmpty() ? null : userGroupIdsToRemove,
