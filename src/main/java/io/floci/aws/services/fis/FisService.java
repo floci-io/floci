@@ -1310,7 +1310,7 @@ public class FisService implements TagHandler, StoredResourceArns {
 
     /** Whether Floci applies the action's fault, rather than only recording it. */
     private static boolean isFaultAction(String actionId) {
-        return FisApiFault.isInjectApiAction(actionId) || FisStreamFault.ACTION_ID.equals(actionId);
+        return FisApiFault.isInjectApiAction(actionId) || FisStreamFault.isStreamAction(actionId);
     }
 
     /**
@@ -1448,9 +1448,10 @@ public class FisService implements TagHandler, StoredResourceArns {
                 JsonNode parameters = action.path("parameters");
                 double endTime = JsonNodes.asDouble(action.path("startTime"), 0.0) + durationSeconds(parameters);
                 validUntil = Math.min(validUntil, endTime);
-                if (FisStreamFault.ACTION_ID.equals(actionId)) {
-                    streamFaults.add(new FisStreamFault(percentage(parameters), resolvedArns.getOrDefault(
-                            JsonNodes.asText(action.path("targets").path("KinesisStreams")), Set.of())));
+                if (FisStreamFault.isStreamAction(actionId)) {
+                    streamFaults.add(new FisStreamFault(FisStreamFault.Kind.of(actionId), percentage(parameters),
+                            resolvedArns.getOrDefault(
+                                    JsonNodes.asText(action.path("targets").path("KinesisStreams")), Set.of())));
                     continue;
                 }
                 String service = JsonNodes.asText(parameters.path("service"));

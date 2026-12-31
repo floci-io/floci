@@ -176,6 +176,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static final String REFRESH_TOKEN_AUTH_TIME_FIELD = "auth_time=";
 
     private static final String IDENTITIES_ATTRIBUTE = "identities";
+    private static final String GROUPS_CLAIM = "cognito:groups";
+    private static final String ROLES_CLAIM = "cognito:roles";
+    private static final String PREFERRED_ROLE_CLAIM = "cognito:preferred_role";
 
     // AWS provider types that double as the provider name. SAML and OIDC types are only
     // knowable from a registered IdP, which floci does not model, so they stay null.
@@ -203,9 +206,15 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                   List<String> accessClaimsToSuppress,
                                   List<String> scopesToAdd,
                                   List<String> scopesToSuppress,
-                                  List<String> groupsToOverride,
-                                  List<String> iamRolesToOverride,
-                                  String preferredRole) {}
+                                  GroupClaims groupOverride) {}
+
+    /**
+     * What a user's groups put in its tokens: their names, in {@code cognito:groups} of either token, and in the ID
+     * token alone their IAM roles, {@code cognito:roles}, and the preferred one of those,
+     * {@code cognito:preferred_role}, null for none.
+     */
+    record GroupClaims(List<String> groups, List<String> roles, String preferredRole) {
+    }
 
     private final StorageBackend<String, UserPool> poolStore;
     private final StorageBackend<String, UserPoolClient> clientStore;
@@ -1494,6 +1503,25 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public UserPoolClient describeUserPoolClient(String clientId) {
         return clientStore.get(clientId)
                 .orElseThrow(() -> CognitoErrors.userPoolClientNotFound(clientId));
+    }
+
+    /**
+     * Refuses an API request about {@code username} that does not carry the hash its app client's secret makes of it,
+     * and one with a hash for a client that has no secret. AWS decides this before it looks at the user or a code.
+     */
+    void requireSecretHash(String clientId, String username, String secretHash) {
+        ClientSecrets.requireHash(describeUserPoolClient(clientId), secretHash, username);
+    }
+
+    /**
+     * The name the secret hash of a token refresh is made of: the username in the user's tokens, or the {@code sub} in
+     * a pool whose users sign in with an email address or phone number. A user of an identity provider has both, and
+     * they differ.
+     */
+    String refreshHashName(UserPool pool, String username) {
+        return usesAliasUsernames(pool)
+                ? findUser(pool, username).map(CognitoService::subjectOf).orElse(username)
+                : username;
     }
 
     public List<UserPoolClient> listUserPoolClients(String userPoolId) {
@@ -6225,7 +6253,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     /**
      * Layers {@code protocolClaims} over {@code trigger}, keeping every other field the trigger set
-     * (suppressions, groups, roles, scopes).
+     * (suppressions, groups, roles, scopes), but for the suppression of a protocol claim, which is not the trigger's.
      */
     private static ClaimsOverride mergeUnderProtocolClaims(ClaimsOverride trigger, ClaimsOverride protocolClaims) {
         if (trigger == null) {
@@ -6236,11 +6264,18 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         return new ClaimsOverride(
                 claimsWithProtocolLast(trigger.idClaimsToAddOrOverride(), protocolClaims.idClaimsToAddOrOverride()),
-                trigger.idClaimsToSuppress(),
+                withoutProtocolClaims(trigger.idClaimsToSuppress(), protocolClaims.idClaimsToAddOrOverride()),
                 claimsWithProtocolLast(trigger.accessClaimsToAddOrOverride(), protocolClaims.accessClaimsToAddOrOverride()),
-                trigger.accessClaimsToSuppress(),
+                withoutProtocolClaims(trigger.accessClaimsToSuppress(), protocolClaims.accessClaimsToAddOrOverride()),
                 trigger.scopesToAdd(), trigger.scopesToSuppress(),
-                trigger.groupsToOverride(), trigger.iamRolesToOverride(), trigger.preferredRole());
+                trigger.groupOverride());
+    }
+
+    private static List<String> withoutProtocolClaims(List<String> suppressed, Map<String, Object> protocolClaims) {
+        if (suppressed == null || protocolClaims == null) {
+            return suppressed;
+        }
+        return suppressed.stream().filter(claim -> !protocolClaims.containsKey(claim)).toList();
     }
 
     private static Map<String, Object> claimsWithProtocolLast(Map<String, Object> triggerClaims,
@@ -6352,9 +6387,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             if ("access".equals(type)) claims.put("client_id", clientId);
             if ("id".equals(type)) claims.put("aud", clientId);
         }
-        if (!user.getGroupNames().isEmpty()) {
-            claims.put("cognito:groups", new ArrayList<>(user.getGroupNames()));
-        }
+        putGroupClaims(claims, groupClaims(pool, user), type);
         if ("id".equals(type)) {
             addUserAttributeClaims(claims, user, client);
         }
@@ -6408,11 +6441,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         boolean isAccess = "access".equals(tokenType);
         List<String> suppress = isAccess ? override.accessClaimsToSuppress() : override.idClaimsToSuppress();
         Map<String, Object> addOrOverride = isAccess ? override.accessClaimsToAddOrOverride() : override.idClaimsToAddOrOverride();
-        if (suppress != null) {
-            suppress.stream()
-                    .filter(claim -> !isTriggerProtectedClaim(claim, isAccess))
-                    .forEach(claims::remove);
-        }
         if (addOrOverride != null) {
             addOrOverride.forEach((claim, value) -> {
                 if (!isTriggerProtectedClaim(claim, isAccess)) {
@@ -6420,18 +6448,68 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 }
             });
         }
-        if (override.groupsToOverride() != null) {
-            claims.put("cognito:groups", override.groupsToOverride());
+        if (override.groupOverride() != null) {
+            removeGroupClaims(claims);
+            putGroupClaims(claims, override.groupOverride(), tokenType);
         }
-        if (override.iamRolesToOverride() != null) {
-            claims.put("cognito:roles", override.iamRolesToOverride());
-        }
-        if (override.preferredRole() != null) {
-            claims.put("cognito:preferred_role", override.preferredRole());
+        // Last: a claim a trigger both suppresses and replaces is suppressed.
+        if (suppress != null) {
+            suppress.stream()
+                    .filter(claim -> !isTriggerProtectedClaim(claim, isAccess))
+                    .forEach(claims::remove);
+            // The roles are the groups', and go with them.
+            if (suppress.contains(GROUPS_CLAIM)) {
+                removeGroupClaims(claims);
+            }
         }
         if (isAccess) {
             applyScopeOverride(claims, override);
         }
+    }
+
+    private static void putGroupClaims(Map<String, Object> claims, GroupClaims groups, String tokenType) {
+        if (!groups.groups().isEmpty()) {
+            claims.put(GROUPS_CLAIM, groups.groups());
+        }
+        if (!"id".equals(tokenType)) {
+            return;
+        }
+        if (!groups.roles().isEmpty()) {
+            claims.put(ROLES_CLAIM, groups.roles());
+        }
+        if (groups.preferredRole() != null) {
+            claims.put(PREFERRED_ROLE_CLAIM, groups.preferredRole());
+        }
+    }
+
+    private static void removeGroupClaims(Map<String, Object> claims) {
+        List.of(GROUPS_CLAIM, ROLES_CLAIM, PREFERRED_ROLE_CLAIM).forEach(claims::remove);
+    }
+
+    /** The claims of the user's groups; a membership whose group is gone carries no role. */
+    GroupClaims groupClaims(UserPool pool, CognitoUser user) {
+        List<String> names = user.getGroupNames() == null ? List.of() : new ArrayList<>(user.getGroupNames());
+        List<CognitoGroup> groups = names.stream()
+                .flatMap(name -> groupStore.get(groupKey(pool.getId(), name)).stream()).toList();
+        return new GroupClaims(names, withRole(groups).map(CognitoGroup::getRoleArn).distinct().toList(),
+                preferredRole(groups));
+    }
+
+    /**
+     * The role of the group with the lowest Precedence among the groups that have a role; a group without a
+     * Precedence ranks after every group with one. When the groups tied at that rank name different roles, AWS sets no
+     * preferred role.
+     */
+    static String preferredRole(List<CognitoGroup> groups) {
+        Integer best = withRole(groups).map(CognitoGroup::getPrecedence).filter(Objects::nonNull)
+                .min(Integer::compare).orElse(null);
+        List<String> roles = withRole(groups).filter(group -> Objects.equals(group.getPrecedence(), best))
+                .map(CognitoGroup::getRoleArn).distinct().toList();
+        return roles.size() == 1 ? roles.getFirst() : null;
+    }
+
+    private static Stream<CognitoGroup> withRole(List<CognitoGroup> groups) {
+        return groups.stream().filter(group -> group.getRoleArn() != null && !group.getRoleArn().isBlank());
     }
 
     /** V2/V3 access-token scope mutations. */

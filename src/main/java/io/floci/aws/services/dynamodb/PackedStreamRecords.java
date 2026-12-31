@@ -1,19 +1,13 @@
 package io.floci.aws.services.dynamodb;
 
-import io.floci.aws.core.common.Gzip;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
-import tools.jackson.databind.MappingIterator;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Predicate;
-import java.util.zip.GZIPInputStream;
+import java.util.zip.Deflater;
 
 /**
  * The records of a shard nothing is written to any more, as compressed JSON. They are packed in blocks, so a reader
@@ -21,27 +15,25 @@ import java.util.zip.GZIPInputStream;
  */
 final class PackedStreamRecords implements OrderedRecords<DynamoDbStreamRecord> {
 
-    /** The JSON a block takes before the next one starts. Larger ones hardly pack better: deflate looks back 32 KiB. */
-    static final int BLOCK_BYTES = 64 * 1024;
-
     /** Records {@code start} up to {@code end}, counted from the first record packed. */
     private record Block(int start, int end, byte[] packed) {}
 
-    private final ObjectMapper mapper;
+    private final PackedJson<DynamoDbStreamRecord> packedJson;
     private final List<Block> blocks = new ArrayList<>();
     /** How many of the records packed have been removed since. The first block can still hold some of them. */
     private int removed;
     private final int end;
 
     PackedStreamRecords(OrderedRecords<DynamoDbStreamRecord> records, ObjectMapper mapper) {
-        this.mapper = mapper;
+        this.packedJson = new PackedJson<>(mapper, DynamoDbStreamRecord.class,
+                BlockCompression.gzip(Deflater.DEFAULT_COMPRESSION));
         this.end = records.size();
         ByteArrayOutputStream json = new ByteArrayOutputStream();
         int start = 0;
         for (int i = 0; i < end; i++) {
             json.writeBytes(mapper.writeValueAsBytes(records.get(i)));
-            if (json.size() >= BLOCK_BYTES || i == end - 1) {
-                byte[] packed = Gzip.compress(json.toByteArray());
+            if (json.size() >= PackedJson.BLOCK_BYTES || i == end - 1) {
+                byte[] packed = packedJson.compress(json.toByteArray());
                 blocks.add(new Block(start, i + 1, packed));
                 start = i + 1;
                 json.reset();
@@ -136,12 +128,6 @@ final class PackedStreamRecords implements OrderedRecords<DynamoDbStreamRecord> 
     }
 
     private List<DynamoDbStreamRecord> unpack(Block block) {
-        try (InputStream json = new GZIPInputStream(new ByteArrayInputStream(block.packed()));
-             MappingIterator<DynamoDbStreamRecord> records =
-                     mapper.readerFor(DynamoDbStreamRecord.class).readValues(json)) {
-            return records.readAll();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        return packedJson.unpack(block.packed());
     }
 }

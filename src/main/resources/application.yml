@@ -606,6 +606,7 @@ floci:
       gsi-backfill-ms: 0                   # FLOCI_SERVICES_DYNAMODB_GSI_BACKFILL_MS. Milliseconds a new index stays backfilling.
       ttl-change-interval-ms: 0            # FLOCI_SERVICES_DYNAMODB_TTL_CHANGE_INTERVAL_MS. Milliseconds after a TTL change before the table takes another.
       latest-restorable-lag-seconds: 300   # FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS. How far LatestRestorableDateTime trails now.
+      point-in-time-history-mb: 16         # FLOCI_SERVICES_DYNAMODB_POINT_IN_TIME_HISTORY_MB. MiB of point-in-time recovery history per table.
       stream-shard-count: 1                # FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT. Open shards per stream (native engine).
       stream-shard-rollover-seconds: 0     # FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_ROLLOVER_SECONDS. 0: shards stay open.
       stream-iterator-expiry-enabled: false   # FLOCI_SERVICES_DYNAMODB_STREAM_ITERATOR_EXPIRY_ENABLED. 15-minute iterators.

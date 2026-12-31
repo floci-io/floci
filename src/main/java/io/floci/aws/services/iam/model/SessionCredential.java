@@ -121,6 +121,12 @@ public class SessionCredential {
      */
     private Map<String, String> carriedKeys = new LinkedHashMap<>();
     /**
+     * The keys of the web identity token that opened this session which its requests carry, such as
+     * {@code cognito-identity.amazonaws.com:sub}. Unlike {@link #carriedKeys}, a session assumed from this one has
+     * none of them.
+     */
+    private Map<String, List<String>> webIdentityKeys = new LinkedHashMap<>();
+    /**
      * The identity provider a web identity session was opened through, as CloudTrail names it in
      * {@code webIdFederationData.federatedProvider}: the IAM OIDC identity provider's ARN when the
      * role's account has one for the token's issuer, and the issuer's name otherwise. Null for every
@@ -305,6 +311,14 @@ public class SessionCredential {
 
     public void setCarriedKeys(Map<String, String> carriedKeys) {
         this.carriedKeys = carriedKeys == null ? new LinkedHashMap<>() : new LinkedHashMap<>(carriedKeys);
+    }
+
+    public Map<String, List<String>> getWebIdentityKeys() {
+        return webIdentityKeys;
+    }
+
+    public void setWebIdentityKeys(Map<String, List<String>> webIdentityKeys) {
+        this.webIdentityKeys = webIdentityKeys == null ? new LinkedHashMap<>() : new LinkedHashMap<>(webIdentityKeys);
     }
 
     public String getWebIdentityProvider() {

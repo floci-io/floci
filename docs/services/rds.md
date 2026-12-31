@@ -179,7 +179,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `DeleteDBSnapshot` | Delete an available manual DB snapshot and its saved data |
 | `CopyDBSnapshot` | Copy an available DB snapshot, optionally copying tags or overriding the option group and KMS key |
 | `ModifyDBSnapshot` | Change the engine version or option group of an available manual DB snapshot |
-| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from a snapshot |
+| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from a snapshot; `Engine` must be the snapshot's, or MariaDB for a MySQL 5.6 or 5.7 snapshot |
 | `RestoreDBInstanceToPointInTime` | Create a new DB instance from a source instance at a time in its restorable window; see [Point in time restore](#point-in-time-restore) |
 | `DescribeDBInstanceAutomatedBackups` | List the Region's instance automated backups: `active` for live instances, `retained` and `replicating` ones; see [Automated backups](#automated-backups) |
 | `DeleteDBInstanceAutomatedBackup` | Delete a retained instance automated backup by `DbiResourceId` or `DBInstanceAutomatedBackupsArn` |
@@ -1278,7 +1278,11 @@ An instance source is named by `SourceDBInstanceIdentifier`, `SourceDbiResourceI
 or ARN) or `SourceDbClusterResourceId`. A resource ID or backups ARN can also name a deleted source
 through the automated backup it kept; see [Automated backups](#automated-backups). A restored instance takes the source's engine, version,
 credentials, database name, storage and encryption, and its instance class unless the request names
-one; everything else is the request's or the default a new instance gets. A restored cluster takes
+one; everything else is the request's or the default a new instance gets. An `Engine` the request
+names must be compatible with the source's ("Must be compatible with the engine of the source"):
+the source's own, or MariaDB from a MySQL 5.6 or 5.7 source, the one such restore the RDS user guide
+documents, at the MariaDB version Floci defaults to. Any other engine is refused with
+`InvalidParameterCombination`, an Aurora engine among them, as on a snapshot restore. A restored cluster takes
 the source's engine, version, credentials, database name and encryption, and has no instances until
 they are added with `CreateDBInstance`, as on AWS.
 
