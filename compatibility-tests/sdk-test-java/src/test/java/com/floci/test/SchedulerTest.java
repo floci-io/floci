@@ -144,8 +144,8 @@ class SchedulerTest {
                 .scheduleExpression("rate(1 hour)")
                 .flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
                 .target(Target.builder()
-                        .arn("arn:aws:lambda:us-east-1:000000000000:function:my-func")
-                        .roleArn("arn:aws:iam::000000000000:role/scheduler-role")
+                        .arn(TestFixtures.arn("lambda", "000000000000", "function:my-func"))
+                        .roleArn(TestFixtures.globalArn("iam", "000000000000", "role/scheduler-role"))
                         .build())
                 .build());
 
@@ -171,8 +171,8 @@ class SchedulerTest {
                         .maximumWindowInMinutes(10)
                         .build())
                 .target(Target.builder()
-                        .arn("arn:aws:sqs:us-east-1:000000000000:my-queue")
-                        .roleArn("arn:aws:iam::000000000000:role/r")
+                        .arn(TestFixtures.arn("sqs", "000000000000", "my-queue"))
+                        .roleArn(TestFixtures.globalArn("iam", "000000000000", "role/r"))
                         .input("{\"key\":\"value\"}")
                         .build())
                 .state(ScheduleState.DISABLED)
@@ -190,8 +190,8 @@ class SchedulerTest {
                 .name(SCHEDULE_NAME)
                 .scheduleExpression("rate(1 hour)")
                 .flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
-                .target(Target.builder().arn("arn:aws:sqs:us-east-1:000000000000:my-queue")
-                        .roleArn("arn:aws:iam::000000000000:role/r").build())
+                .target(Target.builder().arn(TestFixtures.arn("sqs", "000000000000", "my-queue"))
+                        .roleArn(TestFixtures.globalArn("iam", "000000000000", "role/r")).build())
                 .build()))
                 .isInstanceOf(ConflictException.class);
     }
@@ -284,10 +284,10 @@ class SchedulerTest {
                 .scheduleExpression("rate(10 minutes)")
                 .flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
                 .target(Target.builder()
-                        .arn("arn:aws:lambda:us-east-1:000000000000:function:dlc-func")
-                        .roleArn("arn:aws:iam::000000000000:role/r")
+                        .arn(TestFixtures.arn("lambda", "000000000000", "function:dlc-func"))
+                        .roleArn(TestFixtures.globalArn("iam", "000000000000", "role/r"))
                         .deadLetterConfig(DeadLetterConfig.builder()
-                                .arn("arn:aws:sqs:us-east-1:000000000000:my-dlq")
+                                .arn(TestFixtures.arn("sqs", "000000000000", "my-dlq"))
                                 .build())
                         .build())
                 .build());
@@ -298,7 +298,7 @@ class SchedulerTest {
                 .name("dlc-schedule").build());
         assertThat(get.target().deadLetterConfig()).isNotNull();
         assertThat(get.target().deadLetterConfig().arn())
-                .isEqualTo("arn:aws:sqs:us-east-1:000000000000:my-dlq");
+                .isEqualTo(TestFixtures.arn("sqs", "000000000000", "my-dlq"));
 
         // Cleanup
         scheduler.deleteSchedule(DeleteScheduleRequest.builder()
@@ -314,8 +314,8 @@ class SchedulerTest {
                 .scheduleExpression("rate(10 minutes)")
                 .flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
                 .target(Target.builder()
-                        .arn("arn:aws:kinesis:us-east-1:000000000000:stream/orders")
-                        .roleArn("arn:aws:iam::000000000000:role/r")
+                        .arn(TestFixtures.arn("kinesis", "000000000000", "stream/orders"))
+                        .roleArn(TestFixtures.globalArn("iam", "000000000000", "role/r"))
                         .kinesisParameters(KinesisParameters.builder().partitionKey("order-1").build())
                         .build())
                 .build());
@@ -335,8 +335,8 @@ class SchedulerTest {
     @DisplayName("CreateSchedule - with the EventBridge V2 bus parameters")
     void createScheduleWithEventBridgeV2Parameters() {
         Target target = Target.builder()
-                .arn("arn:aws:events:us-east-1:000000000000:event-busv2/b/a1b2c3d4e5f6g7h8i9j0k1l2m")
-                .roleArn("arn:aws:iam::000000000000:role/r")
+                .arn(TestFixtures.arn("events", "000000000000", "event-busv2/b/a1b2c3d4e5f6g7h8i9j0k1l2m"))
+                .roleArn(TestFixtures.globalArn("iam", "000000000000", "role/r"))
                 .input("{}")
                 .build();
         scheduler.createSchedule(r -> r.name("v2-bus-schedule")
@@ -371,8 +371,8 @@ class SchedulerTest {
                 .scheduleExpression("rate(10 minutes)")
                 .flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
                 .target(Target.builder()
-                        .arn("arn:aws:lambda:us-east-1:000000000000:function:rp-func")
-                        .roleArn("arn:aws:iam::000000000000:role/r")
+                        .arn(TestFixtures.arn("lambda", "000000000000", "function:rp-func"))
+                        .roleArn(TestFixtures.globalArn("iam", "000000000000", "role/r"))
                         .retryPolicy(RetryPolicy.builder()
                                 .maximumEventAgeInSeconds(3600)
                                 .maximumRetryAttempts(5)
@@ -403,8 +403,8 @@ class SchedulerTest {
                 .flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
                 .state(ScheduleState.DISABLED)
                 .target(Target.builder()
-                        .arn("arn:aws:ecs:us-east-1:000000000000:cluster/proof")
-                        .roleArn("arn:aws:iam::000000000000:role/scheduler-role")
+                        .arn(TestFixtures.arn("ecs", "000000000000", "cluster/proof"))
+                        .roleArn(TestFixtures.globalArn("iam", "000000000000", "role/scheduler-role"))
                         .ecsParameters(EcsParameters.builder()
                                 .capacityProviderStrategy(CapacityProviderStrategyItem.builder()
                                         .capacityProvider("FARGATE")
@@ -414,7 +414,7 @@ class SchedulerTest {
                                 .enableECSManagedTags(true)
                                 .enableExecuteCommand(true)
                                 .group("batch-group")
-                                .taskDefinitionArn("arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1")
+                                .taskDefinitionArn(TestFixtures.arn("ecs", "000000000000", "task-definition/proof:1"))
                                 .launchType(LaunchType.FARGATE)
                                 .placementConstraints(PlacementConstraint.builder()
                                         .type(PlacementConstraintType.DISTINCT_INSTANCE)
@@ -444,7 +444,7 @@ class SchedulerTest {
         GetScheduleResponse get = scheduler.getSchedule(GetScheduleRequest.builder()
                 .name("ecs-schedule").build());
         assertThat(get.target().ecsParameters().taskDefinitionArn())
-                .isEqualTo("arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1");
+                .isEqualTo(TestFixtures.arn("ecs", "000000000000", "task-definition/proof:1"));
         assertThat(get.target().ecsParameters().capacityProviderStrategy()).hasSize(1);
         assertThat(get.target().ecsParameters().capacityProviderStrategy().get(0).capacityProvider()).isEqualTo("FARGATE");
         assertThat(get.target().ecsParameters().enableECSManagedTags()).isTrue();
@@ -485,8 +485,8 @@ class SchedulerTest {
                 .scheduleExpression("rate(1 hour)")
                 .flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
                 .target(Target.builder()
-                        .arn("arn:aws:lambda:us-east-1:000000000000:function:dated-func")
-                        .roleArn("arn:aws:iam::000000000000:role/r")
+                        .arn(TestFixtures.arn("lambda", "000000000000", "function:dated-func"))
+                        .roleArn(TestFixtures.globalArn("iam", "000000000000", "role/r"))
                         .build())
                 .startDate(start)
                 .endDate(end)
@@ -518,8 +518,8 @@ class SchedulerTest {
                         .maximumWindowInMinutes(5)
                         .build())
                 .target(Target.builder()
-                        .arn("arn:aws:lambda:us-east-1:000000000000:function:updated-func")
-                        .roleArn("arn:aws:iam::000000000000:role/updated-role")
+                        .arn(TestFixtures.arn("lambda", "000000000000", "function:updated-func"))
+                        .roleArn(TestFixtures.globalArn("iam", "000000000000", "role/updated-role"))
                         .build())
                 .state(ScheduleState.DISABLED)
                 .description("updated description")
@@ -545,8 +545,8 @@ class SchedulerTest {
                 .name("does-not-exist-schedule")
                 .scheduleExpression("rate(1 hour)")
                 .flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
-                .target(Target.builder().arn("arn:aws:sqs:us-east-1:000000000000:my-queue")
-                        .roleArn("arn:aws:iam::000000000000:role/r").build())
+                .target(Target.builder().arn(TestFixtures.arn("sqs", "000000000000", "my-queue"))
+                        .roleArn(TestFixtures.globalArn("iam", "000000000000", "role/r")).build())
                 .build()))
                 .isInstanceOf(ResourceNotFoundException.class);
     }
@@ -675,8 +675,8 @@ class SchedulerTest {
                         .scheduleExpression("rate(1 hour)")
                         .flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
                         .target(Target.builder()
-                                .arn("arn:aws:sqs:us-east-1:000000000000:queue")
-                                .roleArn("arn:aws:iam::000000000000:role/scheduler-role")
+                                .arn(TestFixtures.arn("sqs", "000000000000", "queue"))
+                                .roleArn(TestFixtures.globalArn("iam", "000000000000", "role/scheduler-role"))
                                 .build())
                         .build());
             }

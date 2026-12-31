@@ -1929,8 +1929,8 @@ class IamConditionContextResolverTest {
      * replicates, as botocore documents the member's default: a CreateDBInstanceReadReplica's
      * {@code rds:DatabaseClass} the class of the instance its SourceDBInstanceIdentifier names, a
      * RestoreDBInstanceFromDBSnapshot's {@code rds:DatabaseClass}, {@code rds:DatabaseEngine} and {@code rds:Piops}
-     * what its snapshot's record holds, {@code 0} for a snapshot holding no Provisioned IOPS and none for one whose
-     * IOPS its record does not know, and a
+     * what its DB snapshot's or Multi-AZ DB cluster snapshot's record holds, {@code 0} for a snapshot holding no
+     * Provisioned IOPS and none for one whose IOPS its record does not know, and a
      * RestoreDBInstanceToPointInTime's {@code rds:DatabaseClass} what the record of the automated backup it names
      * holds, or what the instance RDS finds of the resource ID it names recorded, the one its retained backup holds
      * where a live instance of its name holds its ARN now. A member the request gives is read as it is, one
@@ -1944,6 +1944,7 @@ class IamConditionContextResolverTest {
         String snapshot = "arn:aws:rds:us-east-1:123456789012:snapshot:nightly";
         String old = "arn:aws:rds:us-east-1:123456789012:snapshot:old";
         String backup = "arn:aws:rds:us-east-1:123456789012:auto-backup:ab-source";
+        String clusterSnapshot = "arn:aws:rds:us-east-1:123456789012:cluster-snapshot:multi-snap";
         IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
             @Override
             public String namespace() {
@@ -1984,6 +1985,9 @@ class IamConditionContextResolverTest {
                 if (old.equals(arn)) {
                     return Map.of("DBInstanceClass", List.of("db.t3.small"), "Iops", List.of());
                 }
+                if (clusterSnapshot.equals(arn)) {
+                    return Map.of("DBInstanceClass", List.of("db.m6gd.large"), "Engine", List.of("postgres"));
+                }
                 return snapshot.equals(arn) ? Map.of("DBInstanceClass", List.of("db.t3.small"),
                         "Engine", List.of("postgres")) : Map.of();
             }
@@ -2012,6 +2016,12 @@ class IamConditionContextResolverTest {
                         + "&DBSnapshotIdentifier=old"));
         assertEquals(List.of("db.t3.small"), unknown.get("rds:DatabaseClass"));
         assertFalse(unknown.containsKey("rds:Piops"), String.valueOf(unknown));
+        Map<String, List<String>> fromCluster = reading.resolve("rds", "rds:RestoreDBInstanceFromDBSnapshot",
+                formRequest("Action=RestoreDBInstanceFromDBSnapshot&Version=2014-10-31&DBInstanceIdentifier=back"
+                        + "&DBClusterSnapshotIdentifier=multi-snap"));
+        assertEquals(List.of("db.m6gd.large"), fromCluster.get("rds:DatabaseClass"));
+        assertEquals(List.of("postgres"), fromCluster.get("rds:DatabaseEngine"));
+        assertEquals(List.of("0"), fromCluster.get("rds:Piops"));
         Map<String, List<String>> then = reading.resolve("rds", "rds:RestoreDBInstanceToPointInTime",
                 formRequest("Action=RestoreDBInstanceToPointInTime&Version=2014-10-31&TargetDBInstanceIdentifier=then"
                         + "&UseLatestRestorableTime=true&SourceDBInstanceAutomatedBackupsArn=" + backup));
