@@ -1,23 +1,18 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.DynamoDbTableFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
-import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
-import software.amazon.awssdk.services.dynamodb.model.BillingMode;
-import software.amazon.awssdk.services.dynamodb.model.KeySchemaElement;
-import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
-import software.amazon.awssdk.services.dynamodb.model.ShardIteratorType;
 import software.amazon.awssdk.services.dynamodb.model.StreamViewType;
 import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -110,17 +105,7 @@ class DynamoDbStreamsRecordSizeIntegrationTest {
     }
 
     private void createTable(StreamViewType viewType, ScalarAttributeType keyAttributeType, String... keys) {
-        List<KeySchemaElement> schema = new ArrayList<>();
-        List<AttributeDefinition> definitions = new ArrayList<>();
-        for (String key : keys) {
-            schema.add(KeySchemaElement.builder().attributeName(key)
-                    .keyType(schema.isEmpty() ? KeyType.HASH : KeyType.RANGE).build());
-            definitions.add(AttributeDefinition.builder().attributeName(key).attributeType(keyAttributeType).build());
-        }
-        streamArn = ddb.createTable(b -> b.tableName(tableName).keySchema(schema).attributeDefinitions(definitions)
-                        .billingMode(BillingMode.PAY_PER_REQUEST)
-                        .streamSpecification(s -> s.streamEnabled(true).streamViewType(viewType)))
-                .tableDescription().latestStreamArn();
+        streamArn = DynamoDbTableFixtures.createTableWithStream(ddb, tableName, viewType, keyAttributeType, keys);
     }
 
     private void put(Map<String, AttributeValue> item) {
@@ -132,11 +117,7 @@ class DynamoDbStreamsRecordSizeIntegrationTest {
     }
 
     private List<Long> recordSizes() {
-        String shardId = streams.describeStream(b -> b.streamArn(streamArn))
-                .streamDescription().shards().getFirst().shardId();
-        String iterator = streams.getShardIterator(b -> b.streamArn(streamArn).shardId(shardId)
-                .shardIteratorType(ShardIteratorType.TRIM_HORIZON)).shardIterator();
-        return streams.getRecords(b -> b.shardIterator(iterator)).records().stream()
+        return DynamoDbTableFixtures.readStream(streams, streamArn).stream()
                 .map(record -> record.dynamodb().sizeBytes()).toList();
     }
 }

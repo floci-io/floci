@@ -190,13 +190,13 @@ class KinesisStreamingForwarderTest {
 
     // ──────────────────────────── SizeBytes ────────────────────────────
 
-    /** The item and size of the sample record in Powertools for AWS Lambda (TypeScript), events/kinesis/dynamodb-stream.json. */
+    /**
+     * The item and size of the sample record in Powertools for AWS Lambda (TypeScript),
+     * events/kinesis/dynamodb-stream.json, with its key {@code id} named {@code pk}.
+     */
     @Test
     void sizeBytesCountsTheKeysAndImages() throws Exception {
-        TableDefinition table = new TableDefinition("test-table",
-                List.of(new KeySchemaElement("id", "HASH")),
-                List.of(new AttributeDefinition("id", "S")));
-        table.getKinesisStreamingDestinations().add(new KinesisStreamingDestination(STREAM_ARN));
+        TableDefinition table = tableWithDestination(STREAM_ARN);
         List<byte[]> sent = new ArrayList<>();
         when(kinesisService.putRecordForAccount(anyString(), anyString(), any(byte[].class), anyString(), anyString()))
                 .thenAnswer(inv -> {
@@ -204,7 +204,7 @@ class KinesisStreamingForwarderTest {
                     return "seq-1";
                 });
         JsonNode item = objectMapper.readTree(
-                "{\"id\":{\"S\":\"record-1qit2y819gi\"},\"data\":{\"S\":\"data-x6aq7ckdpgk\"}}");
+                "{\"pk\":{\"S\":\"record-1qit2y819gi\"},\"data\":{\"S\":\"data-x6aq7ckdpgk\"}}");
 
         forwarder.forward("INSERT", null, item, table, "us-east-1", ACCOUNT);
         forwarder.forward("MODIFY", item, item, table, "us-east-1", ACCOUNT);
