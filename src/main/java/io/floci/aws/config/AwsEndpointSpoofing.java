@@ -27,6 +27,8 @@ import java.util.Set;
 public class AwsEndpointSpoofing implements TlsHostnameContributor {
 
     static final String PROPERTY = "floci.dns.spoof-aws-endpoints";
+    private static final String DEFAULT_REGION_PROPERTY = "floci.default-region";
+    private static final String DEFAULT_REGION = "us-east-1"; // partition-literal: the default application.yml gives floci.default-region
 
     /** Service infixes that AWS virtual-hosts with an extra resource-id label before the region. */
     private static final List<String> MULTI_LABEL_REGIONAL_SERVICE_INFIXES = List.of(
@@ -87,10 +89,34 @@ public class AwsEndpointSpoofing implements TlsHostnameContributor {
         return config.get(PROPERTY).map("true"::equalsIgnoreCase).orElse(false);
     }
 
-    /** {@link #certificateSans()} when the flag is on, otherwise nothing. */
+    /** {@link #certificateSans()} and {@link #ecrApiHost} when the flag is on, otherwise nothing. */
     @Override
     public List<String> certificateSans(ConfigLookup config) {
-        return enabled(config) ? certificateSans() : List.of();
+        if (!enabled(config)) {
+            return List.of();
+        }
+        List<String> sans = new ArrayList<>(certificateSans());
+        sans.add(ecrApiHost(config));
+        return sans;
+    }
+
+    /**
+     * The ECR API of the default region, {@code api.ecr.<region>.<suffix>}, which no wildcard covers and where a
+     * client that ignores {@code AWS_ENDPOINT_URL} asks for its registry login. Only that region's: one name per
+     * published region takes the certificate message past the 32 KiB a Java client accepts.
+     */
+    private static String ecrApiHost(ConfigLookup config) {
+        return AwsEndpoints.host("api.ecr", certificateRegion(config));
+    }
+
+    /** The default region as the certificate generator reads it, which cannot see application.yml. */
+    private static String certificateRegion(ConfigLookup config) {
+        return config.get(DEFAULT_REGION_PROPERTY).orElse(DEFAULT_REGION);
+    }
+
+    /** Whether TLS is on and the certificate names the ECR API host of another region than {@code defaultRegion}. */
+    static boolean shouldWarnRegionInvisibleToTls(String defaultRegion, boolean tlsEnabled, ConfigLookup config) {
+        return tlsEnabled && !certificateRegion(config).equals(defaultRegion);
     }
 
     /**

@@ -1843,6 +1843,31 @@ def test_each_shared_issuer_carries_the_keys_required_of_it_and_a_malformed_one_
 
 
 # --------------------------------------------------------------------------- #
+# guestSessionPolicy: the session policies an identity pool limits its guests with
+# --------------------------------------------------------------------------- #
+GUEST_POLICY_SOURCE = {
+    "inlinePolicy": {"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": ["s3:*", "sdb:*"], "Resource": ["*"]}]},
+    "exceptInOtherRegions": ["sdb:*", "sumerian:View*"], "managedPolicy": "GuestPolicy"}
+
+
+@pytest.mark.parametrize("broken", [
+    None, {}, {"defaultRegions": GUEST_POLICY_SOURCE["inlinePolicy"], "managedPolicy": "GuestPolicy"},
+    {"defaultRegions": {"Statement": []}, "otherRegions": GUEST_POLICY_SOURCE["inlinePolicy"],
+     "managedPolicy": "GuestPolicy"}])
+def test_a_guests_policy_leaves_out_what_other_regions_do_and_a_malformed_one_is_refused(broken):
+    section = r.guest_session_policy(GUEST_POLICY_SOURCE)
+    assert section["defaultRegions"] == GUEST_POLICY_SOURCE["inlinePolicy"]
+    assert section["otherRegions"]["Statement"] == [{"Effect": "Allow", "Action": ["s3:*"], "Resource": ["*"]}]
+    assert section["managedPolicy"] == "GuestPolicy"
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    assert document["guestSessionPolicy"] == r.guest_session_policy(r.load_guest_session_policy())
+    assert document["guestSessionPolicy"]["managedPolicy"] in r.load_managed_policy_documents()
+    assert ("guestSessionPolicy is not the policy of each kind of Region, allowing actions, with the name of the "
+            "managed one beside it") in r.validate(dict(document, guestSessionPolicy=broken), [])
+
+
+# --------------------------------------------------------------------------- #
 # webIdentitySession: the claims a web identity token names, limits and authorizes its session with
 # --------------------------------------------------------------------------- #
 SESSION_CLAIMS = {

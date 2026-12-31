@@ -2,12 +2,14 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.CompactJws;
+import io.floci.aws.core.common.FederatedLogins.SamlLogin;
 import io.floci.aws.core.common.FederatedLogins.Standing;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.OidcIssuerKeyLookup;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
 import io.floci.aws.services.iam.model.OpenIDConnectProvider;
+import io.floci.aws.services.iam.model.SAMLProvider;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -17,8 +19,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPublicKey;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -33,14 +37,20 @@ class FederatedLoginVerifierTest {
     private static final String ACCOUNT = "000000000000";
     private static final String PROVIDER = "oidc.example.com";
     private static final String ARN = "arn:aws:iam::" + ACCOUNT + ":oidc-provider/" + PROVIDER;
+    private static final String SAML_ARN = "arn:aws:iam::" + ACCOUNT + ":saml-provider/idp";
+    private static final String SAML_ISSUER = "https://idp.example.test/saml";
+    private static final String SAML_RECIPIENT = "https://signin.aws.amazon.com/saml";
+    private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/analyst";
     private static final KeyPair KEYS = keys();
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
     private final IamService iam = mock(IamService.class);
     private final OidcIssuerKeyLookup hosted = mock(OidcIssuerKeyLookup.class);
     private final JwtSignatureVerifier published = mock(JwtSignatureVerifier.class);
+    private final SAMLProviderService samlProviders = mock(SAMLProviderService.class);
     private final FederatedLoginVerifier logins = new FederatedLoginVerifier(config, iam,
-            new WebIdentityTokenVerifier(JacksonConfig.jsonMapper()), hosted, published);
+            new WebIdentityTokenVerifier(JacksonConfig.jsonMapper()), hosted, published, samlProviders,
+            Clock.systemUTC());
 
     @BeforeEach
     void enforceIamWithARegisteredProvider() throws Exception {
@@ -76,6 +86,45 @@ class FederatedLoginVerifierTest {
 
         String web = token(KEYS, "https://" + PROVIDER, "other\",\"azp\":\"web");
         assertEquals(Standing.TRUSTED, logins.withRegisteredProvider(ARN, web));
+    }
+
+    @Test
+    void aSamlAssertionGivesItsAttributesAndTheRolesOfItsProviderWhetherOrNotIamIsEnforced() throws Exception {
+        when(config.services().iam().enforcementEnabled()).thenReturn(false);
+        registerSamlProvider();
+        SamlLogin login = logins.samlLogin(SAML_ARN, assertion(SAML_ARN, 300, true)).orElseThrow();
+
+        assertEquals("saml-subject", login.claims().path("sub").asString());
+        assertEquals(SAML_RECIPIENT, login.claims().path("aud").asString());
+        assertEquals("[\"ops\",\"dev\"]", login.claims().path("team").toString());
+        assertEquals(List.of(ROLE), login.roles());
+        assertEquals(List.of(), logins.samlLogin(SAML_ARN, assertion(SAML_ARN + "-other", 300, true)).orElseThrow()
+                .roles(), "a role paired with another provider is none of this one's");
+    }
+
+    @Test
+    void anUnsignedOrExpiredAssertionOrOneOfNoProviderOfIamsIsNoLogin() throws Exception {
+        registerSamlProvider();
+        assertEquals(Optional.empty(), logins.samlLogin(SAML_ARN, assertion(SAML_ARN, 300, false)));
+        assertEquals(Optional.empty(), logins.samlLogin(SAML_ARN, assertion(SAML_ARN, -1, true)));
+        assertEquals(Optional.empty(), logins.samlLogin(SAML_ARN, "bogus"));
+        assertEquals(Optional.empty(), logins.samlLogin(SAML_ARN + "-other", assertion(SAML_ARN, 300, true)));
+    }
+
+    private void registerSamlProvider() throws Exception {
+        AssumeRoleWithSamlValidationIntegrationTest.createSigningCertificate();
+        SAMLProvider provider = new SAMLProvider();
+        provider.setArn(SAML_ARN);
+        provider.setEntityId(SAML_ISSUER);
+        provider.setCertificate(AssumeRoleWithSamlValidationIntegrationTest.certificateBase64);
+        when(samlProviders.find(SAML_ARN)).thenReturn(Optional.of(provider));
+    }
+
+    private static String assertion(String provider, long expiresIn, boolean sign) {
+        return AssumeRoleWithSamlValidationIntegrationTest.assertion(ROLE, provider,
+                Instant.now().plusSeconds(expiresIn), "urn:amazon:webservices", SAML_ISSUER, sign, false,
+                factory -> List.of(AssumeRoleWithSamlValidationIntegrationTest.enveloped(factory)), null, Map.of(),
+                List.of(), Map.of("team", List.of("ops", "dev")), SAML_RECIPIENT);
     }
 
     @Test

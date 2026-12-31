@@ -279,6 +279,12 @@ public class AutoScalingReconciler {
             AsgInstance original = originalOf(asg, replacement);
             boolean inStandby = original != null
                     && AutoScalingService.STANDBY_STATES.contains(original.getLifecycleState());
+            if (cancelling && original != null && isActiveLifecycleState(original.getLifecycleState())) {
+                // The replacement that was in flight has left the group, so the original stays.
+                replacement.setPhase("NoLongerRequired");
+                asgService.saveInstanceRefresh(refresh);
+                continue;
+            }
             if (original != null && !inStandby && (cancelling || !hasRoomToReplace(asg, refresh, replacement))) {
                 continue;
             }
