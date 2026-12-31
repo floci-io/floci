@@ -288,6 +288,15 @@ class RedshiftDataServiceTest {
         AwsException e = assertThrows(AwsException.class, () -> service.listStatements(
                 om.createObjectNode().put("ClusterIdentifier", "wh").put("WorkgroupName", "wg-1")));
         assertEquals("ValidationException", e.getErrorCode());
+        assertEquals("ClusterIdentifier and WorkgroupName cannot both be specified.", e.getMessage());
+    }
+
+    @Test
+    void listStatementsDoesNotTakeAClusterArnAsAWorkgroup() {
+        service.executeStatement(req("select 1"), REGION);
+
+        assertEquals(Set.of(), listed(om.createObjectNode()
+                .put("WorkgroupName", "arn:aws:redshift:us-east-1:000000000000:cluster:wh")));
     }
 
     private ObjectNode workgroupReq(String workgroup) {

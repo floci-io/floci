@@ -1302,7 +1302,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                 .filter(s -> statusFilter == null || statusFilter.equalsIgnoreCase(s.status.name()))
                 .filter(s -> cluster == null || cluster.equals(s.clusterIdentifier))
                 .filter(s -> workgroup == null || workgroup.equals(s.workgroupName) || workgroup.equals(s.targetWorkgroup)
-                        || workgroup.equals(s.resourceArn))
+                        || (s.clusterIdentifier == null && workgroup.equals(s.resourceArn)))
                 .filter(s -> database == null || database.equals(s.database))
                 .sorted(Comparator.comparing((RedshiftDataStatementStore.StoredStatement s) -> s.createdAt).reversed())
                 .toList();
