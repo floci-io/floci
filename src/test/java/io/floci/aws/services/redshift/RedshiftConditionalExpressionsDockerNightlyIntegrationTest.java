@@ -50,8 +50,20 @@ class RedshiftConditionalExpressionsDockerNightlyIntegrationTest extends Redshif
             assertEquals("none", text(statement, "DECODE(NULL::int, 1, 'one', NULL, 'none', 'other')"));
             assertEquals("first", text(statement, "DECODE(1, 1, 'first', 1, 'second')"));
             assertEquals("one", text(statement, "DECODE(1, '1', 'one', '2', (1/0)::text)"));
+            assertEquals("ok", text(statement, "DECODE(1, 1, 'ok', 1/0, 'never', 'default')"));
+            assertEquals("ok,never,default", text(statement, "(SELECT string_agg(DECODE(n, 0, 'ok', 1/n, 'never', 'default'), "
+                    + "',' ORDER BY n) FROM (VALUES (0), (1), (2)) t(n))"));
+            assertEquals("ok", text(statement, "DECODE(1, 1, 'ok', '1.5', 'text', 1.5, 'numeric')"));
             assertEquals("June", text(statement, "DECODE('2008-06-01'::date, '2008-05-01', 'May', '2008-06-01', 'June')"));
             assertEquals("one", text(statement, "DECODE(COUNT(*), 1, 'one', 2, 'two', 'many')"));
+            statement.execute("PREPARE untyped AS SELECT DECODE($1, NULL, 'missing', n, 'matched', 'other') "
+                    + "FROM (VALUES (1)) t(n)");
+            for (String[] expected : new String[][] {{"NULL", "missing"}, {"1", "matched"}, {"2", "other"}}) {
+                try (ResultSet rows = statement.executeQuery("EXECUTE untyped(" + expected[0] + ")")) {
+                    assertTrue(rows.next());
+                    assertEquals(expected[1], rows.getString(1));
+                }
+            }
             statement.execute("CREATE TEMP SEQUENCE decode_seq");
             assertEquals("other", text(statement, "DECODE(nextval('decode_seq'), 7, 'a', 8, 'b', 9, 'c', 'other')"));
             assertEquals("1", text(statement, "currval('decode_seq')"));

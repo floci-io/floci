@@ -2,6 +2,8 @@ package io.floci.aws.services.redshift.proxy;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -152,6 +154,23 @@ class RedshiftConditionalSqlRewriterTest {
         }
         assertEquals("SELECT (CASE WHEN (e) IS NOT NULL THEN ('abc') ELSE (NULL) END)",
                 RedshiftConditionalSqlRewriter.rewrite("SELECT NVL2(e, 'abc', NULL)"));
+    }
+
+    @Test
+    void decodeComparesAPlainValueInOrderWhenASearchIsMoreThanALiteral() {
+        assertEquals("SELECT (CASE WHEN (t.n::int) IS NOT DISTINCT FROM (0) THEN ('zero')"
+                        + " WHEN (t.n::int) IS NOT DISTINCT FROM (1/n) THEN ('one') ELSE ('other') END)",
+                RedshiftConditionalSqlRewriter.rewrite("SELECT DECODE(t.n::int, 0, 'zero', 1/n, 'one', 'other')"));
+        assertTrue(RedshiftConditionalSqlRewriter.rewrite("SELECT DECODE($1::int, a, 'a', b, 'b')")
+                .contains("WHEN ($1::int) IS NOT DISTINCT FROM (b)"));
+        for (String costlyOrUntyped : List.of("random()", "a || b", "(SELECT 1)", "$1", "'1.5'")) {
+            assertEquals("SELECT (CASE floci_internal.decode_index(ARRAY[(" + costlyOrUntyped + "), (0), (1/n)])"
+                            + " WHEN 2 THEN ('zero') WHEN 3 THEN ('one') ELSE (NULL) END)",
+                    RedshiftConditionalSqlRewriter.rewrite("SELECT DECODE(" + costlyOrUntyped + ", 0, 'zero', 1/n, 'one')"));
+        }
+        assertEquals("SELECT (CASE floci_internal.decode_index(ARRAY[(n), (-1.5), ('2'), (NULL)])"
+                        + " WHEN 2 THEN (a) WHEN 3 THEN (b) WHEN 4 THEN (c) ELSE (NULL) END)",
+                RedshiftConditionalSqlRewriter.rewrite("SELECT DECODE(n, -1.5, a, '2', b, NULL, c)"));
     }
 
     @Test
