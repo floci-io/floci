@@ -66,6 +66,11 @@ public final class DynamoDbStoredItem extends ObjectNode implements DynamoDbHeld
         return result;
     }
 
+    /** The {@link DynamoDbStoredJson} of each attribute's value. */
+    Map<String, Object> parts() {
+        return attributes.item.parts();
+    }
+
     /** How many bytes of blocks this item keeps in memory. */
     public int heldBytes() {
         return attributes.item.block().length();

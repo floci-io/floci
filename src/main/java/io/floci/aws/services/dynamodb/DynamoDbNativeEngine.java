@@ -51,7 +51,7 @@ enum DynamoDbNativeEngine {
         return newItems();
     }
 
-    /** The form in which an item waits for its table, after a store read it from a file. */
+    /** The form in which an item waits for its table: one a store read from a file, or one of a transaction. */
     JsonNode loadedItem(JsonNode item) {
         return item;
     }

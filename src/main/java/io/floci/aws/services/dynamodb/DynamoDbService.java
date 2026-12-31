@@ -1877,7 +1877,7 @@ public class DynamoDbService implements AccountPurgeable {
             if (stagedItems == null) {
                 pointInTimeRecovery.recordItem(regionResolver.getAccountId(), storageKey, table, itemKey, existing);
             }
-            tableItems.put(itemKey, normalizedItem);
+            JsonNode written = store(tableItems, itemKey, normalizedItem, stagedItems != null);
             if (shouldPersist) {
                 persistItem(storageKey, itemKey);
             }
@@ -1891,10 +1891,10 @@ public class DynamoDbService implements AccountPurgeable {
             String ownerAccountId = regionResolver.getAccountId();
             Runnable streamEvent = () -> {
                 if (streamService != null) {
-                    streamService.captureEvent(eventName, existing, normalizedItem, table, region);
+                    streamService.captureEvent(eventName, existing, written, table, region);
                 }
                 if (kinesisForwarder != null) {
-                    kinesisForwarder.forward(eventName, existing, normalizedItem, table, region, ownerAccountId);
+                    kinesisForwarder.forward(eventName, existing, written, table, region, ownerAccountId);
                 }
             };
             if (deferredStreamEvents != null) {
@@ -2245,12 +2245,12 @@ public class DynamoDbService implements AccountPurgeable {
             if (stagedItems == null) {
                 pointInTimeRecovery.recordItem(regionResolver.getAccountId(), storageKey, table, itemKey, existing);
             }
-            items.put(itemKey, item);
+            JsonNode written = store(items, itemKey, item, stagedItems != null);
             if (shouldPersist) {
                 persistItem(storageKey, itemKey);
             }
             LOG.tracev("Updated item in {0}: key={1} updateExpression={2} item={3}",
-                    canonicalTableName, itemKey, updateExpression, item);
+                    canonicalTableName, itemKey, updateExpression, written);
 
             // Captured in request scope on purpose: this event may be deferred to the batch drain,
             // and resolving the account inside the lambda would fall back to the default account,
@@ -2259,10 +2259,10 @@ public class DynamoDbService implements AccountPurgeable {
             String eventName = existing == null ? "INSERT" : "MODIFY";
             Runnable streamEvent = () -> {
                 if (streamService != null) {
-                    streamService.captureEvent(eventName, existing, item, table, region);
+                    streamService.captureEvent(eventName, existing, written, table, region);
                 }
                 if (kinesisForwarder != null) {
-                    kinesisForwarder.forward(eventName, existing, item, table, region, ownerAccountId);
+                    kinesisForwarder.forward(eventName, existing, written, table, region, ownerAccountId);
                 }
             };
             if (deferredStreamEvents != null) {
@@ -2271,7 +2271,7 @@ public class DynamoDbService implements AccountPurgeable {
                 streamEvent.run();
             }
 
-            return new UpdateResult(item, existing, touchedOf(touchedPaths, existing, item));
+            return new UpdateResult(written, existing, touchedOf(touchedPaths, existing, item));
         });
     }
 
@@ -5453,6 +5453,12 @@ public class DynamoDbService implements AccountPurgeable {
                 : itemsByTable.get(scopedItemsKey(storageKey));
     }
 
+    /** Writes an item and returns it as its table holds it. Whoever keeps that one keeps no tree next to the bytes. */
+    private JsonNode store(Map<String, JsonNode> items, String itemKey, JsonNode item, boolean staged) {
+        items.put(itemKey, staged ? engine.loadedItem(item) : item);
+        return items.get(itemKey);
+    }
+
     private Map<String, JsonNode> itemsFor(
             String storageKey,
             Map<String, Map<String, JsonNode>> stagedItems,
@@ -6619,7 +6625,7 @@ public class DynamoDbService implements AccountPurgeable {
         DynamoDbTableItems restored = engine.newItems();
         restored.updateIndexes(table);
         for (JsonNode item : items) {
-            restored.put(buildItemKey(table, item), item.deepCopy());
+            restored.put(buildItemKey(table, item), DynamoDbHeldItem.copyOf(item));
         }
         itemsByTable.put(scopedItemsKey(storageKey), restored);
         persistItems(storageKey);

@@ -57,6 +57,10 @@ final class DynamoDbItemBlocks {
             return new Item(new Block(bytes, block.keyNames, 0), 0, length, size);
         }
 
+        Map<String, Object> parts() {
+            return DynamoDbItemFormat.parts(block.bytes, offset, length);
+        }
+
         Map<String, JsonNode> attributes() {
             return DynamoDbItemFormat.attributes(block.bytes, offset, length);
         }

@@ -44,7 +44,7 @@ class DynamoDbBlockItemsInServiceTest {
     private static final List<String> TEXTS = List.of("plain", "\u00e9\u4e2d", "\ud83d\ude00 \"quoted\"");
 
     @Test
-    void aStreamRecordDoesNotKeepTheBlockOfItsOldImage() {
+    void aStreamRecordHasBothImagesAsBytesOfTheirOwn() {
         JsonMapper mapper = JacksonConfig.jsonMapper();
         InMemoryStorage<String, TableDefinition> tables = new InMemoryStorage<>();
         DynamoDbStreamService streams = new DynamoDbStreamService(mapper, tables);
@@ -58,7 +58,7 @@ class DynamoDbBlockItemsInServiceTest {
             ObjectNode item = item(TEXTS.get(i % 3) + i);
             item.putObject("id").put("S", "a");
             versions.add(item);
-            service.putItem("Streamed", item, REGION);
+            write(service, i % 4, item);
         }
 
         List<DynamoDbStreamRecord> records = streams.getRecords(streams.getShardIterator(arn,
@@ -68,7 +68,36 @@ class DynamoDbBlockItemsInServiceTest {
         for (int i = 1; i < 40; i++) {
             assertEquals(versions.get(i), records.get(i).getNewImage());
             assertEquals(versions.get(i - 1), records.get(i).getOldImage());
-            assertTrue(((DynamoDbStoredItem) records.get(i).getOldImage()).heldBytes() < 2_000);
+            for (JsonNode image : List.of(records.get(i).getNewImage(), records.get(i).getOldImage())) {
+                assertInstanceOf(DynamoDbStoredItem.class, image, "the stream keeps a tree, which is much larger");
+                assertTrue(((DynamoDbStoredItem) image).heldBytes() < 2_000, "the stream keeps a whole block");
+            }
+        }
+    }
+
+    /** Puts or updates the item, alone or in a transaction. */
+    private static void write(DynamoDbService service, int way, ObjectNode item) {
+        ObjectNode key = JsonNodeFactory.instance.objectNode();
+        key.set("id", item.get("id"));
+        ObjectNode values = JsonNodeFactory.instance.objectNode();
+        values.set(":t", item.get("text"));
+        ObjectNode transacted = JsonNodeFactory.instance.objectNode();
+        switch (way) {
+            case 0 -> service.putItem("Streamed", item, REGION);
+            case 1 -> service.updateItem("Streamed", key, null, "SET #t = :t",
+                    JsonNodeFactory.instance.objectNode().put("#t", "text"), values, "NONE", REGION);
+            case 2 -> {
+                transacted.putObject("Put").put("TableName", "Streamed").set("Item", item);
+                service.transactWriteItems(List.of(transacted), REGION);
+            }
+            default -> {
+                ObjectNode update = transacted.putObject("Update").put("TableName", "Streamed")
+                        .put("UpdateExpression", "SET #t = :t");
+                update.set("Key", key);
+                update.putObject("ExpressionAttributeNames").put("#t", "text");
+                update.set("ExpressionAttributeValues", values);
+                service.transactWriteItems(List.of(transacted), REGION);
+            }
         }
     }
 
