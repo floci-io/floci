@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -1123,7 +1124,8 @@ class RdsCfnProvisionerTest {
         verifyNoInteractions(secretsManagerService, rdsService);
     }
 
-    private static final String SNAPSHOT_ARN = "arn:aws:rds:us-east-1:000000000000:cluster-snapshot:snap1";
+    private static final String SNAPSHOT_ARN =
+            AwsArnUtils.Arn.of("rds", "us-east-1", "000000000000", "cluster-snapshot:snap1").toString();
 
     private DbClusterSnapshot snapshotWithArn() {
         DbClusterSnapshot snapshot = new DbClusterSnapshot();

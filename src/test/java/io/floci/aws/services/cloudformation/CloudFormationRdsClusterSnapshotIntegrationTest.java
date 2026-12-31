@@ -22,7 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** AWS::RDS::ClusterSnapshot is a real RDS snapshot: Ref and GetAtt are its ARN, and DeleteStack removes it. */
+/**
+ * AWS::RDS::ClusterSnapshot is a real RDS snapshot: Ref and GetAtt are its ARN, and DeleteStack removes it.
+ * SDK coverage: compatibility-tests/sdk-test-java CloudFormationRdsClusterTest.
+ */
 @QuarkusTest
 @TestProfile(RdsMockProfile.class)
 class CloudFormationRdsClusterSnapshotIntegrationTest {
