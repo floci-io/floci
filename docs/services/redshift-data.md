@@ -13,6 +13,7 @@ For the upstream API shape, see the AWS documentation:
 - [`BatchExecuteStatement`](https://docs.aws.amazon.com/redshift-data/latest/APIReference/API_BatchExecuteStatement.html)
 - [`DescribeStatement`](https://docs.aws.amazon.com/redshift-data/latest/APIReference/API_DescribeStatement.html)
 - [`GetStatementResult`](https://docs.aws.amazon.com/redshift-data/latest/APIReference/API_GetStatementResult.html)
+- [`GetStatementResultV2`](https://docs.aws.amazon.com/redshift-data/latest/APIReference/API_GetStatementResultV2.html)
 
 ## Supported Actions
 
@@ -22,8 +23,8 @@ For the upstream API shape, see the AWS documentation:
 | `ExecuteStatement` | Submit one SQL statement asynchronously against the cluster container |
 | `BatchExecuteStatement` | Run `Sqls` in order on one connection in a single transaction |
 | `DescribeStatement` | Return a stored statement's status, timings, row counts, and sub-statements |
-| `GetStatementResult` | Page through a finished statement's rows as typed `Records` |
-| `GetStatementResultV2` | Same rows in the V2 envelope, with `CSVRecords` when the statement used `ResultFormat=CSV` |
+| `GetStatementResult` | Page through JSON statement results as typed `Records` |
+| `GetStatementResultV2` | Page through CSV statement results as `CSVRecords` strings |
 | `ListStatements` | List stored statements newest first, filtered by `StatementName` or `Status` |
 | `ListSessions` | List caller-owned session metadata, with lifecycle status, target filters and pagination |
 | `CancelStatement` | Cancel queued or running SQL; returns whether cancellation was accepted, and rejects terminal statements |
@@ -156,7 +157,7 @@ for the idle timeout, 24-hour lifetime and single-query constraints.
 - **Storage and recovery.** Statement metadata and results use the configured storage mode. A sweep evicts terminal statements older than the 24 hour TTL; active statements are retained. With persistence enabled, interrupted nonterminal statements become `FAILED` after restart, without replaying SQL or emitting events. Memory mode loses results on restart.
 - **`ExecuteStatement` takes one statement.** If the `Sql` contains more than one statement separated by `;`, it is rejected with `ValidationException`. Use `BatchExecuteStatement` for multiple statements.
 - **`BatchExecuteStatement`** runs every entry of `Sqls` in order on one connection in a single transaction: it commits at the end, and on the first failing sub-statement it rolls back and marks the batch `FAILED` with that sub-statement's error. `DescribeStatement` on the parent id returns `SubStatements`, one per entry, each with its own id `<parentId>:<n>`. `GetStatementResult` on the parent id returns the rows of the last sub-statement that produced a result set; on a sub-statement id it returns that sub-statement's rows.
-- **`GetStatementResult` and `GetStatementResultV2`** return the typed `Records` shape. `GetStatementResultV2` also returns `ResultFormat`, and when the statement was run with `ResultFormat=CSV` it returns `Records` as `CSVRecords` strings. A statement that produced no result set (an `INSERT`, `UPDATE`, `DELETE`, or DDL statement) returns `ValidationException` with the message `Statement has no result set`.
+- **`GetStatementResult`** returns typed `Records` for statements with `ResultFormat=JSON` (the default). **`GetStatementResultV2`** returns `ResultFormat=CSV` and `Records` as objects containing `CSVRecords` strings for statements with `ResultFormat=CSV`. Calling the operation for the other result format returns `ValidationException`; batch sub-statements use their parent's result format. A statement that produced no result set (an `INSERT`, `UPDATE`, `DELETE`, or DDL statement) returns `ValidationException` with the message `Statement has no result set`.
 - **Paging.** The page size is 1000 rows. `NextToken` is an opaque base64 row offset; there is no server-side cursor.
 - **`SqlParameters` / `Parameters`** are bound into a `PreparedStatement`. Named `:placeholder` markers are rewritten to positional JDBC bind parameters. Colons inside string literals, quoted identifiers, comments, PostgreSQL `::` casts, and dollar-quoted strings are left untouched. Redshift Data API parameter values are always strings on the wire; PostgreSQL coerces each bound value to the column type.
 - **Batch `Parameters`** are shared by every entry in `Sqls`. Each statement can use a subset of the supplied parameters, and every supplied parameter must be referenced by at least one statement. Missing, unused, duplicate or malformed parameters are rejected with `ValidationException` before executing the batch. Parameter names can contain letters, digits and underscores, including names consisting only of digits. Values must be non-empty strings. `DescribeStatement` and `ListStatements` return the original batch parameters in `QueryParameters`; SQL text retains its named placeholders.

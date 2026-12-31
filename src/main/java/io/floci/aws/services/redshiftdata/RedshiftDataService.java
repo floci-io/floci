@@ -890,7 +890,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     // ── GetStatementResult / GetStatementResultV2 ───────────────────────────
 
     public ObjectNode getStatementResult(JsonNode request) {
-        RedshiftDataStatementStore.StoredStatement stored = resultBearing(request);
+        RedshiftDataStatementStore.StoredStatement stored = resultBearing(request, "JSON");
         int offset = decodeToken(textOrNull(request, "NextToken"));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ColumnMetadata", stored.columnMetadata);
@@ -907,21 +907,16 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     }
 
     public ObjectNode getStatementResultV2(JsonNode request) {
-        RedshiftDataStatementStore.StoredStatement stored = resultBearing(request);
+        RedshiftDataStatementStore.StoredStatement stored = resultBearing(request, "CSV");
         int offset = decodeToken(textOrNull(request, "NextToken"));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ColumnMetadata", stored.columnMetadata);
         int end = Math.min(offset + PAGE_SIZE, stored.rows.size());
-        boolean csv = "CSV".equalsIgnoreCase(stored.resultFormat);
         ArrayNode records = response.putArray("Records");
         for (int i = offset; i < end; i++) {
-            if (csv) {
-                records.addObject().put("CSVRecords", toCsvLine(stored.rows.get(i)));
-            } else {
-                records.add(stored.rows.get(i));
-            }
+            records.addObject().put("CSVRecords", toCsvLine(stored.rows.get(i)));
         }
-        response.put("ResultFormat", csv ? "CSV" : "JSON");
+        response.put("ResultFormat", "CSV");
         response.put("TotalNumRows", (long) stored.rows.size());
         if (end < stored.rows.size()) {
             response.put("NextToken", encodeToken(end));
@@ -1417,7 +1412,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         return stored;
     }
 
-    private RedshiftDataStatementStore.StoredStatement resultBearing(JsonNode request) {
+    private RedshiftDataStatementStore.StoredStatement resultBearing(JsonNode request, String expectedFormat) {
         RedshiftDataStatementStore.StoredStatement stored = require(request);
         int childSuffix = stored.id.indexOf(':');
         if (childSuffix >= 0) {
@@ -1428,6 +1423,9 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         }
         if (stored.status != RedshiftDataStatementStore.Status.FINISHED || !stored.hasResultSet || stored.rows == null) {
             throw new AwsException("ValidationException", "Statement has no result set", 400);
+        }
+        if (!expectedFormat.equalsIgnoreCase(stored.resultFormat)) {
+            throw new AwsException("ValidationException", "Statement result format must be " + expectedFormat + ".", 400);
         }
         return stored;
     }

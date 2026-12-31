@@ -567,14 +567,15 @@ class RedshiftDataServiceTest {
     }
 
     @Test
-    void getStatementResultV2ReturnsTypedRecordsByDefault() {
+    void jsonStatementReturnsTypedRecordsOnlyThroughGetStatementResult() {
         service.executeStatement(req("create table v2 (id int, name varchar(20))"), REGION);
         service.executeStatement(req("insert into v2 values (1, 'a')"), REGION);
         String id = service.executeStatement(req("select id, name from v2 order by id"), REGION)
                 .get("Id").asString();
 
-        ObjectNode result = service.getStatementResultV2(idOf(id));
-        assertEquals("JSON", result.get("ResultFormat").asString());
+        AwsException error = assertThrows(AwsException.class, () -> service.getStatementResultV2(idOf(id)));
+        assertEquals("ValidationException", error.getErrorCode());
+        ObjectNode result = service.getStatementResult(idOf(id));
         assertEquals(1, result.get("Records").size());
         assertEquals(1L, result.get("Records").get(0).get(0).get("longValue").asLong());
         assertEquals("a", result.get("Records").get(0).get(1).get("stringValue").asString());
@@ -588,6 +589,8 @@ class RedshiftDataServiceTest {
         r.put("ResultFormat", "CSV");
         String id = service.executeStatement(r, REGION).get("Id").asString();
 
+        AwsException error = assertThrows(AwsException.class, () -> service.getStatementResult(idOf(id)));
+        assertEquals("ValidationException", error.getErrorCode());
         ObjectNode result = service.getStatementResultV2(idOf(id));
         assertEquals("CSV", result.get("ResultFormat").asString());
         assertEquals("\"a,b\"", result.get("Records").get(0).get("CSVRecords").asString());
