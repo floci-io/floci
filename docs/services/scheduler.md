@@ -136,8 +136,9 @@ A universal (`aws-sdk`) target is checked as on AWS. It needs an `Input` that is
 and holds every member the action requires. Unknown services and actions, actions that
 only read (such as `sqs:receiveMessage`), every action of `scheduler` itself,
 `sfn:startSyncExecution`, and a `lambda:invoke` whose `InvocationType` is not `Event`
-are refused with a `ValidationException`. Unknown members and members of the wrong
-type are not refused.
+are refused with a `ValidationException`. So are an unknown member, a value of the wrong
+type and the `Body` of `s3:putObject`. The members are named and read as in the AWS SDK
+for Java. An action of a service Floci does not serve is stored without this last check.
 
 Universal targets (`arn:aws:scheduler:::aws-sdk:<service>:<action>`) deliver `sns:publish`,
 `sqs:sendMessage`, `lambda:invoke`, `sfn:startExecution`, `cloudwatch:putMetricData`,

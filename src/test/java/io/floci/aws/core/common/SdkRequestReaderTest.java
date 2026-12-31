@@ -16,7 +16,8 @@ class SdkRequestReaderTest {
 
     private static ObjectNode read(String target, String input) {
         String[] action = target.split(":");
-        return SdkRequestReader.read(action[0], action[1], JacksonConfig.jsonMapper().readTree(input));
+        return SdkRequestReader.read(SdkRequestReader.Reader.EVENTBRIDGE_V2, action[0], action[1],
+                JacksonConfig.jsonMapper().readTree(input));
     }
 
     private static SdkRequestReader.UnreadableException failure(String target, String input) {
