@@ -18,11 +18,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A SAM function's {@code DeadLetterQueue}, its {@code SNS}, {@code EventBridgeRule}, {@code CloudWatchEvent} and
- * {@code Schedule} events, and the AWS managed policies of the role SAM creates for it, expanded as AWS's SAM translator expands them:
- * each expectation is what the translator's own tests record it writing for the same template
+ * {@code Schedule} events, and the AWS managed policies of the role SAM creates for it, expanded as AWS's SAM
+ * translator expands them: each expectation is what the translator's own tests record it writing for the same template
  * ({@code tests/translator/output} of aws/serverless-application-model: {@code function_with_dlq}, {@code sns},
  * {@code sns_sqs}, {@code sns_existing_sqs}, {@code eventbridgerule_with_dlq}, {@code function_with_tracing} and its
- * {@code aws-cn} output, {@code sqs}, and the {@code error_function_with_*_dlq_*} errors).
+ * {@code aws-cn} output, {@code sqs}, and the {@code error_function_with_*_dlq_*} errors). The {@code Schedule} event
+ * combines {@code eventbridgerule_schedule_properties}, {@code eventbridgerule_with_retry_policy} and
+ * {@code eventbridgerule_with_dlq}; its {@code Input} and its missing {@code Schedule}, which no output there records,
+ * follow the translator's {@code Schedule} class.
  */
 class SamEventPermissionTransformTest {
 
