@@ -494,6 +494,100 @@ class RedshiftDataServiceTest {
     }
 
     @Test
+    void anAutoCommitBatchKeepsTheRowsAroundAFailedStatement() {
+        service.executeStatement(req("create table ac (n int)"), REGION);
+        ObjectNode request = batchReq("insert into ac values (11)", "insert into ac_absent values (12)",
+                "insert into ac values (13)", "select n from ac order by n").put("ExecutionMode", "AUTO_COMMIT");
+
+        String id = service.batchExecuteStatement(request, REGION).get("Id").asString();
+
+        ObjectNode describe = service.describeStatement(idOf(id));
+        assertEquals("AUTO_COMMIT", describe.get("ExecutionMode").asString());
+        assertEquals("FAILED", describe.get("Status").asString());
+        assertEquals("Failed SubQueries: [2]", describe.get("Error").asString());
+        assertEquals(List.of("FINISHED", "FAILED", "FINISHED", "FINISHED"),
+                describe.get("SubStatements").valueStream().map(sub -> sub.get("Status").asString()).toList());
+        assertFalse(describe.get("SubStatements").get(1).get("Error").asString().isBlank());
+        assertEquals(List.of(11L, 13L), longs(idOf(id + ":4")), "a committed entry's result stays readable");
+        String read = service.executeStatement(req("select n from ac order by n"), REGION).get("Id").asString();
+        assertEquals(List.of(11L, 13L), longs(idOf(read)));
+    }
+
+    @Test
+    void aTransactionBatchNamedAsSuchRollsBackLikeTheDefault() {
+        service.executeStatement(req("create table txn (n int)"), REGION);
+        ObjectNode request = batchReq("insert into txn values (1)", "insert into txn_absent values (2)",
+                "insert into txn values (3)").put("ExecutionMode", "TRANSACTION");
+
+        ObjectNode describe = service.describeStatement(
+                idOf(service.batchExecuteStatement(request, REGION).get("Id").asString()));
+
+        assertEquals("TRANSACTION", describe.get("ExecutionMode").asString());
+        assertEquals("FAILED", describe.get("Status").asString());
+        String read = service.executeStatement(req("select n from txn"), REGION).get("Id").asString();
+        assertEquals(List.of(), longs(idOf(read)));
+    }
+
+    @Test
+    void aFinishedAutoCommitBatchCarriesNoError() {
+        ObjectNode describe = service.describeStatement(idOf(service.batchExecuteStatement(
+                batchReq("select 1", "select 2").put("ExecutionMode", "AUTO_COMMIT"), REGION).get("Id").asString()));
+
+        assertEquals("FINISHED", describe.get("Status").asString());
+        assertFalse(describe.has("Error"));
+    }
+
+    @Test
+    void aBatchThatNamesNoExecutionModeDescribesNone() {
+        String id = service.batchExecuteStatement(batchReq("select 1"), REGION).get("Id").asString();
+        assertFalse(service.describeStatement(idOf(id)).has("ExecutionMode"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PIPELINE", "auto_commit"})
+    void anExecutionModeOutsideTheEnumIsRefused(String mode) {
+        AwsException refused = assertThrows(AwsException.class, () -> service.batchExecuteStatement(
+                batchReq("select 1").put("ExecutionMode", mode), REGION));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("1 validation error detected: Value '" + mode + "' at 'executionMode' failed to satisfy "
+                + "constraint: Member must satisfy enum value set: [AUTO_COMMIT, TRANSACTION]", refused.getMessage());
+    }
+
+    @Test
+    void anAutoCommitBatchRunsExternalDdlOutsideATransaction() {
+        String ddl = "CREATE EXTERNAL SCHEMA lake";
+        when(preparation.handlesDdl(eq(ddl), any())).thenReturn(true);
+        when(preparation.prepare(eq(ddl), any(), any())).thenReturn(true);
+
+        String id = service.batchExecuteStatement(batchReq("select 1", ddl).put("ExecutionMode", "AUTO_COMMIT"),
+                REGION).get("Id").asString();
+
+        assertEquals("FINISHED", service.describeStatement(idOf(id)).get("Status").asString());
+        verify(preparation).prepare(eq("select 1"), argThat(SpectrumSession::inTransaction), any());
+        verify(preparation).prepare(eq(ddl), argThat(session -> !session.inTransaction()), any());
+    }
+
+    @Test
+    void anAutoCommitBatchGoesOnAfterTheCatalogFailsAnEntry() {
+        String ddl = "CREATE EXTERNAL SCHEMA lake";
+        when(preparation.handlesDdl(eq(ddl), any())).thenThrow(new IllegalStateException("catalog offline"));
+
+        ObjectNode describe = service.describeStatement(idOf(service.batchExecuteStatement(
+                batchReq(ddl, "select 1").put("ExecutionMode", "AUTO_COMMIT"), REGION).get("Id").asString()));
+
+        assertEquals("Failed SubQueries: [1]", describe.get("Error").asString());
+        assertEquals("External query preparation failed: catalog offline",
+                describe.get("SubStatements").get(0).get("Error").asString());
+        assertEquals("FINISHED", describe.get("SubStatements").get(1).get("Status").asString());
+    }
+
+    private List<Long> longs(ObjectNode statement) {
+        return service.getStatementResult(statement).get("Records").valueStream()
+                .map(row -> row.get(0).get("longValue").asLong()).toList();
+    }
+
+    @Test
     void listStatementsIsNewestFirstAndFiltersByName() {
         ObjectNode a = req("select 1");
         a.put("StatementName", "alpha");

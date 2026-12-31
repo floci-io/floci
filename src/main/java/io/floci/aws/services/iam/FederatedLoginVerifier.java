@@ -3,21 +3,29 @@ package io.floci.aws.services.iam;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.FederatedLogins;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.OidcIssuerKeyLookup;
 import io.floci.aws.core.common.WebIdentityTokenVerifier;
 import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
 import io.floci.aws.services.iam.model.OpenIDConnectProvider;
+import io.floci.aws.services.iam.model.SAMLProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.security.interfaces.RSAPublicKey;
+import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
 
-/** Verifies a login with an OIDC provider as STS verifies the provider's token, against the keys of its issuer. */
+/**
+ * Verifies a login as STS does: an OIDC provider's token against the keys of its issuer, and a SAML provider's
+ * assertion against the certificate IAM has for it.
+ */
 @ApplicationScoped
 public class FederatedLoginVerifier implements FederatedLogins {
 
@@ -28,15 +36,20 @@ public class FederatedLoginVerifier implements FederatedLogins {
     private final WebIdentityTokenVerifier tokenVerifier;
     private final OidcIssuerKeyLookup hostedIssuerKeys;
     private final JwtSignatureVerifier publishedKeys;
+    private final SAMLProviderService samlProviders;
+    private final Clock clock;
 
     @Inject
     public FederatedLoginVerifier(EmulatorConfig config, IamService iamService, WebIdentityTokenVerifier tokenVerifier,
-                                  OidcIssuerKeyLookup hostedIssuerKeys, JwtSignatureVerifier publishedKeys) {
+                                  OidcIssuerKeyLookup hostedIssuerKeys, JwtSignatureVerifier publishedKeys,
+                                  SAMLProviderService samlProviders, Clock clock) {
         this.config = config;
         this.iamService = iamService;
         this.tokenVerifier = tokenVerifier;
         this.hostedIssuerKeys = hostedIssuerKeys;
         this.publishedKeys = publishedKeys;
+        this.samlProviders = samlProviders;
+        this.clock = clock;
     }
 
     @Override
@@ -64,6 +77,31 @@ public class FederatedLoginVerifier implements FederatedLogins {
         // app's client id. Google sets such a token's azp to the Android client's own.
         return checked() ? standing(provider, List.of(clientId), List.of(WebIdentityTokenVerifier.AUDIENCE_CLAIM),
                 token) : Standing.TRUSTED;
+    }
+
+    @Override
+    public Optional<SamlLogin> samlLogin(String providerArn, String encoded) {
+        Optional<SAMLProvider> provider = samlProviders.find(providerArn);
+        if (provider.isEmpty()) {
+            return Optional.empty();
+        }
+        try {
+            SAMLAssertionVerifier.Verified verified =
+                    SAMLAssertionVerifier.read(encoded, provider.get(), clock.instant());
+            ObjectNode claims = JacksonConfig.jsonMapper().createObjectNode();
+            verified.attributes().forEach((name, values) -> {
+                ArrayNode held = claims.putArray(name);
+                values.forEach(value -> held.add(value));
+            });
+            claims.put("sub", verified.subject());
+            claims.put("aud", verified.recipient());
+            return Optional.of(new SamlLogin(claims, verified.roles().stream()
+                    .filter(pair -> pair.principalArn().equals(providerArn))
+                    .map(SAMLAssertionVerifier.RolePair::roleArn).distinct().toList()));
+        } catch (SAMLAssertionVerifier.InvalidAssertionException e) {
+            LOG.debugv("Refusing a login with {0}: {1}", providerArn, e.getMessage());
+            return Optional.empty();
+        }
     }
 
     /** How {@code token} stands, its audience being the first of {@code audienceClaims} it sets. */

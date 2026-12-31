@@ -690,7 +690,8 @@ one counter per account, Region and function name that has published a version.
 
 **Layers:** `PublishLayerVersion`, `GetLayerVersion`, `GetLayerVersionByArn`, `ListLayerVersions`,
 `ListLayers`, and `DeleteLayerVersion` are implemented, with real local storage under
-`{lambda.codePath}/layers/{name}/{version}`. `ListLayers` and `ListLayerVersions` honour
+`{lambda.codePath}/layers/{account}/{region}/{name}/{version}`, in `memory` mode in a
+[directory of the run](../configuration/storage.md#files-of-a-run-in-memory-mode) there. `ListLayers` and `ListLayerVersions` honour
 `CompatibleRuntime`, `CompatibleArchitecture`, `MaxItems` (1-50, defaulting to 50) and `Marker`,
 and always emit `NextMarker`, null on the last page. Under a filter, `LatestMatchingVersion` is
 the newest version that matches rather than the newest overall, and a layer with no matching

@@ -179,7 +179,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `DeleteDBSnapshot` | Delete an available manual DB snapshot and its saved data |
 | `CopyDBSnapshot` | Copy an available DB snapshot, optionally copying tags or overriding the option group and KMS key |
 | `ModifyDBSnapshot` | Change the engine version or option group of an available manual DB snapshot |
-| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from a snapshot; `Engine` must be the snapshot's, or MariaDB for a MySQL 5.6 or 5.7 snapshot |
+| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from a DB snapshot or a Multi-AZ DB cluster snapshot; `Engine` must be the snapshot's, or MariaDB for a MySQL 5.6 or 5.7 snapshot |
 | `RestoreDBInstanceToPointInTime` | Create a new DB instance from a source instance at a time in its restorable window; see [Point in time restore](#point-in-time-restore) |
 | `DescribeDBInstanceAutomatedBackups` | List the Region's instance automated backups: `active` for live instances, `retained` and `replicating` ones; see [Automated backups](#automated-backups) |
 | `DeleteDBInstanceAutomatedBackup` | Delete a retained instance automated backup by `DbiResourceId` or `DBInstanceAutomatedBackupsArn` |
@@ -205,7 +205,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `CreateDBClusterSnapshot` | Take a manual snapshot of an available cluster, with its data and `Tags` |
 | `DeleteDBClusterSnapshot` | Delete an available cluster snapshot and its data; the response carries `Status` `deleted` |
 | `CopyDBClusterSnapshot` | Copy an available cluster snapshot (by identifier or same-region ARN) to a new manual one with its data; `CopyTags` and `Tags`; the copy reports `SourceDBClusterSnapshotArn` |
-| `RestoreDBClusterFromSnapshot` | Create a cluster from a cluster snapshot's settings and data; `Engine` must match the snapshot's |
+| `RestoreDBClusterFromSnapshot` | Create a cluster from a cluster snapshot's settings and data, or from a DB snapshot named by its ARN; `Engine` must be of the snapshot's database product |
 | `RestoreDBClusterToPointInTime` | Create a cluster from a source cluster at a time in its restorable window; see [Point in time restore](#point-in-time-restore) |
 | `DescribeDBClusterAutomatedBackups` | List the Region's retained cluster automated backups; see [Automated backups](#automated-backups) |
 | `DeleteDBClusterAutomatedBackup` | Delete a retained cluster automated backup by `DbClusterResourceId` |
@@ -309,7 +309,11 @@ Performance Insights is enabled.
     identifier and declares no fault for a request with nothing to change. Snapshots are
     region-scoped like DB instances and clusters: `DBSnapshotArn` reflects the request's signed region, and a snapshot is only visible to `Describe`/`Tag` calls signed
     for that same region. Cluster snapshots follow the same lifecycle: `CreateDBClusterSnapshot`
-    dumps the cluster's database, `RestoreDBClusterFromSnapshot` loads it into a new cluster, and
+    dumps the cluster's database, `RestoreDBClusterFromSnapshot` loads it into a new cluster
+    (and `RestoreDBInstanceFromDBSnapshot`, named by `DBClusterSnapshotIdentifier`, into a new DB
+    instance where the snapshot is of a Multi-AZ DB cluster; the instance takes the class of the
+    cluster's instances where the request names none, the cluster's storage and storage type, and
+    no Provisioned IOPS but the request's), and
     `Copy`, `Delete` and the `restore` attribute behave as they do for instance snapshots, under
     `arn:aws:rds:<region>:<account>:cluster-snapshot:<name>`. RDS reserved instances aren't
     modeled (there's no reserved-instance API), so tagging doesn't apply to them.
@@ -365,6 +369,20 @@ Two differences from AWS remain. Floci models three zones per region, so the zon
 topping a list up are not the ones AWS would pick. AWS lists the zones in no stable order, while
 Floci lists the named zones first and then the added ones; Terraform compares them as a set, so
 this does not change a plan.
+
+`RestoreDBClusterFromSnapshot` also takes a DB snapshot, named by its ARN alone (the API reference: "you can
+use only the ARN to specify a DB snapshot"); a DB snapshot's name is read as a cluster snapshot's. The cluster runs
+an engine of the snapshot's database product, `postgres` or `aurora-postgresql` for a PostgreSQL snapshot and
+`mysql` or `aurora-mysql` for a MySQL one, and another engine is refused with `InvalidParameterCombination`. A
+cluster of the snapshot's own engine keeps its version. One of the other engine runs a version of the snapshot's
+major version, as the Aurora user guide migrates an RDS for PostgreSQL snapshot ("the RDS for PostgreSQL snapshot
+must use the same or a lower minor version as the Aurora PostgreSQL"): the engine's default where the request names
+none and the default is of that major ("the default version for the database engine in the Amazon Web Services Region
+is used"), else the engine's version of that major in Floci's catalogue. A named version of another major, or a
+snapshot of a major the engine has no version of, is refused with `InvalidParameterCombination`. The cluster takes
+the snapshot's credentials, database, port, encryption and KMS key, storage and Provisioned IOPS, not the class or
+storage type of the one instance it was taken of, and Floci loads the snapshot's data into it. A cluster restored
+from a cluster snapshot takes that snapshot's KMS key too.
 
 ## Cluster parameter groups
 
@@ -1786,7 +1804,14 @@ reports us-east-1's certificates under its own ARN.
 
 The identifier is metadata: the auth proxy presents a certificate from Floci's own CA whatever
 the instance names, so clients trust Floci's CA (see [TLS / SSL](#tls-ssl)), not AWS's bundle.
-Multi-AZ DB clusters do not take `CACertificateIdentifier` yet.
+Multi-AZ DB clusters do not take `CACertificateIdentifier` yet. A Multi-AZ DB cluster keeps the
+`DBClusterInstanceClass`, `AllocatedStorage`, `StorageType` and `Iops` that `CreateDBCluster` gives
+its instances, with `io1` where no type is given (the API reference's default), and
+`DescribeDBClusters` reports them. `ModifyDBCluster` sets the ones it names; a cluster restored from
+a snapshot takes the snapshot's class, storage and type, and one restored to a point in time its
+source's four, under what the restore request names. An Aurora cluster keeps none of them: the
+class, storage and IOPS are "Valid for Cluster Type: Multi-AZ DB clusters only", and Floci does not
+report an Aurora storage type.
 
 ## TLS / SSL
 

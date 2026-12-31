@@ -194,7 +194,7 @@ class RedshiftAggregateFunctionsDockerNightlyIntegrationTest extends RedshiftSql
         }
     }
 
-    private static List<String> column(Statement statement, String query) throws SQLException {
+    static List<String> column(Statement statement, String query) throws SQLException {
         List<String> values = new ArrayList<>();
         try (ResultSet rows = statement.executeQuery(query)) {
             while (rows.next()) {

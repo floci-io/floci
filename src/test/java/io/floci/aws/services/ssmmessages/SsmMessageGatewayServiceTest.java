@@ -11,6 +11,7 @@ import io.floci.aws.services.ssmmessages.SsmMessageGateway.SessionRequest;
 import io.floci.aws.services.ssmmessages.SsmMessageGateway.SessionState;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.VertxFutures;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
@@ -102,13 +103,13 @@ class SsmMessageGatewayServiceTest {
         SsmMessageGatewayRoutes routes = new SsmMessageGatewayRoutes(gateway, auth, mapper, true);
         new DataChannelRouter(List.of(routes)).init(router);
         routes.init(router);
-        port = result(vertx.createHttpServer().requestHandler(router).listen(0, InetAddress.getLoopbackAddress().getHostAddress())).actualPort();
+        port = VertxFutures.await(vertx.createHttpServer().requestHandler(router).listen(0, InetAddress.getLoopbackAddress().getHostAddress())).actualPort();
     }
 
     @AfterEach
     void closeServer() throws Exception {
         gateway.shutdown();
-        result(vertx.close());
+        VertxFutures.await(vertx.close());
     }
 
     @Test
@@ -122,7 +123,7 @@ class SsmMessageGatewayServiceTest {
         TestPeer valid = connect(CONTROL_PATH + "?role=subscribe", NODE);
         valid.open(grant, false);
         await().atMost(Duration.ofSeconds(10)).until(() -> gateway.isConnected(NODE));
-        result(valid.socket.close());
+        VertxFutures.await(valid.socket.close());
         await().atMost(Duration.ofSeconds(10)).until(() -> !gateway.isConnected(NODE));
     }
 
@@ -317,7 +318,7 @@ class SsmMessageGatewayServiceTest {
 
         Buffer tail = message("output_stream_data", Map.of("payload", "last output"));
         agent.send(tail);
-        result(agent.socket.close());
+        VertxFutures.await(agent.socket.close());
         assertEquals(tail, plugin.next());
         assertEquals("channel_closed", AgentMessage.decode(plugin.next().getBytes()).messageType());
         assertEquals(SessionState.TERMINATED, states.poll(10, TimeUnit.SECONDS));
@@ -347,7 +348,7 @@ class SsmMessageGatewayServiceTest {
     @Test
     void disconnectedSessionExpiresAndAsksTheAgentToStop() throws Exception {
         DataPeers peers = connectedPeers();
-        result(peers.plugin.socket.close());
+        VertxFutures.await(peers.plugin.socket.close());
         assertEquals(SessionState.DISCONNECTED, states.poll(10, TimeUnit.SECONDS));
 
         clock.advance(Duration.ofMinutes(6));
@@ -423,7 +424,7 @@ class SsmMessageGatewayServiceTest {
         }
         String encoded = body.encode();
         Map<String, String> headers = signedHeaders("POST", path, signer, encoded.getBytes(StandardCharsets.UTF_8));
-        return result(client.request(HttpMethod.POST, port, "localhost", path).compose(req -> {
+        return VertxFutures.await(client.request(HttpMethod.POST, port, "localhost", path).compose(req -> {
             headers.forEach(req::putHeader);
             Future<ChannelResponse> response = req.response().compose(reply -> reply.body()
                     .map(payload -> new ChannelResponse(reply.statusCode(), payload.toString())));
@@ -456,7 +457,7 @@ class SsmMessageGatewayServiceTest {
     private TestPeer connect(String path, Map<String, String> headers) throws Exception {
         WebSocketConnectOptions options = new WebSocketConnectOptions().setPort(port).setHost("localhost").setURI(path);
         headers.forEach(options::addHeader);
-        return new TestPeer(result(webSockets.connect(options)));
+        return new TestPeer(VertxFutures.await(webSockets.connect(options)));
     }
 
     private void assertClientReceivesAgentOutput(TestPeer clientPeer, String clientGrant) throws Exception {
@@ -519,10 +520,6 @@ class SsmMessageGatewayServiceTest {
         return Buffer.buffer(AgentMessage.outbound(kind, 0, 0, mapper.writeValueAsBytes(value)).encode());
     }
 
-    private static <T> T result(Future<T> future) throws Exception {
-        return future.toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
-    }
-
     private static final class TestPeer {
         private final WebSocket socket;
         private final BlockingQueue<Buffer> received = new LinkedBlockingQueue<>();
@@ -547,11 +544,11 @@ class SsmMessageGatewayServiceTest {
             if (agent) {
                 request.put("ClientInstanceId", NODE.instanceId());
             }
-            result(socket.writeTextMessage(request.encode()));
+            VertxFutures.await(socket.writeTextMessage(request.encode()));
         }
 
         void send(Buffer frame) throws Exception {
-            result(socket.writeBinaryMessage(frame));
+            VertxFutures.await(socket.writeBinaryMessage(frame));
         }
 
         Buffer next() throws InterruptedException {

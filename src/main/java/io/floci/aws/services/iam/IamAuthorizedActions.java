@@ -143,6 +143,7 @@ public final class IamAuthorizedActions {
                  Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
                  Map<String, List<Precondition>> preconditions, Map<String, List<ReturnedOnlyIf>> returnedOnlyIf,
                  WebIdentityClaims webIdentityClaims, Map<String, List<String>> sharedOidcProviders,
+                 GuestSessionPolicy guestSessionPolicy,
                  WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, ExecuteApiInvocation executeApiInvocation,
@@ -1051,6 +1052,14 @@ public final class IamAuthorizedActions {
      */
     public record SessionRoleClaim(String claim, String member, String invalid, String key, String authorized,
                                    String unclaimed, String delimiter) {
+    }
+
+    /**
+     * The session policies an identity pool limits its guests with, as the Amazon Cognito Developer Guide gives them:
+     * the inline one of the Regions enabled by default and that of all others, each the policy's JSON, and the name of
+     * the AWS managed one applied beside it.
+     */
+    record GuestSessionPolicy(String defaultRegions, String otherRegions, String managedPolicy) {
     }
 
     /**
@@ -2692,6 +2701,18 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The session policies an identity pool limits its guests with. The file has to give them: without them a guest
+     * would hold everything its role allows.
+     */
+    static GuestSessionPolicy guestSessionPolicy() {
+        GuestSessionPolicy policy = Holder.TABLE.guestSessionPolicy();
+        if (policy == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no guestSessionPolicy");
+        }
+        return policy;
+    }
+
+    /**
      * The claims a web identity token names, limits and authorizes its session with. The file has to give them: the
      * model no longer requires RoleSessionName, so without the claims a request naming no session would go unrefused.
      */
@@ -2789,6 +2810,7 @@ public final class IamAuthorizedActions {
                 preconditions(document.path("preconditions")), returnedOnlyIf(document.path("returnedOnlyIf")),
                 webIdentityClaims(document.path("webIdentityClaims")),
                 sharedOidcProviders(document.path("sharedOidcProviders")),
+                guestSessionPolicy(document.path("guestSessionPolicy")),
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")),
@@ -4532,6 +4554,20 @@ public final class IamAuthorizedActions {
             required.put(issuer.getKey(), keys);
         }
         return Map.copyOf(required);
+    }
+
+    private static GuestSessionPolicy guestSessionPolicy(JsonNode policies) {
+        if (policies.isMissingNode()) {
+            return null;
+        }
+        String managed = JsonNodes.asText(policies.path("managedPolicy"), "");
+        if (managed.isEmpty() || !policies.path("defaultRegions").path("Statement").isArray()
+                || !policies.path("otherRegions").path("Statement").isArray()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives guestSessionPolicy " + policies
+                    + ", which is not a policy for each kind of Region and the managed one beside it");
+        }
+        return new GuestSessionPolicy(policies.path("defaultRegions").toString(),
+                policies.path("otherRegions").toString(), managed);
     }
 
     /** The condition keys a web identity token's claims are read as, and the claims its audience is read from. */

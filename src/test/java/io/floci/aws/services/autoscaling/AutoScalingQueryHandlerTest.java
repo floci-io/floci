@@ -488,7 +488,7 @@ class AutoScalingQueryHandlerTest {
     }
 
     @Test
-    void setInstanceProtectionMutatesInstanceAndReturnsAwsQueryShape() {
+    void setInstanceProtectionMutatesInstanceAndReturnsAwsQueryShape() throws Exception {
         AutoScalingService service = new AutoScalingService();
         service.regionResolver = new RegionResolver(REGION, "000000000000");
         service.createAutoScalingGroup(REGION, "protected-asg", null, "lt", null, "1", null,
@@ -511,7 +511,12 @@ class AutoScalingQueryHandlerTest {
         Response response = handler.handle("SetInstanceProtection", params, REGION);
 
         assertEquals(200, response.getStatus());
-        assertTrue(((String) response.getEntity()).contains("<SetInstanceProtectionResponse"));
+        Element root = assertModeledNamespace(response.getEntity().toString());
+        assertEquals("SetInstanceProtectionResponse", root.getLocalName());
+        NodeList results = root.getElementsByTagNameNS(XML_NAMESPACE, "SetInstanceProtectionResult");
+        assertEquals(1, results.getLength());
+        assertEquals(root, results.item(0).getParentNode());
+        assertEquals(0, ((Element) results.item(0)).getElementsByTagName("*").getLength());
         assertTrue(service.describeAutoScalingInstances(REGION, List.of("i-protected"))
                 .getFirst().instance().isProtectedFromScaleIn());
     }

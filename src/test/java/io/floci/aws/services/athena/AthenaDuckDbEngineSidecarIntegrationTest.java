@@ -84,6 +84,17 @@ class AthenaDuckDbEngineSidecarIntegrationTest {
     }
 
     @Test
+    void regexpReplaceIsTrinosOnEngineVersion3AndDuckDbsOwnInADuckDbWorkGroup() {
+        String sql = "SELECT regexp_replace('1a 2b 14m', '(\\d+)([ab]) ', '3c$2 ') AS v";
+
+        assertEquals(List.of("3ca 3cb 14m"), values(run("primary", sql)).get(1));
+        assertEquals(List.of("14m"), values(run("primary", "SELECT regexp_replace('1a 2b 14m', '\\d+[ab] ') AS v")).get(1));
+        assertEquals(List.of("3c$2 2b 14m"), values(run(duckDb, sql)).get(1));
+        assertEquals(List.of("3ca 3cb 14m"), values(run(duckDb,
+                "SELECT regexp_replace('1a 2b 14m', '(\\d+)([ab]) ', '3c\\2 ', 'g') AS v")).get(1));
+    }
+
+    @Test
     void aTimestampIsReadInUtc() {
         assertEquals(List.of("2026-12-02 01:00:00+00"), values(run(duckDb,
                 "SELECT TIMESTAMP '2026-12-02 10:00:00' AT TIME ZONE 'Asia/Tokyo' AS tokyo")).get(1));
