@@ -1930,9 +1930,31 @@ class NativeDynamoDbJsonHandlerTest {
         assertStrongConsistencyRefused("TimeToLive");
     }
 
-    private void assertStrongConsistencyRefused(String feature) throws Exception {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            UpdateTimeToLive   | TimeToLive   | {"TableName":"Tbl","TimeToLiveSpecification":{"AttributeName":"ttl","Enabled":true}}
+            TransactWriteItems | transactions | {"TransactItems":[{"Put":{"TableName":"Other","Item":{"pk":{"S":"a"}}}},{"Put":{"TableName":"Tbl","Item":{"pk":{"S":"a"}}}}]}
+            TransactWriteItems | transactions | {"TransactItems":[{"ConditionCheck":{"TableName":"Tbl","Key":{"pk":{"S":"a"}},"ConditionExpression":"attribute_not_exists(pk)"}}]}
+            TransactGetItems   | transactions | {"TransactItems":[{"Get":{"TableName":"Tbl","Key":{"pk":{"S":"a"}}}}]}
+            ExecuteTransaction | transactions | {"TransactStatements":[{"Statement":"INSERT INTO \\"Tbl\\" VALUE {'pk':'a'}"}]}
+            ExecuteTransaction | transactions | {"TransactStatements":[{"Statement":"SELECT * FROM \\"Tbl\\" WHERE pk='a'"}]}
+            """)
+    void stronglyConsistentTableRefusesTimeToLiveAndTransactions(String action, String feature, String request)
+            throws Exception {
+        createOnDemandTable("Tbl");
+        createOnDemandTable("Other");
+        updateTable(STRONG_WITH_WITNESS);
+
+        assertUnsupportedWithStrongConsistency(feature, action, request);
+    }
+
+    private void assertUnsupportedWithStrongConsistency(String feature, String action, String request) {
         assertEquals("Unsupported " + feature + " for global tables with MultiRegionConsistency set to STRONG.",
-                expectValidationException("UpdateTable", json(STRONG_WITH_WITNESS)).getMessage());
+                expectValidationException(action, json(request)).getMessage());
+    }
+
+    private void assertStrongConsistencyRefused(String feature) throws Exception {
+        assertUnsupportedWithStrongConsistency(feature, "UpdateTable", STRONG_WITH_WITNESS);
         assertFalse(describedTable("Tbl").has("Replicas"));
     }
 

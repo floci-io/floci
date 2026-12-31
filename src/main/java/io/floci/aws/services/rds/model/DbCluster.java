@@ -67,6 +67,12 @@ public class DbCluster {
     private boolean copyTagsToSnapshot;
     private List<String> enabledCloudwatchLogsExports = new ArrayList<>();
     private String kmsKeyId;
+    // A Multi-AZ DB cluster's instances, as CreateDBCluster gives them: "The compute and memory capacity of each DB
+    // instance in the Multi-AZ DB cluster", and the storage "to allocate to each DB instance". None for Aurora.
+    private String dbClusterInstanceClass;
+    private Integer allocatedStorage;
+    private String storageType;
+    private Integer iops;
 
     private String dockerVolumeName;
     private String volumeId;
@@ -251,6 +257,20 @@ public class DbCluster {
 
     public String getKmsKeyId() { return kmsKeyId; }
     public void setKmsKeyId(String kmsKeyId) { this.kmsKeyId = kmsKeyId; }
+
+    public String getDbClusterInstanceClass() { return dbClusterInstanceClass; }
+    public void setDbClusterInstanceClass(String dbClusterInstanceClass) {
+        this.dbClusterInstanceClass = dbClusterInstanceClass;
+    }
+
+    public Integer getAllocatedStorage() { return allocatedStorage; }
+    public void setAllocatedStorage(Integer allocatedStorage) { this.allocatedStorage = allocatedStorage; }
+
+    public String getStorageType() { return storageType; }
+    public void setStorageType(String storageType) { this.storageType = storageType; }
+
+    public Integer getIops() { return iops; }
+    public void setIops(Integer iops) { this.iops = iops; }
 
     public String getDockerVolumeName() { return dockerVolumeName; }
     public void setDockerVolumeName(String dockerVolumeName) { this.dockerVolumeName = dockerVolumeName; }
