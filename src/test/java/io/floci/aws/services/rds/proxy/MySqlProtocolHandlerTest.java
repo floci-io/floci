@@ -1502,14 +1502,17 @@ class MySqlProtocolHandlerTest {
         assertArrayEquals(response, login.backendResponse());
     }
 
-    @Test
-    void rejectsWrongMasterPasswordWithoutAuthSwitchWhenIamEnabled() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rejectsWrongMasterPasswordWithTheNextPacketSequence(boolean tls) throws Exception {
+        int capabilities = tls ? FULL_RESPONSE_CAPABILITIES | CLIENT_SSL : FULL_RESPONSE_CAPABILITIES;
+        int sequence = tls ? 2 : 1;
         byte[] response = fullHandshakeResponse41("admin", scrambleNativePassword("wrong", fixedNonce()),
-                MYSQL_NATIVE_PASSWORD, FULL_RESPONSE_CAPABILITIES, 1);
+                MYSQL_NATIVE_PASSWORD, capabilities, sequence);
 
-        DirectLogin login = directLogin(response, true);
+        DirectLogin login = directLogin(response, true, tls);
 
-        assertAccessDenied(login.clientVerdict(), 2);
+        assertAccessDenied(login.clientVerdict(), sequence + 1);
         assertNull(login.backendResponse(), "a rejected master login must never reach the backend");
     }
 
@@ -1631,6 +1634,10 @@ class MySqlProtocolHandlerTest {
 
     /** One client HandshakeResponse against a single backend connection that accepts it. */
     private DirectLogin directLogin(byte[] clientResponse, boolean iamEnabled) throws Exception {
+        return directLogin(clientResponse, iamEnabled, false);
+    }
+
+    private DirectLogin directLogin(byte[] clientResponse, boolean iamEnabled, boolean tls) throws Exception {
         AtomicReference<byte[]> backendResponse = new AtomicReference<>();
         try (ServerSocket backendServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
              ServerSocket clientServer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
@@ -1646,6 +1653,14 @@ class MySqlProtocolHandlerTest {
                 InputStream clientIn = ourClient.getInputStream();
                 OutputStream clientOut = ourClient.getOutputStream();
                 assertNotNull(readMysqlPacketRaw(clientIn));
+                if (tls) {
+                    clientOut.write(buildSslRequest());
+                    clientOut.flush();
+                    SSLSocket secureClient = trustedClientSocket(ourClient);
+                    secureClient.startHandshake();
+                    clientIn = secureClient.getInputStream();
+                    clientOut = secureClient.getOutputStream();
+                }
                 clientOut.write(clientResponse);
                 clientOut.flush();
                 byte[] verdict = readMysqlPacketRaw(clientIn);
