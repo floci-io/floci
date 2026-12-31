@@ -26,6 +26,7 @@ import io.floci.aws.services.cognito.verification.SlowVerificationCodeStore;
 import io.floci.aws.services.cognito.verification.VerificationCode;
 import io.floci.aws.services.cognito.verification.VerificationCodeException;
 import io.floci.aws.services.cognito.verification.VerificationCodeService;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.StorageFactories;
@@ -4239,6 +4240,55 @@ class CognitoServiceTest {
                 "selecting PASSWORD with the password already attached should complete sign-in immediately");
     }
 
+    @ParameterizedTest
+    @CsvSource({"SELECT_CHALLENGE,ANSWER,PASSWORD", "PASSWORD,PASSWORD,Perm1234!",
+            "PASSWORD_SRP,SRP_A,ABCDEF1234567890"})
+    void aChallengeAnswerRefusedForItsHashLeavesTheSessionForTheRightOne(String challenge, String name, String answer) {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", true);
+        String clientId = client.getClientId();
+        String hash = secretHash(clientId, client.getClientSecret(), "alice");
+        Map<String, String> start = new HashMap<>(Map.of("USERNAME", "alice", "SECRET_HASH", hash));
+        if (!"SELECT_CHALLENGE".equals(challenge)) {
+            start.put("PREFERRED_CHALLENGE", challenge);
+        }
+        Map<String, Object> started = service.initiateAuth(clientId, "USER_AUTH", start);
+        assertEquals(challenge, started.get("ChallengeName"));
+        String session = (String) started.get("Session");
+
+        AwsRefusals.assertRefused("NotAuthorizedException",
+                "Client " + clientId + " is configured with secret but SECRET_HASH was not received",
+                () -> service.respondToAuthChallenge(clientId, challenge, session,
+                        Map.of("USERNAME", "alice", name, answer)));
+        AwsRefusals.assertRefused("NotAuthorizedException", "Unable to verify secret hash for client " + clientId,
+                () -> service.adminRespondToAuthChallenge(pool.getId(), clientId, challenge, session,
+                        Map.of("USERNAME", "alice", name, answer,
+                                "SECRET_HASH", secretHash(clientId, "wrong", "alice"))));
+
+        Map<String, String> right = Map.of("USERNAME", "alice", name, answer, "SECRET_HASH", hash);
+        assertNotNull(service.respondToAuthChallenge(clientId, challenge, session, right));
+        AwsRefusals.assertRefused("NotAuthorizedException", "Session not found",
+                () -> service.respondToAuthChallenge(clientId, challenge, session, right));
+    }
+
+    @Test
+    void aChallengeAnswerForAnUnknownUserIsRefusedForItsHashFirst() {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", true);
+        client.setPreventUserExistenceErrors("ENABLED");
+        String clientId = client.getClientId();
+        String hash = secretHash(clientId, client.getClientSecret(), "missing");
+        String session = (String) service.initiateAuth(clientId, "USER_AUTH", Map.of("USERNAME", "missing",
+                "PREFERRED_CHALLENGE", "PASSWORD", "SECRET_HASH", hash)).get("Session");
+
+        AwsRefusals.assertRefused("NotAuthorizedException", "Unable to verify secret hash for client " + clientId,
+                () -> service.respondToAuthChallenge(clientId, "PASSWORD", session, Map.of("USERNAME", "missing",
+                        "PASSWORD", "Perm1234!", "SECRET_HASH", secretHash(clientId, "wrong", "missing"))));
+        AwsRefusals.assertRefused("NotAuthorizedException", "Incorrect username or password.",
+                () -> service.respondToAuthChallenge(clientId, "PASSWORD", session, Map.of("USERNAME", "missing",
+                        "PASSWORD", "Perm1234!", "SECRET_HASH", hash)));
+    }
+
     @Test
     void selectChallengeResponseDoesNotCarryAvailableChallenges() {
         // Only InitiateAuthResponse and AdminInitiateAuthResponse declare AvailableChallenges;
@@ -5303,7 +5353,7 @@ class CognitoServiceTest {
                 pool.getId(), "c", false, false, List.of(), List.of());
         CognitoUser user = service.adminGetUser(pool.getId(), "alice");
         CognitoService.ClaimsOverride suppressUsername = new CognitoService.ClaimsOverride(
-                null, List.of("cognito:username"), null, List.of("username"), null, null, null, null, null);
+                null, List.of("cognito:username"), null, List.of("username"), null, null, null);
         String accessToken = service.generateSignedJwt(user, pool, "access", client, suppressUsername);
         String idToken = service.generateSignedJwt(user, pool, "id", client, suppressUsername);
         assertEquals("access", service.verifyApiGatewayToken(accessToken).tokenUse());
@@ -5327,11 +5377,11 @@ class CognitoServiceTest {
         CognitoService.ClaimsOverride suppress = new CognitoService.ClaimsOverride(
                 null, List.of("sub", "cognito:username", "auth_time"),
                 null, List.of("sub", "username", "auth_time"),
-                null, null, null, null, null);
+                null, null, null);
         CognitoService.ClaimsOverride replace = new CognitoService.ClaimsOverride(
                 Map.<String, Object>of("sub", "other", "cognito:username", "bob", "auth_time", 1L), null,
                 Map.<String, Object>of("sub", "other", "username", "bob", "auth_time", 1L), null,
-                null, null, null, null, null);
+                null, null, null);
 
         for (CognitoService.ClaimsOverride override : List.of(suppress, replace)) {
             Map<String, Object> access = service.verifyApiGatewayToken(
@@ -6418,6 +6468,33 @@ class CognitoServiceTest {
         assertNotNull(auth.get("AccessToken"));
     }
 
+    /** A user of an identity provider has a username that is not the {@code sub}, whatever the pool signs in with. */
+    @ParameterizedTest
+    @CsvSource({"UsernameAttributes, true", "AliasAttributes, false"})
+    void aFederatedUsersRefreshTakesTheHashOfTheSubWhereNobodySignsInWithAUsername(String emailIn, boolean ofTheSub) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "TestPool", emailIn, List.of("email")), "us-east-1");
+        UserPoolClient client = openClient(service, pool.getId(), "c", true);
+        IdentityProvider google = service.createIdentityProvider(pool.getId(), "Google", "Google",
+                Map.of("client_id", "google-client"), Map.of(), List.of());
+        CognitoUser user = service.provisionFederatedUser(pool.getId(), client.getClientId(), google, "subject", null,
+                Map.of("email", "dana@example.com"));
+        String sub = user.getAttributes().get("sub");
+        assertNotEquals(sub, user.getUsername());
+        long now = System.currentTimeMillis();
+        String token = service.buildRefreshToken(pool, user.getUsername(), client.getClientId(), now, null, null,
+                now / 1000);
+
+        AwsRefusals.assertRefused("NotAuthorizedException",
+                "Unable to verify secret hash for client " + client.getClientId(),
+                () -> refresh(client, token, ofTheSub ? user.getUsername() : sub));
+        assertNotNull(refresh(client, token, ofTheSub ? sub : user.getUsername()).get("AuthenticationResult"));
+    }
+
+    private Map<String, Object> refresh(UserPoolClient client, String token, String hashedName) {
+        return service.initiateAuth(client.getClientId(), "REFRESH_TOKEN_AUTH", Map.of("REFRESH_TOKEN", token,
+                "SECRET_HASH", secretHash(client.getClientId(), client.getClientSecret(), hashedName)));
+    }
+
     // =========================================================================
     // AdminRespondToAuthChallenge
     // =========================================================================
@@ -6860,8 +6937,7 @@ class CognitoServiceTest {
             // substituting something else, the way a Pre-Token-Generation V2 Lambda trigger would.
             String accessToken = svc.generateSignedJwt(user, pool, "access", client,
                     new CognitoService.ClaimsOverride(null, null, null, null,
-                            List.of("openid"), List.of("aws.cognito.signin.user.admin"),
-                            null, null, null));
+                            List.of("openid"), List.of("aws.cognito.signin.user.admin"), null));
 
             AwsException ex = assertThrows(AwsException.class,
                     () -> svc.verifyUserAttribute(accessToken, "email", "123456"));
@@ -7375,8 +7451,7 @@ class CognitoServiceTest {
         CognitoUser user = service.adminGetUser(pool.getId(), "alice");
         String accessToken = service.generateSignedJwt(user, pool, "access", client,
                 new CognitoService.ClaimsOverride(null, null, null, null,
-                        List.of("openid", "email"), List.of("aws.cognito.signin.user.admin"),
-                        null, null, null));
+                        List.of("openid", "email"), List.of("aws.cognito.signin.user.admin"), null));
 
         AwsException ex = assertThrows(AwsException.class, () -> service.getUserAuthFactors(accessToken));
 
@@ -7392,7 +7467,7 @@ class CognitoServiceTest {
         CognitoUser user = service.adminGetUser(pool.getId(), "alice");
         String accessToken = service.generateSignedJwt(user, pool, "access", client,
                 new CognitoService.ClaimsOverride(null, null, null, List.of("scope"),
-                        null, null, null, null, null));
+                        null, null, null));
 
         AwsException ex = assertThrows(AwsException.class, () -> service.getUserAuthFactors(accessToken));
 
@@ -7408,8 +7483,7 @@ class CognitoServiceTest {
         CognitoUser user = service.adminGetUser(pool.getId(), "alice");
         String accessToken = service.generateSignedJwt(user, pool, "access", client,
                 new CognitoService.ClaimsOverride(null, null, null, null,
-                        List.of("openid", "email"), List.of("aws.cognito.signin.user.admin"),
-                        null, null, null));
+                        List.of("openid", "email"), List.of("aws.cognito.signin.user.admin"), null));
 
         AwsException ex = assertThrows(AwsException.class, () -> service.deleteUser(accessToken));
 

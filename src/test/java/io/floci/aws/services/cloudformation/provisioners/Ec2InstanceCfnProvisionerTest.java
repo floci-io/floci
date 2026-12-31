@@ -150,7 +150,8 @@ class Ec2InstanceCfnProvisionerTest {
     @CsvSource({
             "'\"SubnetId\":\"subnet-1\"', '\"NetworkInterfaceId\":\"eni-1\"', subnet ID",
             "'\"SecurityGroupIds\":[\"sg-1\"]', '\"NetworkInterfaceId\":\"eni-1\"', security groups",
-            "'\"SecurityGroupIds\":[\"sg-1\"]', '\"GroupSet\":[\"sg-2\"]', security groups"
+            "'\"SecurityGroupIds\":[\"sg-1\"]', '\"GroupSet\":[\"sg-2\"]', security groups",
+            "'\"SecurityGroupIds\":[\"sg-1\"]', '\"SubnetId\":\"subnet-1\"', security groups"
     })
     void primaryInterfaceConflictsWithInstancePlacement(String property, String networkInterface, String name) {
         AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
@@ -165,8 +166,7 @@ class Ec2InstanceCfnProvisionerTest {
 
     @ParameterizedTest
     @CsvSource({
-            "sg-own, , '\"NetworkInterfaces\":[{\"DeviceIndex\":\"0\",\"SubnetId\":\"subnet-1\"}]', sg-own",
-            "sg-own, , '\"NetworkInterfaces\":[{\"DeviceIndex\":\"1\",\"GroupSet\":[\"sg-nic\"]}]', sg-own",
+            "sg-own, , '\"NetworkInterfaces\":[]', sg-own",
             "sg-own, interface, , sg-own",
             ", instance, '\"NetworkInterfaces\":[{\"DeviceIndex\":\"0\",\"GroupSet\":[\"sg-nic\"]}]', sg-nic",
             "'', instance, '\"NetworkInterfaces\":[{\"DeviceIndex\":\"0\",\"GroupSet\":[\"sg-nic\"]}]', sg-nic"
@@ -201,6 +201,18 @@ class Ec2InstanceCfnProvisionerTest {
         verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), eq(List.of(expected)),
                 any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
                 anyBoolean(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    void instanceGroupsConflictWithASecondaryInterface() {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1","SecurityGroupIds":["sg-1"],
+                 "NetworkInterfaces":[{"DeviceIndex":"1","GroupSet":["sg-2"]}]}
+                """), ctx()));
+
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces and an instance-level security groups may not be specified on the same request",
+                error.getMessage());
     }
 
     @Test

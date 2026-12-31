@@ -1041,7 +1041,7 @@ public class Ec2QueryHandler {
         // shape whenever private_ip or associate_public_ip_address is set. A spec with another device
         // index is a secondary interface, whose groups are not the instance's.
         Ec2LaunchTemplateInputs.validateInstanceGroups(!getList(p, "SecurityGroupId").isEmpty(),
-                networkInterfaceDeviceIndex == 0 && !getList(p, "NetworkInterface.1.SecurityGroupId").isEmpty());
+                Ec2LaunchTemplateInputs.suppliesInterfaces(p));
         List<String> sgIds = Ec2LaunchTemplateInputs.requestSecurityGroupIds(p);
 
         // UserData is base64-encoded in the wire format

@@ -472,6 +472,15 @@ passwordless pool generates a password. `TemporaryPasswordValidityDays` is not e
 | ForgotPassword | Starts the local forgot-password flow for a user. The message stays a code even when the pool's verification type is `CONFIRM_WITH_LINK`. |
 | ConfirmForgotPassword | Completes the forgot-password flow by setting a replacement password. |
 
+For an app client with a secret, `SignUp`, `ConfirmSignUp`, `ResendConfirmationCode`,
+`ForgotPassword` and `ConfirmForgotPassword` need `SecretHash`:
+`Base64(HMAC-SHA256(Username + ClientId, client secret))`, over the `Username` of the request
+([Computing secret hash values](https://docs.aws.amazon.com/cognito/latest/developerguide/signing-up-users-in-your-app.html#cognito-user-pools-computing-secret-hash)).
+Without it, or with one that no secret of the client makes, they fail with `NotAuthorizedException`
+before the user or a code is looked at. For a client without a secret, a request with a
+`SecretHash` fails with `InvalidParameterException`, and so does a malformed `SecretHash` for any
+client. The managed login pages need none.
+
 When `VerificationMessageTemplate.DefaultEmailOption` is `CONFIRM_WITH_LINK`, `SignUp` and
 `ResendConfirmationCode` email `EmailSubjectByLink` and `EmailMessageByLink` (or Cognito's default
 link message when those are unset). The `{##link text##}` placeholder becomes a link to
@@ -645,6 +654,15 @@ check is `NotAuthorizedException`.
 `REFRESH_TOKEN_AUTH` and `REFRESH_TOKEN`. `AdminInitiateAuth` accepts `ADMIN_USER_PASSWORD_AUTH`,
 `ADMIN_NO_SRP_AUTH`, `USER_SRP_AUTH`, `USER_PASSWORD_AUTH`, `CUSTOM_AUTH`, `USER_AUTH`,
 `REFRESH_TOKEN_AUTH` and `REFRESH_TOKEN`.
+
+For an app client with a secret, `AuthParameters` and `ChallengeResponses` need a `SECRET_HASH` over
+the `USERNAME` they name. A challenge answer refused for its hash leaves the session for another
+answer. A token refresh names no user, so its hash is over the username in the user's tokens. In a
+pool whose users sign in with an email address or phone number instead of a username, it is over the
+user's `sub`, also for a user of an identity provider, whose username differs from it, as
+[AWS documents](https://docs.aws.amazon.com/cognito/latest/developerguide/signing-up-users-in-your-app.html#cognito-user-pools-computing-secret-hash).
+For a client without a secret, a sign-in, a token refresh or a challenge answer with a `SECRET_HASH`
+fails with `InvalidParameterException`.
 
 `USER_AUTH` is the choice-based flow: with no `PREFERRED_CHALLENGE` it returns
 `ChallengeName=SELECT_CHALLENGE` and an `AvailableChallenges` list drawn from what the user has
@@ -1226,9 +1244,10 @@ Floci mirrors AWS's access-token / ID-token split:
   sign-in, the granted OAuth scopes for an authorization code), `client_id`, `cognito:groups`,
   `jti`/`origin_jti`. It does **not** carry `cognito:username` or user attributes like `email`.
 - **ID token:** `sub`, `cognito:username`, `aud`, and readable user attributes (`email`,
-  `email_verified`, `phone_number`, `custom:*`, ...). Attribute claims are filtered by the app client's
-  `ReadAttributes` (an unset/empty list means all attributes are readable). `identities` is an array
-  of objects in the token, where the user attribute holds the same array as JSON text.
+  `email_verified`, `phone_number`, `custom:*`, ...), with the claims of the user's groups. Attribute
+  claims are filtered by the app client's `ReadAttributes` (an unset/empty list means all attributes
+  are readable). `identities` is an array of objects in the token, where the user attribute holds the
+  same array as JSON text.
 - **Both tokens:** `auth_time` is when the user signed in, as on AWS. Tokens from an authorization
   code carry the time the user signed in at the login page or the identity provider, also when a
   managed login session skipped the form, and tokens from `REFRESH_TOKEN_AUTH`,
@@ -1290,6 +1309,14 @@ CLIENT_SECRET=$(aws cognito-idp describe-user-pool-client \
   --query UserPoolClient.ClientSecret --output text \
   --endpoint-url $AWS_ENDPOINT_URL)
 
+# Create an app client without a secret for users who sign in with a password
+USER_CLIENT_ID=$(aws cognito-idp create-user-pool-client \
+  --user-pool-id $POOL_ID \
+  --client-name my-user-client \
+  --explicit-auth-flows ALLOW_USER_PASSWORD_AUTH ALLOW_REFRESH_TOKEN_AUTH \
+  --query UserPoolClient.ClientId --output text \
+  --endpoint-url $AWS_ENDPOINT_URL)
+
 # Register a resource server and scopes
 aws cognito-idp create-resource-server \
   --user-pool-id $POOL_ID \
@@ -1316,7 +1343,7 @@ aws cognito-idp admin-set-user-password \
 # Authenticate
 aws cognito-idp initiate-auth \
   --auth-flow USER_PASSWORD_AUTH \
-  --client-id $CLIENT_ID \
+  --client-id $USER_CLIENT_ID \
   --auth-parameters USERNAME=alice@example.com,PASSWORD=Perm1234! \
   --endpoint-url $AWS_ENDPOINT_URL
 
@@ -1365,6 +1392,11 @@ http://localhost:4566/$POOL_ID/.well-known/jwks.json
 ```
 
 Tokens include the `cognito:groups` claim as a JSON array when the authenticated user belongs to one or more groups.
+The ID token also carries the IAM roles of those groups in `cognito:roles`, and in `cognito:preferred_role` the role of
+the group with the lowest `Precedence`, which is left out when groups tied at that precedence have different roles. A
+pre token generation trigger that answers `groupOverrideDetails` replaces all three claims: what it leaves out is in no
+token, and an empty object removes them. Suppressing `cognito:groups` removes the role claims with it, and a claim the
+trigger both suppresses and replaces is suppressed.
 
 Tokens issued by Cognito auth flows and the OAuth token endpoint use the emulator base URL plus the pool id:
 

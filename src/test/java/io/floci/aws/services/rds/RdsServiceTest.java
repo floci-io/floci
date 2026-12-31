@@ -566,9 +566,14 @@ class RdsServiceTest {
     }
 
     private static PointInTimeRestoreRequest restoreLatest(String target, String identifier, String resourceId) {
+        return restoreLatest(target, identifier, resourceId, null);
+    }
+
+    private static PointInTimeRestoreRequest restoreLatest(String target, String identifier, String resourceId,
+                                                           String engine) {
         return new PointInTimeRestoreRequest(target, identifier, resourceId, null, null, true,
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                null, null, Map.of());
+                null, null, Map.of(), null, null, engine);
     }
 
     @Test
@@ -8926,6 +8931,74 @@ class RdsServiceTest {
                 eq("MYSQL_DUMP"));
         verify(containerManager, never()).createPostgresSnapshot(any(), any());
         verify(containerManager, never()).restorePostgresSnapshot(any(), any(), any());
+    }
+
+    /**
+     * A snapshot restore runs the engine it names where that is compatible with the snapshot's: the snapshot's own
+     * keeps its version, and MariaDB from a MySQL snapshot, which "must use a DB snapshot that was created from an
+     * Amazon RDS DB instance running MySQL 5.6 or 5.7", takes the version RDS selects. A MySQL 8.0 snapshot as
+     * MariaDB, an Aurora engine and an engine of another family are refused before any instance is created.
+     */
+    @Test
+    void aSnapshotRestoreRunsTheCompatibleEngineItNames() {
+        rdsService.createDbInstance("mydb", "mysql", "8.0",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        when(containerManager.createMysqlSnapshot(eq(DatabaseEngine.MYSQL), any(), eq("admin"), eq("password")))
+                .thenReturn("MYSQL_DUMP");
+        rdsService.createDbSnapshot("mysnap", "mydb");
+
+        DbInstance same = rdsService.restoreDbInstanceFromDbSnapshot("same", "mysnap", null, null, false, null,
+                List.of(), Map.of(), "us-east-1", null, null, null, null, null, "MySQL");
+        assertEquals(DatabaseEngine.MYSQL, same.getEngine());
+        assertEquals("8.0", same.getEngineVersion());
+        for (String engine : List.of("mariadb", "aurora-mysql", "postgres")) {
+            AwsException refused = assertThrows(AwsException.class, () -> rdsService.restoreDbInstanceFromDbSnapshot(
+                    "refused", "mysnap", null, null, false, null, List.of(), Map.of(), "us-east-1", null, null,
+                    null, null, null, engine), engine);
+            assertEquals("InvalidParameterCombination", refused.getErrorCode(), engine);
+            assertEquals("Requested DBSnapshot and Engine are incompatible.", refused.getMessage(), engine);
+        }
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("refused")).getErrorCode());
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceFromDbSnapshot("unknown", "mysnap", null, null, false, null,
+                        List.of(), Map.of(), "us-east-1", null, null, null, null, null, "mongodb")).getErrorCode());
+
+        rdsService.createDbInstance("olddb", "mysql", "5.7",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        rdsService.createDbSnapshot("oldsnap", "olddb");
+        DbInstance maria = rdsService.restoreDbInstanceFromDbSnapshot("maria", "oldsnap", null, null, false, null,
+                List.of(), Map.of(), "us-east-1", null, null, null, null, null, "mariadb");
+        assertEquals(DatabaseEngine.MARIADB, maria.getEngine());
+        assertEquals(RdsEngineCatalog.defaultVersion("mariadb"), maria.getEngineVersion());
+        verify(containerManager).restoreMysqlSnapshot(eq(DatabaseEngine.MARIADB), any(), eq("admin"),
+                eq("password"), eq("MYSQL_DUMP"));
+    }
+
+    /**
+     * A point-in-time restore runs the engine it names under the same constraint ("Must be compatible with the engine
+     * of the source"): a PostgreSQL source restores as PostgreSQL and refuses MySQL and Aurora PostgreSQL, which the
+     * restore does not apply to.
+     */
+    @Test
+    void aPointInTimeRestoreRefusesAnEngineIncompatibleWithItsSource() {
+        rdsService.createDbInstance("pitr-engine", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        for (String engine : List.of("mysql", "aurora-postgresql")) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> rdsService.restoreDbInstanceToPointInTime(restoreLatest("pitr-refused", "pitr-engine", null,
+                            engine), "us-east-1"), engine);
+            assertEquals("InvalidParameterCombination", refused.getErrorCode(), engine);
+        }
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("pitr-refused")).getErrorCode());
+        DbInstance restored = rdsService.restoreDbInstanceToPointInTime(restoreLatest("pitr-postgres",
+                "pitr-engine", null, "postgres"), "us-east-1");
+        assertEquals(DatabaseEngine.POSTGRES, restored.getEngine());
+        assertEquals("13", restored.getEngineVersion());
     }
 
     @Test

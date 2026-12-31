@@ -134,8 +134,8 @@ public final class Ec2LaunchTemplateInputs {
         return subnetId != null ? subnetId : request.getFirst("NetworkInterface.1.SubnetId");
     }
 
-    public static void validateInstanceGroups(boolean instanceGroups, boolean interfaceGroups) {
-        if (instanceGroups && interfaceGroups) {
+    public static void validateInstanceGroups(boolean instanceGroups, boolean anyInterfaces) {
+        if (instanceGroups && anyInterfaces) {
             throw new AwsException("InvalidParameterCombination",
                     "Network interfaces and an instance-level security groups may not be specified on the same request", 400);
         }

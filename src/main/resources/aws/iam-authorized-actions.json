@@ -192,6 +192,7 @@
       "QueryMetrics": "cloudwatch:GetMetricData"
     },
     "connect": {
+      "SearchTaskTemplates": "connect:GetTaskTemplate",
       "UpdateUserConfig": "connect:UpdateUserPhoneConfig"
     },
     "deadline": {
@@ -12670,6 +12671,9 @@
     "workspaces": {
       "account": "workspaces:AllowVendedLogDeliveryForResource",
       "workspaceimage": "workspaces:AllowVendedLogDeliveryForResource"
+    },
+    "workspaces-instances": {
+      "WorkspaceInstanceId": "workspaces-instances:ModifyWorkspaceInstance"
     }
   },
   "authTokens": {

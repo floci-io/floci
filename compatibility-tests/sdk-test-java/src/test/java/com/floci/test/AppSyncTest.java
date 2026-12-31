@@ -124,7 +124,7 @@ class AppSyncTest {
     @Test
     @Order(20)
     void createApiKey() throws Exception {
-        long expiresEpoch = Instant.parse("2027-01-01T00:00:00Z").getEpochSecond();
+        long expiresEpoch = Instant.now().plus(Duration.ofDays(30)).getEpochSecond();
         CreateApiKeyResponse resp = client.createApiKey(CreateApiKeyRequest.builder()
                 .apiId(apiId)
                 .description("sdk-test-key")

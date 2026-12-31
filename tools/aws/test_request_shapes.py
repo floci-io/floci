@@ -594,7 +594,7 @@ def test_build_constraints_output_is_stable():
     (regen_transcribe_shapes, "transcribe/2017-10-26", "transcribe-request-shapes.json", {}),
     (regen_identitystore_shapes, "identitystore/2020-06-15", "identitystore-request-shapes.json", {}),
     (regen_cognito_shapes, "cognito-idp/2016-04-18", "cognito-request-shapes.json",
-     {"prepare": regen_cognito_shapes.prepare}),
+     {"prepare": regen_cognito_shapes.prepare, "sensitive": True}),
     (regen_cognito_identity_shapes, "cognito-identity/2014-06-30", "cognito-identity-request-shapes.json", {}),
     (regen_appconfig_shapes, "appconfig/2019-10-09", "appconfig-request-shapes.json",
      {"prepare": regen_appconfig_shapes.prepare, "sensitive": True}),
