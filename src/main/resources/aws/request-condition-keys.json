@@ -26187,6 +26187,10 @@
     "rds:CreateDBCluster": {
       "rds:Vpc": "true"
     },
+    "rds:CreateDBClusterGroup": {
+      "rds:BackupRetentionPeriod": "7",
+      "rds:DeletionProtection": "false"
+    },
     "rds:CreateDBInstance": {
       "rds:MultiAz": "false",
       "rds:Piops": "0",
@@ -26277,6 +26281,12 @@
     },
     "rds:RemoveTagsFromResource": {
       "rds:Vpc": "true"
+    },
+    "rds:RestoreDBClusterGroupFromSnapshot": {
+      "rds:DeletionProtection": "false"
+    },
+    "rds:RestoreDBClusterGroupToPointInTime": {
+      "rds:DeletionProtection": "false"
     },
     "rds:RestoreDBInstanceFromDBSnapshot": {
       "rds:MultiAz": "false",
@@ -28274,6 +28284,93 @@
     }
   },
   "sourceMembers": {
+    "rds:CreateBlueGreenDeployment": {
+      "rds:DatabaseClass": {
+        "member": "DBInstanceClass",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:DatabaseEngine": {
+        "member": "Engine",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:DatabaseName": {
+        "member": "DBName",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:MultiAz": {
+        "member": "MultiAZ",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:Piops": {
+        "member": "Iops",
+        "unset": "0",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:StorageEncrypted": {
+        "member": "StorageEncrypted",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:StorageSize": {
+        "member": "AllocatedStorage",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      }
+    },
     "rds:CreateDBInstanceReadReplica": {
       "rds:DatabaseClass": {
         "member": "DBInstanceClass",
@@ -28283,6 +28380,12 @@
             "fill": {
               "DbInstanceName": "SourceDBInstanceIdentifier"
             }
+          },
+          {
+            "types": [
+              "db"
+            ],
+            "arn": "SourceDBInstanceIdentifier"
           }
         ]
       },
@@ -28301,6 +28404,12 @@
             "fill": {
               "DbInstanceName": "SourceDBInstanceIdentifier"
             }
+          },
+          {
+            "types": [
+              "db"
+            ],
+            "arn": "SourceDBInstanceIdentifier"
           }
         ]
       },
@@ -28318,6 +28427,12 @@
             "fill": {
               "DbInstanceName": "SourceDBInstanceIdentifier"
             }
+          },
+          {
+            "types": [
+              "db"
+            ],
+            "arn": "SourceDBInstanceIdentifier"
           }
         ]
       }

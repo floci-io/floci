@@ -5923,6 +5923,38 @@ class RdsServiceTest {
     }
 
     /**
+     * The automated backup a request names by the resource ID of the DB instance or the DB cluster it was kept of is
+     * the one the Region lists of that ID, whatever its case: a live instance's, and the one a deleted cluster keeps;
+     * none for an ID the Region holds no backup of, nor in another Region.
+     */
+    @Test
+    void anAutomatedBackupNamedByTheResourceIdOfItsSourceIsTheOneTheRegionListsOfIt() {
+        DbInstance live = rdsService.createDbInstance("backed-db", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        String instanceId = live.getDbiResourceId();
+        String instanceBackup = rdsService.describeDbInstanceAutomatedBackups("us-east-1", instanceId, null, null,
+                List.of(), List.of(), List.of(), null, null).backups().getFirst().getDbInstanceAutomatedBackupsArn();
+        assertEquals(Optional.of(instanceBackup),
+                rdsService.findStoredArn("auto-backup", List.of(instanceId.toLowerCase()), "us-east-1"));
+        assertEquals(Optional.empty(), rdsService.findStoredArn("auto-backup", List.of("db-NONE"), "us-east-1"));
+        assertEquals(Optional.empty(), rdsService.findStoredArn("auto-backup", List.of(instanceId), "us-west-2"));
+
+        DbCluster cluster = rdsService.createDbCluster("backed-cluster", "postgres", "17.5", "admin", "password",
+                "dbname", false, null, null, null, false);
+        String clusterId = cluster.getDbClusterResourceId();
+        assertEquals(Optional.empty(),
+                rdsService.findStoredArn("cluster-auto-backup", List.of(clusterId), "us-east-1"));
+        rdsService.deleteDbCluster("backed-cluster", "us-east-1", false);
+        String clusterBackup = rdsService.describeDbClusterAutomatedBackups("us-east-1", clusterId, null,
+                List.of(), List.of(), List.of(), null, null).backups().getFirst().getDbClusterAutomatedBackupsArn();
+        assertEquals(Optional.of(clusterBackup),
+                rdsService.findStoredArn("cluster-auto-backup", List.of(clusterId.toLowerCase()), "us-east-1"));
+        assertEquals(Optional.empty(),
+                rdsService.findStoredArn("cluster-auto-backup", List.of(clusterId), "us-west-2"));
+    }
+
+    /**
      * The record of a DB instance named by its resource ID is the live instance's own, or, once it is deleted, the
      * automated backup retained of it, even where a live instance of its name holds its ARN now; none for an ID no
      * instance holds.
