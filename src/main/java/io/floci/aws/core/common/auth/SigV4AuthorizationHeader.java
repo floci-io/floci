@@ -74,7 +74,7 @@ public record SigV4AuthorizationHeader(String credential, String signedHeaders, 
             return incomplete(missingEqualSign);
         }
         String credential = parameters.get("Credential");
-        if (credential != null && !namesOnly(authorization, credential)) {
+        if (credential != null && !namesOnly(trimmed.substring(algorithm.length()), credential)) {
             return incomplete(missingEqualSign);
         }
         return new SigV4AuthorizationHeader(credential, parameters.get("SignedHeaders"),

@@ -593,7 +593,7 @@
   "enableSnapshotBlockPublicAccess": {"input": "EnableSnapshotBlockPublicAccessRequest"},
   "enableTransitGatewayRouteTablePropagation": {"input": "EnableTransitGatewayRouteTablePropagationRequest"},
   "enableVgwRoutePropagation": {"input": "EnableVgwRoutePropagationRequest"},
-  "enableVolumeIO": {"input": "EnableVolumeIORequest"},
+  "enableVolumeIO": {"input": "EnableVolumeIORequest", "sdkName": "EnableVolumeIo"},
   "enableVpcClassicLink": {"input": "EnableVpcClassicLinkRequest"},
   "enableVpcClassicLinkDnsSupport": {"input": "EnableVpcClassicLinkDnsSupportRequest"},
   "exportClientVpnClientCertificateRevocationList": {"input": "ExportClientVpnClientCertificateRevocationListRequest"},

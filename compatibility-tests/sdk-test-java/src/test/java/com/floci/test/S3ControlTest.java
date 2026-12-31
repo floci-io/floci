@@ -64,10 +64,9 @@ class S3ControlTest {
 
     private static final String BUCKET      = "compat-341-bucket";
     private static final String ACCOUNT_ID  = "000000000000";
-    private static final String REGION_NAME = "us-east-1";
 
     private static String bucketArn() {
-        return "arn:aws:s3:" + REGION_NAME + ":" + ACCOUNT_ID + ":bucket/" + BUCKET;
+        return TestFixtures.arn("s3", ACCOUNT_ID, "bucket/" + BUCKET);
     }
 
     @BeforeAll
@@ -233,7 +232,7 @@ class S3ControlTest {
         assertThatThrownBy(() -> s3control.listTagsForResource(
                 ListTagsForResourceRequest.builder()
                         .accountId(ACCOUNT_ID)
-                        .resourceArn("arn:aws:s3:" + REGION_NAME + ":" + ACCOUNT_ID + ":bucket/does-not-exist-341")
+                        .resourceArn(TestFixtures.arn("s3", ACCOUNT_ID, "bucket/does-not-exist-341"))
                         .build()))
                 .isInstanceOf(S3ControlException.class)
                 .satisfies(e -> assertThat(((S3ControlException) e).statusCode()).isEqualTo(404));
@@ -251,7 +250,7 @@ class S3ControlTest {
                 .build());
 
         // Plain ARN form used by Terraform provider v6 / Go SDK v2 for general-purpose buckets
-        String plainArn = "arn:aws:s3:::" + BUCKET;
+        String plainArn = TestFixtures.globalArn("s3", "", BUCKET);
         ListTagsForResourceResponse response = s3control.listTagsForResource(
                 ListTagsForResourceRequest.builder()
                         .accountId(ACCOUNT_ID)
@@ -349,7 +348,7 @@ class S3ControlTest {
                                     .build())
                             .build());
             assertThat(created.accessPointArn())
-                    .isEqualTo("arn:aws:s3:" + REGION_NAME + ":" + ACCOUNT_ID + ":accesspoint/" + apName);
+                    .isEqualTo(TestFixtures.arn("s3", ACCOUNT_ID, "accesspoint/" + apName));
             assertThat(created.alias()).endsWith("-s3alias");
 
             GetAccessPointResponse fetched = s3control.getAccessPoint(
@@ -363,7 +362,7 @@ class S3ControlTest {
             assertThat(listed.accessPointList()).anyMatch(ap -> apName.equals(ap.name()));
 
             String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                    + "\"Principal\":{\"AWS\":\"arn:aws:iam::" + ACCOUNT_ID + ":root\"},"
+                    + "\"Principal\":{\"AWS\":\"" + TestFixtures.globalArn("iam", ACCOUNT_ID, "root") + "\"},"
                     + "\"Action\":\"s3:GetObject\",\"Resource\":\"" + created.accessPointArn() + "/object/*\"}]}";
             s3control.putAccessPointPolicy(PutAccessPointPolicyRequest.builder()
                     .accountId(ACCOUNT_ID).name(apName).policy(policy).build());

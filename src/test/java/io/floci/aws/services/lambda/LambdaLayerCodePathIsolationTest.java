@@ -3,14 +3,24 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ResolvedServiceCatalog;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
+import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.ParallelLocks;
+import io.smallrye.config.PropertiesConfigSource;
+import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Answers;
 
 import java.io.ByteArrayInputStream;
@@ -105,6 +115,59 @@ class LambdaLayerCodePathIsolationTest {
         assertEqualsContent(accountB.getCodeLocalPath(), "B");
     }
 
+    // Catches: a run in memory that writes over, or deletes, the content of the layer versions another run kept. It can
+    // have their records too, as seeds.
+    @Test
+    void aRunInMemoryLeavesTheContentAnotherRunKept(@TempDir Path baseDir) throws Exception {
+        LambdaLayerStore store = new LambdaLayerStore(AccountAwareStorageBackend.inMemory("111111111111"));
+        LambdaLayerVersion kept = publish(serviceFor(baseDir, "111111111111", store), "kept");
+        ServiceConfigAccess memory = mock(ServiceConfigAccess.class);
+        when(memory.storageMode("lambda")).thenReturn("memory");
+
+        LambdaLayerService fresh = serviceFor(baseDir, "111111111111",
+                new LambdaLayerStore(AccountAwareStorageBackend.inMemory("111111111111")), null, memory);
+        LambdaLayerVersion own = publish(fresh, "memory");
+        assertEqualsContent(own.getCodeLocalPath(), "memory");
+        fresh.deleteLayerVersion("us-east-1", LAYER_NAME, own.getVersion());
+        serviceFor(baseDir, "111111111111", store, null, memory)
+                .deleteLayerVersion("us-east-1", LAYER_NAME, kept.getVersion());
+
+        assertEquals(kept.getVersion(), own.getVersion());
+        assertFalse(Files.exists(Path.of(own.getCodeLocalPath())));
+        assertEqualsContent(kept.getCodeLocalPath(), "kept");
+    }
+
+    // Catches: files kept without their record, or thrown away with the run while the record stays.
+    @ParameterizedTest
+    @ResourceLock(ParallelLocks.CONFIG_MAPPING)
+    @CsvSource({"memory, persistent, true", "persistent, memory, false"})
+    void filesGoWhereLambdasOwnStorageModePutsTheirRecords(String mode, String lambdaMode, boolean kept,
+                                                           @TempDir Path directory) throws Exception {
+        Path codePath = directory.resolve("code");
+        EmulatorConfig config = new SmallRyeConfigBuilder()
+                .withSources(new PropertiesConfigSource(Map.of("floci.storage.mode", mode,
+                        "floci.storage.services.lambda.mode", lambdaMode,
+                        "floci.storage.persistent-path", directory.toString(),
+                        "floci.services.lambda.code-path", codePath.toString()), "storage modes", 300))
+                .withMapping(EmulatorConfig.class)
+                .build().getConfigMapping(EmulatorConfig.class);
+        ServiceConfigAccess modes = new ServiceConfigAccess(new ResolvedServiceCatalog(config), config);
+        RegionResolver regions = new RegionResolver("us-east-1", "111111111111");
+        StorageFactory storage = new StorageFactory(config, modes);
+        LambdaLayerVersion layer = publish(new LambdaLayerService(new LambdaLayerStore(storage), new ZipExtractor(),
+                config, regions, null, modes), "content");
+        storage.shutdownAll();
+        StorageFactory restarted = new StorageFactory(config, modes);
+        boolean recorded = new LambdaLayerStore(restarted).get("us-east-1", LAYER_NAME, layer.getVersion()).isPresent();
+        restarted.shutdownAll();
+
+        assertEquals(kept, recorded);
+        Path root = kept ? codePath : codePath.resolve("@memory");
+        assertTrue(Path.of(layer.getCodeLocalPath()).startsWith(kept ? root.resolve("layers") : root));
+        assertTrue(new CodeStore(config, modes).getCodePath("111111111111", "us-east-1", "function")
+                .startsWith(kept ? root.resolve("111111111111") : root));
+    }
+
     @Test
     void restartedServiceUsesThePersistedCodePath(@TempDir Path baseDir) throws Exception {
         LambdaLayerStore store = new LambdaLayerStore(AccountAwareStorageBackend.inMemory("111111111111"));
@@ -195,12 +258,17 @@ class LambdaLayerCodePathIsolationTest {
     }
 
     private static LambdaLayerService serviceFor(Path baseDir, String account, LambdaLayerStore store, S3Service s3Service) {
+        return serviceFor(baseDir, account, store, s3Service, mock(ServiceConfigAccess.class));
+    }
+
+    private static LambdaLayerService serviceFor(Path baseDir, String account, LambdaLayerStore store,
+                                                 S3Service s3Service, ServiceConfigAccess serviceConfigAccess) {
         EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
         when(config.services().lambda().codePath()).thenReturn(baseDir.toString());
         when(config.services().lambda().zipMaxEntries()).thenReturn(100_000);
         when(config.services().lambda().executor()).thenReturn("docker");
         return new LambdaLayerService(store, new ZipExtractor(), config,
-                new RegionResolver("us-east-1", account), s3Service);
+                new RegionResolver("us-east-1", account), s3Service, serviceConfigAccess);
     }
 
     private static S3Object inMemoryObject(byte[] data) {

@@ -876,7 +876,7 @@ public class ScheduleInvoker {
         ServiceAction target = ServiceAction.of(serviceAction);
         String service = target.service();
         String action = target.action();
-        if (!sdkActions.supports(service, action)) {
+        if (!SdkActionCaller.supports(service, action)) {
             throw new UnsupportedOperationException(
                     "Scheduler: unsupported universal target action: " + serviceAction);
         }

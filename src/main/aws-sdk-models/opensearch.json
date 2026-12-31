@@ -229,7 +229,7 @@
   "IAMFederationOptionsInput": {"type": "structure", "members": {"Enabled": {"shape": "boolean"}, "SubjectKey": {"shape": "string"}, "RolesKey": {"shape": "string"}}},
   "IamIdentityCenterOptionsInput": {"type": "structure", "members": {"enabled": {"shape": "boolean", "sdkName": "Enabled"}, "iamIdentityCenterInstanceArn": {"shape": "string", "sdkName": "IamIdentityCenterInstanceArn"}, "iamRoleForIdentityCenterApplicationArn": {"shape": "string", "sdkName": "IamRoleForIdentityCenterApplicationArn"}}},
   "IdentityCenterOptionsInput": {"type": "structure", "members": {"EnabledAPIAccess": {"shape": "boolean"}, "IdentityCenterInstanceARN": {"shape": "string"}, "IdentityCenterInstanceRegion": {"shape": "string"}, "SubjectKey": {"shape": "string"}, "RolesKey": {"shape": "string"}}},
-  "IndexSchema": {"type": "structure", "members": {}},
+  "IndexSchema": {"type": "structure", "members": {}, "document": true},
   "IngestionJobS3Source": {"type": "structure", "members": {"Bucket": {"shape": "string"}, "BucketOwnerAccountId": {"shape": "string"}, "KeyPrefix": {"shape": "string"}}},
   "IngestionJobSource": {"type": "structure", "members": {"S3": {"shape": "IngestionJobS3Source"}}},
   "IngestionStreamBucketConfig": {"type": "structure", "members": {"Bucket": {"shape": "string"}, "BucketOwnerAccountId": {"shape": "string"}, "InitialScan": {"shape": "string"}}},

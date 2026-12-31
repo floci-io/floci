@@ -1,8 +1,8 @@
 {
  "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AWSEC2InstanceConnectService", "endpointPrefix": "ec2-instance-connect"},
  "operations": {
-  "sendSSHPublicKey": {"input": "SendSSHPublicKeyRequest"},
-  "sendSerialConsoleSSHPublicKey": {"input": "SendSerialConsoleSSHPublicKeyRequest"}
+  "sendSSHPublicKey": {"input": "SendSSHPublicKeyRequest", "sdkName": "SendSshPublicKey"},
+  "sendSerialConsoleSSHPublicKey": {"input": "SendSerialConsoleSSHPublicKeyRequest", "sdkName": "SendSerialConsoleSshPublicKey"}
  },
  "shapes": {
   "SendSSHPublicKeyRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string"}, "InstanceOSUser": {"shape": "string"}, "SSHPublicKey": {"shape": "string", "sdkName": "SshPublicKey"}, "AvailabilityZone": {"shape": "string"}}},

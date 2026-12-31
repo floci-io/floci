@@ -251,7 +251,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
      * The update AWS makes for the properties it does not replace on: the cluster keeps its name.
      * Tags, Logging, AccessConfig.AuthenticationMode, UpgradePolicy and the endpoint access members of
      * ResourcesVpcConfig are applied, and only when the template's value differs from the live cluster's.
-     * EksService has no UpdateClusterVersion, so a changed Version is accepted with a warning and not applied. AWS lets
+     * A changed Version is accepted with a warning and not applied yet. AWS lets
      * UpdateClusterConfig choose different subnets and security groups, but floci does not apply that, so a
      * changed or dropped subnet or security group list fails the resource. The snapshot holds, and the
      * rollback restores, only the config families the update changes, taken from the same read the request is

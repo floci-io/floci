@@ -44,6 +44,26 @@ name ("the source DB instance", and not "the Multi-AZ DB cluster") takes it from
 them ("source", "the backup") from each, the request naming one of them. What a record of each holds is its service's
 to answer.
 
+Where botocore documents no such default, what AWS's emulator builds the restored or replicated resource from says it:
+the code of each operation whose request names what it restores or replicates, read never building or running it.
+
+    iops: input.iops.or(source.iops),
+    // `AllocatedStorage` is not a member of this operation: the restored cluster
+    // starts with the storage the snapshot holds.
+    allocated_storage: source.allocated_storage,
+    multi_az: input.multi_az.unwrap_or(false),
+
+    https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-rds-amazonrdsv19/src/ops (CC0-1.0)
+
+A field the emulator gives the value of the field of what the request restores or replicates (`source.iops`), after
+the request's own where it gives one (`input.iops.or(source.iops)`), or one of two such values as a condition holds,
+takes it from that where the request leaves the member out, from each member naming it, as `code`, with the request
+member it stands in for (`given`); an expression giving anything else is not read. One whose request has no member of
+the key (RestoreDBClusterFromSnapshot's storage) takes it from that always (`sourceKeys`). A field given by the
+request's member, else a literal (`input.multi_az.unwrap_or(false)`), holds that literal where the request leaves it
+out, as the key's default on that operation (`defaultCode`). The emulator spells a member's name in words joined by
+underscores (`allocated_storage`).
+
 ModifyDBInstance's `Engine` is not read: botocore documents it as "The target Oracle DB engine when you convert a
 non-CDB to a CDB", not as the engine of the instance, which stays the one stored.
 
@@ -76,6 +96,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
+from fetch_cloudcontrol_handler_calls import blanked, code
 from fetch_eks_conditions import fetch_url, key_rows, text
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
@@ -87,6 +108,9 @@ CREATE_PAGE = GUIDE + "security_iam_id-based-policy-examples-create-and-modify-e
 CONDITIONS_PAGE = GUIDE + "UsingWithRDS.IAM.Conditions.Examples.html"
 VPC_PAGE = GUIDE + "USER_VPC.WorkingWithRDSInstanceinaVPC.html"
 PAGES = (KEYS_PAGE, REFERENCE, CREATE_PAGE, CONDITIONS_PAGE, VPC_PAGE)
+EMULATOR = "https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-rds-amazonrdsv19/src/ops"
+EMULATOR_CODE = ("https://raw.githubusercontent.com/aws/aws-emulator/main/services/"
+                 "service-com-amazonaws-rds-amazonrdsv19/src/ops/")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/rds-condition-keys.json"
 
@@ -112,6 +136,16 @@ SOURCE_DEFAULT_RE = re.compile(r"(?:Default: (?:Inherits the value from|The same
 # What botocore documents a request member naming what the request restores or replicates as.
 SOURCE_MEMBER_RE = re.compile(r"^The (?P<by>identifier|resource ID|Amazon Resource Name \(ARN\)) (?:for|of) the "
                               r"(?P<thing>.+?) (?:to restore from|from which to restore|that will act as the source)\b")
+# A field of what AWS's emulator builds, at the start of its line, the expression giving it after it.
+FIELD_RE = re.compile(r"^[ \t]*(?P<field>[a-z][a-z0-9_]*):[ \t]*", re.M)
+# An expression giving the value a field holds in what the request restores or replicates, after the request's own
+# where it gives one, kept only where the resource the request creates has the field.
+TAKEN = (r"(?P<request>input\.{field}(?:\.clone\(\))?\.(?:or|or_else|unwrap_or|unwrap_or_else)\((?:\|\| )?)?"
+         r"source\.{field}(?:\.clone\(\))?(?(request)\))(?:\.filter\(\|_\| \w+\))?")
+# An expression giving one of two such expressions, as a condition holds.
+EITHER_RE = re.compile(r"if [^{}]+ \{ (?P<then>[^{}]+) \} else \{ (?P<otherwise>[^{}]+) \}")
+# An expression giving the request's member, else a literal.
+REQUEST_DEFAULT = r"input\.{field}\.unwrap_or\((?P<value>true|false|\d+)\)"
 # What botocore documents a ModifyDBInstance `Engine` as, which is not the engine of the instance it names.
 CONVERSION_DOC_RE = re.compile(r"^The target (?:\w+ )?DB engine when you convert\b")
 CREATE = "CreateDBInstance"
@@ -121,6 +155,11 @@ MODIFY = "ModifyDBInstance"
 def words(name: str) -> str:
     """A name in words, lower case: `DBInstanceClass` is `db instance class`."""
     return " ".join(re.findall(r"[A-Z]+(?![a-z])|[A-Z][a-z]*|[a-z]+|\d+", name)).lower()
+
+
+def snake(name: str) -> str:
+    """A member's name as AWS's emulator spells it: `DBClusterInstanceClass` is `db_cluster_instance_class`."""
+    return words(name).replace(" ", "_")
 
 
 def documentation(spec: Mapping) -> str:
@@ -236,13 +275,85 @@ def source_default(request: Mapping[str, Mapping], given: str) -> dict | None:
                   if (said := SOURCE_DEFAULT_RE.search(text(paragraph)))), None)
     if found is None:
         return None
-    sources = [{"member": name, "by": named.group("by"), "thing": named.group("thing")}
-               for name, spec in sorted(request.items()) if (named := SOURCE_MEMBER_RE.match(documentation(spec)))]
+    sources = source_members(request)
     said = [source for source in sources if f" {source['thing']}" in found.group(0)]
     if not sources:
         raise ValueError(f"botocore documents {given} as \"{found.group(0)}\" on a request naming no member it takes "
                          f"it from: its wording changed")
     return {"sentence": found.group(0), "from": said or sources}
+
+
+def source_members(request: Mapping[str, Mapping]) -> list[dict]:
+    """The request members naming what it restores or replicates (`SOURCE_MEMBER_RE`), with how each names it and what
+    it names."""
+    return [{"member": name, "by": named.group("by"), "thing": named.group("thing")}
+            for name, spec in sorted(request.items()) if (named := SOURCE_MEMBER_RE.match(documentation(spec)))]
+
+
+def taking_operations(model: Mapping) -> list[str]:
+    """The operations whose request names what they restore or replicate."""
+    shapes = model["shapes"]
+    return sorted(name for name, operation in model["operations"].items()
+                  if "input" in operation and source_members(shapes[operation["input"]["shape"]]["members"]))
+
+
+def emulator_pages(model: Mapping) -> tuple[str, ...]:
+    """The code of each operation `taking_operations` gives, in its order, as AWS's emulator names its file."""
+    return tuple(f"{EMULATOR_CODE}{snake(name)}.rs" for name in taking_operations(model))
+
+
+def page_urls(model: Mapping) -> tuple[str, ...]:
+    """The pages `build` reads, in the order `fetch_all` gives them."""
+    return PAGES + emulator_pages(model)
+
+
+def expressions(source: str, field: str) -> list[str]:
+    """Each expression AWS's emulator gives `field` by in `source`, up to the comma or bracket ending it, its comments
+    left out and its whitespace collapsed."""
+    plain = code(source)
+    blank = blanked(plain)
+    found = []
+    for match in FIELD_RE.finditer(plain):
+        if match.group("field") != field:
+            continue
+        depth, end = 0, len(blank)
+        for at in range(match.end(), len(blank)):
+            if blank[at] in "([{":
+                depth += 1
+            elif blank[at] in ")]}" and depth:
+                depth -= 1
+            elif blank[at] in ")]},;":
+                end = at
+                break
+        found.append(re.sub(r"\s+(?=\.)|(?<=\()\s+|\s+(?=\))", "", " ".join(plain[match.end():end].split())))
+    return found
+
+
+def takes_source(expression: str, field: str) -> bool:
+    """Whether `expression` gives `field` what the request restores or replicates holds of it, after the request's
+    own where it gives one (`TAKEN`), or one of two such expressions."""
+    taken = TAKEN.format(field=field)
+    either = EITHER_RE.fullmatch(expression)
+    parts = [either.group("then"), either.group("otherwise")] if either else [expression]
+    return all(re.fullmatch(taken, part) for part in parts)
+
+
+def emulated(key: str, member: str, operation: str, request: Mapping[str, Mapping], source: str) -> dict:
+    """What AWS's emulator gives the resource `operation` creates of `key`, whose DB instance member is `member`, where
+    its request leaves the key's member out: the request member it stands in for (`given`, None for a request carrying
+    none), the code taking it from what the request restores or replicates (`taken`), and the literal it holds instead
+    (`default`, with its code). Neither where the emulator gives neither."""
+    given = request_member(key, member, request)
+    field = snake(given or member)
+    found = expressions(source, field)
+    taken = next((said for said in found if takes_source(said, field)), None)
+    defaults = [(literal.group("value"), said) for said in found
+                if (literal := re.fullmatch(REQUEST_DEFAULT.format(field=field), said))]
+    if len({value for value, _ in defaults}) > 1:
+        raise ValueError(f"AWS's emulator gives {operation}'s {field} two literals: its code changed")
+    return {"given": given,
+            **({"taken": f"{field}: {taken}"} if taken is not None else {}),
+            **({"default": defaults[0][0], "defaultCode": f"{field}: {defaults[0][1]}"} if defaults else {})}
 
 
 def tag_keys(rows: list[tuple[str, str]]) -> list[dict]:
@@ -275,7 +386,12 @@ def build(pages: Mapping[str, str], model: Mapping) -> dict:
     if not CONVERSION_DOC_RE.match(documentation(modify["Engine"])):
         raise ValueError(f"botocore no longer documents {MODIFY}'s Engine as the engine to convert an instance to: its "
                          f"wording changed")
-    keys, stored = [], []
+    keys, stored, taken_alone = [], [], []
+    emulator = dict(zip(taking_operations(model), emulator_pages(model), strict=True))
+
+    def request_of(name: str) -> Mapping[str, Mapping]:
+        return shapes[model["operations"][name]["input"]["shape"]]["members"]
+
     for key in sorted(key for key in instance if KEY_RE.match(key) and "/" not in key):
         row = described.get(key)
         if row is None:
@@ -292,6 +408,9 @@ def build(pages: Mapping[str, str], model: Mapping) -> dict:
             continue
         member = instance_member(key, row, shapes["DBInstance"]["members"])
         none = NONE_ROW_RE.search(row)
+        held_none = {"unset": none.group("value")} if none else {}
+        readings = {name: emulated(key, member, name, request_of(name), pages[url])
+                    for name, url in emulator.items() if name in listed}
         named: dict[str, list[str]] = {}
         for name in listed:
             request = model["operations"].get(name, {}).get("input", {}).get("shape")
@@ -305,27 +424,45 @@ def build(pages: Mapping[str, str], model: Mapping) -> dict:
                 unset = default(key, member, row, spec, pages[CONDITIONS_PAGE])
                 if unset:
                     entry |= {**unset, "defaultOperations": [CREATE]}
-            recorded = {"recorded": member, **({"unset": none.group("value")} if none else {})}
-            sources = [{"operation": name, **found, **recorded} for name in operations
-                       if (found := source_default(shapes[model["operations"][name]["input"]["shape"]]["members"],
-                                                   given))]
+            sources = [{"operation": name, **found, "recorded": member, **held_none} for name in operations
+                       if (found := source_default(request_of(name), given))]
+            for name in operations:
+                read = readings.get(name, {})
+                if "taken" in read and all(source["operation"] != name for source in sources):
+                    sources.append({"operation": name, "code": read["taken"], "given": given,
+                                    "from": source_members(request_of(name)), "recorded": given, **held_none})
+                if "default" in read:
+                    if entry.get("default", read["default"]) != read["default"]:
+                        raise ValueError(f"AWS's emulator gives {name}'s {given} the default {read['default']}, and "
+                                         f"AWS's pages {entry['default']}: their wording changed")
+                    entry["default"] = read["default"]
+                    entry["defaultOperations"] = sorted({*entry.get("defaultOperations", []), name})
+                    entry.setdefault("defaultCode", {})[name] = read["defaultCode"]
             if sources:
-                entry["sources"] = sources
+                entry["sources"] = sorted(sources, key=lambda source: source["operation"])
             keys.append(entry)
+        alone = [{"operation": name, "code": read["taken"], "given": None, "from": source_members(request_of(name)),
+                  "recorded": member, **held_none}
+                 for name, read in sorted(readings.items()) if read["given"] is None and "taken" in read]
+        if alone:
+            taken_alone.append({"key": key, "row": row, "sources": alone})
         stored.append({"key": key, "member": member, **({"unset": none.group("value")} if none else {}),
                        "requestFirst": True})
     return {
         "_source": {
-            "pages": list(PAGES),
+            "pages": list(PAGES) + [EMULATOR],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each key the Service Reference lists on a DB instance, with its row, the request member botocore "
                     "names for it on each operation listing it, and the member of the DB instance holding it; the keys "
                     "whose rows give them a resource's tags; the key whose row gives it a request's; and the user "
                     "guide's policy conditioning every resource of a create; and what a restore or a read replica "
-                    "leaving a member out takes from what it restores or replicates, with the members naming that.",
+                    "leaving a member out takes from what it restores or replicates, with the members naming that, as "
+                    "botocore documents it or, where it does not, as AWS's emulator builds the resource; each key an "
+                    "operation whose request has no member of it takes from what it restores (sourceKeys).",
         },
         "keys": keys,
+        "sourceKeys": taken_alone,
         "storedKeys": stored,
         "tagKeys": tag_keys(rows),
         "requestTagKey": request_tag_key(rows),
@@ -339,15 +476,17 @@ def rds_model() -> dict:
 
 
 def fetch_all(fetch: Callable[[str], str] = fetch_url) -> tuple[str, ...]:
-    """The pages in the order of `PAGES`, as `stale` takes them after the vendored file."""
-    with ThreadPoolExecutor(max_workers=len(PAGES)) as pool:
-        return tuple(pool.map(fetch, PAGES))
+    """The pages in the order of `page_urls`, as `stale` takes them after the vendored file."""
+    urls = page_urls(rds_model())
+    with ThreadPoolExecutor(max_workers=len(urls)) as pool:
+        return tuple(pool.map(fetch, urls))
 
 
 def stale(vendored: Mapping, *pages: str) -> bool:
     """Whether the pages and botocore now give something other than the vendored file, its date aside: what the
     `--verify` of the generators reading it asks."""
-    built = build(dict(zip(PAGES, pages, strict=True)), rds_model())
+    model = rds_model()
+    built = build(dict(zip(page_urls(model), pages, strict=True)), model)
     return any(vendored.get(key) != value for key, value in built.items() if key != "_source")
 
 
@@ -368,7 +507,8 @@ def main(argv: list[str] | None = None, fetch: Callable[[str], str] = fetch_url)
             return 1
         print(f"{OUTPUT.relative_to(REPO_ROOT)} matches AWS's Amazon RDS pages")
         return 0
-    built = build(dict(zip(PAGES, pages, strict=True)), rds_model())
+    model = rds_model()
+    built = build(dict(zip(page_urls(model), pages, strict=True)), model)
     OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['storedKeys'])} stored keys, "
           f"{len(built['tagKeys'])} tag keys)")

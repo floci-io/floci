@@ -3,6 +3,7 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.testing.ThreadStates;
@@ -19,6 +20,7 @@ import static io.floci.aws.services.lambda.LambdaLayerFixtures.layer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /**
  * A layer version's deletion and the changes and reads of its policy hold one lock: a permission waiting while its
@@ -43,7 +45,7 @@ class LambdaLayerPolicyServiceTest {
         storage.putForAccount(ACCOUNT, "layer::" + REGION + "::" + NAME + "::1", layer(ACCOUNT, REGION, NAME, 1));
         store = new LambdaLayerStore(storage);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        layers = new LambdaLayerService(store, null, null, regionResolver, null);
+        layers = new LambdaLayerService(store, null, null, regionResolver, null, mock(ServiceConfigAccess.class));
         policies = new LambdaLayerPolicyService(layers, store, regionResolver, JacksonConfig.jsonMapper());
     }
 

@@ -837,6 +837,9 @@ The pool is found by the token's `aud`, so a token that claims a pool Floci has 
 
 The token of a deleted pool is still taken until it expires, as on AWS.
 
+Cognito Identity's [`GetCredentialsForIdentity`](cognitoidentity.md#credentials-for-an-identity) opens its sessions
+through this operation, so the same rules decide them.
+
 The response carries the token's real claims in `SubjectFromWebIdentityToken`, `Provider`, and `Audience`. A bad token returns `InvalidIdentityToken` (400), an expired one returns `ExpiredTokenException` (400), and a role that does not exist or a trust policy that does not permit the subject returns `AccessDenied` (403).
 
 By default, tokens from an issuer Floci does not host, or tokens that are not parseable JWTs, are treated as opaque and accepted for compatibility with existing workflows, provided the target role exists in IAM. See [EKS](eks.md) for the full IRSA walkthrough and the token-minting endpoint.
