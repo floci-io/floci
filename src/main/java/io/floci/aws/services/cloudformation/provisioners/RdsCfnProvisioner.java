@@ -398,7 +398,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             }
             DbClusterSnapshot snapshot = rdsService.createDbClusterSnapshot(
                     snapshotId, resolveOptional(props, "DBClusterIdentifier", engine), desired, region);
-            r.setPhysicalId(snapshot.getDbClusterSnapshotArn());          // Ref -> the snapshot ARN
+            r.setPhysicalId(snapshot.getDbClusterSnapshotArn());
             r.getAttributes().put("DBClusterSnapshotArn", snapshot.getDbClusterSnapshotArn());
         }
         ReplacementCleanup.record(r, ctx, attributesBefore, replaces);

@@ -925,7 +925,7 @@ Dynamic-reference expansion is currently scoped to these RDS credential properti
 
 ## RDS managed master password
 
-`AWS::RDS::DBCluster` applies `ManageMasterUserPassword` and `MasterUserSecret.KmsKeyId` on create and on `UpdateStack`, as `CreateDBCluster` / `ModifyDBCluster` do. A managed cluster has a Secrets Manager secret that `Fn::GetAtt` reads as `MasterUserSecret.SecretArn`; an update that sets the flag to false, or drops it after the previous template set it to true, turns management off and removes the secret and its attribute, while a stack that never declared it leaves a secret set outside the stack alone. AWS requires a `MasterUserPassword` when an update stops managing the password. A rolled-back in-place update leaves `ManageMasterUserPassword` and `MasterUserSecret.KmsKeyId` as the failed update set them, because ModifyDBCluster is not undone.
+`AWS::RDS::DBCluster` applies `ManageMasterUserPassword` and `MasterUserSecret.KmsKeyId` on create and on `UpdateStack`, as `CreateDBCluster` / `ModifyDBCluster` do. A managed cluster has a Secrets Manager secret that `Fn::GetAtt` reads as `MasterUserSecret.SecretArn`; an update that sets the flag to false, or drops it after the previous template set it to true, turns management off and removes the secret and its attribute, while a stack that never declared it leaves a secret set outside the stack alone. AWS requires a `MasterUserPassword` when an update stops managing the password. Unlike AWS, a rolled-back in-place update leaves `ManageMasterUserPassword` and `MasterUserSecret.KmsKeyId` as the failed update set them, because the rollback does not send them back.
 
 ## RDS DB subnet groups
 
