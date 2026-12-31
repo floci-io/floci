@@ -28,10 +28,17 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -87,13 +94,7 @@ class SageMakerTrainingRunnerTest {
 
     @Test
     void trainingInputIncludesEveryObjectUnderTheChannelPrefix(@TempDir Path directory) throws Exception {
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.storage().persistentPath()).thenReturn(directory.toString());
-        when(config.storage().services().s3().mode()).thenReturn(Optional.of("memory"));
-        S3Service s3 = new S3Service(new InMemoryStorageFactory("000000000000"), config,
-                null, null, null, null, null, new RegionResolver("us-east-1", "000000000000"),
-                JacksonConfig.jsonMapper(), null);
-        s3.createBucket("bucket", "us-east-1");
+        S3Service s3 = spy(channelStorage(directory));
         List<String> expected = new ArrayList<>();
         for (int i = 0; i < 1005; i++) {
             String name = "part-%04d".formatted(i);
@@ -102,19 +103,9 @@ class SageMakerTrainingRunnerTest {
         }
         s3.putObject("bucket", "other/file", new byte[]{2}, "text/plain", Map.of());
 
-        DockerClient docker = mock(DockerClient.class);
-        DockerArchiveUploadFixture uploads = new DockerArchiveUploadFixture(docker, "container");
-        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
-        when(lifecycle.getDockerClient()).thenReturn(docker);
-        SageMakerTrainingRunner runner = runner(lifecycle, s3);
-        TrainingJobResource job = new TrainingJobResource();
-        job.inputDataConfig = List.of(Map.of("ChannelName", "train", "DataSource",
-                Map.of("S3DataSource", Map.of("S3Uri", "s3://bucket/many/"))));
-        try {
-            runner.copyTrainingInput("container", job, 0);
-        } finally {
-            runner.stopManagedContainers();
-        }
+        DockerArchiveUploadFixture uploads = copyChannel(s3, "many/");
+        verify(s3).listObjectsWithPrefixes(eq("bucket"), eq("many/"), isNull(), anyInt(),
+                nullable(String.class), isNull());
 
         List<String> actual = new ArrayList<>();
         try (TarArchiveInputStream tar = new TarArchiveInputStream(new ByteArrayInputStream(uploads.completed.getFirst()))) {
@@ -127,6 +118,48 @@ class SageMakerTrainingRunnerTest {
         }
         assertEquals(expected.size(), actual.size());
         assertEquals(expected, actual);
+    }
+
+    @Test
+    void trainingInputRejectsDuplicatePathsBeyondTheFirstThousandKeys(@TempDir Path directory) {
+        S3Service s3 = channelStorage(directory);
+        s3.putObject("bucket", "input", new byte[]{1}, "text/plain", Map.of());
+        for (int i = 0; i < 999; i++) {
+            s3.putObject("bucket", "input/" + i, new byte[]{2}, "text/plain", Map.of());
+        }
+        s3.putObject("bucket", "input/input", new byte[]{3}, "text/plain", Map.of());
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> copyChannel(s3, "input"));
+        assertTrue(error.getMessage().contains("train/input"));
+    }
+
+    private static S3Service channelStorage(Path directory) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.storage().persistentPath()).thenReturn(directory.toString());
+        when(config.storage().services().s3().mode()).thenReturn(Optional.of("memory"));
+        S3Service s3 = new S3Service(new InMemoryStorageFactory("000000000000"), config,
+                null, null, null, null, null, new RegionResolver("us-east-1", "000000000000"),
+                JacksonConfig.jsonMapper(), null);
+        s3.createBucket("bucket", "us-east-1");
+        return s3;
+    }
+
+    private static DockerArchiveUploadFixture copyChannel(S3Service s3, String prefix) throws Exception {
+        DockerClient docker = mock(DockerClient.class);
+        DockerArchiveUploadFixture uploads = new DockerArchiveUploadFixture(docker, "container");
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        SageMakerTrainingRunner runner = runner(lifecycle, s3);
+        TrainingJobResource job = new TrainingJobResource();
+        job.inputDataConfig = List.of(Map.of("ChannelName", "train", "DataSource",
+                Map.of("S3DataSource", Map.of("S3Uri", "s3://bucket/" + prefix))));
+        try {
+            runner.copyTrainingInput("container", job, 0);
+        } finally {
+            runner.stopManagedContainers();
+        }
+        return uploads;
     }
 
     private static SageMakerTrainingRunner runner() {

@@ -34,6 +34,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -271,20 +272,20 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         String s3Uri = String.valueOf(s3ds.get("S3Uri"));
         S3Uri uri = S3Uri.parse(s3Uri);
         String prefix = uri.key().isBlank() ? "" : uri.key();
-        String token = null;
-        do {
-            S3Service.ListObjectsResult page = s3Service.listObjectsWithPrefixes(
-                    uri.bucket(), prefix, null, 1000, token, null);
-            for (S3Object object : page.objects()) {
-                S3Object full = s3Service.getObject(uri.bucket(), object.getKey());
-                String relative = relativeToPrefix(uri.key(), object.getKey());
-                String safeRelative = safeRelativePath(relative);
-                if (safeRelative != null && !safeRelative.isBlank()) {
-                    SageMakerEndpointManager.addFile(tar, "opt/ml/input/data/" + channelName + "/" + safeRelative, full.getData());
-                }
+        Set<String> paths = new HashSet<>();
+        // S3Service scans and sorts the entire prefix before applying the limit on each call.
+        for (S3Object object : s3Service.listObjects(uri.bucket(), prefix, null, Integer.MAX_VALUE)) {
+            String relative = safeRelativePath(relativeToPrefix(prefix, object.getKey()));
+            if (relative == null || relative.isBlank()) {
+                continue;
             }
-            token = page.nextContinuationToken();
-        } while (token != null);
+            if (!paths.add(relative)) {
+                throw new IllegalArgumentException("Multiple S3 objects map to training input "
+                        + channelName + "/" + relative);
+            }
+            S3Object full = s3Service.getObject(uri.bucket(), object.getKey());
+            SageMakerEndpointManager.addFile(tar, "opt/ml/input/data/" + channelName + "/" + relative, full.getData());
+        }
     }
 
     /**
