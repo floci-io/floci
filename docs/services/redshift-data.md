@@ -13,6 +13,7 @@ For the upstream API shape, see the AWS documentation:
 - [`BatchExecuteStatement`](https://docs.aws.amazon.com/redshift-data/latest/APIReference/API_BatchExecuteStatement.html)
 - [`DescribeStatement`](https://docs.aws.amazon.com/redshift-data/latest/APIReference/API_DescribeStatement.html)
 - [`GetStatementResult`](https://docs.aws.amazon.com/redshift-data/latest/APIReference/API_GetStatementResult.html)
+- [`GetStatementResultV2`](https://docs.aws.amazon.com/redshift-data/latest/APIReference/API_GetStatementResultV2.html)
 
 ## Supported Actions
 
@@ -20,10 +21,10 @@ For the upstream API shape, see the AWS documentation:
 | Action | Description |
 | --- | --- |
 | `ExecuteStatement` | Submit one SQL statement asynchronously against the cluster container |
-| `BatchExecuteStatement` | Run `Sqls` in order on one connection in a single transaction |
+| `BatchExecuteStatement` | Run `Sqls` in order on one connection, in a single transaction or each committed on its own (`ExecutionMode`) |
 | `DescribeStatement` | Return a stored statement's status, timings, row counts, and sub-statements |
-| `GetStatementResult` | Page through a finished statement's rows as typed `Records` |
-| `GetStatementResultV2` | Same rows in the V2 envelope, with `CSVRecords` when the statement used `ResultFormat=CSV` |
+| `GetStatementResult` | Page through JSON statement results as typed `Records` |
+| `GetStatementResultV2` | Page through CSV statement results as `CSVRecords` strings |
 | `ListStatements` | List stored statements newest first, filtered by `StatementName` or `Status` |
 | `ListSessions` | List caller-owned session metadata, with lifecycle status, target filters and pagination |
 | `CancelStatement` | Cancel queued or running SQL; returns whether cancellation was accepted, and rejects terminal statements |
@@ -41,7 +42,7 @@ A request identifies its target cluster or serverless workgroup one of four ways
 - **`ClusterIdentifier` + `Database`, with neither `DbUser` nor `SecretArn`.** The request connects as an IAM identity, as `GetClusterCredentialsWithIAM` does: Floci derives the database user from the signing identity (`IAM:<user>` or `IAMR:<role>`, falling back to `IAMR:floci`), auto-creates that non-superuser PostgreSQL role if missing, and runs the session as that role.
 - **`SecretArn` + `ClusterIdentifier` + `Database`.** The secret must be a local Secrets Manager secret holding JSON credentials (`username` or `user`, plus `password`). A cross-region `SecretArn` is rejected.
 
-- **`WorkgroupName` + `Database`, with or without `SecretArn`.** `WorkgroupName` is a workgroup name or workgroup ARN created through [Redshift Serverless](redshift-serverless.md). `Database` must be the namespace `dbName`. Without a `SecretArn`, Floci derives the database user from the signing identity (`IAM:<user>` or `IAMR:<role>`, falling back to `IAMR:floci`), auto-creates that non-superuser PostgreSQL role if missing, and runs the session as that role; `DbUser` is not used. With a `SecretArn`, the secret must hold credentials the workgroup backend accepts. Sending `ClusterIdentifier` as well returns `ValidationException`, and so does a workgroup whose runtime is not running.
+- **`WorkgroupName` + `Database`, with or without `SecretArn`.** `WorkgroupName` is a workgroup name or workgroup ARN created through [Redshift Serverless](redshift-serverless.md). `Database` selects an existing database in the workgroup; the namespace `dbName` is only its initial database. Floci rejects alternate database names beyond the PostgreSQL runtime’s 63-byte identifier limit, but still accepts the namespace’s exact configured dbName. Without a `SecretArn`, Floci derives the database user from the signing identity (`IAM:<user>` or `IAMR:<role>`, falling back to `IAMR:floci`), auto-creates that non-superuser PostgreSQL role if missing, and runs the session as that role; `DbUser` is not used. With a `SecretArn`, the secret must hold credentials the workgroup backend accepts. Sending `ClusterIdentifier` as well returns `ValidationException`, and so does a workgroup whose runtime is not running.
 
 A statement that an EventBridge rule, a pipe or a schedule submits for its target runs as the target's role, the identity AWS calls the Data API with. Where the database user comes from the IAM identity, on a workgroup without `SecretArn` or a cluster with neither `DbUser` nor `SecretArn`, it is `IAMR:<role name>`, whoever sent the event; a `DbUser` or `SecretArn` the target names is used as it is.
 
@@ -64,7 +65,9 @@ the same session. Metadata operations such as `ListTables` still open independen
 leave an explicit transaction aborted: later Execute calls fail until COMMIT or ROLLBACK ends
 the block, rolling back its changes. A batch remains a transaction boundary: its success commits the
 connection and its failure rolls it back, including any transaction opened by earlier Execute
-calls on that session. Transaction-control modifiers beyond optional `WORK` or `TRANSACTION`
+calls on that session. With `ExecutionMode` set to `AUTO_COMMIT`, that holds for the batch's first
+entry, and each later one commits or rolls back alone. A command such as `VACUUM` is refused as that first
+entry when the session has a transaction open, as it is in an Execute call. Transaction-control modifiers beyond optional `WORK` or `TRANSACTION`
 are rejected before execution. These cross-call transaction details have not been verified against live AWS.
 
 Batch audit records track successful user changes through transaction boundaries and savepoints.
@@ -151,16 +154,16 @@ for the idle timeout, 24-hour lifetime and single-query constraints.
 
 ## Compatibility Notes
 
-- **Execution is asynchronous.** `ExecuteStatement` and `BatchExecuteStatement` return an `Id` after admission to the shared bounded worker pool. `DescribeStatement` progresses through `SUBMITTED`, `STARTED`, and `FINISHED`, `FAILED` or `ABORTED`. Poll before reading results. Optional `WaitTimeSeconds` accepts integers from 1 to 30 and waits up to that duration. HTTP, Step Functions and Scheduler use the same executor. Saturation returns `ActiveStatementsExceededException`.
+- **Execution is asynchronous.** `ExecuteStatement` and `BatchExecuteStatement` return an `Id` after admission to the shared bounded worker pool. `DescribeStatement` progresses through `SUBMITTED`, `STARTED`, and `FINISHED`, `FAILED` or `ABORTED`. Poll before reading results. Optional `WaitTimeSeconds` accepts integers from 1 to 30 and waits up to that duration. The response carries the `Status` the statement has by then. HTTP, Step Functions and Scheduler use the same executor. Saturation returns `ActiveStatementsExceededException`.
 - **Execution errors are not HTTP errors.** A statement that fails to run is stored with `Status=FAILED` and an `Error` message, and `ExecuteStatement` still returns 200 with the statement `Id`. Callers see the failure through `DescribeStatement`, matching AWS.
 - **Storage and recovery.** Statement metadata and results use the configured storage mode. A sweep evicts terminal statements older than the 24 hour TTL; active statements are retained. With persistence enabled, interrupted nonterminal statements become `FAILED` after restart, without replaying SQL or emitting events. Memory mode loses results on restart.
 - **`ExecuteStatement` takes one statement.** If the `Sql` contains more than one statement separated by `;`, it is rejected with `ValidationException`. Use `BatchExecuteStatement` for multiple statements.
-- **`BatchExecuteStatement`** runs every entry of `Sqls` in order on one connection in a single transaction: it commits at the end, and on the first failing sub-statement it rolls back and marks the batch `FAILED` with that sub-statement's error. `DescribeStatement` on the parent id returns `SubStatements`, one per entry, each with its own id `<parentId>:<n>`. `GetStatementResult` on the parent id returns the rows of the last sub-statement that produced a result set; on a sub-statement id it returns that sub-statement's rows.
-- **`GetStatementResult` and `GetStatementResultV2`** return the typed `Records` shape. `GetStatementResultV2` also returns `ResultFormat`, and when the statement was run with `ResultFormat=CSV` it returns `Records` as `CSVRecords` strings. A statement that produced no result set (an `INSERT`, `UPDATE`, `DELETE`, or DDL statement) returns `ValidationException` with the message `Statement has no result set`.
+- **`BatchExecuteStatement`** runs every entry of `Sqls` in order on one connection in a single transaction: it commits at the end, and on the first failing sub-statement it rolls back and marks the batch `FAILED` with that sub-statement's error. `DescribeStatement` on the parent id returns `SubStatements`, one per entry, each with its own id `<parentId>:<n>`. Use `GetStatementResult` for JSON or `GetStatementResultV2` for CSV: the parent id returns the rows of the last sub-statement that produced a result set, while a sub-statement id returns that sub-statement's rows. With `ExecutionMode` set to `AUTO_COMMIT`, each entry commits on its own and a failure does not stop the entries after it: the batch ends `FAILED` with the error `Failed SubQueries: [2]`, naming the positions that failed, and the results of the entries that finished stay readable by their sub-statement ids.
+- **`GetStatementResult`** returns typed `Records` for statements with `ResultFormat=JSON` (the default). **`GetStatementResultV2`** returns `ResultFormat=CSV` and `Records` as objects containing `CSVRecords` strings for statements with `ResultFormat=CSV`. Both execution operations reject unsupported result formats with `ValidationException`. Calling the retrieval operation for the other result format also returns `ValidationException`; batch sub-statements use their parent's result format. A statement that produced no result set (an `INSERT`, `UPDATE`, `DELETE`, or DDL statement) returns `ValidationException` with the message `Statement has no result set`.
 - **Paging.** The page size is 1000 rows. `NextToken` is an opaque base64 row offset; there is no server-side cursor.
 - **`SqlParameters` / `Parameters`** are bound into a `PreparedStatement`. Named `:placeholder` markers are rewritten to positional JDBC bind parameters. Colons inside string literals, quoted identifiers, comments, PostgreSQL `::` casts, and dollar-quoted strings are left untouched. Redshift Data API parameter values are always strings on the wire; PostgreSQL coerces each bound value to the column type.
 - **Batch `Parameters`** are shared by every entry in `Sqls`. Each statement can use a subset of the supplied parameters, and every supplied parameter must be referenced by at least one statement. Missing, unused, duplicate or malformed parameters are rejected with `ValidationException` before executing the batch. Parameter names can contain letters, digits and underscores, including names consisting only of digits. Values must be non-empty strings. `DescribeStatement` and `ListStatements` return the original batch parameters in `QueryParameters`; SQL text retains its named placeholders.
-- **`CancelStatement`** returns `{ "Status": true }` when cancellation is accepted for queued or running work. Running transactional SQL receives JDBC cancellation and rolls back before reaching `ABORTED`; cancelling a batch rolls back its earlier writes. Cancelling a statement that is already terminal returns `ValidationException` ("Could not cancel a query that is already in ABORTED state with ID: <id>"), as AWS does. Repeated cancellation and statements that already own commit return `false` in Floci. Commands requiring auto-commit, including Spectrum external DDL and `VACUUM`, own completion before performing irreversible work and reject cancellation during that work. An unknown statement id returns `ResourceNotFoundException`.
+- **`CancelStatement`** returns `{ "Status": true }` when cancellation is accepted for queued or running work. Running transactional SQL receives JDBC cancellation and rolls back before reaching `ABORTED`; cancelling a batch rolls back its earlier writes, except in `AUTO_COMMIT` mode, where the entries already committed stay. Cancelling a statement that is already terminal returns `ValidationException` ("Could not cancel a query that is already in ABORTED state with ID: <id>"), as AWS does. Repeated cancellation and statements that already own commit return `false` in Floci. Commands requiring auto-commit, including Spectrum external DDL and `VACUUM`, own completion before performing irreversible work and reject cancellation during that work. An unknown statement id returns `ResourceNotFoundException`.
 - **`WithEvent=true`** publishes one terminal status event per parent statement to the default EventBridge bus in the captured account and region. Batch children do not emit events. False or omitted `WithEvent` emits none. Delivery occurs after terminal metadata is stored, on a separate bounded pool; disabled EventBridge, rejected delivery or target failures do not change the SQL outcome. Delivery is best effort, with no durable outbox or restart replay.
 - **`ExecuteSql` and `BatchExecuteSql`** (the deprecated pre-2020 operations) return `ValidationException`.
 - **Type mapping.** JDBC `BOOLEAN` and `BIT` map to `booleanValue`; integer types to `longValue`; floating-point types to `doubleValue`; `NUMERIC` and `DECIMAL` to `stringValue` (as AWS does); binary types to `blobValue`; everything else, including dates, timestamps, and uuid, to `stringValue`. A SQL `NULL` maps to `isNull`. A result column of type `line`, `json`, or `jsonb` fails the statement with the Redshift error text.
@@ -196,7 +199,7 @@ SQL. Hybrid mode retains its write-behind behavior: disk flush failures are logg
 in-memory state remains available.
 The token deadline is independent of result retention: if a configured result TTL shorter than
 8 hours removes the statement, its receipt still returns the original admission response until
-the token expires, without restoring results.
+the token expires, but without `Status` and without restoring results.
 
 Floci scopes tokens by account, region and execute operation. Requests for new connections validate
 and resolve the database target before looking up a receipt, including on retries. SessionId-only
@@ -228,9 +231,9 @@ the SQL. JOINs with internal tables, multiple external tables, grouping, orderin
 follow the [Redshift Spectrum relational path](redshift.md#relational-queries-over-glue-backed-external-csv-tables).
 Create the external schema through either the wire endpoint or the Data API; both use the same
 runtime and database binding. Batch preparation runs inside the existing batch transaction, so
-failure rolls back the batch. External read or preparation failures are stored as `FAILED` and
+failure rolls back the batch, or that entry alone in `AUTO_COMMIT` mode. External read or preparation failures are stored as `FAILED` and
 reported by `DescribeStatement`, as other SQL execution failures are.
-Create external schemas and tables outside a batch: `CREATE EXTERNAL TABLE` cannot run inside a transaction block on AWS, and a batch runs as one transaction, so both statements are rejected there.
+Create external schemas and tables with `ExecuteStatement` or in a batch whose `ExecutionMode` is `AUTO_COMMIT`. Any other batch runs as one transaction and rejects both statements, as `CREATE EXTERNAL TABLE` cannot run inside a transaction block on AWS.
 
 The legacy Phase 1 catalog is not the Glue-backed relational path.
 

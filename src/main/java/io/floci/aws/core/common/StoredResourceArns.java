@@ -199,6 +199,15 @@ public interface StoredResourceArns {
     }
 
     /**
+     * Whether the service holds the resource {@code arn} names, in the account and Region the ARN names, whatever
+     * {@link #recordedValues} gives of the members a reader asks for: a DocumentDB cluster snapshot is held though it
+     * records no Provisioned IOPS. By default whether {@link #heldRecord} holds a record of it.
+     */
+    default boolean held(String arn) {
+        return heldRecord(arn).isPresent();
+    }
+
+    /**
      * The account holding the service's resource of {@code type} under {@code id} in the Region, which a request naming
      * that resource by its id acts on whatever account the request claims (the accepter VPC of a peering connection,
      * whatever {@code PeerOwnerId} says): the caller's where it holds one. Empty when no account holds it, or the
@@ -209,10 +218,22 @@ public interface StoredResourceArns {
     }
 
     /**
+     * As {@link #recordedValues}, for the resource at {@code arn} this service found of {@code type} by the values
+     * {@code names} a request gives in {@code members} ({@link #findByMembers}): what the one it found records, where
+     * the ARN it answered with may name another as well (a DB instance found by its resource ID and kept only by the
+     * automated backup retained after its deletion, whose ARN a live instance of the same name may hold now). By
+     * default the record of {@code arn}.
+     */
+    default Map<String, List<String>> foundRecordedValues(String arn, String type, List<String> members,
+                                                          List<String> names, String region,
+                                                          Collection<String> recorded) {
+        return recordedValues(arn, recorded);
+    }
+
+    /**
      * As {@link #recorded}, for several members of one resource, each of which may hold a list of values (an EKS
      * access entry's {@code kubernetesGroups}): each value the resource records in each member, in its order, by
-     * member, a member it records nothing in left out, and one it records without knowing its value (a record kept
-     * before its service kept that member) holding none. A service reads the resource once for all of them, so the
+     * member, a member it records nothing in left out. A service reads the resource once for all of them, so the
      * values are of one version of it; by default each value {@link #heldRecord} holds in each member, as botocore
      * names it ({@link RecordMembers#values}), else what {@link #recorded} gives each member.
      */

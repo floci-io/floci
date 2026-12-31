@@ -178,6 +178,12 @@ class PemTest {
     }
 
     @Test
+    void encodesTheCertificateItReads() throws Exception {
+        String pem = generated().certificatePem().replace("\r\n", "\n");
+        assertEquals(pem.strip() + "\n", Pem.encode(Pem.parseCertificate(pem)));
+    }
+
+    @Test
     void readsAPrivateKeyItWasGivenButNotOneAPassphraseEncrypts() throws Exception {
         CertificateGenerator.GeneratedCertificate material = generated();
         assertEquals("RSA", Pem.readPrivateKey(material.privateKeyPem()).getAlgorithm());

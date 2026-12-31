@@ -1183,7 +1183,7 @@ public class CloudFormationQueryHandler {
     private Response deleteStackSet(MultivaluedMap<String, String> params) {
         try {
             stackSetService.deleteStackSet(params.getFirst("StackSetName"));
-            return Response.ok(emptyResult("DeleteStackSetResponse")).type("text/xml").build();
+            return Response.ok(AwsQueryResponse.envelopeEmptyResult("DeleteStackSet", CF_NS)).type("text/xml").build();
         } catch (AwsException e) {
             return xmlError(e.getErrorCode(), e.getMessage(), e.getHttpStatus());
         }

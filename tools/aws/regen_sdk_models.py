@@ -2,21 +2,23 @@
 """Regenerate src/main/aws-sdk-models/<service>.json from botocore's models.
 
 A universal target, `aws-sdk:<service>:<apiAction>`, carries the request of any AWS SDK action. These files hold what
-such a request is written from for a service that speaks an AWS JSON protocol, REST JSON, Query, EC2's form of Query or
-REST XML: the protocol, the headers' values, each operation's input shape, and for every shape reachable from one its
-type and members. A REST file also gives each operation's method and URI, a structure's payload member, and where a
-member goes and under what name. A Query file gives the API version. A Query or REST XML file gives the names of a
-list's items and of a map's keys and values where they are not `member`, `key` and `value`. A REST XML file also gives
-the element that holds an operation's body, the namespaces, the attributes and the flattened lists.
+such a request is written from: the protocol, the headers' values, each operation's input shape, and for every shape
+reachable from one its type and members. A REST file also gives each operation's method and URI, a structure's payload
+member, and where a member goes and under what name. A Query file gives the API version. A Query or REST XML file gives
+the names of a list's items and of a map's keys and values where they are not `member`, `key` and `value`. A REST XML
+file also gives the element that holds an operation's body, the namespaces, the attributes and the flattened lists.
 
-A file is written for each such model whose requests are signed with a credential scope Floci's service catalog serves
+A file is written for each model whose requests are signed with a credential scope Floci's service catalog serves
 (`served_namespaces.credential_scopes` reads them), so a service Floci adds gets its file at the next regeneration and
-`--check` fails until then. It is named as Step Functions names the service (`regen_eventbridgev2_universal_targets.py`
-gives the rule). An operation is keyed by its action name, which is its name with the first letter lowered, and a
-line holds one operation or one shape, so a botocore bump shows as the lines of the operations and shapes that changed.
-A member that is a plain scalar names its type in place of a shape. A structure member carries as `sdkName` the name
-the AWS SDK for Java gives it, which is how a universal target's Input names it, where that is not the model's name,
-and as `sdkAliases` the other names AWS takes for it.
+`--check` fails until then. The catalog also has to route a CBOR service by its target prefix, as it finds such a
+service by that and not by the scope (`served_namespaces.rpc_v2_services`). It is named as Step Functions names the
+service (`regen_eventbridgev2_universal_targets.py` gives the rule). An operation is keyed by its action name, which is its name
+with the first letter lowered, and a line holds one operation or one shape, so a botocore bump shows as the lines of the
+operations and shapes that changed. A member that is a plain scalar names its type in place of a shape. A structure
+member carries as `sdkName` the name the AWS SDK for Java gives it, which is how a universal target's Input names it,
+where that is not the model's name, and as `sdkAliases` the other names AWS takes for it. An operation carries as
+`sdkName` the name its request class is made of in the same case. A member the SDK streams is marked `streaming`, and a
+structure that holds any JSON value `document`.
 
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0, https://github.com/boto/botocore), the
 latest API version of each. They are located, in order, at `--botocore-data`, the `local/aws/botocore` checkout, then the
@@ -34,10 +36,11 @@ import sys
 from pathlib import Path
 
 import vendored_sources
-from regen_eventbridgev2_universal_targets import action_name, load_models, member_name, service_name
+from regen_eventbridgev2_universal_targets import (action_name, load_models, member_name, sdk_name, service_name,
+                                                   streamed)
 from regen_partitions import resolve_botocore_data
 from request_shapes import reached, referred
-from served_namespaces import CATALOG, credential_scopes
+from served_namespaces import CATALOG, credential_scopes, rpc_v2_services
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/aws-sdk-models"
@@ -46,7 +49,8 @@ METADATA = {"json": ("jsonVersion", "targetPrefix", "endpointPrefix", "signingNa
             "rest-json": ("endpointPrefix", "signingName"),
             "query": ("apiVersion", "endpointPrefix", "signingName"),
             "ec2": ("apiVersion", "endpointPrefix", "signingName"),
-            "rest-xml": ("endpointPrefix", "signingName")}
+            "rest-xml": ("endpointPrefix", "signingName"),
+            "smithy-rpc-v2-cbor": ("targetPrefix", "endpointPrefix", "signingName")}
 REST_MEMBER = ("location", "locationName", "jsonvalue")
 # AWS takes `Null` for DynamoDB's NULL beside the SDK's `Nul`, and the SDK's new names of S3's copy requests beside
 # `Bucket` and `Key`, measured with CreateSchedule (floci-io/floci#12084, floci-io/floci#12755).
@@ -101,6 +105,8 @@ def reduce(model: dict) -> dict:
             entry.update({trait: spec[trait] for trait in REST_MEMBER if trait in spec})
         if query and wire_name(key, spec) != key:
             entry["locationName"] = wire_name(key, spec)
+        if streamed(model, spec):
+            entry["streaming"] = True
         name = member_name(model, owner, key)
         if name != key:
             entry["sdkName"] = name
@@ -119,6 +125,8 @@ def reduce(model: dict) -> dict:
             kept["members"] = {key: named(name, key, spec) for key, spec in shape.get("members", {}).items()}
             if rest and "payload" in shape:
                 kept["payload"] = shape["payload"]
+            if shape.get("document"):
+                kept["document"] = True
         elif shape["type"] == "list":
             kept["member"] = ref(shape["member"]["shape"])
             if protocol in ("query", "rest-xml") and "locationName" in traits(shape["member"]):
@@ -150,6 +158,8 @@ def reduce(model: dict) -> dict:
                 call.update(namespace(operation["input"]))
                 if "locationName" in operation["input"]:
                     call["locationName"] = operation["input"]["locationName"]
+        if sdk_name(name) != name:
+            call["sdkName"] = sdk_name(name)
         operations[action_name(name)] = call
     inputs = [operation["input"] for operation in operations.values() if "input" in operation]
     kept = {name: entry(name)
@@ -169,8 +179,9 @@ def served(models: dict[str, dict], scopes: set[str]) -> dict[str, dict]:
             if model["metadata"].get("signingName", model["metadata"].get("endpointPrefix")) in scopes}
 
 
-def written(models: dict[str, dict], scopes: set[str]) -> dict[str, dict]:
-    return {name: model for name, model in served(models, scopes).items() if protocol_of(model)}
+def written(models: dict[str, dict], scopes: set[str], rpc_v2: set[str]) -> dict[str, dict]:
+    return {name: model for name, model in served(models, scopes).items() if protocol_of(model)
+            and (protocol_of(model) != "smithy-rpc-v2-cbor" or model["metadata"]["targetPrefix"] in rpc_v2)}
 
 
 def render(document: dict) -> str:
@@ -191,7 +202,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     data, provenance = resolve_botocore_data(args.botocore_data)
-    fresh = {f"{name}.json": render(reduce(model)) for name, model in written(load_models(data), served_scopes()).items()}
+    fresh = {f"{name}.json": render(reduce(model)) for name, model in written(
+        load_models(data), served_scopes(), rpc_v2_services(CATALOG.read_text(encoding="utf-8"))).items()}
     current = {path.name: path.read_text(encoding="utf-8") for path in args.output.glob("*.json")} \
         if args.output.is_dir() else {}
 

@@ -129,6 +129,19 @@ names the claim the token's audience, which the provider's client IDs are checke
 use the value in the azp claim as the aud claim". Both are copied unchanged into
 tools/aws/sources/sts-oidc-claim-keys.json by tools/aws/fetch_sts_oidc_claim_keys.py (`webIdentityClaims`).
 
+The guide's page on identity-provider controls lists the OIDC providers whose issuer several organizations share, each
+with the condition keys of which a role trusting it has to evaluate one: "These required claims, called
+identity-provider controls, are evaluated by IAM during role creation and trust policy updates". Every row is copied
+into tools/aws/sources/iam-shared-oidc-providers.json by tools/aws/fetch_iam_shared_oidc_providers.py
+(`sharedOidcProviders`).
+
+An identity pool limits its guests with session policies of its own: "The inline session policy restricts your user's
+effective permissions from including access to any AWS services outside those in the following list", beside "an AWS
+managed policy as a session policy". The Amazon Cognito developer guide gives the inline policy of the Regions enabled
+by default, the actions every other Region's leaves out of it and the managed policy's name, all copied unchanged into
+tools/aws/sources/cognito-guest-session-policy.json by tools/aws/fetch_cognito_guest_session_policy.py
+(`guestSessionPolicy`).
+
 The AWS STS API reference names the claims a web identity token names and limits its session with, beside the
 RoleSessionName and DurationSeconds parameters: "When the token carries that claim, its value names the session;
 otherwise the RoleSessionName parameter names it", the two having to agree, and "AWS STS uses the lower of the claim
@@ -374,6 +387,11 @@ SESSION_TAGS = REPO_ROOT / "tools/aws/sources/sts-session-tags.json"
 # The IAM user guide's Default mapping of OIDC claims to condition keys, and its sentence naming the claim a token's
 # audience is read from, as tools/aws/fetch_sts_oidc_claim_keys.py copies them.
 WEB_IDENTITY_CLAIMS = REPO_ROOT / "tools/aws/sources/sts-oidc-claim-keys.json"
+# The IAM user guide's table of shared OIDC providers, as tools/aws/fetch_iam_shared_oidc_providers.py copies it.
+SHARED_OIDC_PROVIDERS = REPO_ROOT / "tools/aws/sources/iam-shared-oidc-providers.json"
+# The Amazon Cognito developer guide's session policies of an identity pool's guests, as
+# tools/aws/fetch_cognito_guest_session_policy.py copies them.
+GUEST_SESSION_POLICY = REPO_ROOT / "tools/aws/sources/cognito-guest-session-policy.json"
 # The AWS STS API reference's sentences on the token claims naming, limiting and authorizing an AssumeRoleWithWebIdentity
 # session, and the IAM User Guide's on the key the roles claim sets, as tools/aws/fetch_sts_web_identity_session_claims.py
 # copies them.
@@ -650,6 +668,8 @@ SCOPE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$")
 # An action, its namespace and its name.
 # A condition key a companion checked on `*` is checked with: a namespace and a name, neither empty.
 CONDITION_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]*:\S+$")
+# A condition key under an OIDC issuer's host and path, or one of AWS STS.
+ISSUER_KEY_RE = re.compile(r"^[a-z0-9][A-Za-z0-9./_~-]*:[A-Za-z][A-Za-z0-9_]*$")
 REGION_ID_RE = re.compile(r"^[a-z]{2}(?:-[a-z]+)+-\d+$")
 ACTION_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}:[A-Za-z][A-Za-z0-9]{0,127}$")
 # An HTTP header botocore sends a member in.
@@ -1373,13 +1393,61 @@ def load_web_identity_claims(source: Path = WEB_IDENTITY_CLAIMS) -> dict | None:
 def web_identity_claims(source: dict | None) -> dict:
     """The `webIdentityClaims` section, from the IAM user guide's pages (`source`, `load_web_identity_claims`): under
     `default`, each condition key a token's claims are read as when the guide gives its issuer no tab of its own, the
-    claim it is read from, and the claim the row's sentence reads it from when that claim has no value (`otherwise`);
+    claim it is read from, the claim the row's sentence reads it from when that claim has no value (`otherwise`), and
+    whether the row says it is available in session (`session`);
     under `audience`, the claims a token's audience is read from, the one AWS STS uses in place of the other first."""
     if not source:
         return {}
     keys = [{"key": row["key"], "claim": row["claim"],
-             **({"otherwise": row["otherwise"]} if "otherwise" in row else {})} for row in source["default"]["keys"]]
+             **({"otherwise": row["otherwise"]} if "otherwise" in row else {}),
+             **({"session": True} if row["inSession"] else {})} for row in source["default"]["keys"]]
     return {"default": keys, "audience": [source["audience"]["preferred"], source["audience"]["claim"]]}
+
+
+def load_shared_oidc_providers(source: Path = SHARED_OIDC_PROVIDERS) -> dict:
+    """The vendored table of shared OIDC providers. The file is required: without it a role trusting one would need no
+    condition."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def shared_oidc_providers(source: dict) -> dict:
+    """The `sharedOidcProviders` section, from the IAM user guide's table (`source`, `load_shared_oidc_providers`): each
+    issuer several organizations share, without its scheme, with the condition keys of which a role trusting it has to
+    evaluate one."""
+    return dict(sorted((issuer, keys) for row in source["providers"] for issuer, keys in row["required"].items()))
+
+
+def load_guest_session_policy(source: Path = GUEST_SESSION_POLICY) -> dict:
+    """The vendored session policies of an identity pool's guests. The file is required: without it a guest would hold
+    everything its role allows."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def guest_session_policy(source: dict) -> dict:
+    """The `guestSessionPolicy` section, from the Amazon Cognito developer guide (`source`,
+    `load_guest_session_policy`): the inline policy of the Regions enabled by default (`defaultRegions`), the same one
+    without the actions every other Region's leaves out (`otherRegions`), and the name of the AWS managed policy applied
+    beside either (`managedPolicy`)."""
+    policy, left_out = source["inlinePolicy"], source["exceptInOtherRegions"]
+    return {"defaultRegions": policy,
+            "otherRegions": {**policy, "Statement": [
+                {**statement, "Action": [action for action in statement["Action"] if action not in left_out]}
+                for statement in policy["Statement"]]},
+            "managedPolicy": source["managedPolicy"]}
+
+
+def _guest_session_policy_holds(section) -> bool:
+    def allows(policy) -> bool:
+        statements = policy.get("Statement") if isinstance(policy, dict) else None
+        return (isinstance(statements, list) and bool(statements) and all(
+            isinstance(statement, dict) and statement.get("Effect") == "Allow"
+            and isinstance(statement.get("Action"), list) and bool(statement["Action"])
+            and all(isinstance(action, str) and ":" in action for action in statement["Action"])
+            for statement in statements))
+
+    return (isinstance(section, dict) and set(section) == {"defaultRegions", "otherRegions", "managedPolicy"}
+            and allows(section["defaultRegions"]) and allows(section["otherRegions"])
+            and isinstance(section["managedPolicy"], str) and bool(section["managedPolicy"]))
 
 
 def load_web_identity_session(source: Path = WEB_IDENTITY_SESSION) -> dict:
@@ -9456,6 +9524,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "executionRole": execution_role(documents, load_stepfunctions_kms_permissions()),
         "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
         "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
+        "sharedOidcProviders": shared_oidc_providers(load_shared_oidc_providers()),
+        "guestSessionPolicy": guest_session_policy(load_guest_session_policy()),
         "webIdentitySession": web_identity_session(load_web_identity_session()),
         "functionUrlInvocation": function_url_invocation(documents, load_function_url_permissions()),
         "executeApiInvocation": execute_api_invocation(documents, load_execute_api_permissions()),
@@ -10107,6 +10177,14 @@ def _section_problems(document: dict, types: dict[str, frozenset[str]]) -> list[
     if claims is not None and not _web_identity_claims_hold(claims):
         problems.append("webIdentityClaims is not each key with the claim it is read from, and the claims a token's "
                         "audience is read from, which one key reads")
+    shared = document.get("sharedOidcProviders")
+    if shared is not None and not (isinstance(shared, dict) and shared and list(shared) == sorted(shared) and all(
+            isinstance(keys, list) and keys and all(isinstance(key, str) and ISSUER_KEY_RE.match(key)
+                                                    for key in keys) for keys in shared.values())):
+        problems.append("sharedOidcProviders is not each issuer, sorted, with the condition keys required of it")
+    if not _guest_session_policy_holds(document.get("guestSessionPolicy")):
+        problems.append("guestSessionPolicy is not the policy of each kind of Region, allowing actions, with the name "
+                        "of the managed one beside it")
     scopes = document.get("scopeNamespaces")
     if not isinstance(scopes, dict) or list(scopes) != sorted(scopes) or not all(
             isinstance(name, str) and SCOPE_NAME_RE.match(name) and isinstance(namespace, str)
@@ -10641,8 +10719,9 @@ def _stepfunctions_sync_hold(sync: object) -> bool:
 
 
 def _web_identity_claims_hold(claims: object) -> bool:
-    """Whether the web identity claims are keys named once, each with the claim it is read from and the one it falls
-    back to, and the two claims a token's audience is read from, which exactly one key reads in their order."""
+    """Whether the web identity claims are keys named once, each with the claim it is read from, the one it falls
+    back to and whether its session carries it, and the two claims a token's audience is read from, which exactly one
+    key reads in their order."""
     if not isinstance(claims, dict) or set(claims) != {"default", "audience"}:
         return False
     rows, audience = claims["default"], claims["audience"]
@@ -10650,8 +10729,10 @@ def _web_identity_claims_hold(claims: object) -> bool:
             or not all(isinstance(claim, str) and CLAIM_RE.match(claim) for claim in audience) \
             or audience[0] == audience[1]:
         return False
-    if not all(isinstance(row, dict) and set(row) <= {"key", "claim", "otherwise"} and {"key", "claim"} <= set(row)
-               and all(isinstance(value, str) and CLAIM_RE.match(value) for value in row.values()) for row in rows):
+    if not all(isinstance(row, dict) and set(row) <= {"key", "claim", "otherwise", "session"}
+               and {"key", "claim"} <= set(row) and row.get("session", True) is True
+               and all(isinstance(value, str) and CLAIM_RE.match(value) for name, value in row.items()
+                       if name != "session") for row in rows):
         return False
     keys = [row["key"] for row in rows]
     return len(set(keys)) == len(keys) and [[row["claim"], row.get("otherwise")] for row in rows].count(audience) == 1
@@ -11004,6 +11085,24 @@ def main(argv: list[str] | None = None) -> int:
                 if fetch_sts_oidc_claim_keys.stale(claim_keys, *fetch_sts_oidc_claim_keys.fetch_all()):
                     print(f"error: {WEB_IDENTITY_CLAIMS.relative_to(REPO_ROOT)} no longer says what the IAM user "
                           f"guide does (run tools/aws/fetch_sts_oidc_claim_keys.py)", file=sys.stderr)
+                    return 1
+            shared_providers = load_shared_oidc_providers()
+            if args.source_dir is None:
+                import fetch_iam_shared_oidc_providers
+                if fetch_iam_shared_oidc_providers.stale(shared_providers, fetch_iam_shared_oidc_providers.fetch_url(
+                        fetch_iam_shared_oidc_providers.PAGE)):
+                    print(f"error: {SHARED_OIDC_PROVIDERS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_iam_shared_oidc_providers.PAGE} does (run "
+                          f"tools/aws/fetch_iam_shared_oidc_providers.py)", file=sys.stderr)
+                    return 1
+            guest_policy = load_guest_session_policy()
+            if args.source_dir is None:
+                import fetch_cognito_guest_session_policy
+                if fetch_cognito_guest_session_policy.stale(guest_policy, fetch_cognito_guest_session_policy.fetch_url(
+                        fetch_cognito_guest_session_policy.PAGE)):
+                    print(f"error: {GUEST_SESSION_POLICY.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_cognito_guest_session_policy.PAGE} does (run "
+                          f"tools/aws/fetch_cognito_guest_session_policy.py)", file=sys.stderr)
                     return 1
             web_session = load_web_identity_session()
             if args.source_dir is None:
@@ -11467,6 +11566,8 @@ def main(argv: list[str] | None = None) -> int:
                     "executionRole": execution_role(documents, stepfunctions_permissions),
                     "stepFunctionsTasks": stepfunctions_tasks(documents, load_stepfunctions_task_permissions()),
                     "webIdentityClaims": web_identity_claims(claim_keys),
+                    "sharedOidcProviders": shared_oidc_providers(shared_providers),
+                    "guestSessionPolicy": guest_session_policy(guest_policy),
                     "webIdentitySession": web_identity_session(web_session),
                     "functionUrlInvocation": function_url_invocation(documents, function_url_permissions),
                     "executeApiInvocation": execute_api_invocation(documents, execute_api_permissions),

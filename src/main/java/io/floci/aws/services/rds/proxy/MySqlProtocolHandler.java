@@ -222,10 +222,11 @@ public class MySqlProtocolHandler {
             valid = false;
         }
 
+        int nextClientSequence = (clientResponseRaw[3] & 0xFF) + sequenceOffset + 1;
         if (!valid) {
             byte[] err = buildErrorPacket(ER_ACCESS_DENIED_ERROR,
                     "Access denied for user '" + clientUsername + "'@'localhost' (using password: YES)");
-            writeMysqlPacket(clientOut, 2, err);
+            writeMysqlPacket(clientOut, nextClientSequence, err);
             clientOut.flush();
             closeQuietly(client);
             closeQuietly(backend);
@@ -234,7 +235,7 @@ public class MySqlProtocolHandler {
 
         if (iamLogin) {
             // The client sent its HandshakeResponse at the sequence the backend's verdict now follows.
-            Socket loggedIn = logInIamUser(clientOut, (clientResponseRaw[3] & 0xFF) + sequenceOffset + 1,
+            Socket loggedIn = logInIamUser(clientOut, nextClientSequence,
                     backend, backendNonce, backendAuthPlugin, clientResponseRaw, parsed, backendConnector,
                     iamUserLogins, handshakeTimeoutMillis);
             if (loggedIn == null) {

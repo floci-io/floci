@@ -899,7 +899,7 @@ public class ElbV2QueryHandler {
         if (ElbV2Service.isHttpProtocol(tg.getHealthCheckProtocol())) {
             xml.elem("HealthCheckPath", safe(tg.getHealthCheckPath()));
             xml.start("Matcher");
-            if (ElbV2Service.usesGrpcMatcher(tg)) {
+            if (ElbV2ProtocolVersions.servesGrpc(tg)) {
                 xml.elem("GrpcCode", ElbV2Service.effectiveGrpcMatcher(tg));
             } else {
                 xml.elem("HttpCode", safe(tg.getMatcher()));

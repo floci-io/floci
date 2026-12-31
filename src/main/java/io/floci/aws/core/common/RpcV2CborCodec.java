@@ -217,12 +217,7 @@ final class RpcV2CborCodec {
                 seconds = BigDecimal.valueOf(timestamp.getEpochSecond())
                         .add(BigDecimal.valueOf(timestamp.getNano(), 9));
             }
-            generator.writeTag(1);
-            if (seconds.stripTrailingZeros().scale() <= 0) {
-                generator.writeNumber(seconds.longValueExact());
-            } else {
-                generator.writeNumber(seconds.doubleValue());
-            }
+            writeTimestamp(generator, seconds);
         } else if ("structure".equals(JsonNodes.asText(shape.path("type"))) && value.isObject()) {
             generator.writeStartObject();
             for (Map.Entry<String, JsonNode> field : value.properties()) {
@@ -248,6 +243,15 @@ final class RpcV2CborCodec {
             generator.writeEndObject();
         } else {
             generator.writeTree(value);
+        }
+    }
+
+    static void writeTimestamp(CBORGenerator generator, BigDecimal epochSeconds) {
+        generator.writeTag(1);
+        if (epochSeconds.stripTrailingZeros().scale() <= 0) {
+            generator.writeNumber(epochSeconds.longValueExact());
+        } else {
+            generator.writeNumber(epochSeconds.doubleValue());
         }
     }
 

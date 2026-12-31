@@ -2,8 +2,8 @@ package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
-import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -37,7 +37,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -79,10 +78,8 @@ class RedshiftServerlessAdminSecretsIntegrationTest {
                 .credentialsProvider(credentials).build();
         cleanup.register(redshift::close);
         cleanup.register(secrets::close);
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         when(runtime.generatePassword()).thenReturn(GENERATED_PASSWORD);
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
     }
 
     @Test

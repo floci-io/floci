@@ -1042,8 +1042,7 @@ public class CognitoOAuthController {
         if (nonce == null) {
             return null;
         }
-        return new CognitoService.ClaimsOverride(Map.of("nonce", nonce), null, null, null, null, null, null, null,
-                null);
+        return new CognitoService.ClaimsOverride(Map.of("nonce", nonce), null, null, null, null, null, null);
     }
 
     /** Managed login's endpoints are served at the root of a custom domain, and under /cognito-idp elsewhere. */

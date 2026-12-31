@@ -30,6 +30,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -39,6 +40,7 @@ import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -694,6 +696,49 @@ class CodeDeployServiceTest {
         assertEquals("Stopped", deployment.getStatus());
         Map<String, Object> event = lambdaTargetEvent(deploymentId, "BeforeAllowTraffic");
         assertEquals("Skipped", event.get("status"));
+    }
+
+    @Test
+    void failedDeploymentPublishesStatusOnlyAfterCompletionMetadata() {
+        AtomicReference<String> id = new AtomicReference<>();
+        AtomicBoolean observedIncompleteFailure = new AtomicBoolean();
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenAnswer(call -> {
+            String deploymentId = id.get();
+            if (deploymentId != null) {
+                Deployment deployment = service.getDeployment(REGION, deploymentId);
+                if ("Failed".equals(deployment.getStatus())
+                        && (deployment.getCompleteTime() == null || deployment.getErrorInformation() == null)) {
+                    observedIncompleteFailure.set(true);
+                }
+            }
+            return Instant.parse("2026-01-01T00:00:00Z");
+        });
+        service = newService(Duration.ofHours(1), clock);
+        createLambdaAppAndGroup("app-publish", "group-publish");
+        InvokeResult cleanInvoke = new InvokeResult(200, null, new byte[0], null, "req-publish");
+        when(lambdaService.invoke(eq(REGION), eq("beforeHook"), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenAnswer(invocation -> {
+                    byte[] payload = invocation.getArgument(2);
+                    id.set(JSON.readTree(payload).get("DeploymentId").asString());
+                    service.putLifecycleEventHookExecutionStatus("ignored", executionIdFrom(payload), "Failed");
+                    return cleanInvoke;
+                });
+
+        String deploymentId = createLambdaDeployment("app-publish", "group-publish", "beforeHook", null);
+        // Read status before error metadata to acquire the worker's terminal publication.
+        // The clock flag also lets the old, broken publication fail before metadata is visible.
+        await().atMost(Duration.ofSeconds(5)).until(() -> {
+            Deployment observed = service.getDeployment(REGION, deploymentId);
+            return observedIncompleteFailure.get()
+                    || ("Failed".equals(observed.getStatus()) && observed.getErrorInformation() != null);
+        });
+
+        assertFalse(observedIncompleteFailure.get(), "Failed status was published before its completion metadata");
+        Deployment deployment = service.getDeployment(REGION, deploymentId);
+        assertEquals("Failed", deployment.getStatus());
+        assertNotNull(deployment.getCompleteTime());
+        assertEquals("HOOK_EXECUTION_FAILURE", deployment.getErrorInformation().get("code"));
     }
 
     @Test

@@ -78,13 +78,20 @@ class CloudWatchMetricStreamsServiceTest {
         MetricStream missingRole = stream("ops");
         missingRole.setRoleArn(null);
         AwsException e = assertThrows(AwsException.class, () -> service.putMetricStream(missingRole, REGION));
-        assertEquals("MissingParameter", e.getErrorCode());
+        assertEquals("ValidationError", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
+
+        MetricStream blankRole = stream("ops");
+        blankRole.setRoleArn(" ");
+        assertEquals("MissingParameter",
+                assertThrows(AwsException.class, () -> service.putMetricStream(blankRole, REGION)).getErrorCode());
 
         MetricStream badFormat = stream("ops");
         badFormat.setOutputFormat("csv");
-        assertEquals("InvalidParameterValue",
-                assertThrows(AwsException.class, () -> service.putMetricStream(badFormat, REGION)).getErrorCode());
+        AwsException badFormatError = assertThrows(AwsException.class, () -> service.putMetricStream(badFormat, REGION));
+        assertEquals("ValidationError", badFormatError.getErrorCode());
+        assertEquals("1 validation error detected: Value 'csv' at 'outputFormat' failed to satisfy constraint: "
+                + "Member must satisfy enum value set: [opentelemetry1.0, json, opentelemetry0.7]", badFormatError.getMessage());
     }
 
     @Test

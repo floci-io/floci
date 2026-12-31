@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.ConsistencyChange;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.CreateTableRequest;
@@ -424,7 +425,7 @@ public class NativeDynamoDbJsonHandler {
                 streamEnabled, streamViewType, sseEnabled, sseType, kmsMasterKeyId);
     }
 
-    private static OnDemandThroughput parseOnDemandThroughput(JsonNode onDemand) {
+    static OnDemandThroughput parseOnDemandThroughput(JsonNode onDemand) {
         if (!onDemand.isObject()) {
             return null;
         }
@@ -616,8 +617,19 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleListGlobalTables(JsonNode request, String region) {
         String regionFilter = JsonNodes.asText(request.path("RegionName"), null);
+        Integer limit = limitInIntRange(request);
+        String exclusiveStart = JsonNodes.asText(request.path("ExclusiveStartGlobalTableName"), null);
+        List<String> violations = new ArrayList<>();
+        addLimitError(limit, violations);
+        if (exclusiveStart != null) {
+            addStartNameViolations(violations, "exclusiveStartGlobalTableName", exclusiveStart);
+        }
+        throwValidationErrors(violations);
+
+        PaginatedResult<TableDefinition> page =
+                dynamoDbService.listGlobalTables(regionFilter, limit, exclusiveStart, region);
         ArrayNode list = objectMapper.createArrayNode();
-        for (TableDefinition table : dynamoDbService.listGlobalTables(regionFilter, region)) {
+        for (TableDefinition table : page.items()) {
             ObjectNode entry = objectMapper.createObjectNode();
             entry.put("GlobalTableName", table.getTableName());
             entry.set("ReplicationGroup", replicaNodes(table, objectMapper.createArrayNode(), false));
@@ -625,6 +637,9 @@ public class NativeDynamoDbJsonHandler {
         }
         ObjectNode root = objectMapper.createObjectNode();
         root.set("GlobalTables", list);
+        if (page.nextToken() != null) {
+            root.put("LastEvaluatedGlobalTableName", page.nextToken());
+        }
         return Response.ok(root).build();
     }
 
@@ -697,13 +712,7 @@ public class NativeDynamoDbJsonHandler {
                     DynamoDbService.MAX_TABLE_NAMES_PER_PAGE));
         }
         if (exclusiveStart != null) {
-            addIfPresent(violations,
-                    SmithyValidationErrors.lengthOutOfRange("exclusiveStartTableName", exclusiveStart,
-                            DynamoDbTableNames.MIN_NAME_LENGTH, DynamoDbTableNames.MAX_NAME_LENGTH));
-            if (!DynamoDbTableNames.hasOnlyNameChars(exclusiveStart)) {
-                violations.add(SmithyValidationErrors.pattern("exclusiveStartTableName", exclusiveStart,
-                        "[a-zA-Z0-9_.-]+"));
-            }
+            addStartNameViolations(violations, "exclusiveStartTableName", exclusiveStart);
         }
         throwValidationErrors(violations);
 
@@ -717,6 +726,14 @@ public class NativeDynamoDbJsonHandler {
             response.put("LastEvaluatedTableName", result.lastEvaluatedTableName());
         }
         return Response.ok(response).build();
+    }
+
+    private static void addStartNameViolations(List<String> violations, String path, String name) {
+        addIfPresent(violations, SmithyValidationErrors.lengthOutOfRange(path, name,
+                DynamoDbTableNames.MIN_NAME_LENGTH, DynamoDbTableNames.MAX_NAME_LENGTH));
+        if (!DynamoDbTableNames.hasOnlyNameChars(name)) {
+            violations.add(SmithyValidationErrors.pattern(path, name, "[a-zA-Z0-9_.-]+"));
+        }
     }
 
     private static final Set<String> VALID_RETURN_CONSUMED_CAPACITY = Set.of("INDEXES", "TOTAL", "NONE");
@@ -2275,11 +2292,13 @@ public class NativeDynamoDbJsonHandler {
         List<String> addRegions = new ArrayList<>();
         List<String> removeRegions = new ArrayList<>();
         List<String> updateRegions = new ArrayList<>();
+        List<DynamoDbReplicaSettings> replicaSettings = new ArrayList<>();
         if (replicaUpdates.isArray()) {
             for (JsonNode update : replicaUpdates) {
                 JsonNode create = update.path("Create");
                 if (create.isObject()) {
                     addRegions.add(JsonNodes.asText(create.get("RegionName")));
+                    replicaSettings.add(DynamoDbReplicaSettings.of(create));
                 }
                 JsonNode delete = update.path("Delete");
                 if (delete.isObject()) {
@@ -2288,6 +2307,7 @@ public class NativeDynamoDbJsonHandler {
                 JsonNode updateNode = update.path("Update");
                 if (updateNode.isObject()) {
                     updateRegions.add(JsonNodes.asText(updateNode.get("RegionName")));
+                    replicaSettings.add(DynamoDbReplicaSettings.of(updateNode));
                 }
             }
         }
@@ -2415,20 +2435,39 @@ public class NativeDynamoDbJsonHandler {
             return updatedGlobalTable(tableName, region, () -> dynamoDbService.disassociateReplica(tableName, region));
         }
 
+        TableDefinition before = dynamoDbService.findTable(tableName, region).orElse(null);
+        // An Update of the home Region changes the table itself. Updates of other Regions may stand beside it.
+        DynamoDbReplicaSettings home = before == null ? null : replicaSettings.stream()
+                .filter(replica -> replica.region().equals(before.getGlobalTableHomeRegion())).findFirst().orElse(null);
+        if (home != null) {
+            throughput = home.limits().throughput();
+            gsiThroughputUpdates.addAll(home.indexUpdates());
+            settings = home.tableSettings();
+        }
+
         UpdateTableRequest update = new UpdateTableRequest(tableName, throughput, newAttrDefs, gsiCreates, gsiDeletes,
-                gsiThroughputUpdates, vectorCreates, vectorDeletes, addRegions, removeRegions, updateRegions, settings,
-                parseWarmThroughput(request.path("WarmThroughput")), true,
+                gsiThroughputUpdates, vectorCreates, vectorDeletes, addRegions, removeRegions, updateRegions,
+                replicaSettings, settings, parseWarmThroughput(request.path("WarmThroughput")), true,
                 new ConsistencyChange(DynamoDbUpdateTableChecks.isStrong(request),
                         DynamoDbUpdateTableChecks.witnessRegion(request, "Create"),
                         DynamoDbUpdateTableChecks.witnessRegion(request, "Delete")));
-        TableDefinition before = dynamoDbService.findTable(tableName, region).orElse(null);
         boolean startsWindow = before != null && changesTableState(before, throughput, settings);
         ObjectNode tableNode;
         // The windows' timers take this lock too, so none can end a window before the answer is built.
         synchronized (dynamoDbService.tableControlLock(tableName, region)) {
             requireIndexUpdatesToFitTable(update, region);
+            List<Consumer<TableDefinition>> overrideChanges = !fromApi ? List.of()
+                    : dynamoDbService.findTable(tableName, region)
+                            .filter(current -> current.getGlobalTableHomeRegion() != null)
+                            .map(current -> home != null ? List.<Consumer<TableDefinition>>of(
+                                    home.valuesOf(current)::fillReplicas)
+                                    : DynamoDbReplicaSettings.replacedBy(update, current)).orElse(List.of());
             try {
                 TableDefinition table = tableService.updateTable(update, region);
+                if (!overrideChanges.isEmpty()) {
+                    table = dynamoDbService.updateReplicaSettings(tableName, region,
+                            stored -> overrideChanges.forEach(change -> change.accept(stored)));
+                }
                 if (startsWindow) {
                     table = dynamoDbService.startUpdatingWindow(table, region);
                 }
@@ -2496,8 +2535,7 @@ public class NativeDynamoDbJsonHandler {
                         + " Index: " + indexName, 400);
             }
             if (onDemand && !gsiUpdate.fitsOnDemandTable()) {
-                throw invalidParameterValues("The only Updates for index: " + indexName + " when "
-                        + "TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput");
+                throw DynamoDbUpdateTableChecks.indexThroughputOnDemand(indexName);
             }
         }
     }
@@ -4665,6 +4703,7 @@ public class NativeDynamoDbJsonHandler {
                 ObjectNode replica = objectMapper.createObjectNode();
                 replica.put("RegionName", replicaRegion);
                 replica.put("ReplicaStatus", "ACTIVE");
+                DynamoDbReplicaSettings.describe(table, replicaRegion, replica);
                 replicas.add(replica);
             }
             node.set("Replicas", replicas);
@@ -5167,7 +5206,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // DynamoDB drops the fraction of Limit and holds it to the int range.
-    private static Integer partiQLLimit(JsonNode request) {
+    private static Integer limitInIntRange(JsonNode request) {
         JsonNode limit = request.get("Limit");
         return limit == null || limit.isNull() ? null : (int) JsonNodes.doubleValue(limit);
     }
@@ -5223,7 +5262,7 @@ public class NativeDynamoDbJsonHandler {
         List<String> validationErrors = new ArrayList<>();
         addPartiQLReturnValuesError(request, "returnValuesOnConditionCheckFailure", validationErrors);
         addLengthError(request, "NextToken", "nextToken", MAX_NEXT_TOKEN_LENGTH, validationErrors);
-        Integer limit = partiQLLimit(request);
+        Integer limit = limitInIntRange(request);
         addLimitError(limit, validationErrors);
         addStatementError(request, "statement", validationErrors);
         addReturnConsumedCapacityError(request, validationErrors);

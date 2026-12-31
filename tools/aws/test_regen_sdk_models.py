@@ -214,7 +214,7 @@ def test_check_names_a_stale_file_and_a_file_of_no_model(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "load_models", lambda data: {
         "svc": model({"PutThing": operation("PutRequest")}, SHAPES, endpointPrefix="svc"),
         "other": model({}, {}, endpointPrefix="other"),
-        "cbor": model({}, {}, endpointPrefix="svc", protocol="smithy-rpc-v2-cbor")})
+        "xml": model({}, {}, endpointPrefix="svc", protocol="unheard-of")})
     monkeypatch.setattr(r, "served_scopes", lambda: {"svc"})
     output = tmp_path / "out"
 
@@ -256,6 +256,24 @@ def test_a_copy_request_of_s3_also_takes_the_new_names_of_the_sdk():
         "CopySource": {"shape": "string"}}
 
 
+def test_an_operation_carries_its_sdk_name_where_it_is_not_the_models():
+    operations = r.reduce(model({"PutDBThing": operation(), "PutThing": operation()}, {}))["operations"]
+
+    assert operations == {"putDBThing": {"sdkName": "PutDbThing"}, "putThing": {}}
+
+
+def test_a_streamed_member_and_a_document_are_marked():
+    shapes = {"In": {"type": "structure", "members": {
+        "Body": {"shape": "Bytes", "streaming": True}, "Stream": {"shape": "Streamed"}, "Any": {"shape": "Any"}}},
+        "Bytes": {"type": "blob"}, "Streamed": {"type": "blob", "streaming": True},
+        "Any": {"type": "structure", "members": {}, "document": True}}
+
+    kept = r.reduce(model({"Put": operation("In")}, shapes))["shapes"]
+    assert kept["In"]["members"] == {"Body": {"shape": "blob", "streaming": True},
+                                     "Stream": {"shape": "blob", "streaming": True}, "Any": {"shape": "Any"}}
+    assert kept["Any"] == {"type": "structure", "members": {}, "document": True}
+
+
 def test_a_model_is_kept_when_floci_serves_the_scope_its_requests_are_signed_with():
     models = {"byPrefix": model({}, {}, endpointPrefix="a"),
               "bySigningName": model({}, {}, endpointPrefix="api.b", signingName="b"),
@@ -269,9 +287,16 @@ def test_a_model_is_kept_when_floci_serves_the_scope_its_requests_are_signed_wit
     ({"protocol": "json"}, "json"), ({"protocol": "query", "protocols": ["query", "json"]}, "json"),
     ({"protocol": "rest-json"}, "rest-json"), ({"protocol": "rest-json", "protocols": ["rest-json", "json"]}, "json"),
     ({"protocol": "query", "protocols": ["query"]}, "query"), ({"protocol": "ec2"}, "ec2"),
-    ({"protocol": "rest-xml"}, "rest-xml"), ({"protocol": "smithy-rpc-v2-cbor"}, None)])
+    ({"protocol": "rest-xml"}, "rest-xml"), ({"protocol": "unheard-of"}, None),
+    ({"protocol": "smithy-rpc-v2-cbor", "targetPrefix": "Svc_1"}, "smithy-rpc-v2-cbor")])
 def test_a_model_is_written_in_the_first_protocol_a_writer_knows(metadata, protocol):
     models = {"svc": model({}, {}, endpointPrefix="svc", **metadata)}
 
     assert r.protocol_of(models["svc"]) == protocol
-    assert list(r.written(models, {"svc"})) == (["svc"] if protocol else [])
+    assert list(r.written(models, {"svc"}, {"Svc_1"})) == (["svc"] if protocol else [])
+
+
+def test_a_cbor_model_is_left_out_when_the_catalog_does_not_route_its_target_prefix():
+    models = {"svc": model({}, {}, endpointPrefix="svc", protocol="smithy-rpc-v2-cbor", targetPrefix="Svc_1")}
+
+    assert r.written(models, {"svc"}, {"Svc_10"}) == {}

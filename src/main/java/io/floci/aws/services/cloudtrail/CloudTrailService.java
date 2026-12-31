@@ -552,6 +552,16 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             this(eventSource, eventName, region, accessKeyId, requestParameters, responseElements, false,
                     null, null, null, null, null);
         }
+
+        /**
+         * This call as made by an AWS service: "For services in AWS, only the DNS name is displayed" as its
+         * {@code sourceIPAddress} (the CloudTrail User Guide's record contents), and AWS records the same user agent.
+         */
+        public ManagementEventInput from(String servicePrincipal) {
+            return new ManagementEventInput(eventSource, eventName, region, accessKeyId, requestParameters,
+                    responseElements, readOnly, servicePrincipal, servicePrincipal, requestId, errorCode,
+                    errorMessage, globalService, userIdentity, additionalEventData, resources);
+        }
     }
 
     /**

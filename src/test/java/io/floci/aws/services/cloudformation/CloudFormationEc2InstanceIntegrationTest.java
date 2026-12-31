@@ -21,6 +21,7 @@ import software.amazon.awssdk.services.ec2.model.IamInstanceProfile;
 import software.amazon.awssdk.services.ec2.model.InstanceBlockDeviceMapping;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateBlockDeviceMappingRequest;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateInstanceNetworkInterfaceSpecificationRequest;
+import software.amazon.awssdk.services.ec2.model.NetworkInterface;
 import software.amazon.awssdk.services.ec2.model.Reservation;
 import software.amazon.awssdk.services.ec2.model.Volume;
 import software.amazon.awssdk.services.ec2.model.VolumeType;
@@ -636,7 +637,7 @@ class CloudFormationEc2InstanceIntegrationTest {
             try {
                 assertInterfaceLaunch(cfn, client, name, List.of(LaunchTemplateInstanceNetworkInterfaceSpecificationRequest
                         .builder().deviceIndex(0).groups(groupId).associatePublicIpAddress(false).build()), "",
-                        Ec2Service.defaultSubnetId(REGION, "a", "000000000000"), groupId, false);
+                        Ec2Service.defaultSubnetId(REGION, "a", "000000000000"), groupId, false, null);
             } finally {
                 client.deleteSecurityGroup(r -> r.groupId(groupId));
             }
@@ -644,7 +645,7 @@ class CloudFormationEc2InstanceIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"inherit", "public", "override", "selected"})
+    @ValueSource(strings = {"inherit", "public", "override", "selected", "instanceGroups"})
     void instanceUsesPrimaryNetworkInterfacePlacementAndGroups(String scenario) {
         String name = "cfn-ec2-placement-" + Long.toString(System.nanoTime(), 36);
         String network = """
@@ -681,29 +682,138 @@ class CloudFormationEc2InstanceIntegrationTest {
                             .deviceIndex(1).subnetId(second).build());
                 }
                 interfaces.add(LaunchTemplateInstanceNetworkInterfaceSpecificationRequest.builder()
-                        .deviceIndex(0).subnetId(first).groups(templateGroup)
+                        .deviceIndex(0).subnetId(first).groups(templateGroup).privateIpAddress("10.81.1.50")
                         .associatePublicIpAddress(publicIp ? true : null).build());
                 String override = """
                         [{"DeviceIndex":"1","SubnetId":"%s","GroupSet":["%s"]},
-                          {"DeviceIndex":"0","SubnetId":"%s","GroupSet":["%s"]}]
+                          {"DeviceIndex":"0","SubnetId":"%s","GroupSet":["%s"],"PrivateIpAddress":"10.81.2.51"}]
                         """.formatted(first, templateGroup, second, instanceGroup);
                 String properties = switch (scenario) {
                     case "selected" -> ",\"NetworkInterfaces\":[{\"Fn::Select\":[1," + override + "]}]";
                     case "override" -> ",\"NetworkInterfaces\":" + override;
+                    case "instanceGroups" -> ",\"SecurityGroupIds\":[\"" + instanceGroup + "\"]";
                     default -> "";
                 };
+                boolean templatePlacement = !properties.contains("NetworkInterfaces");
                 assertInterfaceLaunch(cfn, client, name, interfaces, properties,
-                        properties.isEmpty() ? first : second, properties.isEmpty() ? templateGroup : instanceGroup,
-                        publicIp);
+                        templatePlacement ? first : second, properties.isEmpty() ? templateGroup : instanceGroup,
+                        publicIp, templatePlacement ? "10.81.1.50" : "10.81.2.51");
             } finally {
                 CfnStackWaits.deleteStack(cfn, networkName);
             }
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"[\"%s\"]", "{\"Ref\":\"Groups\"}"})
+    void instanceGroupsBesideInterfaceGroupsRollTheStackBack(String instanceGroups) {
+        String name = "cfn-ec2-group-conflict-" + Long.toString(System.nanoTime(), 36);
+        String interfaceGroup = name + "-interface";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            String groupId = client.createSecurityGroup(r -> r.groupName(name).description(name)).groupId();
+            try {
+                String template = """
+                        {"Parameters":{"Groups":{"Type":"List<AWS::EC2::SecurityGroup::Id>","Default":"%s"}},
+                         "Resources":{
+                          "InterfaceGroup":{"Type":"AWS::EC2::SecurityGroup","Properties":{
+                            "GroupName":"%s","GroupDescription":"Interface group"}},
+                          "Server":{"Type":"AWS::EC2::Instance","Properties":{
+                            "ImageId":"ami-12345678","Tags":[{"Key":"Name","Value":"%s"}],
+                            "SecurityGroupIds":%s,"NetworkInterfaces":[
+                              {"DeviceIndex":"0","GroupSet":[{"Fn::GetAtt":["InterfaceGroup","GroupId"]}]}]}}
+                        }}
+                        """.formatted(groupId, interfaceGroup, name, instanceGroups.formatted(groupId));
+                cfn.createStack(r -> r.stackName(name).templateBody(template));
+                try {
+                    CfnStackWaits.awaitStatus(cfn, name, "ROLLBACK_COMPLETE");
+                    String reason = CfnStackWaits.failedResourceReason(name, CFN_AUTH);
+                    assertTrue(reason.contains("Network interfaces and an instance-level security groups may not be "
+                            + "specified on the same request"), reason);
+                    assertTrue(client.describeInstances(r -> r.filters(f -> f.name("tag:Name")
+                            .values(name))).reservations().isEmpty());
+                    assertTrue(client.describeSecurityGroups(r -> r.filters(f -> f.name("group-name")
+                            .values(interfaceGroup))).securityGroups().isEmpty());
+                } finally {
+                    CfnStackWaits.deleteStack(cfn, name);
+                }
+            } finally {
+                client.deleteSecurityGroup(r -> r.groupId(groupId));
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"instance", "template", "selectedTemplate", "rollback"})
+    void existingPrimaryInterfaceReturnsToItsOwner(String scenario) {
+        String name = "cfn-ec2-eni-" + Long.toString(System.nanoTime(), 36);
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            String subnet = Ec2Service.defaultSubnetId(REGION, "a", "000000000000");
+            NetworkInterface eni = client.createNetworkInterface(r -> r.subnetId(subnet)).networkInterface();
+            String id = eni.networkInterfaceId();
+            try {
+                String existing = """
+                        "NetworkInterfaces":[{"DeviceIndex":0,"NetworkInterfaceId":"%s"}]
+                        """.formatted(id);
+                boolean direct = scenario.equals("instance");
+                boolean rollback = scenario.equals("rollback");
+                String launchData = """
+                        {"ImageId":"ami-12345678",%s}
+                        """.formatted(direct ? """
+                                "NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"%s","PrivateIpAddress":"172.31.0.80"}]
+                                """.formatted(subnet) : existing);
+                if (scenario.equals("selectedTemplate")) {
+                    launchData = """
+                            {"Fn::Select":[0,[%s]]}
+                            """.formatted(launchData);
+                }
+                String duplicate = rollback ? """
+                        ,"Duplicate":{"Type":"AWS::EC2::Instance","DependsOn":"Server","Properties":{
+                          "ImageId":"ami-12345678",%s}}
+                        """.formatted(existing) : "";
+                String template = """
+                        {"Resources":{
+                          "Launch":{"Type":"AWS::EC2::LaunchTemplate","Properties":{"LaunchTemplateData":%s}},
+                          "Server":{"Type":"AWS::EC2::Instance","Properties":{
+                            "LaunchTemplate":{"LaunchTemplateId":{"Ref":"Launch"},"Version":"1"}%s}}
+                          %s
+                        },"Outputs":{"Id":{"Value":{"Ref":"Server"}},"Ip":{"Value":{"Fn::GetAtt":["Server","PrivateIp"]}}}}
+                        """.formatted(launchData, direct ? "," + existing : "", duplicate);
+                cfn.createStack(r -> r.stackName(name).templateBody(template));
+                try {
+                    if (rollback) {
+                        CfnStackWaits.awaitStatus(cfn, name, "ROLLBACK_COMPLETE");
+                        assertTrue(cfn.describeStackEvents(r -> r.stackName(name)).stackEvents().stream()
+                                .anyMatch(event -> "Duplicate".equals(event.logicalResourceId())
+                                        && "CREATE_FAILED".equals(event.resourceStatusAsString())
+                                        && event.resourceStatusReason().contains("Interface: '" + id + "' is currently in use.")));
+                    } else {
+                        Stack stack = CfnStackWaits.awaitStatus(cfn, name, "CREATE_COMPLETE");
+                        assertEquals(eni.privateIpAddress(), CfnStackWaits.output(stack, "Ip"));
+                        NetworkInterface attached = client.describeNetworkInterfaces(r -> r.networkInterfaceIds(id))
+                                .networkInterfaces().getFirst();
+                        assertEquals(CfnStackWaits.output(stack, "Id"), attached.attachment().instanceId());
+                        assertEquals(0, attached.attachment().deviceIndex());
+                        assertFalse(attached.attachment().deleteOnTermination());
+                    }
+                } finally {
+                    CfnStackWaits.deleteStack(cfn, name);
+                }
+                NetworkInterface released = client.describeNetworkInterfaces(r -> r.networkInterfaceIds(id))
+                        .networkInterfaces().getFirst();
+                assertEquals("available", released.statusAsString());
+                assertNull(released.attachment());
+                assertEquals(eni.privateIpAddress(), released.privateIpAddress());
+            } finally {
+                client.deleteNetworkInterface(r -> r.networkInterfaceId(id));
+            }
+        }
+    }
+
     private void assertInterfaceLaunch(CloudFormationClient cfn, Ec2Client client, String name,
             List<LaunchTemplateInstanceNetworkInterfaceSpecificationRequest> interfaces, String properties,
-            String expectedSubnet, String expectedGroup, boolean expectPublicIp) {
+            String expectedSubnet, String expectedGroup, boolean expectPublicIp, String expectedIp) {
         String template = """
                 {"Resources":{"Server":{"Type":"AWS::EC2::Instance","Properties":{
                   "LaunchTemplate":{"LaunchTemplateName":"%s","Version":"1"}%s
@@ -720,6 +830,9 @@ class CloudFormationEc2InstanceIntegrationTest {
                 String id = CfnStackWaits.output(stack, "InstanceId");
                 Instance launched = ec2.describeInstances(REGION, List.of(id), null).getFirst().getInstances().getFirst();
                 assertEquals(expectPublicIp, launched.isAssociatePublicIp());
+                if (expectedIp != null) {
+                    assertEquals(expectedIp, launched.getPrivateIpAddress());
+                }
             } finally {
                 CfnStackWaits.deleteStack(cfn, name);
             }

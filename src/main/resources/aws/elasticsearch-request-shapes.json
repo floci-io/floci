@@ -11,10 +11,14 @@
     "DescribeInboundCrossClusterSearchConnections": "DescribeInboundCrossClusterSearchConnectionsRequest",
     "DescribeOutboundCrossClusterSearchConnections": "DescribeOutboundCrossClusterSearchConnectionsRequest",
     "DescribePackages": "DescribePackagesRequest",
+    "DescribeReservedElasticsearchInstanceOfferings": "DescribeReservedElasticsearchInstanceOfferingsRequest",
+    "DescribeReservedElasticsearchInstances": "DescribeReservedElasticsearchInstancesRequest",
     "DissociatePackage": "DissociatePackageRequest",
     "GetPackageVersionHistory": "GetPackageVersionHistoryRequest",
     "ListDomainsForPackage": "ListDomainsForPackageRequest",
     "ListPackagesForDomain": "ListPackagesForDomainRequest",
+    "PurchaseReservedElasticsearchInstanceOffering": "PurchaseReservedElasticsearchInstanceOfferingRequest",
+    "UpdateClone": "UpdateCloneRequest",
     "UpdatePackage": "UpdatePackageRequest"
   },
   "shapes": {
@@ -63,6 +67,22 @@
         "PackageDescription": "PackageDescription",
         "PackageSource": "PackageSource"
       }
+    },
+    "CutoverRequestOptions": {
+      "type": "structure",
+      "required": [
+        "Target"
+      ],
+      "members": {
+        "Target": "CutoverTarget"
+      }
+    },
+    "CutoverTarget": {
+      "type": "string",
+      "enum": [
+        "ClonedCluster",
+        "PrimaryCluster"
+      ]
     },
     "DeletePackageRequest": {
       "type": "structure",
@@ -125,6 +145,22 @@
         "NextToken": "NextToken"
       }
     },
+    "DescribeReservedElasticsearchInstanceOfferingsRequest": {
+      "type": "structure",
+      "members": {
+        "ReservedElasticsearchInstanceOfferingId": "GUID",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeReservedElasticsearchInstancesRequest": {
+      "type": "structure",
+      "members": {
+        "ReservedElasticsearchInstanceId": "GUID",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
     "DissociatePackageRequest": {
       "type": "structure",
       "required": [
@@ -164,6 +200,10 @@
       "type": "list",
       "member": "Filter"
     },
+    "GUID": {
+      "type": "string",
+      "pattern": "\\p{XDigit}{8}-\\p{XDigit}{4}-\\p{XDigit}{4}-\\p{XDigit}{4}-\\p{XDigit}{12}"
+    },
     "GetPackageVersionHistoryRequest": {
       "type": "structure",
       "required": [
@@ -174,6 +214,13 @@
         "MaxResults": "MaxResults",
         "NextToken": "NextToken"
       }
+    },
+    "InstanceCount": {
+      "type": "integer",
+      "min": 1
+    },
+    "IntegerClass": {
+      "type": "integer"
     },
     "ListDomainsForPackageRequest": {
       "type": "structure",
@@ -239,8 +286,39 @@
         "TXT-DICTIONARY"
       ]
     },
+    "PurchaseReservedElasticsearchInstanceOfferingRequest": {
+      "type": "structure",
+      "required": [
+        "ReservedElasticsearchInstanceOfferingId",
+        "ReservationName"
+      ],
+      "members": {
+        "ReservedElasticsearchInstanceOfferingId": "GUID",
+        "ReservationName": "ReservationToken",
+        "InstanceCount": "InstanceCount"
+      }
+    },
     "Region": {
       "type": "string"
+    },
+    "ReservationToken": {
+      "type": "string",
+      "min": 5,
+      "max": 64
+    },
+    "RetentionAction": {
+      "type": "string",
+      "enum": [
+        "RollbackToPrimaryCluster",
+        "DeletePrimaryCluster"
+      ]
+    },
+    "RetentionOptions": {
+      "type": "structure",
+      "members": {
+        "RetentionInHours": "IntegerClass",
+        "RetentionAction": "RetentionAction"
+      }
     },
     "S3BucketName": {
       "type": "string",
@@ -249,6 +327,40 @@
     },
     "S3Key": {
       "type": "string"
+    },
+    "TrafficPercent": {
+      "type": "integer",
+      "min": 0,
+      "max": 100
+    },
+    "TrafficSplitRequestOptions": {
+      "type": "structure",
+      "required": [
+        "Strategy",
+        "CloneReadTrafficPercent"
+      ],
+      "members": {
+        "Strategy": "TrafficStrategy",
+        "CloneReadTrafficPercent": "TrafficPercent"
+      }
+    },
+    "TrafficStrategy": {
+      "type": "string",
+      "enum": [
+        "ShiftReadTrafficPercent"
+      ]
+    },
+    "UpdateCloneRequest": {
+      "type": "structure",
+      "required": [
+        "DomainName"
+      ],
+      "members": {
+        "DomainName": "DomainName",
+        "TrafficSplitOptions": "TrafficSplitRequestOptions",
+        "CutoverOptions": "CutoverRequestOptions",
+        "RetentionOptions": "RetentionOptions"
+      }
     },
     "UpdatePackageRequest": {
       "type": "structure",

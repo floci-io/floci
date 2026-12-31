@@ -165,19 +165,40 @@ class FlinkContainerManagerTest {
         return storage;
     }
 
-    @Test
-    void deleteSnapshotFilesRemovesTheSavepointInsideTheJobManager() {
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "file:/opt/flink/savepoints/savepoint-abc-123",
+            "file:///opt/flink/savepoints/savepoint-abc-123",
+            "/opt/flink/savepoints/savepoint-abc-123"
+    })
+    void deleteSnapshotFilesRemovesTheLocalSavepoint(String location) {
+        assertEquals(List.of(List.of("rm", "-rf", "/opt/flink/savepoints/savepoint-abc-123")),
+                commandsForSnapshotDeletion(location));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "/opt/flink/savepoints",
+            "/opt/flink/savepoints/_metadata",
+            "s3://example/savepoint-abc-123",
+            "file://other-host/opt/flink/savepoints/savepoint-abc-123"
+    })
+    void deleteSnapshotFilesLeavesOtherLocationsAlone(String location) {
+        assertTrue(commandsForSnapshotDeletion(location).isEmpty());
+    }
+
+    private List<List<String>> commandsForSnapshotDeletion(String location) {
         DockerClient dockerClient = mock(DockerClient.class);
         when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, "jm-container-id", 0, "", "");
         FlinkApplication app = application("my-app");
         app.setContainerId("jm-container-id");
         Snapshot snapshot = new Snapshot();
-        snapshot.setFlinkLocation("/savepoints/savepoint-1");
+        snapshot.setFlinkLocation(location);
 
         manager.deleteSnapshotFiles(app, snapshot);
 
-        assertEquals(List.of(List.of("rm", "-rf", "/savepoints/savepoint-1")), commands);
+        return commands;
     }
 
     /**

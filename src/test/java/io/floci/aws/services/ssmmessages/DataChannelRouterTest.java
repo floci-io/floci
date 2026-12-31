@@ -1,7 +1,6 @@
 package io.floci.aws.services.ssmmessages;
 
 import io.floci.aws.testing.ParallelLocks;
-import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientRequest;
@@ -22,8 +21,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 import java.net.InetAddress;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.VertxFutures.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -84,10 +83,6 @@ class DataChannelRouterTest {
 
     private static String path(String sessionId) {
         return DataChannelRouter.CHANNEL_PATH_PREFIX + sessionId;
-    }
-
-    private static <T> T await(Future<T> future) throws Exception {
-        return future.toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
     }
 
     private record RejectingHandler(String sessionId, int status) implements DataChannelHandler {

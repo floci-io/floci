@@ -50,14 +50,14 @@ class S3BlockPublicAccessTest {
 
     private static final String PUBLIC_POLICY = """
             {"Version":"2012-10-17","Statement":[{"Sid":"PublicRead","Effect":"Allow",
-            "Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*"}]}
-            """.formatted(BUCKET);
+            "Principal":"*","Action":"s3:GetObject","Resource":"arn:%s:s3:::%s/*"}]}
+            """.formatted(TestFixtures.partition(), BUCKET);
 
     private static final String ACCOUNT_SCOPED_POLICY = """
             {"Version":"2012-10-17","Statement":[{"Sid":"OneAccount","Effect":"Allow",
-            "Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":"s3:GetObject",
-            "Resource":"arn:aws:s3:::%s/*"}]}
-            """.formatted(BUCKET);
+            "Principal":{"AWS":"arn:%1$s:iam::111122223333:root"},"Action":"s3:GetObject",
+            "Resource":"arn:%1$s:s3:::%2$s/*"}]}
+            """.formatted(TestFixtures.partition(), BUCKET);
 
     @BeforeAll
     static void setup() {

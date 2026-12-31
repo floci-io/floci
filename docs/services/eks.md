@@ -41,6 +41,7 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 |---|---|
 | `CreateCluster` | Create a new EKS cluster |
 | `DescribeCluster` | Describe a cluster by name |
+| `UpdateClusterVersion` | Move a cluster one Kubernetes minor version up |
 | `UpdateClusterConfig` | Update a cluster's endpoint access, subnets and security groups, control plane egress mode, logging, authentication mode, upgrade policy, deletion protection or EKS Auto Mode |
 | `ListClusters` | List cluster names with pagination (`maxResults` 1-100 and `nextToken`) |
 | `DeleteCluster` | Delete a cluster |
@@ -63,7 +64,7 @@ or list operations. Resource tags are not retained for post-deletion policy cond
 | `ListAddons` | List addon names installed in a cluster with pagination |
 | `UpdateAddon` | Update addon configuration, version, or service account role |
 | `ListUpdates` | List the ids of the updates made to a cluster or one add-on, oldest first, with pagination |
-| `DescribeUpdate` | Describe an update for an addon or a cluster's configuration |
+| `DescribeUpdate` | Describe an update for an addon or a cluster's configuration or version |
 | `DeleteAddon` | Delete an addon from a cluster |
 | `DescribeAddonVersions` | Describe supported addon versions by Kubernetes version or addon name |
 | `CreateNodegroup` | Create node group metadata for a cluster |
@@ -205,7 +206,7 @@ The cluster's worker nodes, EC2 instances tagged `kubernetes.io/cluster/<name>=o
 
 Each of these also retires the `socat` relay an older Floci ran for the address in the node, with its loopback address and its rule in the `FLOCI-LINK-LOCAL` chain, so the relay can't answer once the rules are removed.
 
-The rules need `iptables` in the node, which the stock `rancher/k3s` image has, and they are only set up with `floci.services.eks.pod-identity-webhook` and TLS on (see below), since pods get the credentials URL only from the webhook. Floci's host name is resolved inside the node, from its `/etc/hosts` (where `host.docker.internal` lives on Linux) or else through DNS.
+The rules need `iptables` in the node, which the stock `rancher/k3s` image has, and they are only set up with `floci.services.eks.pod-identity-webhook` and TLS on (see below), since pods get the credentials URL only from the webhook. Floci's host name is resolved inside the node, from its `/etc/hosts` (where `host.docker.internal` lives on Linux) or else through DNS, first as it is and then under the search domains of the node's resolver.
 
 The credentials endpoint performs the following validations:
 1. Validates token format and extracts the issuer URL without verifying signatures yet.
@@ -395,6 +396,7 @@ EKS clusters support configuring KMS envelope encryption for secrets and control
 - **Subnets, security groups and egress**: `UpdateClusterConfig` applies a named `resourcesVpcConfig.subnetIds` (at least two distinct subnets, all in the cluster's VPC) or `securityGroupIds` (at most five) as a `VpcConfigUpdate`; naming both in one request is one `VpcConfigUpdate`, not refused. `controlPlaneEgressMode` is applied as a `ControlPlaneEgressUpdate`: Floci stores and returns it, but it does not change the emulated networking. Once `CUSTOMER_ROUTED`, it cannot return to `AWS_MANAGED`. Like EKS, a request making more than one of these (or an endpoint access change) is refused with `Only one type of update can be allowed.` `controlPlaneEgressMode` must be `AWS_MANAGED`, `CUSTOMER_ROUTED` or `CUSTOMER_ISOLATED` on create and update; `CreateCluster` keeps it, and `DescribeCluster` reports `AWS_MANAGED` when none was given. Resubmitting the stored subnets or security groups is recorded as an update, as EKS does.
 - **ListUpdates**: lists a cluster's updates whatever its status. Naming both `nodegroupName` and `addonName` is refused with `Only one of nodegroupName, addonName and capabilityName can be specified.`, and an unknown node group or add-on is `ResourceNotFoundException` (`The requested resource does not exist.`). A cluster not held is `No cluster found for name: <name>.` (with the final period) on every operation.
 - **Deletion protection**: `CreateCluster` and `UpdateClusterConfig` accept `deletionProtection`, which `DescribeCluster` returns; `DeleteCluster` is refused with `InvalidRequestException` while it is on.
+- **Version updates**: `UpdateClusterVersion` moves a cluster to the next Kubernetes minor version. It answers with an `InProgress` `VersionUpdate` while the cluster is `UPDATING`; Floci pulls the k3s image of the new version, replaces the cluster's container on the same data volume, so the cluster's objects stay, and reports the update `Successful` and the cluster `ACTIVE` once the new API server answers. The API server does not answer during the swap, unlike on EKS. When the image cannot be pulled or the new container cannot be started, the old one is kept and the update is `Failed`; when the new container is not ready after 15 minutes, the update and the cluster are `FAILED`. A cluster with no container (mock mode, or no Docker daemon) is updated at once. Skipping a minor version, a version Floci has no k3s image for, and an update that would leave a node group more than three minor versions behind are refused, and so is a cluster whose container does not run the version it reports, as one created without a version, and an `image-template` without `%s`; the add-ons and node groups keep their versions, as on EKS. `force` is accepted and has nothing to override, as Floci runs no upgrade insights.
 - **Refused updates**: `UpdateClusterConfig` moves the authentication mode one step forward only (`CONFIG_MAP`, `API_AND_CONFIG_MAP`, `API`), and refuses an endpoint or logging update that changes nothing, as EKS does.
 - **Default logging**: When omitted or empty at creation time, Floci returns all five log types disabled in a single entry (`enabled: false`).
 - **Backfill**: Existing persisted clusters created before this feature was introduced are automatically backfilled on startup with default disabled logging.
@@ -1904,7 +1906,7 @@ eks.deleteCluster(r -> r.name("my-cluster"));
 
 The following EKS features are not yet supported:
 
-- `UpdateClusterVersion`
+- `UpdateClusterVersion` back to the previous Kubernetes version (a rollback), and its `rollbackConfig`
 - `UpdateClusterConfig` members other than `resourcesVpcConfig`, `logging`, `accessConfig.authenticationMode`, `upgradePolicy`, `deletionProtection` and the EKS Auto Mode members
 - `UpdateNodegroupConfig` / `UpdateNodegroupVersion`
 - Associating identity provider configs: `ListIdentityProviderConfigs` is always empty

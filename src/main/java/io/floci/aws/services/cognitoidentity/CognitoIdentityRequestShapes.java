@@ -29,11 +29,11 @@ final class CognitoIdentityRequestShapes {
         refuse(CHECK.violations(operation, request));
     }
 
-    static void checkUnlinkIdentity(JsonNode request) {
-        String operation = "UnlinkIdentity";
-        List<String> violations = new ArrayList<>(CHECK.violations(operation, List.of("IdentityId"), request));
+    /** As {@link #check} for an operation with {@code Logins}, given the members before and after it. */
+    static void checkWithLogins(String operation, JsonNode request, List<String> before, List<String> after) {
+        List<String> violations = new ArrayList<>(CHECK.violations(operation, before, request));
         violations.addAll(UNQUOTED.violations(operation, List.of("Logins"), request));
-        violations.addAll(CHECK.violations(operation, List.of("LoginsToRemove"), request));
+        violations.addAll(CHECK.violations(operation, after, request));
         refuse(violations);
     }
 

@@ -12,6 +12,7 @@ import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.IdentityPoolTokenKeys;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.OidcIssuerKeyLookup;
 import io.floci.aws.core.common.QueryConstraintCheck;
@@ -43,7 +44,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Clock;
@@ -82,7 +82,7 @@ public class StsQueryHandler {
     /** "If not specified, the default duration is 300 seconds (5 minutes)." */
     private static final int DEFAULT_TOKEN_SECONDS = 300;
     /** The session token this emulator has always minted, and the floor a request cannot go under. */
-    private static final int SESSION_TOKEN_LENGTH = 200;
+    static final int SESSION_TOKEN_LENGTH = 200;
     private static final String STS_AUDIENCE = "sts.amazonaws.com"; // partition-literal: web-identity audience; no source outside the commercial partition (P9)
 
     private final IamService iamService;
@@ -93,6 +93,7 @@ public class StsQueryHandler {
     private final WebIdentityTrustPolicyEvaluator webIdentityTrustEvaluator;
     private final WebIdentityTokenVerifier tokenVerifier;
     private final OidcIssuerKeyLookup oidcIssuerKeys;
+    private final IdentityPoolTokenKeys identityPoolKeys;
     private final JwtSignatureVerifier registeredIssuerKeys;
     private final SAMLProviderService samlProviderService;
     private final SAMLTrustPolicyEvaluator samlTrustEvaluator;
@@ -118,6 +119,7 @@ public class StsQueryHandler {
                            WebIdentityTrustPolicyEvaluator webIdentityTrustEvaluator,
                            WebIdentityTokenVerifier tokenVerifier,
                            OidcIssuerKeyLookup oidcIssuerKeys,
+                           IdentityPoolTokenKeys identityPoolKeys,
                            JwtSignatureVerifier registeredIssuerKeys,
                            SAMLProviderService samlProviderService,
                            SAMLTrustPolicyEvaluator samlTrustEvaluator,
@@ -127,9 +129,9 @@ public class StsQueryHandler {
                            RequestContext requestContext,
                            CurrentVertxRequest currentRequest) {
         this(iamService, accountResolver, regionResolver, config, trustPolicyEvaluator, webIdentityTrustEvaluator,
-                tokenVerifier, oidcIssuerKeys, registeredIssuerKeys, samlProviderService, samlTrustEvaluator,
-                delegationRequestService, centralRootAccess, tokenIssuer, requestContext, currentRequest,
-                Clock.systemUTC());
+                tokenVerifier, oidcIssuerKeys, identityPoolKeys, registeredIssuerKeys, samlProviderService,
+                samlTrustEvaluator, delegationRequestService, centralRootAccess, tokenIssuer, requestContext,
+                currentRequest, Clock.systemUTC());
     }
 
     StsQueryHandler(IamService iamService, AccountResolver accountResolver, RegionResolver regionResolver,
@@ -137,6 +139,7 @@ public class StsQueryHandler {
                     WebIdentityTrustPolicyEvaluator webIdentityTrustEvaluator,
                     WebIdentityTokenVerifier tokenVerifier,
                     OidcIssuerKeyLookup oidcIssuerKeys,
+                    IdentityPoolTokenKeys identityPoolKeys,
                     JwtSignatureVerifier registeredIssuerKeys,
                     SAMLProviderService samlProviderService,
                     SAMLTrustPolicyEvaluator samlTrustEvaluator,
@@ -154,6 +157,7 @@ public class StsQueryHandler {
         this.webIdentityTrustEvaluator = webIdentityTrustEvaluator;
         this.tokenVerifier = tokenVerifier;
         this.oidcIssuerKeys = oidcIssuerKeys;
+        this.identityPoolKeys = identityPoolKeys;
         this.registeredIssuerKeys = registeredIssuerKeys;
         this.samlProviderService = samlProviderService;
         this.samlTrustEvaluator = samlTrustEvaluator;
@@ -184,7 +188,7 @@ public class StsQueryHandler {
             case "GetCallerIdentity"           -> handleGetCallerIdentity(params);
             case "GetAccessKeyInfo"            -> handleGetAccessKeyInfo(params);
             case "GetSessionToken"             -> handleGetSessionToken(iamAction, params);
-            case "AssumeRoleWithWebIdentity"   -> handleAssumeRoleWithWebIdentity(iamAction, params);
+            case "AssumeRoleWithWebIdentity"   -> handleAssumeRoleWithWebIdentity(iamAction, params, false);
             case "AssumeRoleWithSAML"          -> handleAssumeRoleWithSAML(iamAction, params);
             case "GetFederationToken"          -> handleGetFederationToken(iamAction, params);
             case "DecodeAuthorizationMessage"  -> handleDecodeAuthorizationMessage(params);
@@ -340,7 +344,7 @@ public class StsQueryHandler {
      * value as, {@code aws:SourceIdentity}. Empty were the file to give none, which leaves the value echoed and
      * carried by no key.
      */
-    private static Optional<IamAuthorizedActions.Companion> sourceIdentityCompanion() {
+    static Optional<IamAuthorizedActions.Companion> sourceIdentityCompanion() {
         return IamAuthorizedActions.companions("sts:AssumeRole").stream()
                 .filter(companion -> SOURCE_IDENTITY.equals(companion.member()))
                 .findFirst();
@@ -438,15 +442,6 @@ public class StsQueryHandler {
     }
 
     /**
-     * The one limit AWS enforces on a session token, which its refusal names as well. AWS "has
-     * replaced the packed policy size and the overall session token size limits with a single
-     * token size limit of 4,096 bytes": "the assembled session token must fit within 4,096 bytes",
-     * and "the separate packed policy limit, which made failures hard to predict, has been
-     * removed".
-     */
-    private static final int SESSION_TOKEN_LIMIT = 4096;
-
-    /**
      * The operations that carry state into the token they mint and model the refusal for it, which
      * are the same four whose responses still declare the member AWS deprecated, both following
      * from the state: a packed size was what carrying it cost. {@code GetDelegatedAccessToken}
@@ -456,53 +451,6 @@ public class StsQueryHandler {
      */
     private static final Set<String> PACKED_SESSION_OPERATIONS = Set.of(
             "AssumeRole", "AssumeRoleWithSAML", "AssumeRoleWithWebIdentity", "GetFederationToken");
-
-    /**
-     * What a request's session token comes to, and what that costs against the limit it is held
-     * to.
-     *
-     * <p>AWS "serializes and compresses your session policies and tags when assembling the token",
-     * refuses a token that will not fit with {@code PackedPolicyTooLarge} 400, whose "error
-     * message reports the session token size and the maximum allowed size, both in bytes", and
-     * reports what a session that does fit consumed: {@code SessionTokenUtilization} is "the
-     * percentage of the 4,096-byte limit consumed", and {@code PackedPolicySize} "now reports the
-     * same value as SessionTokenUtilization", kept "for backward compatibility" where the API
-     * reference calls it deprecated. This emulator refused nothing and published that member as a
-     * flat zero on every session, so a caller could neither see what its session cost nor be told
-     * it was over.
-     *
-     * <p>The measure is this emulator's own: the token it will mint for the request, whose length
-     * {@code MinimumSessionTokenSize} can ask to be raised, plus the state the request asks to
-     * carry into it, in UTF-8 bytes. AWS's assembly is unpublished and its size does not read off
-     * the input in either direction, since "compression results vary based on the actual content,
-     * not just its length" and "two sets of tags with identical character counts can produce
-     * different token sizes", while the one size recorded here ran larger than the bytes going in,
-     * 26092 for a request carrying about 19000. So this number will differ from AWS's, and
-     * {@code docs/services/iam.md} records the figure that was recorded so a later one can
-     * calibrate the reading.
-     */
-    private record AssembledSession(int bytes) {
-
-        boolean tooLarge() {
-            return bytes > SESSION_TOKEN_LIMIT;
-        }
-
-        /**
-         * The member's own unit, truncated as AWS's own published pairs report it: session tokens
-         * of 1428, 1105 and 856 bytes are published as 34, 26 and 20, and the one pair recorded
-         * here reports 2532 bytes as 61.
-         */
-        int utilization() {
-            return bytes * 100 / SESSION_TOKEN_LIMIT;
-        }
-
-        Response refusal() {
-            return AwsQueryResponse.error("PackedPolicyTooLarge",
-                    "Serialized token too large for session. Token size of " + bytes
-                            + " bytes exceeds the maximum allowed limit of "
-                            + SESSION_TOKEN_LIMIT + " bytes.", AwsNamespaces.STS, 400);
-        }
-    }
 
     /**
      * What the request's token comes to: the length this emulator will mint for it, and the state
@@ -530,22 +478,11 @@ public class StsQueryHandler {
 
     private AssembledSession assembledSession(String action, MultivaluedMap<String, String> params,
                                               Map<String, String> carriedTags) {
-        StringBuilder state = new StringBuilder();
-        if (StsRequestShapes.hasMember(action, "Policy")) {
-            String document = params.getFirst("Policy");
-            if (document != null) {
-                state.append(document);
-            }
-        }
-        if (StsRequestShapes.hasMember(action, "PolicyArns")) {
-            managedSessionPolicyArns(params).forEach(state::append);
-        }
-        if (StsRequestShapes.hasMember(action, "Tags")) {
-            requestTags(params).forEach((key, value) -> state.append(key).append(value));
-        }
-        carriedTags.forEach((key, value) -> state.append(key).append(value));
-        return new AssembledSession(sessionTokenLength(params)
-                + state.toString().getBytes(StandardCharsets.UTF_8).length);
+        String policy = StsRequestShapes.hasMember(action, "Policy") ? params.getFirst("Policy") : null;
+        List<String> policyArns = StsRequestShapes.hasMember(action, "PolicyArns")
+                ? managedSessionPolicyArns(params) : List.of();
+        Map<String, String> tags = StsRequestShapes.hasMember(action, "Tags") ? requestTags(params) : Map.of();
+        return AssembledSession.of(sessionTokenLength(params), policy, policyArns, List.of(tags, carriedTags));
     }
 
     /**
@@ -869,14 +806,13 @@ public class StsQueryHandler {
     }
 
     /**
-     * The keys of the request being served that the trust policy of {@code roleArn} reads where no AWS credentials sign
-     * it, for {@code action}, an assume a SAML assertion or a web identity token authenticates.
+     * The keys the trust policy of {@code roleArn} reads where no AWS credentials sign the request, for {@code action},
+     * an assume a SAML assertion or a web identity token authenticates, without those of its connection
+     * ({@link #putConnectionKeys}).
      */
     private Map<String, List<String>> federatedRequestKeys(String action, String roleArn, String roleAccountId) {
-        Map<String, List<String>> keys = IamConditionContextResolver.federatedRequestContext(roleArn,
-                regionResolver.getRegion(), roleAccountId, action);
-        putConnectionKeys(keys, action);
-        return keys;
+        return IamConditionContextResolver.federatedRequestContext(roleArn, regionResolver.getRegion(),
+                roleAccountId, action);
     }
 
     /**
@@ -987,7 +923,18 @@ public class StsQueryHandler {
         return Response.ok(AwsQueryResponse.envelope("GetSessionToken", AwsNamespaces.STS, result)).build();
     }
 
-    private Response handleAssumeRoleWithWebIdentity(String iamAction, MultivaluedMap<String, String> params) {
+    /**
+     * An {@code AssumeRoleWithWebIdentity} an AWS service makes while it serves the request being answered, whose
+     * connection is therefore none of its own: the role's trust policy finds no {@code aws:SourceIp}, nor a key a
+     * client sends in a header.
+     */
+    Response assumeRoleWithWebIdentityForService(MultivaluedMap<String, String> params) {
+        String action = "AssumeRoleWithWebIdentity";
+        return handleAssumeRoleWithWebIdentity(IamAuthorizedActions.actionFor("sts", action), params, true);
+    }
+
+    private Response handleAssumeRoleWithWebIdentity(String iamAction, MultivaluedMap<String, String> params,
+                                                     boolean byService) {
         Response integerMembers = validateIntegerMembers(params, "DurationSeconds", "MinimumSessionTokenSize");
         if (integerMembers != null) {
             return integerMembers;
@@ -1015,7 +962,7 @@ public class StsQueryHandler {
         String accountId = AwsArnUtils.accountOrDefault(roleArn, callerAccountId);
 
         WebIdentityOutcome outcome = verifyWebIdentityToken(iamAction, webIdentityToken, roleName, accountId,
-                roleArn, sessionName);
+                roleArn, sessionName, byService);
         if (outcome.denial() != null) {
             return outcome.denial();
         }
@@ -1091,6 +1038,7 @@ public class StsQueryHandler {
         String sourceIdentity = verified != null ? verified.sourceIdentity() : null;
         recordSourceIdentity(accessKeyId, federatedSourceIdentity("sts:AssumeRoleWithWebIdentity").orElse(null),
                 sourceIdentity);
+        iamService.recordWebIdentityKeys(accessKeyId, verified != null ? verified.sessionKeys() : Map.of());
         iamService.recordWebIdentityProvider(accessKeyId,
                 webIdentityProvider(verified, provider, sessionRoleArn, accountId));
 
@@ -1125,6 +1073,9 @@ public class StsQueryHandler {
             return provider;
         }
         String issuerName = stripScheme(verified.issuer());
+        if (verified.ofIdentityPool()) {
+            return issuerName;
+        }
         String oidcProviderArn = AwsArnUtils.Arn.global(
                 AwsArnUtils.partitionOrDefault(roleArn, regionResolver.getPartition()),
                 "iam", accountId, "oidc-provider/" + issuerName).toString();
@@ -1155,7 +1106,8 @@ public class StsQueryHandler {
     private record VerifiedWebIdentity(String issuer, String subject, String audience,
                                        Map<String, String> principalTags,
                                        List<String> transitiveTagKeys, String sourceIdentity,
-                                       String sessionName, Integer sessionDuration) {}
+                                       String sessionName, Integer sessionDuration,
+                                       Map<String, List<String>> sessionKeys, boolean ofIdentityPool) {}
 
     private record WebIdentityOutcome(VerifiedWebIdentity verified, IamRole role, Response denial) {
 
@@ -1196,6 +1148,17 @@ public class StsQueryHandler {
         return keys;
     }
 
+    /** Those of the token's keys that its session's requests carry on, each under its full name. */
+    private static Map<String, List<String>> sessionKeys(String issuerKeyPrefix,
+                                                         IamAuthorizedActions.WebIdentityClaims mapping,
+                                                         Map<String, List<String>> conditionClaims) {
+        Map<String, List<String>> keys = new LinkedHashMap<>();
+        mapping.keys().stream()
+                .filter(key -> key.session() && conditionClaims.containsKey(key.key()))
+                .forEach(key -> keys.put(issuerKeyPrefix + ":" + key.key(), conditionClaims.get(key.key())));
+        return keys;
+    }
+
     /** A claim's value, or each value of an array claim, as text; none for a claim missing, null or an object. */
     private static List<String> claimValues(JsonNode claim) {
         if (claim.isArray()) {
@@ -1207,10 +1170,12 @@ public class StsQueryHandler {
 
     /**
      * Inspects {@code token} and decides whether it may assume {@code roleArn} as the session
-     * {@code sessionName}, which the trust policy reads as {@code sts:RoleSessionName}.
+     * {@code sessionName}, which the trust policy reads as {@code sts:RoleSessionName}. The connection of the request
+     * being served is not the call's where a service makes it ({@code byService}).
      */
     private WebIdentityOutcome verifyWebIdentityToken(String iamAction, String token, String roleName,
-                                                      String roleAccountId, String roleArn, String sessionName) {
+                                                      String roleAccountId, String roleArn, String sessionName,
+                                                      boolean byService) {
         Optional<String> issuer = tokenVerifier.peekIssuer(token);
         if (issuer.isEmpty()) {
             return config.services().iam().enforcementEnabled()
@@ -1225,16 +1190,25 @@ public class StsQueryHandler {
                 AwsArnUtils.partitionOrDefault(role.map(IamRole::getArn).orElse(roleArn),
                         regionResolver.getPartition()),
                 "iam", roleAccountId, "oidc-provider/" + issuerKeyPrefix).toString();
-        Optional<RSAPublicKey> key = oidcIssuerKeys.findVerificationKey(issuer.get());
-        List<String> acceptedAudiences = List.of(STS_AUDIENCE);
+        // An identity pool's token is trusted as its issuer's name, which AWS provides, and is for that pool.
+        // It is found by the audience, so a token claiming a pool Floci has is never taken unverified.
+        Optional<IdentityPoolTokenKeys.PoolKey> poolKey = identityPoolKey(token, issuer.get());
+        if (poolKey.isPresent() && poolKey.get().key() == null) {
+            return WebIdentityOutcome.deny(AwsQueryResponse.error("InvalidIdentityToken",
+                    "The web identity token signature is invalid", AwsNamespaces.STS, 400));
+        }
+        String federatedPrincipal = poolKey.isPresent() ? issuerKeyPrefix : oidcProviderArn;
+        Optional<RSAPublicKey> key = poolKey.map(IdentityPoolTokenKeys.PoolKey::key)
+                .or(() -> oidcIssuerKeys.findVerificationKey(issuer.get()));
+        List<String> acceptedAudiences = List.of(poolKey.map(IdentityPoolTokenKeys.PoolKey::identityPoolId)
+                .orElse(STS_AUDIENCE));
         // IAM stores a provider's URL without its scheme and accepts only https, so only an https
         // issuer names one.
         Optional<OpenIDConnectProvider> provider = key.isPresent() || !config.services().iam().enforcementEnabled()
                 || !issuer.get().startsWith("https://")
                 ? Optional.empty() : iamService.findOpenIDConnectProvider(roleAccountId, oidcProviderArn);
         if (provider.isPresent()) {
-            key = tokenVerifier.namesNoKey(token) ? registeredIssuerKey(issuer.get(), null)
-                    : tokenVerifier.peekKeyId(token).flatMap(keyId -> registeredIssuerKey(issuer.get(), keyId));
+            key = FederatedLoginVerifier.publishedKey(tokenVerifier, registeredIssuerKeys, issuer.get(), token);
             if (key.isEmpty()) {
                 return WebIdentityOutcome.deny(AwsQueryResponse.error("InvalidIdentityToken",
                         "Couldn't retrieve verification key from your identity provider, please reference "
@@ -1274,7 +1248,7 @@ public class StsQueryHandler {
         String roleAuthorizedByIdp = webIdentityRoleAuthorized(claims.claims(), roleArn);
 
         if (role.isEmpty() || !IamService.roleArnMatches(roleArn, role.get())) {
-            logStsRefusal(oidcProviderArn, claims.subject(), iamAction, "role", roleArn,
+            logStsRefusal(federatedPrincipal, claims.subject(), iamAction, "role", roleArn,
                     unmatchedRole(role.orElse(null)));
             return WebIdentityOutcome.deny(accessDenied(iamAction, roleArn));
         }
@@ -1301,32 +1275,60 @@ public class StsQueryHandler {
         IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithWebIdentity")
                 .orElse(null);
         Map<String, List<String>> requestKeys = federatedRequestKeys(iamAction, roleArn, roleAccountId);
+        if (!byService) {
+            putConnectionKeys(requestKeys, iamAction);
+        }
         requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role.get()), sourceIdentityKey,
                 sourceIdentity), claims.principalTags()));
         requestKeys.put(IamAuthorizedActions.webIdentitySession().role().key(), List.of(roleAuthorizedByIdp));
         if (sourceIdentity != null && !webIdentityTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
-                role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
+                role.get().getAssumeRolePolicyDocument(), federatedPrincipal, issuerKeyPrefix, conditionClaims,
                 sessionName, requestKeys)) {
-            return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
+            return WebIdentityOutcome.deny(webIdentityTrustRefusal(federatedPrincipal, claims.subject(),
                     sourceIdentityKey.action(), roleArn));
         }
-        if (!webIdentityTrustEvaluator.allows(role.get().getAssumeRolePolicyDocument(),
-                oidcProviderArn, issuerKeyPrefix, conditionClaims, sessionName, requestKeys)) {
-            return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
+        if (!webIdentityTrustEvaluator.allows(role.get().getAssumeRolePolicyDocument(), federatedPrincipal,
+                issuerKeyPrefix, conditionClaims, sessionName, requestKeys,
+                poolKey.map(pool -> crossAccountPoolKeys(pool, roleAccountId, issuerKeyPrefix)).orElse(List.of()))) {
+            return WebIdentityOutcome.deny(webIdentityTrustRefusal(federatedPrincipal, claims.subject(),
                     IamAuthorizedActions.actionFor("sts", "AssumeRoleWithWebIdentity"), roleArn));
         }
         if (!claims.principalTags().isEmpty() && taggingKey != null
                 && !webIdentityTrustEvaluator.allowsCompanion(taggingKey.action(),
-                        role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
+                        role.get().getAssumeRolePolicyDocument(), federatedPrincipal, issuerKeyPrefix, conditionClaims,
                         sessionName, requestKeys)) {
-            return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
+            return WebIdentityOutcome.deny(webIdentityTrustRefusal(federatedPrincipal, claims.subject(),
                     taggingKey.action(), roleArn));
         }
 
         return WebIdentityOutcome.allow(
                 new VerifiedWebIdentity(claims.issuer(), claims.subject(), audience,
                         claims.principalTags(), claims.transitiveTagKeys(), sourceIdentity, sessionName,
-                        sessionDuration), role.get());
+                        sessionDuration, sessionKeys(issuerKeyPrefix, claimKeys, conditionClaims),
+                        poolKey.isPresent()), role.get());
+    }
+
+    private Optional<IdentityPoolTokenKeys.PoolKey> identityPoolKey(String token, String issuer) {
+        return tokenVerifier.peekClaims(token).stream()
+                .flatMap(claims -> IamAuthorizedActions.webIdentityClaims().audience().stream().map(claims::path))
+                .flatMap(claim -> claimValues(claim).stream())
+                .flatMap(audience -> identityPoolKeys.findSigningKey(issuer, audience).stream())
+                .findFirst();
+    }
+
+    /**
+     * The condition keys a role has to evaluate one of to be assumed with the token of another account's pool: "If AWS
+     * STS determines that the request is cross-account, it checks to see if the role trust policy has an aud condition.
+     * The assume-role call fails if no such condition is present in the role trust policy." (Cognito Developer Guide,
+     * IAM roles). None in the pool's own account, where "AWS STS doesn't enforce this restriction".
+     */
+    private static List<String> crossAccountPoolKeys(IdentityPoolTokenKeys.PoolKey pool, String roleAccountId,
+                                                     String issuerKeyPrefix) {
+        if (roleAccountId.equals(pool.accountId())) {
+            return List.of();
+        }
+        return IamAuthorizedActions.sharedOidcProviderKeys(pool.listedIssuer()).stream()
+                .map(key -> issuerKeyPrefix + key.substring(key.lastIndexOf(':'))).toList();
     }
 
     /**
@@ -1441,23 +1443,6 @@ public class StsQueryHandler {
     }
 
     /**
-     * The key an issuer registered with {@code CreateOpenIDConnectProvider} publishes under
-     * {@code keyId}, fetched from its {@code jwks_uri}; for a token naming no key (a null {@code keyId}: no
-     * {@code kid}, or a null one), the key it publishes when its set holds only one. A {@code kid} that is no key id
-     * names a key no issuer publishes, so its token gets none. The IAM User Guide names no {@code kid} rule, so this
-     * follows OpenID Connect Core 1.0, which asks for one only where the key set holds several. Empty when the keys
-     * cannot be fetched or none is that key, which AWS answers as {@code InvalidIdentityToken}.
-     */
-    private Optional<RSAPublicKey> registeredIssuerKey(String issuer, String keyId) {
-        try {
-            return registeredIssuerKeys.signingKey(issuer, keyId);
-        } catch (JwtSignatureVerifier.JwtVerificationException e) {
-            LOG.debugv("Cannot fetch the keys of OIDC issuer {0}: {1}", issuer, e.getMessage());
-            return Optional.empty();
-        }
-    }
-
-    /**
      * The tags of the role being assumed under the keys the generated table gives its type, as a trust policy reads
      * them on that role; empty for a role with none.
      */
@@ -1466,7 +1451,7 @@ public class StsQueryHandler {
         return keys == null ? Map.of() : keys;
     }
 
-    private static String assumedRoleId(IamRole role, String sessionName) {
+    static String assumedRoleId(IamRole role, String sessionName) {
         String roleId = (role != null && role.getRoleId() != null) ? role.getRoleId() : ("AROA" + randomId(16));
         return roleId + ":" + sessionName;
     }
@@ -1571,6 +1556,7 @@ public class StsQueryHandler {
         IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithSAML")
                 .orElse(null);
         Map<String, List<String>> requestKeys = federatedRequestKeys(iamAction, roleArn, accountId);
+        putConnectionKeys(requestKeys, iamAction);
         requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role), sourceIdentityKey, sourceIdentity),
                 verified.principalTags()));
         if (sourceIdentity != null && !samlTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
@@ -2285,7 +2271,7 @@ public class StsQueryHandler {
         return DateTimeFormatter.ISO_INSTANT.format(instant.truncatedTo(ChronoUnit.MILLIS));
     }
 
-    private static String randomId(int length) {
+    static String randomId(int length) {
         StringBuilder sb = new StringBuilder(length);
         String upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
         for (int i = 0; i < length; i++) {
@@ -2310,13 +2296,18 @@ public class StsQueryHandler {
      */
     private int sessionTokenLength(MultivaluedMap<String, String> params) {
         return Math.max(SESSION_TOKEN_LENGTH,
-                Math.min(getIntParam(params, "MinimumSessionTokenSize", 0), SESSION_TOKEN_LIMIT));
+                Math.min(getIntParam(params, "MinimumSessionTokenSize", 0), AssembledSession.LIMIT));
     }
 
     private String randomSecret(int length) {
+        return randomSecret(secureRandom, length);
+    }
+
+    /** A secret access key or session token of {@code length} characters. */
+    static String randomSecret(SecureRandom random, int length) {
         StringBuilder sb = new StringBuilder(length);
         for (int i = 0; i < length; i++) {
-            sb.append(CHARS.charAt(secureRandom.nextInt(CHARS.length())));
+            sb.append(CHARS.charAt(random.nextInt(CHARS.length())));
         }
         return sb.toString();
     }

@@ -5,13 +5,13 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.organizations.ManagedPolicyArns;
 import io.floci.aws.services.redshift.TempCredential;
-import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -61,7 +61,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.when;
 
@@ -3351,9 +3350,7 @@ class IamRequestResourceEnforcementIntegrationTest {
      */
     @Test
     void aDataApiRequestIsCheckedOnTheClusterOrWorkgroupItNames() {
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         String name = "res-wg-" + suffix();
         String arn = createWorkgroup(name);
         assertTrue(arn.startsWith(WORKGROUPS), arn);
@@ -3361,11 +3358,13 @@ class IamRequestResourceEnforcementIntegrationTest {
         User user = user("res-data");
         user.policy(allowOn("redshift-data:ListDatabases", arn) + ","
                 + allowOn("redshift-data:ListDatabases", REDSHIFT + "cluster:res-cluster"));
-        // Authorized, a database the workgroup does not have, or a cluster Floci does not have, is refused by the
-        // Data API, not by IAM.
+        // Authorized, an overlong database name is rejected by the Data API before connecting to the
+        // mocked workgroup runtime. A missing cluster is likewise rejected by the Data API, not by IAM.
+        String overlongDatabase = "a".repeat(64);
         for (String named : List.of(name, arn)) {
-            listDatabases(user, "\"WorkgroupName\":\"" + named + "\"").statusCode(400)
-                    .body(containsString("does not exist in workgroup"));
+            listDatabases(user, "\"WorkgroupName\":\"" + named + "\"", overlongDatabase).statusCode(400)
+                    .body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo("Database cannot exceed 63 UTF-8 bytes."));
         }
         listDatabases(user, "\"ClusterIdentifier\":\"res-cluster\",\"DbUser\":\"admin\"").statusCode(400)
                 .body(containsString("was not found"));
@@ -3377,6 +3376,8 @@ class IamRequestResourceEnforcementIntegrationTest {
                 + "\"Action\":\"redshift-data:ListDatabases\",\"Resource\":\"" + arn + "\"}");
         for (String named : List.of(name, arn)) {
             refusedJson(listDatabases(user, "\"WorkgroupName\":\"" + named + "\""), "redshift-data:ListDatabases");
+            refusedJson(listDatabases(user, "\"WorkgroupName\":\"" + named + "\"", overlongDatabase),
+                    "redshift-data:ListDatabases");
         }
     }
 
@@ -3386,9 +3387,7 @@ class IamRequestResourceEnforcementIntegrationTest {
      */
     @Test
     void aRedshiftServerlessResourceTagConditionReadsTheTagsOfTheNamespaceAndTheWorkgroup() {
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         String tagged = "res-tag-rss-" + suffix();
         String other = "res-tag-rss-" + suffix();
         taggedWorkgroup(tagged, "data");
@@ -3414,9 +3413,7 @@ class IamRequestResourceEnforcementIntegrationTest {
      */
     @Test
     void redshiftServerlessCredentialsAreCheckedOnTheWorkgroupTheRequestNamesAlone() {
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         when(runtime.issueCredential(any(), any(), any(), any(), anyInt()))
                 .thenAnswer(invocation -> new TempCredential("admin", "temporary-password",
                         Instant.now().plusSeconds(900), List.of()));
@@ -3468,8 +3465,12 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     /** A ListDatabases of a database no workgroup or cluster has, on the target the members name. */
     private static ValidatableResponse listDatabases(User user, String members) {
+        return listDatabases(user, members, "res-none");
+    }
+
+    private static ValidatableResponse listDatabases(User user, String members, String database) {
         return user.json("redshift-data", "RedshiftData.ListDatabases", "1.1")
-                .body("{\"Database\":\"res-none\"," + members + "}").post("/").then();
+                .body("{\"Database\":\"" + database + "\"," + members + "}").post("/").then();
     }
 
     /** A DataSync agent is checked on its ARN, which ends in the id DataSync gave it, to describe it or to tag it. */

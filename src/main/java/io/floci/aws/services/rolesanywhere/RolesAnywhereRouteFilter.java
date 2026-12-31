@@ -22,6 +22,7 @@ public class RolesAnywhereRouteFilter implements ContainerRequestFilter {
     static final String INTERNAL_PREFIX = "/_rolesanywhere";
 
     private static final Set<String> EXACT_PATHS = Set.of(
+            "/sessions",
             "/put-notifications-settings",
             "/reset-notifications-settings",
             "/ListTagsForResource",

@@ -6,6 +6,9 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.opensearch.model.ReservedInstance;
+import io.floci.aws.services.opensearch.model.ReservedInstanceOffering;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -19,6 +22,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -37,6 +41,8 @@ import java.util.stream.IntStream;
  * {@code ElasticsearchClusterConfig} / {@code ClusterConfig}. The legacy version
  * is bare ({@code 7.10}) where the store holds {@code Elasticsearch_7.10}, and
  * legacy instance types end in {@code .elasticsearch} where the store holds {@code .search}.
+ * The Reserved Instance operations, which Floci serves in this API only, read
+ * {@link OpenSearchReservedInstanceService}.
  */
 @Path("/2015-01-01")
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
@@ -51,17 +57,22 @@ public class ElasticsearchController {
     private static final String DEFAULT_VERSION = ES_PREFIX + "7.10";
     private static final int MAX_PAGE = 100;
     private static final int MAX_TOKEN_LENGTH = 8192;
+    private static final List<String> CLONE_OPTIONS =
+            List.of("TrafficSplitOptions", "CutoverOptions", "RetentionOptions");
 
     private final OpenSearchController delegate;
     private final OpenSearchService service;
+    private final OpenSearchReservedInstanceService reservedInstances;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public ElasticsearchController(OpenSearchService service, OpenSearchVpcEndpointService vpcEndpoints,
+                                   OpenSearchReservedInstanceService reservedInstances,
                                    RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.delegate = new OpenSearchController(service, vpcEndpoints, regionResolver, objectMapper);
         this.service = service;
+        this.reservedInstances = reservedInstances;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -304,7 +315,143 @@ public class ElasticsearchController {
         return delegate.cancelServiceSoftwareUpdate(body);
     }
 
+    /**
+     * Acts on the cloned cluster of a blue/green upgrade in progress. An upgrade finishes at once here, so a
+     * domain never has a clone: a valid request about a domain that exists is refused.
+     */
+    @POST
+    @Path("/es/domain/{domainName}/clone")
+    public Response updateClone(@Context HttpHeaders headers, @PathParam("domainName") String domainName,
+                                String body) {
+        ObjectNode request = OpenSearchRequestShapes.read(objectMapper, body);
+        request.put("DomainName", domainName);
+        OpenSearchRequestShapes.checkLegacy("UpdateClone", request);
+        requireOneCloneOption(request);
+        service.describeDomain(domainName, regionResolver.resolveRegion(headers));
+        throw new AwsException("ResourceNotFoundException",
+                "Domain " + domainName + " has no cloned blue/green upgrade in progress.", 409);
+    }
+
+    /**
+     * The service-linked role is the account's: AWS keeps it while a domain of the account uses a VPC. The
+     * role itself stays in IAM here.
+     */
+    @DELETE
+    @Path("/es/role")
+    public Response deleteElasticsearchServiceRole() {
+        service.findVpcDomain().ifPresent(domain -> {
+            throw new AwsException("ValidationException", "The service-linked role is in use by the VPC domain "
+                    + domain.getDomainName() + ". Delete the VPC domains before the role.", 400);
+        });
+        return Response.ok().build();
+    }
+
+    // ── Reserved Instances ───────────────────────────────────────────────────
+
+    @GET
+    @Path("/es/reservedInstanceOfferings")
+    public Response describeReservedElasticsearchInstanceOfferings(@Context HttpHeaders headers,
+                                                                   @Context UriInfo uriInfo,
+                                                                   @QueryParam("maxResults") String maxResults,
+                                                                   @QueryParam("nextToken") String nextToken) {
+        String offeringId = Pagination.rawQueryToken(uriInfo, "offeringId");
+        ObjectNode request = describeRequest("DescribeReservedElasticsearchInstanceOfferings",
+                "ReservedElasticsearchInstanceOfferingId", offeringId, maxResults, nextToken);
+        return Response.ok(OpenSearchPaging.node(objectMapper, "ReservedElasticsearchInstanceOfferings",
+                reservedInstances.offerings(offeringId, OpenSearchPaging.maxResults(request), nextToken,
+                        regionResolver.resolveRegion(headers)), this::offering)).build();
+    }
+
+    @POST
+    @Path("/es/purchaseReservedInstanceOffering")
+    public Response purchaseReservedElasticsearchInstanceOffering(@Context HttpHeaders headers, String body) {
+        ObjectNode request = OpenSearchRequestShapes.read(objectMapper, body);
+        OpenSearchRequestShapes.checkLegacy("PurchaseReservedElasticsearchInstanceOffering", request);
+        ReservedInstance reservation = reservedInstances.purchase(
+                JsonNodes.asText(request.path("ReservedElasticsearchInstanceOfferingId"), null),
+                JsonNodes.asText(request.path("ReservationName"), null),
+                request.hasNonNull("InstanceCount") ? JsonNodes.asInt(request.get("InstanceCount"), 1) : null,
+                regionResolver.resolveRegion(headers));
+        return Response.ok(objectMapper.createObjectNode()
+                .put("ReservedElasticsearchInstanceId", reservation.id())
+                .put("ReservationName", reservation.name())).build();
+    }
+
+    @GET
+    @Path("/es/reservedInstances")
+    public Response describeReservedElasticsearchInstances(@Context HttpHeaders headers,
+                                                           @Context UriInfo uriInfo,
+                                                           @QueryParam("maxResults") String maxResults,
+                                                           @QueryParam("nextToken") String nextToken) {
+        String reservationId = Pagination.rawQueryToken(uriInfo, "reservationId");
+        ObjectNode request = describeRequest("DescribeReservedElasticsearchInstances",
+                "ReservedElasticsearchInstanceId", reservationId, maxResults, nextToken);
+        return Response.ok(OpenSearchPaging.node(objectMapper, "ReservedElasticsearchInstances",
+                reservedInstances.reservations(reservationId, OpenSearchPaging.maxResults(request), nextToken,
+                        regionResolver.resolveRegion(headers)), this::reservation)).build();
+    }
+
+    private ObjectNode offering(ReservedInstanceOffering offering) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("ReservedElasticsearchInstanceOfferingId", offering.id());
+        node.put("ElasticsearchInstanceType", swapSuffix(offering.instanceType(), SEARCH_SUFFIX, LEGACY_SUFFIX));
+        node.put("Duration", offering.duration());
+        node.put("FixedPrice", offering.fixedPrice());
+        // "A legacy field. For OpenSearch Service, this value is always 0." (Developer Guide)
+        node.put("UsagePrice", 0.0);
+        node.put("CurrencyCode", ReservedInstanceOffering.CURRENCY);
+        node.put("PaymentOption", offering.paymentOption());
+        node.putArray("RecurringCharges").addObject().put("RecurringChargeAmount", offering.hourlyCharge())
+                .put("RecurringChargeFrequency", "Hourly");
+        return node;
+    }
+
+    private ObjectNode reservation(ReservedInstance reservation) {
+        ObjectNode node = offering(reservation.offering());
+        node.put("ReservationName", reservation.name());
+        node.put("ReservedElasticsearchInstanceId", reservation.id());
+        node.put("StartTime", reservation.startTime() / 1000.0);
+        node.put("ElasticsearchInstanceCount", reservation.instanceCount());
+        node.put("State", reservedInstances.stateOf(reservation));
+        return node;
+    }
+
+    /**
+     * A describe request, checked. Its ID comes from the raw query, where an empty one stays empty and breaks its
+     * pattern: a {@code @QueryParam} reports it as absent, which would list everything.
+     */
+    private ObjectNode describeRequest(String operation, String idMember, String id, String maxResults,
+                                       String nextToken) {
+        ObjectNode request = OpenSearchPaging.request(objectMapper, idMember, id, maxResults, nextToken);
+        OpenSearchRequestShapes.checkLegacy(operation, request);
+        return request;
+    }
+
     // ── Member translation ───────────────────────────────────────────────────
+
+    /**
+     * UpdateClone takes exactly one of its three options, and RetentionOptions is a union with a one-hour
+     * minimum. The model has none of these, so the request shapes do not check them.
+     */
+    private static void requireOneCloneOption(ObjectNode request) {
+        if (CLONE_OPTIONS.stream().filter(request::hasNonNull).count() != 1) {
+            throw SmithyValidationErrors.validationException(
+                    "Specify exactly one of TrafficSplitOptions, CutoverOptions or RetentionOptions.");
+        }
+        JsonNode retention = request.path("RetentionOptions");
+        if (retention.isMissingNode() || retention.isNull()) {
+            return;
+        }
+        JsonNode hours = retention.path("RetentionInHours");
+        if (retention.hasNonNull("RetentionInHours") == retention.hasNonNull("RetentionAction")) {
+            throw SmithyValidationErrors.validationException(
+                    "RetentionOptions takes exactly one of RetentionInHours or RetentionAction.");
+        }
+        if (retention.hasNonNull("RetentionInHours") && JsonNodes.intValue(hours) < 1) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.valueTooSmall(
+                    "retentionOptions.retentionInHours", JsonNodes.asText(hours), 1));
+        }
+    }
 
     /** A request can name the domain it is about, which then has to exist. */
     private void requireDomain(HttpHeaders headers, String domainName) {

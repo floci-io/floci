@@ -46,7 +46,8 @@ class DynamoDbReplicaAutoScalingSdkIntegrationTest {
                                     c -> c.targetValue(80.0).scaleOutCooldown(30))))
                     .replicaUpdates(u -> u.regionName("eu-west-1")
                             .replicaProvisionedReadCapacityAutoScalingUpdate(rd -> rd.minimumUnits(5L)
-                                    .maximumUnits(40L))))
+                                    .maximumUnits(40L).scalingPolicyUpdate(
+                                            p -> p.targetTrackingScalingPolicyConfiguration(c -> c.targetValue(70.0))))))
                     .tableAutoScalingDescription();
             assertEquals(TableStatus.ACTIVE, updated.tableStatus());
 

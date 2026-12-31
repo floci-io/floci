@@ -1101,12 +1101,42 @@ class IamAuthorizedActionsTest {
     @Test
     void theFileGivesTheDefaultMappingOfAWebIdentityTokensClaims() {
         IamAuthorizedActions.WebIdentityClaims claims = IamAuthorizedActions.webIdentityClaims();
-        assertEquals(List.of(new IamAuthorizedActions.ClaimKey("amr", "amr", null),
-                new IamAuthorizedActions.ClaimKey("aud", "azp", "aud"),
-                new IamAuthorizedActions.ClaimKey("email", "email", null),
-                new IamAuthorizedActions.ClaimKey("oaud", "aud", null),
-                new IamAuthorizedActions.ClaimKey("sub", "sub", null)), claims.keys());
+        assertEquals(List.of(new IamAuthorizedActions.ClaimKey("amr", "amr", null, true),
+                new IamAuthorizedActions.ClaimKey("aud", "azp", "aud", true),
+                new IamAuthorizedActions.ClaimKey("email", "email", null, false),
+                new IamAuthorizedActions.ClaimKey("oaud", "aud", null, false),
+                new IamAuthorizedActions.ClaimKey("sub", "sub", null, true)), claims.keys());
         assertEquals(List.of("azp", "aud"), claims.audience());
+    }
+
+    @Test
+    void theFileGivesTheKeysARoleTrustingASharedProviderEvaluates() {
+        assertEquals(List.of("cognito-identity.amazonaws.com:aud"),
+                IamAuthorizedActions.sharedOidcProviderKeys("cognito-identity.amazonaws.com"));
+        assertEquals(List.of("token.actions.githubusercontent.com:sub",
+                "token.actions.githubusercontent.com:job_workflow_ref"),
+                IamAuthorizedActions.sharedOidcProviderKeys("token.actions.githubusercontent.com"));
+        assertEquals(List.of(), IamAuthorizedActions.sharedOidcProviderKeys("oidc.example.com"));
+        for (String keys : List.of("[]", "[\"aud\"]", "[\":aud\"]")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{\"authorizedActions\": "
+                    + "{\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                    + "\"authorizedByMethod\": {}, \"sharedOidcProviders\": {\"a.example\": " + keys + "}}")), keys);
+        }
+    }
+
+    @Test
+    void theFileGivesTheSessionPoliciesOfAnIdentityPoolsGuests() {
+        IamAuthorizedActions.GuestSessionPolicy policy = IamAuthorizedActions.guestSessionPolicy();
+        assertTrue(policy.defaultRegions().contains("\"textract:AnalyzeDocument\""), policy.defaultRegions());
+        assertFalse(policy.otherRegions().contains("\"textract:AnalyzeDocument\""), policy.otherRegions());
+        assertTrue(AwsManagedPolicies.POLICIES.stream().anyMatch(each -> each.name().equals(policy.managedPolicy())),
+                policy.managedPolicy());
+        for (String given : List.of("{}", "{\"defaultRegions\": {\"Statement\": []}, \"managedPolicy\": \"P\"}",
+                "{\"defaultRegions\": {\"Statement\": []}, \"otherRegions\": {\"Statement\": []}}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{\"authorizedActions\": "
+                    + "{\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                    + "\"authorizedByMethod\": {}, \"guestSessionPolicy\": " + given + "}")), given);
+        }
     }
 
     @Test

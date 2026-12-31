@@ -25,6 +25,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.net.NetServerOptions;
 import io.vertx.core.net.ServerSSLOptions;
 import org.junit.jupiter.api.Test;
@@ -735,6 +736,7 @@ class ElbV2ReservedPortTest {
         ArgumentCaptor<Handler<HttpServerRequest>> handler = ArgumentCaptor.captor();
         verify(server).requestHandler(handler.capture());
         HttpServerRequest request = mock(HttpServerRequest.class);
+        when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
         HttpServerResponse response = mock(HttpServerResponse.class);
         when(request.getHeader("Host")).thenReturn(host);
         when(request.response()).thenReturn(response);

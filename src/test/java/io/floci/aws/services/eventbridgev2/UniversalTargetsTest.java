@@ -48,7 +48,7 @@ class UniversalTargetsTest {
                 AwsArnUtils.parse("arn:aws:events:::aws-sdk:sqs:sendMessage"));
 
         assertEquals(new UniversalTargets.Action("sqs", "sendMessage"), action);
-        assertTrue(action.isSqsSendMessage());
+        assertEquals("aws-sdk:sqs:sendMessage", action.toString());
     }
 
     @ParameterizedTest
@@ -203,6 +203,8 @@ class UniversalTargetsTest {
                 inputError("eventbridgev2", "putEvents", "{\"EventBusArn\":\"a\",\"Entries\":[]}"));
         assertEquals("The api eventbridgev2:putRawEvents is not yet available as a USI target",
                 inputError("eventbridgev2", "putRawEvents", "{\"EventBusArn\":\"a\",\"Entries\":[]}"));
+        assertEquals("The api eventbridgev2:deleteEventBus is not yet available as a USI target",
+                inputError("eventbridgev2", "deleteEventBus", "{\"EventBusArn\":\"a\"}"));
         assertEquals("getItem API is not supported",
                 inputError("dynamodb", "getItem", "{\"TableName\":\"t\",\"Key\":{}}"));
         assertEquals("UniversalTargetParameters.Input is missing required field(s): TableName, Key",

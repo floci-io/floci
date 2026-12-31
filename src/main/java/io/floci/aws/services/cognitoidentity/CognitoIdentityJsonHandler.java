@@ -3,6 +3,8 @@ package io.floci.aws.services.cognitoidentity;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.NoAuthOperations;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
@@ -31,16 +33,24 @@ import java.util.Map;
 @ApplicationScoped
 public class CognitoIdentityJsonHandler {
 
+    private static final String TARGET_PREFIX = "AWSCognitoIdentityService.";
+
     private final CognitoIdentityService cognitoIdentityService;
     private final ObjectMapper objectMapper;
+    private final RequestContext requestContext;
 
     @Inject
-    public CognitoIdentityJsonHandler(CognitoIdentityService cognitoIdentityService, ObjectMapper objectMapper) {
+    public CognitoIdentityJsonHandler(CognitoIdentityService cognitoIdentityService, ObjectMapper objectMapper,
+                                      RequestContext requestContext) {
         this.cognitoIdentityService = cognitoIdentityService;
         this.objectMapper = objectMapper;
+        this.requestContext = requestContext;
     }
 
     public Response handle(String action, JsonNode request, String region) throws Exception {
+        if (!NoAuthOperations.target(TARGET_PREFIX + action)) {
+            cognitoIdentityService.refuseIdentityCredentials(requestContext.getAccessKeyId());
+        }
         return switch (action) {
             case "CreateIdentityPool" -> Response.ok(
                     identityPoolNode(cognitoIdentityService.createIdentityPool(parsePool(request), region))).build();
@@ -202,15 +212,38 @@ public class CognitoIdentityJsonHandler {
             }
 
             case "UnlinkIdentity" -> {
-                CognitoIdentityRequestShapes.checkUnlinkIdentity(request);
+                CognitoIdentityRequestShapes.checkWithLogins(action, request, List.of("IdentityId"),
+                        List.of("LoginsToRemove"));
                 cognitoIdentityService.unlinkIdentity(text(request, "IdentityId"),
                         strictStringMap(request.get("Logins"), "Logins"), stringList(request.get("LoginsToRemove")),
                         region);
                 yield Response.ok().build();
             }
 
+            case "GetOpenIdToken" -> {
+                CognitoIdentityRequestShapes.checkWithLogins(action, request, List.of("IdentityId"), List.of());
+                yield Response.ok(openIdTokenNode(cognitoIdentityService.getOpenIdToken(text(request, "IdentityId"),
+                        strictStringMap(request.get("Logins"), "Logins"), region))).build();
+            }
+
+            case "GetCredentialsForIdentity" -> {
+                CognitoIdentityRequestShapes.checkWithLogins(action, request, List.of("IdentityId"),
+                        List.of("CustomRoleArn"));
+                CognitoIdentityService.IdentityCredentials result = cognitoIdentityService.getCredentialsForIdentity(
+                        text(request, "IdentityId"), strictStringMap(request.get("Logins"), "Logins"),
+                        text(request, "CustomRoleArn"), region);
+                ObjectNode response = objectMapper.createObjectNode();
+                response.put("IdentityId", result.identityId());
+                ObjectNode credentials = response.putObject("Credentials");
+                credentials.put("AccessKeyId", result.session().accessKeyId());
+                credentials.put("SecretKey", result.session().secretKey());
+                credentials.put("SessionToken", result.session().sessionToken());
+                credentials.put("Expiration", EpochSeconds.fromInstant(result.session().expiration()));
+                yield Response.ok(response).build();
+            }
+
             case "GetOpenIdTokenForDeveloperIdentity" -> {
-                CognitoIdentityService.DeveloperOpenIdToken result =
+                CognitoIdentityService.OpenIdToken result =
                         cognitoIdentityService.getOpenIdTokenForDeveloperIdentity(
                                 text(request, "IdentityPoolId"),
                                 text(request, "IdentityId"),
@@ -218,15 +251,19 @@ public class CognitoIdentityJsonHandler {
                                 strictStringMap(request.get("PrincipalTags"), "PrincipalTags"),
                                 longValue(request, "TokenDuration"),
                                 region);
-                ObjectNode response = objectMapper.createObjectNode();
-                response.put("IdentityId", result.identityId());
-                response.put("Token", result.token());
-                yield Response.ok(response).build();
+                yield Response.ok(openIdTokenNode(result)).build();
             }
 
             default -> throw new AwsException("UnknownOperationException",
                     "Operation " + action + " is not supported by floci", 400);
         };
+    }
+
+    private ObjectNode openIdTokenNode(CognitoIdentityService.OpenIdToken result) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("IdentityId", result.identityId());
+        response.put("Token", result.token());
+        return response;
     }
 
     private static void putIdentity(ObjectNode node, PooledIdentity identity) {
@@ -244,7 +281,8 @@ public class CognitoIdentityJsonHandler {
         pool.setIdentityPoolId(text(request, "IdentityPoolId"));
         pool.setIdentityPoolName(text(request, "IdentityPoolName"));
         pool.setAllowUnauthenticatedIdentities(requiredBool(request, "AllowUnauthenticatedIdentities"));
-        pool.setAllowClassicFlow(JsonNodes.asBoolean(request.path("AllowClassicFlow"), false));
+        JsonNode allowClassicFlow = request.path("AllowClassicFlow");
+        pool.setAllowClassicFlow(allowClassicFlow.isBoolean() ? allowClassicFlow.booleanValue() : null);
         pool.setSupportedLoginProviders(stringMap(request.get("SupportedLoginProviders")));
         pool.setDeveloperProviderName(text(request, "DeveloperProviderName"));
         pool.setOpenIdConnectProviderArns(stringList(request.get("OpenIdConnectProviderARNs")));
@@ -271,7 +309,9 @@ public class CognitoIdentityJsonHandler {
         node.put("IdentityPoolId", pool.getIdentityPoolId());
         node.put("IdentityPoolName", pool.getIdentityPoolName());
         node.put("AllowUnauthenticatedIdentities", pool.isAllowUnauthenticatedIdentities());
-        node.put("AllowClassicFlow", pool.isAllowClassicFlow());
+        if (pool.getAllowClassicFlow() != null) {
+            node.put("AllowClassicFlow", pool.getAllowClassicFlow());
+        }
         node.set("SupportedLoginProviders", objectMapper.valueToTree(pool.getSupportedLoginProviders()));
         if (pool.getDeveloperProviderName() != null) {
             node.put("DeveloperProviderName", pool.getDeveloperProviderName());

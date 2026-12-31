@@ -638,6 +638,9 @@ def vendored_service(namespace: str) -> dict:
                            "byClient": by_client, "storedMembers": stored_members, "of": of, "flags": flags,
                            "sources": sources},
                           granted["model"])
+        for entry in document.get("sourceKeys", []):
+            # What an operation whose request has no member of the key takes for it from what it names.
+            sources.setdefault(entry["key"], []).extend(entry["sources"])
         for entry in document.get("forwarded", []):
             # A key the page says holds a value only on a call a service makes for a principal.
             if "value" in entry:
@@ -1934,13 +1937,20 @@ def render(document: dict) -> str:
 
 def _source_resource(resource) -> bool:
     """Whether a `sourceMembers` resource is one `source_members` writes: a type and the members filling its
-    variables, or the types an ARN a member gives may be of and that member."""
+    variables, the types an ARN a member gives may be of and that member, or a type its service finds by the one member
+    and when the request leaves another out."""
     if not isinstance(resource, dict):
         return False
     if set(resource) == {"type", "fill"}:
         return isinstance(resource["type"], str) and bool(resource["type"]) \
             and isinstance(resource["fill"], dict) and bool(resource["fill"]) \
             and all(isinstance(part, str) and part for pair in resource["fill"].items() for part in pair)
+    if "find" in resource:
+        return {"type", "fill", "find"} <= set(resource) <= FOUND_SOURCE_KEYS \
+            and isinstance(resource["type"], str) and bool(resource["type"]) and resource["fill"] == {} \
+            and isinstance(resource["find"], list) and len(resource["find"]) == 1 \
+            and isinstance(resource["find"][0], str) and bool(resource["find"][0]) \
+            and all(isinstance(resource.get(part, {}), dict) for part in ("when", "unless"))
     return set(resource) == {"types", "arn"} and isinstance(resource["arn"], str) and bool(resource["arn"]) \
         and isinstance(resource["types"], list) and bool(resource["types"]) \
         and all(isinstance(kind, str) and kind for kind in resource["types"])
@@ -2620,6 +2630,8 @@ PLACING_VARIABLES = ("Partition", "Region", "Account")
 # What a resource of the request resources table gives besides what names it: the action of an operation's part it is
 # checked for, whether the request makes it, the APIs reading it, and when it is checked at all.
 JOINED_RESOURCE_KEYS = {"type", "fill", "arnOf", "defaults", "action", "made", "apis", "when", "unless"}
+# The parts of a resource its service finds by one member, as `source_members` writes it: that member, and when read.
+FOUND_SOURCE_KEYS = {"type", "fill", "find", "when", "unless"}
 
 
 def _own_variables(arn_format: str) -> list[str]:
@@ -2703,9 +2715,14 @@ def source_members(actions: dict[str, list[str]], members: dict[str, dict[str, l
     resource filled from it, else the type whose ARN ends in the variable every resource of the namespace fills from a
     member of that name (CreateDBInstanceReadReplica's `SourceDBInstanceIdentifier`, a `db`, as a
     RestoreDBInstanceToPointInTime's names it); one giving an ARN as the action's own resource giving it is
-    (`SourceDBInstanceAutomatedBackupsArn`). A member no resource of the table names gives none here
-    (`SourceDbiResourceId`, a DB instance's resource ID, which no ARN holds), and a key the action takes no member of
-    fails the run (`sourceMembers`)."""
+    (`SourceDBInstanceAutomatedBackupsArn`), beside the resource it fills a variable of where it gives both
+    (RestoreDBClusterFromSnapshot's `SnapshotIdentifier`, a DB cluster snapshot's name or ARN, or a DB snapshot's
+    ARN); one its service finds a resource by, the resource as the action's own
+    finds it (`SourceDbiResourceId`, a DB instance's resource ID, which no ARN holds, read only where the request leaves
+    `SourceDBInstanceIdentifier` out). A member no resource of the table names gives none here. A source standing in
+    for no member of the request (`given` None, RestoreDBClusterFromSnapshot's storage, which its request carries no
+    member of) gives the key always; a key the action takes no member of fails the run otherwise, and so does one it
+    takes a member of given as none (`sourceMembers`)."""
     table = _request_resources()
     formats, operations = table["arnFormats"], table["operations"]
     filled: dict[str, dict[str, set[str]]] = {}
@@ -2718,9 +2735,10 @@ def source_members(actions: dict[str, list[str]], members: dict[str, dict[str, l
         for key, sources in sorted(service["sources"].items()):
             for source in sources:
                 action = f"{namespace}:{source['operation']}"
-                if key not in actions.get(action, ()) or key not in members.get(action, {}):
+                alone = "given" in source and source["given"] is None
+                if key not in actions.get(action, ()) or (key in members.get(action, {})) == alone:
                     raise ValueError(f"a vendored page says what {action} takes for {key} from what it names, and the "
-                                     f"action takes no member of the key")
+                                     f"action takes {'a' if alone else 'no'} member of the key")
                 rows = [row for row in operations.get(action, {}).get("resources", [])
                         if row.get("action", action) == action]
                 named = []
@@ -2729,11 +2747,18 @@ def source_members(actions: dict[str, list[str]], members: dict[str, dict[str, l
                                              filled.get(namespace, {}))
                     arns = [row for row in rows if row.get("arn") == given["member"]]
                     unread = sorted({part for row in arns for part in row} - {"action", "apis", "arn", "types"})
-                    if resource is None and unread:
+                    if unread:
                         raise ValueError(f"{action} names a source of {key} by the ARN {given['member']} gives in a "
                                          f"resource giving {unread}, which no source reads")
-                    named += [resource] if resource is not None else [{"types": row["types"], "arn": row["arn"]}
-                                                                      for row in arns]
+                    finding = [row for row in rows if row.get("find") == [given["member"]] and "type" in row
+                               and not row.get("fill")]
+                    unread = sorted({part for row in finding for part in row} - FOUND_SOURCE_KEYS - {"action", "apis"})
+                    if resource is None and not arns and unread:
+                        raise ValueError(f"{action} names a source of {key} found by {given['member']} in a "
+                                         f"resource giving {unread}, which no source reads")
+                    given_arns = [{"types": row["types"], "arn": row["arn"]} for row in arns]
+                    named += ([resource] if resource is not None else []) + given_arns if resource is not None or arns \
+                        else [{part: row[part] for part in sorted(FOUND_SOURCE_KEYS) if part in row} for row in finding]
                 if named:
                     found.setdefault(action, {})[key] = {"member": source["recorded"],
                                                          **({"unset": source["unset"]} if "unset" in source else {}),
@@ -3568,10 +3593,13 @@ def verify_condition_sources() -> list[str]:
                     *PARAMETER_SOURCES.values(), {"source": ATTRIBUTE_KEY_SOURCE, "fetcher": fetch_ec2_attribute_key},
                     *({"source": fetcher.OUTPUT, "fetcher": fetcher} for fetcher in AVAILABLE_KEY_FETCHERS)]:
         fetcher = granted["fetcher"]
-        # A fetcher reading several pages names them all, in the order its `stale` takes them.
+        # A fetcher reading several pages names them all, in the order its `stale` takes them, and one fetching them
+        # itself gives them in that order (`fetch_all`): RDS's reads the code of each operation botocore gives a
+        # source member, beside its pages.
         urls = fetcher.PAGES if hasattr(fetcher, "PAGES") else (fetcher.PAGE,)
         try:
-            pages = [fetcher.fetch_url(page_url) for page_url in urls]
+            pages = list(fetcher.fetch_all()) if hasattr(fetcher, "fetch_all") \
+                else [fetcher.fetch_url(page_url) for page_url in urls]
         except OSError as e:
             problems.append(f"could not read {', '.join(urls)} ({e})")
             continue
