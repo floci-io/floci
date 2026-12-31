@@ -873,6 +873,16 @@ class LambdaServiceTest {
     }
 
     @Test
+    void updateFunctionCodeResolvesNoDigestForAnImageItRefuses() {
+        ecrHoldingAppV1();
+        service.createFunction(REGION, imageRequest("img-refused", ECR_HOST + "app:v1"));
+        clearInvocations(ecr);
+        assertThrows(AwsException.class, () -> service.updateFunctionCode(REGION, "img-refused",
+                Map.of("ImageUri", ECR_HOST + "app:absent")));
+        verify(ecr, never()).ownImageDigest(any(), any());
+    }
+
+    @Test
     void createImageFunctionReadsAnImageWithNoTagAsLatest() {
         ecrHoldingAppV1();
         doAnswer(inv -> Optional.of("latest".equals(((EcrRegistryManager.EcrImage) inv.getArgument(0)).tag())))

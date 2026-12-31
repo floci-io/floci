@@ -205,21 +205,24 @@ public class EcrService implements ResourceProvider, Resettable {
         if (!registryManager.tryEnsureStarted()) {
             return Optional.empty();
         }
+        registryManager.ensureCatalogReconciled();
         try {
             Repository repo = requireRepo(image.repository(), image.registryId(), image.region());
-            String internal = resolveRegistryRepoName(repo.getRegistryId(), image.region(), image.repository());
+            // Strict: a catalog that cannot be read must not fall back to a namespaced name and HEAD the wrong path.
+            String internal = resolveRegistryRepoNameStrict(repo.getRegistryId(), image.region(), image.repository());
             String ref = image.digest() != null ? image.digest() : image.tag();
             return Optional.of(registryManager.httpClient().headManifestDigestStrict(internal, ref, null) != null);
         } catch (AwsException e) {
             if ("RepositoryNotFoundException".equals(e.getErrorCode())) {
-                return Optional.of(false);
+                // Until the catalog has been read, a repository the registry holds may have no metadata yet.
+                return registryManager.isCatalogReconciled() ? Optional.of(false) : Optional.empty();
             }
             throw e;
-        } catch (IOException e) {
-            LOG.debugv("Registry cannot say whether it holds {0}: {1}", image, e.getMessage());
-            return Optional.empty();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return Optional.empty();
+        } catch (Exception e) {
+            LOG.debugv("Registry cannot say whether it holds {0}: {1}", image, e.getMessage());
             return Optional.empty();
         }
     }

@@ -1146,10 +1146,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // The registry lookup can take seconds, so it runs before the lock rather than holding other updaters.
         // A dry run changes nothing, so it resolves no digest, but AWS still validates its image.
         String imageUri = (String) request.get("ImageUri");
-        String resolvedImageUri = imageUri != null && !booleanMember(request, "DryRun")
-                ? resolveImageUri(imageUri) : null;
         // Thrown inside the lock after the revision check, so a stale RevisionId still wins over a bad image.
         AwsException imageRefusal = imageUri != null ? checkSourceImage(region, imageUri) : null;
+        String resolvedImageUri = imageUri != null && imageRefusal == null && !booleanMember(request, "DryRun")
+                ? resolveImageUri(imageUri) : null;
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             // Read again under the lock: a DeleteFunction during the lookup must not be undone by saving the old object.
             return updateFunctionCodeLocked(region, getFunction(region, functionName), request, resolvedImageUri,
