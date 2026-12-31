@@ -109,14 +109,17 @@ class ElbV2DeregistrationDelayIntegrationTest {
 
     @AfterEach
     void stopLoadBalancer() throws Exception {
-        deleteListener(listenerArn);
-        deleteTargetGroup(targetGroupArn);
-        deleteLoadBalancer(loadBalancerArn);
-        elb.close();
-        http.close();
-        join(webSockets.close());
-        for (Backend backend : List.of(first, second)) {
-            join(backend.server().close());
+        try {
+            deleteListener(listenerArn);
+            deleteTargetGroup(targetGroupArn);
+            deleteLoadBalancer(loadBalancerArn);
+        } finally {
+            elb.close();
+            http.close();
+            join(webSockets.close());
+            for (Backend backend : List.of(first, second)) {
+                join(backend.server().close());
+            }
         }
     }
 

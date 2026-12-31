@@ -68,8 +68,9 @@ public class ElbV2TargetDrains {
     /**
      * Records a request or connection the load balancer opens to {@code target}, until {@link Connection#done}, or
      * answers null when {@code target} is no longer registered with {@code group}: one deregistered after a request
-     * picked it gets no new requests. It is recorded before the check, under the group's lock as a deregistration
-     * is, so a deregistration either finds it among what is open to the target or makes this answer null.
+     * picked it gets no new requests. It is recorded before the check, and deletion and a zero-delay deregistration
+     * publish the group's new target list before they collect connections, so either they find it among what is open
+     * to the target or this answers null. The list is volatile, so no group lock is taken here.
      */
     Connection open(String targetGroupArn, TargetDescription target, TargetGroup group) {
         Connection connection = new Connection(key(targetGroupArn, target, group));
@@ -78,11 +79,8 @@ public class ElbV2TargetDrains {
             held.add(connection);
             return held;
         });
-        boolean registered;
-        synchronized (group) {
-            registered = group.getTargets().stream()
-                    .anyMatch(candidate -> ElbV2HealthChecker.sameTarget(candidate, target, group));
-        }
+        boolean registered = group.getTargets().stream()
+                .anyMatch(candidate -> ElbV2HealthChecker.sameTarget(candidate, target, group));
         if (!registered) {
             connection.done();
             return null;
@@ -117,13 +115,14 @@ public class ElbV2TargetDrains {
         /**
          * Says how to close this request or connection, in place of what was said before, as it moves from the
          * target's address to a request and then to a tunnel. It is closed at once when its target's delay has
-         * already run out.
+         * already run out, and answers whether it was already closed or done, so the action ran at once or is not
+         * needed.
          */
-        void closeWith(Runnable action) {
+        boolean closeWith(Runnable action) {
             boolean closeNow;
             synchronized (this) {
                 if (done) {
-                    return;
+                    return true;
                 }
                 closer = action;
                 closeNow = closed;
@@ -131,6 +130,7 @@ public class ElbV2TargetDrains {
             if (closeNow) {
                 action.run();
             }
+            return closeNow;
         }
 
         /**

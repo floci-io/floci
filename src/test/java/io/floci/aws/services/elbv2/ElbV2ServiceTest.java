@@ -139,6 +139,44 @@ class ElbV2ServiceTest {
     }
 
     @Test
+    void drainSettingsMustBeInRangeAndBooleans() {
+        String arn = createTargetGroup("drain-settings");
+        service.modifyTargetGroupAttributes(REGION, arn, Map.of(
+                "deregistration_delay.timeout_seconds", "30",
+                "deregistration_delay.connection_termination.enabled", "true"));
+        String delay = "deregistration_delay.timeout_seconds";
+        for (String bad : List.of("soon", "-5", "86400", "+30")) {
+            assertRefused("ValidationError",
+                    "The value of '" + delay + "' must be a whole number of seconds between 0 and 3600, but was '"
+                            + bad + "'",
+                    () -> service.modifyTargetGroupAttributes(REGION, arn,
+                            Map.of(delay, bad, "stickiness.enabled", "true")));
+        }
+        assertRefused("ValidationError",
+                "The value of 'deregistration_delay.connection_termination.enabled' must be 'true' or 'false', "
+                        + "but was 'yes'",
+                () -> service.modifyTargetGroupAttributes(REGION, arn,
+                        Map.of("deregistration_delay.connection_termination.enabled", "yes")));
+
+        Map<String, String> attributes = service.describeTargetGroupAttributes(REGION, arn);
+        assertEquals("30", attributes.get(delay));
+        assertEquals("true", attributes.get("deregistration_delay.connection_termination.enabled"));
+        assertEquals("false", attributes.get("stickiness.enabled"));
+    }
+
+    @Test
+    void restoringSavedTargetGroupAttributesAllowsValuesAnEarlierVersionStored() {
+        String arn = createTargetGroup("restore-attributes");
+        service.restoreTargetGroupAttributes(REGION, arn, Map.of(
+                "deregistration_delay.timeout_seconds", "soon",
+                "deregistration_delay.connection_termination.enabled", "yes"));
+
+        Map<String, String> attributes = service.describeTargetGroupAttributes(REGION, arn);
+        assertEquals("soon", attributes.get("deregistration_delay.timeout_seconds"));
+        assertEquals("yes", attributes.get("deregistration_delay.connection_termination.enabled"));
+    }
+
+    @Test
     void targetGroupAttributeUpdateLeavesTheMapAReaderHoldsUntouched() {
         String arn = createTargetGroup("attribute-snapshot");
         TargetGroup group = service.getTargetGroup(REGION, arn);
@@ -1715,8 +1753,9 @@ class ElbV2ServiceTest {
     @ParameterizedTest
     @ValueSource(strings = {"0", "-5", "soon"})
     void withoutADelayATargetLeavesAtOnceAndWhatIsOpenToItCloses(String delay) {
-        DrainingGroup group = drainingGroup(delay).deregister();
+        DrainingGroup group = drainingGroupWithStoredDelay(createTargetGroup("draining-tg"), delay).deregister();
 
+        assertEquals(Boolean.FALSE, group.targetRegisteredWhenClosed().get());
         assertTrue(group.health().isEmpty());
         assertEquals(1, group.closed().get());
         assertEquals(0, group.timers().pending());
@@ -1724,7 +1763,7 @@ class ElbV2ServiceTest {
 
     @Test
     void aDelayAboveAnHourDrainsForAnHour() {
-        DrainingGroup group = drainingGroup("86400").deregister();
+        DrainingGroup group = drainingGroupWithStoredDelay(createTargetGroup("draining-tg"), "86400").deregister();
 
         group.advance(3599);
         assertDraining(group.health());
@@ -1770,19 +1809,14 @@ class ElbV2ServiceTest {
 
     @Test
     void deletingTheGroupClosesWhatIsOpenToItsRegisteredTargetsAndRefusesNewRequests() {
-        ElbV2DrainTimers timers = drainTimers(service);
-        String arn = createTargetGroup("deleted-with-open-connection");
-        TargetDescription target = target("i-open", 9999);
-        service.registerTargets(REGION, arn, List.of(target));
-        TargetGroup group = service.getTargetGroup(REGION, arn);
-        AtomicInteger closed = new AtomicInteger();
-        timers.drains.open(arn, target, group).closeWith(closed::incrementAndGet);
+        DrainingGroup group = drainingGroup(createTargetGroup("deleted-with-open-connection"), "60");
 
-        service.deleteTargetGroup(REGION, arn);
+        service.deleteTargetGroup(REGION, group.arn());
 
-        assertEquals(1, closed.get());
-        assertTrue(group.getTargets().isEmpty());
-        assertNull(timers.drains.open(arn, target, group));
+        assertEquals(1, group.closed().get());
+        assertEquals(Boolean.FALSE, group.targetRegisteredWhenClosed().get());
+        assertTrue(group.group().getTargets().isEmpty());
+        assertNull(group.timers().drains.open(group.arn(), group.target(), group.group()));
     }
 
     @Test
@@ -1848,7 +1882,8 @@ class ElbV2ServiceTest {
      * the load balancer closes it.
      */
     private record DrainingGroup(ElbV2Service service, ElbV2DrainTimers timers, String arn, TargetGroup group,
-                                 TargetDescription target, AtomicInteger closed) {
+                                 TargetDescription target, AtomicInteger closed,
+                                 AtomicReference<Boolean> targetRegisteredWhenClosed) {
 
         DrainingGroup deregister() {
             service.deregisterTargets(REGION, arn, List.of(target));
@@ -1874,14 +1909,34 @@ class ElbV2ServiceTest {
     }
 
     private DrainingGroup drainingGroup(String arn, String delaySeconds) {
-        ElbV2DrainTimers timers = drainTimers(service);
         setDeregistrationDelay(service, arn, delaySeconds);
+        return openDrainingGroup(arn);
+    }
+
+    /** A group whose stored delay bypasses validation, as one an earlier version saved could hold. */
+    private DrainingGroup drainingGroupWithStoredDelay(String arn, String delaySeconds) {
+        service.getTargetGroup(REGION, arn).getAttributes()
+                .put("deregistration_delay.timeout_seconds", delaySeconds);
+        return openDrainingGroup(arn);
+    }
+
+    /**
+     * A group with {@code i-draining} registered and one connection open to it, which counts in {@code closed} how
+     * often the load balancer closes it and records in {@code targetRegisteredWhenClosed} whether the group still
+     * listed the target then.
+     */
+    private DrainingGroup openDrainingGroup(String arn) {
+        ElbV2DrainTimers timers = drainTimers(service);
         TargetDescription target = target("i-draining", 9999);
         service.registerTargets(REGION, arn, List.of(target));
         TargetGroup group = service.getTargetGroup(REGION, arn);
         AtomicInteger closed = new AtomicInteger();
-        timers.drains.open(arn, target, group).closeWith(closed::incrementAndGet);
-        return new DrainingGroup(service, timers, arn, group, target, closed);
+        AtomicReference<Boolean> targetRegisteredWhenClosed = new AtomicReference<>();
+        timers.drains.open(arn, target, group).closeWith(() -> {
+            closed.incrementAndGet();
+            targetRegisteredWhenClosed.set(!group.getTargets().isEmpty());
+        });
+        return new DrainingGroup(service, timers, arn, group, target, closed, targetRegisteredWhenClosed);
     }
 
     /** Drains on a clock the test moves, for the targets {@code on} deregisters. */

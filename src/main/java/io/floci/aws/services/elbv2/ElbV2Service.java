@@ -937,12 +937,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         // Deleting the group ends the drains of its targets, closes what is open to them, and refuses new requests.
         List<ElbV2TargetDrains.Connection> cut = new ArrayList<>();
         synchronized (tg) {
-            for (TargetDescription target : tg.getTargets()) {
-                cut.addAll(connectionsToClose(arn, target, tg));
-            }
-            tg.getDrainingTargets().forEach(target -> cut.addAll(connectionsToClose(arn, target.getTarget(), tg)));
+            List<TargetDescription> registered = new ArrayList<>(tg.getTargets());
+            List<DrainingTarget> drainingTargets = new ArrayList<>(tg.getDrainingTargets());
             tg.setTargets(new ArrayList<>());
             tg.setDrainingTargets(new ArrayList<>());
+            for (TargetDescription target : registered) {
+                cut.addAll(connectionsToClose(arn, target, tg));
+            }
+            drainingTargets.forEach(target -> cut.addAll(connectionsToClose(arn, target.getTarget(), tg)));
         }
         cut.forEach(ElbV2TargetDrains.Connection::close);
     }
@@ -1116,12 +1118,47 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     public void modifyTargetGroupAttributes(String region, String arn, Map<String, String> newAttrs) {
         TargetGroup tg = requireTargetGroup(region, arn);
         requireBooleanAttribute(newAttrs, ElbV2DataPlane.LAMBDA_MULTI_VALUE_HEADERS_ATTRIBUTE);
+        requireBooleanAttribute(newAttrs, ElbV2DefaultAttributes.CONNECTION_TERMINATION);
+        requireDeregistrationDelay(newAttrs);
+        putTargetGroupAttributes(region, tg, newAttrs);
+    }
+
+    /**
+     * Puts back target group attributes a failed CloudFormation update had changed, including a value an earlier
+     * version stored that {@link #modifyTargetGroupAttributes} now refuses.
+     */
+    public void restoreTargetGroupAttributes(String region, String arn, Map<String, String> attributes) {
+        putTargetGroupAttributes(region, requireTargetGroup(region, arn), attributes);
+    }
+
+    private void putTargetGroupAttributes(String region, TargetGroup tg, Map<String, String> newAttrs) {
         synchronized (tg) {
             // Published as a new map: a request on a listener reads the attributes without this lock.
             Map<String, String> updated = new LinkedHashMap<>(tg.getAttributes());
             updated.putAll(newAttrs);
             tg.setAttributes(updated);
             persistRegion(targetGroups, region);
+        }
+    }
+
+    /** Refuses a {@code deregistration_delay.timeout_seconds} that is not a whole number of seconds from 0 to 3600. */
+    private static void requireDeregistrationDelay(Map<String, String> attributes) {
+        String value = attributes.get(ElbV2DefaultAttributes.DEREGISTRATION_DELAY);
+        if (value == null) {
+            return;
+        }
+        boolean valid = !value.isEmpty() && value.chars().allMatch(c -> c >= '0' && c <= '9');
+        if (valid) {
+            try {
+                valid = Long.parseLong(value) <= MAX_DEREGISTRATION_DELAY_SECONDS;
+            } catch (NumberFormatException e) {
+                valid = false;
+            }
+        }
+        if (!valid) {
+            throw new AwsException("ValidationError",
+                    "The value of '" + ElbV2DefaultAttributes.DEREGISTRATION_DELAY
+                            + "' must be a whole number of seconds between 0 and 3600, but was '" + value + "'", 400);
         }
     }
 
@@ -1664,6 +1701,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         synchronized (tg) {
             List<TargetDescription> registered = new ArrayList<>(tg.getTargets());
             List<DrainingTarget> drainingTargets = new ArrayList<>(tg.getDrainingTargets());
+            List<TargetDescription> immediate = new ArrayList<>();
             for (TargetDescription t : targets) {
                 List<TargetDescription> deregistered = registered.stream()
                         .filter(e -> ElbV2HealthChecker.sameTarget(e, t, tg))
@@ -1671,7 +1709,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 registered.removeAll(deregistered);
                 for (TargetDescription target : deregistered) {
                     if (until == null) {
-                        cut.addAll(connectionsToClose(tgArn, target, tg));
+                        immediate.add(target);
                     } else {
                         drainingTargets.add(new DrainingTarget(target, until));
                         draining = true;
@@ -1680,13 +1718,15 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             }
             tg.setTargets(registered);
             tg.setDrainingTargets(drainingTargets);
+            for (TargetDescription target : immediate) {
+                cut.addAll(connectionsToClose(tgArn, target, tg));
+            }
             persistRegion(targetGroups, region);
             healthChecker.removeTargets(tgArn, targets, tg);
         }
         cut.forEach(ElbV2TargetDrains.Connection::close);
         if (draining) {
-            drains.at(until, () -> RequestScopes.runAs(AwsArnUtils.parse(tgArn).accountId(),
-                    () -> endDrains(region, tgArn)));
+            scheduleEndDrains(region, tgArn, until);
         }
     }
 
@@ -1760,9 +1800,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
         String tgArn = tg.getTargetGroupArn();
         for (Instant until : ends) {
-            drains.at(until, () -> RequestScopes.runAs(AwsArnUtils.parse(tgArn).accountId(),
-                    () -> endDrains(region, tgArn)));
+            scheduleEndDrains(region, tgArn, until);
         }
+    }
+
+    /** Runs {@link #endDrains} for {@code tgArn} once {@code until} comes, in the target group's account. */
+    private void scheduleEndDrains(String region, String tgArn, Instant until) {
+        drains.at(until, () -> RequestScopes.runAs(AwsArnUtils.parse(tgArn).accountId(),
+                () -> endDrains(region, tgArn)));
     }
 
     /**

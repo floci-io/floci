@@ -73,10 +73,13 @@ final class ElbV2Http2Targets {
                  ElbV2TargetDrains.Connection connection) {
         client.request(target)
                 .onSuccess(upstream -> {
-                    connection.closeWith(() -> {
+                    if (connection.closeWith(() -> {
                         upstream.reset(CANCEL);
                         connection.done();
-                    });
+                    })) {
+                        failed(req, accessLog, new AtomicBoolean(req.response().closed()), connection);
+                        return;
+                    }
                     exchange(req, upstream, authority, forwarded, cookies, accessLog, connection);
                 })
                 .onFailure(error -> {
@@ -113,7 +116,10 @@ final class ElbV2Http2Targets {
         if (streams(req)) {
             upstream.writeHead();
         }
-        req.pipe().endOnFailure(false).to(upstream).onFailure(error -> upstream.reset(CANCEL));
+        req.pipe().endOnFailure(false).to(upstream).onFailure(error -> {
+            upstream.reset(CANCEL);
+            connection.done();
+        });
     }
 
     /**

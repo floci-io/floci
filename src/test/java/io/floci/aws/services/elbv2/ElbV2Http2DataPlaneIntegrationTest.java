@@ -3,6 +3,7 @@ package io.floci.aws.services.elbv2;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.aws.testing.AlbFixtures;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RdsMockProfile;
@@ -31,6 +32,7 @@ import io.vertx.core.net.NetServer;
 import io.vertx.core.net.PemKeyCertOptions;
 import io.vertx.core.net.SocketAddress;
 import jakarta.inject.Inject;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -48,6 +50,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -91,6 +94,9 @@ class ElbV2Http2DataPlaneIntegrationTest {
 
     @Inject
     AcmService acmService;
+
+    @Inject
+    ElbV2TargetDrains drains;
 
     @BeforeEach
     void createLoadBalancer() throws Exception {
@@ -235,6 +241,34 @@ class ElbV2Http2DataPlaneIntegrationTest {
 
         streaming.get(5, TimeUnit.SECONDS).end("data: one");
         assertEquals("data: one", await(body).toString());
+    }
+
+    @Test
+    void anOpenHttp2CallIsCutWhenTheTargetsDeregistrationDelayEnds() throws Exception {
+        int targetPort = target(false, request -> {
+            if ("/open".equals(request.path())) {
+                request.response().putHeader("Content-Type", "application/grpc").writeHead();
+            } else {
+                request.response().end();
+            }
+        });
+        String group = targetGroup("GRPC", "HTTP", targetPort);
+        AlbFixtures.setDeregistrationDelay(group, 2);
+        forwardTo(group);
+
+        HttpClientRequest call = await(client.request(grpc("/open")));
+        HttpClientResponse response = await(call.send(message("hello")));
+        assertEquals(200, response.statusCode());
+        Future<Buffer> body = response.body();
+        assertFalse(body.isComplete());
+
+        AlbFixtures.deregisterTarget(group, "127.0.0.1", targetPort);
+
+        ExecutionException failure = assertThrows(ExecutionException.class, () -> await(body));
+        assertEquals(INTERNAL_ERROR, assertInstanceOf(StreamResetException.class, failure.getCause()).getCode());
+        Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertTrue(drains.openTo(group, ElbV2ServiceTest.target("127.0.0.1", targetPort),
+                        new TargetGroup()).isEmpty()));
     }
 
     @Test

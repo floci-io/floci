@@ -67,14 +67,14 @@ class EcsLoadBalancerRegistrarTest {
         return createTargetGroup(name, targetType, "0");
     }
 
-    /** A target group with {@code deregistrationDelay} seconds of draining, or AWS's default when it is null. */
+    /** A target group whose stored {@code deregistrationDelay} seconds drain targets, or AWS's default when null. */
     private String createTargetGroup(String name, String targetType, String deregistrationDelay) {
         TargetGroup tg = elbV2Service.createTargetGroup(REGION, name, "HTTP", "HTTP1",
                 8080, "vpc-regtest", targetType,
                 null, null, true, null, null, null, null, null, null, null, Map.of());
         if (deregistrationDelay != null) {
-            elbV2Service.modifyTargetGroupAttributes(REGION, tg.getTargetGroupArn(),
-                    Map.of("deregistration_delay.timeout_seconds", deregistrationDelay));
+            elbV2Service.getTargetGroup(REGION, tg.getTargetGroupArn()).getAttributes()
+                    .put("deregistration_delay.timeout_seconds", deregistrationDelay);
         }
         return tg.getTargetGroupArn();
     }

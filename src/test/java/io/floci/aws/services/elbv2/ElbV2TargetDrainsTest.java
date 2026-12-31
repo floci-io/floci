@@ -7,10 +7,13 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.services.elbv2.ElbV2ServiceTest.target;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -99,21 +102,33 @@ class ElbV2TargetDrainsTest {
 
     @Test
     void aConnectionIsRecordedBeforeItChecksWhetherItsTargetIsStillRegistered() throws Exception {
-        AtomicReference<ElbV2TargetDrains.Connection> opened = new AtomicReference<>();
-        Thread worker = new Thread(() -> opened.set(drains.open(GROUP_ARN, TARGET, group)));
-        synchronized (group) {
-            worker.start();
-            long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-            while (drains.openTo(GROUP_ARN, TARGET, group).isEmpty() && System.nanoTime() < deadline) {
-                Thread.sleep(1);
+        AtomicReference<List<TargetDescription>> current = new AtomicReference<>(new ArrayList<>(List.of(TARGET, OTHER_PORT)));
+        CountDownLatch checking = new CountDownLatch(1);
+        CountDownLatch proceed = new CountDownLatch(1);
+        TargetGroup slowGroup = new TargetGroup() {
+            @Override
+            public List<TargetDescription> getTargets() {
+                checking.countDown();
+                try {
+                    proceed.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return current.get();
             }
-            assertEquals(1, drains.openTo(GROUP_ARN, TARGET, group).size());
-            group.setTargets(new ArrayList<>(List.of(OTHER_PORT)));
-        }
+        };
+        AtomicReference<ElbV2TargetDrains.Connection> opened = new AtomicReference<>();
+        Thread worker = new Thread(() -> opened.set(drains.open(GROUP_ARN, TARGET, slowGroup)));
+        worker.start();
+        assertTrue(checking.await(5, TimeUnit.SECONDS));
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertEquals(1, drains.openTo(GROUP_ARN, TARGET, slowGroup).size()));
+        current.set(new ArrayList<>(List.of(OTHER_PORT)));
+        proceed.countDown();
         worker.join(5000);
 
         assertNull(opened.get());
-        assertTrue(drains.openTo(GROUP_ARN, TARGET, group).isEmpty());
+        assertTrue(drains.openTo(GROUP_ARN, TARGET, slowGroup).isEmpty());
     }
 
     @Test
