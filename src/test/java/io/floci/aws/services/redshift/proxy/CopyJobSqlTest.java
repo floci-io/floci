@@ -122,6 +122,23 @@ class CopyJobSqlTest {
     @Test
     void storesOptionsThatAreOnlyValidatedWhenTheJobRuns() {
         assertThat(create("FORMAT AS PARQUET JOB CREATE j"), startsWith("CALL floci_internal.create_copy_job("));
+        assertThat(create("FORMAT AS AVRO 'auto' JOB CREATE j"), startsWith("CALL floci_internal.create_copy_job("));
+        assertThat(create("FORMAT AS CSV QUOTE '\"' JOB CREATE j"), startsWith("CALL floci_internal.create_copy_job("));
+        assertThat(create("FORMAT AS JSON 'auto' /* options */ NULL AS 'N/A' JOB CREATE j"),
+                startsWith("CALL floci_internal.create_copy_job("));
+        assertThat(create("FORMAT AS JSON 'auto' JOB CREATE j"), startsWith("CALL floci_internal.create_copy_job("));
+    }
+
+    @Test
+    void rejectsNullAsForOrdinaryJsonCopy() {
+        String reject = "CALL floci_internal.reject_copy_job(E'0A000', E'NULL AS is not supported with JSON COPY')";
+        assertThat(CopyJobSql.rewrite(COPY + " FORMAT AS JSON 'auto' /* options */ NULL AS 'N/A'", false),
+                equalTo(reject));
+        assertThat(CopyJobSql.rewrite(COPY + " NULL AS '' format as json 'AUTO IGNORECASE'", false),
+                equalTo(reject));
+        assertThat(CopyJobSql.rewrite(COPY + " FORMAT AS JSON 'auto'", false), not(containsString("reject_copy_job")));
+        assertThat(CopyJobSql.rewrite(COPY + " CSV NULL AS 'N/A'", false), not(containsString("reject_copy_job")));
+        assertThat(CopyJobSql.rewrite(COPY + " NULL AS 'N/A'", false), not(containsString("reject_copy_job")));
     }
 
     @Test

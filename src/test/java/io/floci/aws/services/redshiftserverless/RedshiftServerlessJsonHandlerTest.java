@@ -119,7 +119,7 @@ class RedshiftServerlessJsonHandlerTest {
         secret.setArn("arn:aws:secretsmanager:us-east-1:" + ACCOUNT_ID + ":secret:managed-admin-abcdef");
         when(secrets.createSecret(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(secret);
         RedshiftServerlessService service = new RedshiftServerlessService(storageFactory, regionResolver,
-                endpoints, runtime, config, new RedshiftServerlessAdminSecrets(secrets, mapper));
+                endpoints, runtime, config, new RedshiftServerlessAdminSecrets(secrets, mapper), false);
         AcmService acmService = mock(AcmService.class);
         RedshiftServerlessCustomDomainService customDomains =
                 new RedshiftServerlessCustomDomainService(storageFactory, service, acmService);

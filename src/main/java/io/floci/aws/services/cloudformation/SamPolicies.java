@@ -51,6 +51,21 @@ final class SamPolicies {
         return given(TABLE, "rolePolicies", "lambda_assume_role_policy").deepCopy();
     }
 
+    /** The trust policy of the role SAM creates for EventBridge Scheduler to run a {@code ScheduleV2} event. */
+    static JsonNode schedulerTrustPolicy() {
+        return given(TABLE, "rolePolicies", "scheduler_assume_role_policy").deepCopy();
+    }
+
+    /** The inline policy letting that role invoke {@code functionArn}, with {@code logicalId} in its name. */
+    static JsonNode functionInvokePolicy(String logicalId, JsonNode functionArn) {
+        return filled(given(TABLE, "rolePolicies", "lambda_invoke_function_role_policy"), logicalId, functionArn);
+    }
+
+    /** The inline policy letting that role send to its dead-letter queue, with {@code logicalId} in its name. */
+    static JsonNode queueSendPolicy(String logicalId, JsonNode queueArn) {
+        return filled(given(TABLE, "rolePolicies", "sqs_send_message_role_policy"), logicalId, queueArn);
+    }
+
     /**
      * The inline policy SAM adds to a function's execution role for an asynchronous invocation destination of
      * {@code type}, reaching {@code destination}, with {@code logicalId} in its name.

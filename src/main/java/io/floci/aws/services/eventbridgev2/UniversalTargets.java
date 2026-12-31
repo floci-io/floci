@@ -24,7 +24,6 @@ import java.util.regex.Pattern;
 final class UniversalTargets {
 
     static final String BLOCK = "UniversalTargetParameters";
-    static final String SQS_SEND_MESSAGE_ARN = "aws-sdk:sqs:sendMessage";
     static final int MAX_INPUT_LENGTH = 262144;
     static final String INPUT_PATH = "invokeConfiguration.universalTargetParameters.input";
 
@@ -38,8 +37,9 @@ final class UniversalTargets {
     /** The service and API action a universal target ARN names, as written. */
     record Action(String service, String name) {
 
-        boolean isSqsSendMessage() {
-            return "sqs".equals(service) && "sendMessage".equals(name);
+        @Override
+        public String toString() {
+            return PREFIX + ":" + service + ":" + name;
         }
     }
 
@@ -159,7 +159,7 @@ final class UniversalTargets {
         if ("eventbridge".equals(service) && (name.equals("putEvents") || name.equals("putPartnerEvents"))) {
             throw EventBridgeV2Service.invalidInput("aws-sdk:eventbridge:" + name + " API is not supported");
         }
-        if ("eventbridgev2".equals(service) && (name.equals("putEvents") || name.equals("putRawEvents"))) {
+        if ("eventbridgev2".equals(service)) {
             throw EventBridgeV2Service.invalidInput("The api eventbridgev2:" + name
                     + " is not yet available as a USI target");
         }

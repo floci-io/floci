@@ -805,27 +805,23 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (corsNode == null || corsNode.isNull()) {
             return null;
         }
-        JsonNode resolved = engine.resolveNode(corsNode);
-        if (!resolved.isObject()) {
+        JsonNode cors = engine.resolvePropertyShape(corsNode);
+        if (!cors.isObject() || CloudFormationTemplateEngine.callsIntrinsic(cors)) {
             return null;
         }
         Map<String, Object> out = new HashMap<>();
-        resolved.properties().forEach(e -> {
+        cors.properties().forEach(e -> {
+            if (e.getValue().isNull()) {
+                return;
+            }
             String key = e.getKey();
             String camel = key.isEmpty() || !Character.isUpperCase(key.charAt(0))
                     ? key
                     : Character.toLowerCase(key.charAt(0)) + key.substring(1);
-            JsonNode v = e.getValue();
-            if (v.isArray()) {
-                List<String> list = new ArrayList<>();
-                v.forEach(item -> list.add(JsonNodes.asText(item)));
-                out.put(camel, list);
-            } else if (v.isBoolean()) {
-                out.put(camel, v.booleanValue());
-            } else if (v.isNumber()) {
-                out.put(camel, v.numberValue());
-            } else if (!v.isNull()) {
-                out.put(camel, JsonNodes.asText(v));
+            switch (camel) {
+                case "maxAge" -> out.put(camel, ProvisionContext.resolveOptionalInt(cors, key, engine));
+                case "allowCredentials" -> out.put(camel, Boolean.parseBoolean(engine.resolve(e.getValue())));
+                default -> out.put(camel, CfnPropertyTypes.readStringList(key, e.getValue(), engine));
             }
         });
         return out;

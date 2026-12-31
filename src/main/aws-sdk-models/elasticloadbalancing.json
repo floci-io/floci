@@ -6,7 +6,7 @@
   "attachLoadBalancerToSubnets": {"input": "AttachLoadBalancerToSubnetsInput"},
   "configureHealthCheck": {"input": "ConfigureHealthCheckInput"},
   "createAppCookieStickinessPolicy": {"input": "CreateAppCookieStickinessPolicyInput"},
-  "createLBCookieStickinessPolicy": {"input": "CreateLBCookieStickinessPolicyInput"},
+  "createLBCookieStickinessPolicy": {"input": "CreateLBCookieStickinessPolicyInput", "sdkName": "CreateLbCookieStickinessPolicy"},
   "createLoadBalancer": {"input": "CreateAccessPointInput"},
   "createLoadBalancerListeners": {"input": "CreateLoadBalancerListenerInput"},
   "createLoadBalancerPolicy": {"input": "CreateLoadBalancerPolicyInput"},
@@ -27,7 +27,7 @@
   "modifyLoadBalancerAttributes": {"input": "ModifyLoadBalancerAttributesInput"},
   "registerInstancesWithLoadBalancer": {"input": "RegisterEndPointsInput"},
   "removeTags": {"input": "RemoveTagsInput"},
-  "setLoadBalancerListenerSSLCertificate": {"input": "SetLoadBalancerListenerSSLCertificateInput"},
+  "setLoadBalancerListenerSSLCertificate": {"input": "SetLoadBalancerListenerSSLCertificateInput", "sdkName": "SetLoadBalancerListenerSslCertificate"},
   "setLoadBalancerPoliciesForBackendServer": {"input": "SetLoadBalancerPoliciesForBackendServerInput"},
   "setLoadBalancerPoliciesOfListener": {"input": "SetLoadBalancerPoliciesOfListenerInput"}
  },

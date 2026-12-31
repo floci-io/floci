@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
@@ -309,6 +310,28 @@ class RedshiftDataApiIntegrationTest {
         Object count = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
                 "{\"Id\":\"" + countId + "\"}").then().statusCode(200).extract().path("Records[0][0].longValue");
         assertEquals(0, asInt(count));
+    }
+
+    @Test
+    void anAutoCommitBatchCommitsEachStatementAndRunsVacuum() {
+        executeAndWait("CREATE TABLE bac (id int)");
+
+        String id = RestAssuredJsonUtils.awsAction("RedshiftData", "BatchExecuteStatement", """
+                {"Sqls": ["INSERT INTO bac VALUES (1)", "INSERT INTO bac (nope) VALUES (2)", "VACUUM bac",
+                          "INSERT INTO bac VALUES (3)"],
+                 "ExecutionMode": "AUTO_COMMIT",
+                 "ClusterIdentifier": "%s", "DbUser": "admin", "Database": "dev", "WaitTimeSeconds": 30}
+                """.formatted(clusterId)).then().statusCode(200).extract().path("Id");
+
+        RestAssuredJsonUtils.awsAction("RedshiftData", "DescribeStatement", "{\"Id\":\"" + id + "\"}")
+                .then().statusCode(200)
+                .body("Status", is("FAILED"))
+                .body("Error", is("Failed SubQueries: [2]"))
+                .body("SubStatements.Status", contains("FINISHED", "FAILED", "FINISHED", "FINISHED"));
+        String countId = executeAndWait("SELECT count(*) AS c FROM bac");
+        Object count = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
+                "{\"Id\":\"" + countId + "\"}").then().statusCode(200).extract().path("Records[0][0].longValue");
+        assertEquals(2, asInt(count));
     }
 
     @Test

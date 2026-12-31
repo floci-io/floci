@@ -69,6 +69,15 @@ class SpectrumSqlParserTest {
     }
 
     @Test
+    void returnsEmptyForNonSpectrumSqlWithBackslashesNextToQuotes() {
+        for (String sql : List.of("SELECT E'a\\';b';", "SELECT e'a\\';b';", "SELECT E'a''b\\'c';", "SELECT E'a\\\\';",
+                "SELECT 'a\\';", "SELECT date'a\\';", "SELECT 1 /* E'a\\' */;", "SELECT $$ E'a\\' $$;",
+                "/* don't */ SELECT E'a\\';b';")) {
+            assertTrue(parser.parse(sql).isEmpty(), sql);
+        }
+    }
+
+    @Test
     void rejectsTrailingStatementsDuplicatePropertiesAndUnsupportedFormat() {
         assertThrows(SpectrumSqlException.class, () -> parser.parse(
                 "CREATE EXTERNAL SCHEMA s FROM DATA CATALOG DATABASE 'db' IAM_ROLE 'role'; SELECT 1"));

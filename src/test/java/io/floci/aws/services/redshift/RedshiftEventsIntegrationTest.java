@@ -269,6 +269,15 @@ class RedshiftEventsIntegrationTest {
                     assertEquals(2, subscriptionTags.size());
                     assertTrue(subscriptionTags.containsAll(List.of(updated, environment)));
 
+                    redshift.createTags(request -> request.resourceName(arn)
+                            .tags(Tag.builder().key("team").value("").build()));
+                    assertTrue(redshift.describeEventSubscriptions(request -> request
+                            .tagKeys("environment").tagValues("")).eventSubscriptionsList().stream()
+                            .map(EventSubscription::custSubscriptionId).noneMatch(name::equals));
+                    assertTrue(redshift.describeEventSubscriptions(request -> request
+                            .tagKeys("team").tagValues("other", "")).eventSubscriptionsList().stream()
+                            .map(EventSubscription::custSubscriptionId).anyMatch(name::equals));
+
                     redshift.deleteTags(request -> request.resourceName(arn).tagKeys("team"));
                     assertEquals(List.of(environment), redshift.describeTags(request -> request.resourceName(arn))
                             .taggedResources().stream().map(TaggedResource::tag).toList());

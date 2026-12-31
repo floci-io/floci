@@ -43,7 +43,7 @@
   "getTableMetadata": {"method": "GET", "uri": "/data-catalogs/{CatalogName}/databases/{DatabaseName}/tables/{TableName}", "input": "GetTableMetadataInput"},
   "getWorkGroup": {"method": "GET", "uri": "/workgroups/{WorkGroup}", "input": "GetWorkGroupInput"},
   "importNotebook": {"method": "POST", "uri": "/workgroups/{WorkGroup}/notebooks/import", "input": "ImportNotebookInput"},
-  "listApplicationDPUSizes": {"method": "GET", "uri": "/application-dpu-sizes", "input": "ListApplicationDPUSizesInput"},
+  "listApplicationDPUSizes": {"method": "GET", "uri": "/application-dpu-sizes", "input": "ListApplicationDPUSizesInput", "sdkName": "ListApplicationDpuSizes"},
   "listCalculationExecutions": {"method": "GET", "uri": "/sessions/{SessionId}/calculations", "input": "ListCalculationExecutionsRequest"},
   "listCapacityReservations": {"method": "GET", "uri": "/capacity-reservations", "input": "ListCapacityReservationsInput"},
   "listDataCatalogs": {"method": "GET", "uri": "/data-catalogs", "input": "ListDataCatalogsInput"},

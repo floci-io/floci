@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.testing.AwsTestClients;
@@ -17,6 +18,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+
+import static org.mockito.Mockito.mock;
 
 public final class LambdaLayerFixtures {
     private LambdaLayerFixtures() {}
@@ -51,7 +54,7 @@ public final class LambdaLayerFixtures {
         layersByAccount.forEach((account, layer) -> storage.putForAccount(account,
                 "layer::" + region + "::" + layer.getLayerName() + "::" + layer.getVersion(), layer));
         return new LambdaLayerService(new LambdaLayerStore(storage), null, null,
-                new RegionResolver("us-east-1", defaultAccount), null);
+                new RegionResolver("us-east-1", defaultAccount), null, mock(ServiceConfigAccess.class));
     }
 
     public static LambdaLayerVersion layer(String account, String region, String name, long version) {

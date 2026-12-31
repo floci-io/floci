@@ -42,7 +42,13 @@ final class CopyJobRunner {
             throw new S3TransferException("42704", "Copy job does not exist: " + name, null);
         }
         List<String> job = jobs.getFirst();
-        CopyStatementParser.S3Statement parsed = CopyStatementParser.parse(job.get(1));
+        CopyStatementParser.S3Statement parsed;
+        try {
+            parsed = CopyStatementParser.parseWithOptionErrors(job.get(1), null);
+        } catch (CopyStatementParser.UnsupportedCopyOptions e) {
+            throw new S3TransferException("0A000", "Copy job " + name + ": " + e.getMessage()
+                    + ". Recreate the job without NULL AS.", e);
+        }
         if (!(parsed instanceof CopyStatementParser.S3CopyFrom copy)) {
             throw new S3TransferException("0A000", "Unsupported COPY options in job " + name, null);
         }

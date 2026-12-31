@@ -2057,6 +2057,32 @@ class IamServiceTest {
     }
 
     /**
+     * A role Identity Center made before roles carried the mark is stored without it: marking it makes IAM refuse the
+     * account changes to it as to one Identity Center makes now. A role off Identity Center's path or without its
+     * prefix is left as it is, and a role already marked is not marked again.
+     */
+    @Test
+    void markingARoleOnIdentityCentersPathMakesItOneIdentityCenterMade() {
+        String roleName = "AWSReservedSSO_ReadOnly_0123456789abcdef";
+        iamService.createRole(roleName, "/aws-reserved/sso.amazonaws.com/eu-west-1/", EMPTY_POLICY_DOCUMENT, null, 0,
+                null);
+        iamService.createRole("AWSReservedSSO_Elsewhere_0123456789abcdef", "/", EMPTY_POLICY_DOCUMENT, null, 0, null);
+        iamService.createRole("Unprefixed", "/aws-reserved/sso.amazonaws.com/", EMPTY_POLICY_DOCUMENT, null, 0, null);
+
+        assertTrue(iamService.markIdentityCenterRole(roleName));
+
+        assertTrue(iamService.getRole(roleName).isIdentityCenterRole());
+        assertEquals("UnmodifiableEntity",
+                assertThrows(AwsException.class, () -> iamService.deleteRole(roleName)).getErrorCode());
+        assertFalse(iamService.markIdentityCenterRole(roleName));
+        assertFalse(iamService.markIdentityCenterRole("AWSReservedSSO_Elsewhere_0123456789abcdef"));
+        assertFalse(iamService.markIdentityCenterRole("Unprefixed"));
+        assertFalse(iamService.markIdentityCenterRole("AWSReservedSSO_Missing_0123456789abcdef"));
+        assertFalse(iamService.getRole("AWSReservedSSO_Elsewhere_0123456789abcdef").isIdentityCenterRole());
+        assertFalse(iamService.getRole("Unprefixed").isIdentityCenterRole());
+    }
+
+    /**
      * A role the account made is no role Identity Center made, on its path with its prefix too: the guide's error is
      * for "the roles which the IAM Identity Center service has created in the account".
      */

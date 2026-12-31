@@ -695,6 +695,15 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
                 .toList();
     }
 
+    /** A domain of the caller's account that uses a VPC, in any Region; empty when none does. */
+    public Optional<Domain> findVpcDomain() {
+        String accountId = regionResolver.getAccountId();
+        migrateLegacyDomainKeys(accountId);
+        return domainStore.scanForAccount(accountId, key -> true).stream()
+                .filter(d -> !d.isDeleted() && d.getVpcOptions() != null)
+                .findFirst();
+    }
+
     public List<Domain> listDomainNames(String engineType, String region) {
         String accountId = regionResolver.getAccountId();
         migrateLegacyDomainKeys(accountId);

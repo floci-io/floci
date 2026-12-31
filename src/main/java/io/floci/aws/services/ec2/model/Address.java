@@ -25,6 +25,8 @@ public class Address {
      * restore it after association re-points the EIP at a reachable address.
      */
     private String allocatedPublicIp;
+    // The service that allocated the address for itself, "rnat" for a regional NAT gateway; null for a caller's own.
+    private String serviceManaged;
     private List<Tag> tags = new ArrayList<>();
 
     public Address() {}
@@ -65,4 +67,7 @@ public class Address {
 
     public List<Tag> getTags() { return tags; }
     public void setTags(List<Tag> tags) { this.tags = tags; }
+
+    public String getServiceManaged() { return serviceManaged; }
+    public void setServiceManaged(String serviceManaged) { this.serviceManaged = serviceManaged; }
 }

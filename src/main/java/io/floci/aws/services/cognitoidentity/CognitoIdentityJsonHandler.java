@@ -3,6 +3,8 @@ package io.floci.aws.services.cognitoidentity;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.NoAuthOperations;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
@@ -31,16 +33,24 @@ import java.util.Map;
 @ApplicationScoped
 public class CognitoIdentityJsonHandler {
 
+    private static final String TARGET_PREFIX = "AWSCognitoIdentityService.";
+
     private final CognitoIdentityService cognitoIdentityService;
     private final ObjectMapper objectMapper;
+    private final RequestContext requestContext;
 
     @Inject
-    public CognitoIdentityJsonHandler(CognitoIdentityService cognitoIdentityService, ObjectMapper objectMapper) {
+    public CognitoIdentityJsonHandler(CognitoIdentityService cognitoIdentityService, ObjectMapper objectMapper,
+                                      RequestContext requestContext) {
         this.cognitoIdentityService = cognitoIdentityService;
         this.objectMapper = objectMapper;
+        this.requestContext = requestContext;
     }
 
     public Response handle(String action, JsonNode request, String region) throws Exception {
+        if (!NoAuthOperations.target(TARGET_PREFIX + action)) {
+            cognitoIdentityService.refuseIdentityCredentials(requestContext.getAccessKeyId());
+        }
         return switch (action) {
             case "CreateIdentityPool" -> Response.ok(
                     identityPoolNode(cognitoIdentityService.createIdentityPool(parsePool(request), region))).build();
@@ -214,6 +224,22 @@ public class CognitoIdentityJsonHandler {
                 CognitoIdentityRequestShapes.checkWithLogins(action, request, List.of("IdentityId"), List.of());
                 yield Response.ok(openIdTokenNode(cognitoIdentityService.getOpenIdToken(text(request, "IdentityId"),
                         strictStringMap(request.get("Logins"), "Logins"), region))).build();
+            }
+
+            case "GetCredentialsForIdentity" -> {
+                CognitoIdentityRequestShapes.checkWithLogins(action, request, List.of("IdentityId"),
+                        List.of("CustomRoleArn"));
+                CognitoIdentityService.IdentityCredentials result = cognitoIdentityService.getCredentialsForIdentity(
+                        text(request, "IdentityId"), strictStringMap(request.get("Logins"), "Logins"),
+                        text(request, "CustomRoleArn"), region);
+                ObjectNode response = objectMapper.createObjectNode();
+                response.put("IdentityId", result.identityId());
+                ObjectNode credentials = response.putObject("Credentials");
+                credentials.put("AccessKeyId", result.session().accessKeyId());
+                credentials.put("SecretKey", result.session().secretKey());
+                credentials.put("SessionToken", result.session().sessionToken());
+                credentials.put("Expiration", EpochSeconds.fromInstant(result.session().expiration()));
+                yield Response.ok(response).build();
             }
 
             case "GetOpenIdTokenForDeveloperIdentity" -> {

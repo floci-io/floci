@@ -2,7 +2,7 @@
  "metadata": {"protocol": "query", "apiVersion": "2011-06-15", "endpointPrefix": "sts"},
  "operations": {
   "assumeRole": {"input": "AssumeRoleRequest"},
-  "assumeRoleWithSAML": {"input": "AssumeRoleWithSAMLRequest"},
+  "assumeRoleWithSAML": {"input": "AssumeRoleWithSAMLRequest", "sdkName": "AssumeRoleWithSaml"},
   "assumeRoleWithWebIdentity": {"input": "AssumeRoleWithWebIdentityRequest"},
   "assumeRoot": {"input": "AssumeRootRequest"},
   "decodeAuthorizationMessage": {"input": "DecodeAuthorizationMessageRequest"},

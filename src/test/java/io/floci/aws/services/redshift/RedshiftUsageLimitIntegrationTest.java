@@ -78,7 +78,9 @@ class RedshiftUsageLimitIntegrationTest {
                 CreateUsageLimitResponse scaling = client.createUsageLimit(request -> request
                         .clusterIdentifier(cluster).featureType(UsageLimitFeatureType.CONCURRENCY_SCALING)
                         .limitType(UsageLimitLimitType.TIME).amount(60L).period(UsageLimitPeriod.WEEKLY)
-                        .breachAction(UsageLimitBreachAction.DISABLE));
+                        .breachAction(UsageLimitBreachAction.DISABLE)
+                        .tags(Tag.builder().key("note").value("").build(),
+                                Tag.builder().key("stage").value("prod").build()));
 
                 assertEquals(2, client.describeUsageLimits(request -> request.clusterIdentifier(cluster))
                         .usageLimits().size());
@@ -92,6 +94,14 @@ class RedshiftUsageLimitIntegrationTest {
                         .clusterIdentifier(cluster).tagKeys("team")).usageLimits()));
                 assertTrue(client.describeUsageLimits(request -> request.clusterIdentifier(cluster)
                         .tagValues("absent")).usageLimits().isEmpty());
+                assertEquals(List.of(scaling.usageLimitId()), ids(client.describeUsageLimits(request -> request
+                        .clusterIdentifier(cluster).tagValues("")).usageLimits()));
+                assertTrue(client.describeUsageLimits(request -> request.clusterIdentifier(cluster)
+                        .tagValues(" ")).usageLimits().isEmpty());
+                assertTrue(client.describeUsageLimits(request -> request.clusterIdentifier(cluster)
+                        .tagKeys("stage").tagValues("")).usageLimits().isEmpty());
+                assertEquals(List.of(scaling.usageLimitId()), ids(client.describeUsageLimits(request -> request
+                        .clusterIdentifier(cluster).tagKeys("note").tagValues("")).usageLimits()));
 
                 ModifyUsageLimitResponse modified = client.modifyUsageLimit(request -> request
                         .usageLimitId(spectrum.usageLimitId()).amount(25L)

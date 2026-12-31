@@ -321,7 +321,7 @@ public final class RedshiftQualifySqlRewriter {
                                                  boolean inRoutineBody) {
         int baseDepth = depths[selectIdx];
         int selectStart = tokens.get(selectIdx).start();
-        boolean afterSetOp = isAfterSetOperator(tokens, depths, selectIdx, baseDepth);
+        boolean afterSetOp = isAfterSetOperator(tokens, selectIdx);
 
         int blockEndIdx = tokens.size();
         for (int i = selectIdx + 1; i < tokens.size(); i++) {
@@ -545,9 +545,9 @@ public final class RedshiftQualifySqlRewriter {
                 || !(tokens.get(i + 1).keyword("FIRST") || tokens.get(i + 1).keyword("NEXT")));
     }
 
-    private static boolean isAfterSetOperator(List<Token> tokens, int[] depths, int selectIdx, int baseDepth) {
+    static boolean isAfterSetOperator(List<Token> tokens, int selectIdx) {
         int i = selectIdx - 1;
-        while (i >= 0 && depths[i] == baseDepth) {
+        while (i >= 0) {
             Token t = tokens.get(i);
             if (t.keyword("ALL") || t.keyword("DISTINCT")) {
                 i--;

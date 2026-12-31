@@ -86,7 +86,7 @@
   "AccessControlAttributeList": {"type": "list", "member": "AccessControlAttribute"},
   "AccessControlAttributeValue": {"type": "structure", "members": {"Source": {"shape": "AccessControlAttributeValueSourceList"}}},
   "AccessControlAttributeValueSourceList": {"type": "list", "member": "string"},
-  "ActorPolicyDocument": {"type": "structure", "members": {}},
+  "ActorPolicyDocument": {"type": "structure", "members": {}, "document": true},
   "AddRegionRequest": {"type": "structure", "members": {"InstanceArn": {"shape": "string"}, "RegionName": {"shape": "string"}}},
   "ApplicationArnList": {"type": "list", "member": "string"},
   "AttachCustomerManagedPolicyReferenceToPermissionSetRequest": {"type": "structure", "members": {"InstanceArn": {"shape": "string"}, "PermissionSetArn": {"shape": "string"}, "CustomerManagedPolicyReference": {"shape": "CustomerManagedPolicyReference"}}},
