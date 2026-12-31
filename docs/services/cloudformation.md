@@ -644,9 +644,9 @@ To attach an existing interface, specify its `NetworkInterfaceId` instead.
 Specify the subnet on the interface. An existing interface supplies its own
 security groups. Stack deletion and rollback detach it and preserve its address.
 The launch fails with `InvalidParameterCombination` when the instance sets
-`SecurityGroupIds` beside an existing interface, or beside the `GroupSet` of its own
-primary interface. `SecurityGroupIds` override the groups a launch template puts on
-a new interface.
+`SecurityGroupIds` beside its own `NetworkInterfaces`, where `GroupSet` takes the
+groups, or beside an existing interface from its launch template. `SecurityGroupIds`
+override the groups a launch template puts on a new interface.
 Floci reads these settings only when it launches an instance. It does not attach
 secondary interfaces or apply the `PrivateIpAddresses` list on this path.
 

@@ -5,6 +5,7 @@ import io.floci.aws.config.EmulatorConfig.DynamoDbServiceConfig.NativeEngine;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -663,6 +664,23 @@ class DynamoDbServiceTest {
         assertEquals(2, tables.size());
         assertTrue(tables.contains("Users"));
         assertTrue(tables.contains("Orders"));
+    }
+
+    @Test
+    void listGlobalTablesReturnsAHundredTablesWithoutALimit() {
+        String region = "eu-west-1";
+        for (int i = 100; i <= 200; i++) {
+            service.createTable("table-" + i, List.of(new KeySchemaElement("pk", "HASH")),
+                    List.of(new AttributeDefinition("pk", "S")), 5L, 5L, region).setGlobalTableHomeRegion(region);
+        }
+
+        PaginatedResult<TableDefinition> first = service.listGlobalTables(null, null, null, region);
+        assertEquals(100, first.items().size());
+        assertEquals("table-199", first.nextToken());
+
+        PaginatedResult<TableDefinition> second = service.listGlobalTables(null, null, first.nextToken(), region);
+        assertEquals(List.of("table-200"), second.items().stream().map(TableDefinition::getTableName).toList());
+        assertNull(second.nextToken());
     }
 
     @Test

@@ -1,5 +1,5 @@
 {
-  "_source": {"generator": "tools/aws/regen_cfn_handler_permissions.py", "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip", "retrieved": "2026-12-29", "note": "make cfn-handler-permissions-verify checks the file against AWS."},
+  "_source": {"generator": "tools/aws/regen_cfn_handler_permissions.py", "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip", "retrieved": "2026-12-30", "note": "make cfn-handler-permissions-verify checks the file against AWS."},
   "types": {
     "AWS::ACMPCA::Certificate": {
       "handlers": {
@@ -4130,6 +4130,15 @@
       },
       "tagging": {"property": "/properties/Tags", "permissions": ["connect:ListTagsForResource", "connect:UntagResource", "connect:TagResource"]}
     },
+    "AWS::Connect::ContactFlowAlias": {
+      "handlers": {
+        "create": ["connect:CreateContactFlowAlias", "connect:DescribeContactFlowAlias"],
+        "read": ["connect:DescribeContactFlowAlias"],
+        "update": ["connect:UpdateContactFlowAlias", "connect:DescribeContactFlowAlias"],
+        "delete": ["connect:DeleteContactFlowAlias"],
+        "list": ["connect:ListContactFlowAliases"]
+      }
+    },
     "AWS::Connect::ContactFlowModule": {
       "handlers": {
         "create": ["connect:CreateContactFlowModule", "connect:TagResource"],
@@ -7136,9 +7145,9 @@
     },
     "AWS::EKS::Capability": {
       "handlers": {
-        "create": ["eks:CreateCapability", "eks:DescribeCapability", "eks:TagResource", "eks:CreateAccessEntry", "eks:DeleteAccessEntry", "eks:DescribeAccessEntry", "eks:UpdateAccessEntry", "eks:AssociateAccessPolicy", "eks:DisassociateAccessPolicy", "eks:ListAssociatedAccessPolicies", "iam:PassRole", "iam:GetRole", "sso:CreateApplication", "sso:DeleteApplication", "sso:DeleteApplicationAccessScope", "sso:DeleteApplicationAuthenticationMethod", "sso:DeleteApplicationGrant", "sso:PutApplicationAccessScope", "sso:PutApplicationGrant", "sso:PutApplicationAuthenticationMethod", "sso:PutApplicationAssignmentConfiguration", "sso:CreateApplicationAssignment", "sso:DescribeInstance", "sso:DescribeRegisteredRegions", "sso:ListApplicationAssignments", "sso:DeleteApplicationAssignment", "identitystore:ListGroups", "identitystore:ListUsers", "identitystore:DescribeGroup"],
+        "create": ["eks:CreateCapability", "eks:DescribeCapability", "eks:TagResource", "eks:CreateAccessEntry", "eks:DeleteAccessEntry", "eks:DescribeAccessEntry", "eks:UpdateAccessEntry", "eks:AssociateAccessPolicy", "eks:DisassociateAccessPolicy", "eks:ListAssociatedAccessPolicies", "iam:PassRole", "iam:GetRole", "sso:CreateApplication", "sso:DeleteApplication", "sso:DeleteApplicationAccessScope", "sso:DeleteApplicationAuthenticationMethod", "sso:DeleteApplicationGrant", "sso:PutApplicationAccessScope", "sso:PutApplicationGrant", "sso:PutApplicationAuthenticationMethod", "sso:PutApplicationAssignmentConfiguration", "sso:CreateApplicationAssignment", "sso:DescribeInstance", "sso:DescribeRegisteredRegions", "sso:ListApplicationAssignments", "sso:DeleteApplicationAssignment", "identitystore:ListGroups", "identitystore:ListUsers", "identitystore:DescribeGroup", "vpc-lattice:GetResourceConfiguration"],
         "read": ["eks:DescribeCapability"],
-        "update": ["eks:DescribeCapability", "eks:UpdateCapability", "eks:DescribeUpdate", "eks:TagResource", "eks:UntagResource", "iam:PassRole", "iam:GetRole", "eks:CreateAccessEntry", "eks:DeleteAccessEntry", "eks:DescribeAccessEntry", "eks:UpdateAccessEntry", "eks:AssociateAccessPolicy", "eks:DisassociateAccessPolicy", "eks:ListAssociatedAccessPolicies", "sso:CreateApplication", "sso:DeleteApplication", "sso:DeleteApplicationAccessScope", "sso:DeleteApplicationAuthenticationMethod", "sso:DeleteApplicationGrant", "sso:PutApplicationAccessScope", "sso:PutApplicationGrant", "sso:PutApplicationAuthenticationMethod", "sso:PutApplicationAssignmentConfiguration", "sso:CreateApplicationAssignment", "sso:DescribeInstance", "sso:DescribeRegisteredRegions", "sso:ListApplicationAssignments", "sso:DeleteApplicationAssignment", "identitystore:ListGroups", "identitystore:ListUsers", "identitystore:DescribeGroup"],
+        "update": ["eks:DescribeCapability", "eks:UpdateCapability", "eks:DescribeUpdate", "eks:TagResource", "eks:UntagResource", "iam:PassRole", "iam:GetRole", "eks:CreateAccessEntry", "eks:DeleteAccessEntry", "eks:DescribeAccessEntry", "eks:UpdateAccessEntry", "eks:AssociateAccessPolicy", "eks:DisassociateAccessPolicy", "eks:ListAssociatedAccessPolicies", "sso:CreateApplication", "sso:DeleteApplication", "sso:DeleteApplicationAccessScope", "sso:DeleteApplicationAuthenticationMethod", "sso:DeleteApplicationGrant", "sso:PutApplicationAccessScope", "sso:PutApplicationGrant", "sso:PutApplicationAuthenticationMethod", "sso:PutApplicationAssignmentConfiguration", "sso:CreateApplicationAssignment", "sso:DescribeInstance", "sso:DescribeRegisteredRegions", "sso:ListApplicationAssignments", "sso:DeleteApplicationAssignment", "identitystore:ListGroups", "identitystore:ListUsers", "identitystore:DescribeGroup", "vpc-lattice:GetResourceConfiguration"],
         "delete": ["eks:DeleteCapability", "eks:DescribeCapability", "eks:DeleteAccessEntry", "eks:DescribeAccessEntry", "eks:DisassociateAccessPolicy", "eks:ListAssociatedAccessPolicies", "eks:UntagResource", "sso:DeleteApplication", "sso:DeleteApplicationAccessScope", "sso:DeleteApplicationAuthenticationMethod", "sso:DeleteApplicationGrant", "sso:DescribeInstance", "sso:DescribeRegisteredRegions", "sso:ListApplicationAssignments", "sso:DeleteApplicationAssignment"],
         "list": ["eks:ListCapabilities"]
       },
@@ -17611,9 +17620,9 @@
     },
     "AWS::WAFv2::WebACL": {
       "handlers": {
-        "create": ["wafv2:CreateWebACL", "wafv2:GetWebACL", "wafv2:ListTagsForResource", "wafv2:TagResource", "wafv2:UntagResource", "payments:GetConnectedAccount"],
+        "create": ["wafv2:CreateWebACL", "wafv2:GetWebACL", "wafv2:ListTagsForResource", "wafv2:TagResource", "wafv2:UntagResource", "payments:GetConnectedAccount", "iam:PassRole"],
         "read": ["wafv2:GetWebACL", "wafv2:ListTagsForResource"],
-        "update": ["wafv2:UpdateWebACL", "wafv2:GetWebACL", "wafv2:ListTagsForResource", "wafv2:TagResource", "wafv2:UntagResource", "payments:GetConnectedAccount"],
+        "update": ["wafv2:UpdateWebACL", "wafv2:GetWebACL", "wafv2:ListTagsForResource", "wafv2:TagResource", "wafv2:UntagResource", "payments:GetConnectedAccount", "iam:PassRole"],
         "delete": ["wafv2:DeleteWebACL", "wafv2:GetWebACL"],
         "list": ["wafv2:listWebACLs"]
       },
