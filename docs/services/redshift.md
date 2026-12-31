@@ -124,7 +124,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | Action | Description |
 | --- | --- |
 | `CreateCluster` | Create a cluster and start a PostgreSQL container for it |
-| `DescribeClusters` | List clusters and their connection details |
+| `DescribeClusters` | List clusters and their connection details, paged with `MaxRecords` (20 to 100) and `Marker` |
 | `DeleteCluster` | Create the requested final snapshot, then remove the cluster; accepts `SkipFinalClusterSnapshot` to delete without a backup |
 | `CreateClusterSnapshot` | Back up a cluster to a SQL dump via `pg_dump` |
 | `DescribeClusterSnapshots` | List snapshots, optionally filtered by snapshot or cluster identifier and SnapshotType (manual or automated). Every snapshot reports `OwnerAccount` and `AccountsWithRestoreAccess`. With `OwnerAccount` set to another account, only the snapshots that account has authorized the caller to restore are listed, and naming one that is not shared is `ClusterSnapshotNotFound` |

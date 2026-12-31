@@ -1299,6 +1299,13 @@ public class RedshiftService implements ManagedSecretRotator {
         return regionalClusters();
     }
 
+    public PaginatedResult<Cluster> describeClusters(String identifier, Integer maxRecords, String marker) {
+        int pageSize = RedshiftPaging.maxRecords(maxRecords);
+        return Pagination.paginate(describeClusters(identifier), Cluster::getClusterIdentifier,
+                pageSize, marker, RedshiftPaging.MAX_MAX_RECORDS, RedshiftPaging.MAX_MAX_RECORDS,
+                "InvalidParameterValue", "Marker");
+    }
+
     /** The caller's cluster {@code identifier}, when the request's Region has it. */
     public Optional<Cluster> findCluster(String identifier) {
         return regionalCluster(identifier);

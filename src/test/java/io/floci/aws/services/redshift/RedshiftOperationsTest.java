@@ -1518,4 +1518,14 @@ public class RedshiftOperationsTest {
             service.deleteClusterParameterGroup(name);
         }
     }
+
+    @Test
+    @Order(15)
+    void describeClustersRejectsOutOfRangeMaxRecordsAndMalformedMarker() {
+        assertFault(redshift("DescribeClusters", "MaxRecords", "5"), 400, "InvalidParameterValue");
+        assertFault(redshift("DescribeClusters", "MaxRecords", "101"), 400, "InvalidParameterValue");
+        assertFault(redshift("DescribeClusters", "Marker", "!!!"), 400, "InvalidParameterValue");
+        redshift("DescribeClusters", "MaxRecords", "20").then().statusCode(200)
+                .body(not(containsString("<Marker>")));
+    }
 }
