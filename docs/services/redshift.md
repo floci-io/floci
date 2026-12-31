@@ -1697,8 +1697,10 @@ order) through its own S3 service and streams the rows into the backing PostgreS
   values abort the load. When columns are not specified in the COPY statement, table column names and
   order are automatically discovered from the database catalog when the statement executes, through
   Simple Query, Extended Query and the Data API. Nested objects and arrays are serialized as JSON strings.
-  With `MAXERROR` greater than 1 or `IGNOREALLERRORS`, input is processed as JSON lines so a malformed line can be skipped;
-  multiline pretty-printed JSON is supported only without error tolerance.
+  With `MAXERROR` greater than 1 or `IGNOREALLERRORS`, multiline objects are still read as logical
+  JSON records. Malformed records can be skipped when the next boundary is unambiguous. If a new
+  object could be a legal nested value or a preceding string never closes, recovery may consume it
+  with the malformed record.
 - `MANIFEST` resolves file keys from a JSON manifest file (`{"entries": [{"url": "s3://...", "mandatory": boolean}]}`),
   compatible with output from `UNLOAD ... MANIFEST`. Missing files marked `mandatory: true` abort the load.
   When `mandatory` is omitted, it defaults to `false`. All entries in the manifest must reside in the same S3
