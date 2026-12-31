@@ -114,6 +114,12 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
             containerId = lifecycleManager.create(spec);
             containers.put(job.trainingJobName, containerId);
             job.containerId = containerId;
+            // Staging can take longer than training. Record the ID before the first upload.
+            if (!service.updateTrainingJob(job)) {
+                lifecycleManager.stopAndRemove(containerId, null);
+                containers.remove(job.trainingJobName, containerId);
+                return;
+            }
             copyTrainingInput(containerId, job, backoffMillis);
             lifecycleManager.startCreated(containerId, spec);
             job.trainingStartTime = System.currentTimeMillis();
@@ -174,13 +180,25 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         stopRequested.add(job.trainingJobName);
         String id = job.containerId != null ? job.containerId : containers.remove(job.trainingJobName);
         if (id != null) {
-            removeContainer(id);
+            lifecycleManager.stopAndRemove(id, null);
         }
     }
 
-    // Startup has no worker to consume a stop request. Only remove the recorded container.
-    void removeContainer(String id) {
-        lifecycleManager.stopAndRemove(id, null);
+    record InterruptedContainer(String accountId, String key, String id) {
+    }
+
+    // A single background task bounds Docker work and keeps startup independent of stop timeouts.
+    void cleanupAfterRestart(List<InterruptedContainer> pending, SageMakerService service) {
+        executor.execute(() -> {
+            for (InterruptedContainer container : pending) {
+                if (Thread.currentThread().isInterrupted()) {
+                    return;
+                }
+                if (lifecycleManager.stopAndConfirmRemoved(container.id(), null, 5, false)) {
+                    service.confirmTrainingCleanup(container);
+                }
+            }
+        });
     }
 
     @Override

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.sagemaker.SageMakerTrainingRunner.InterruptedContainer;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
@@ -722,7 +723,6 @@ class SageMakerServiceTest {
     void restartFailsInterruptedTrainingAndPreservesTheResultOnLaterRestarts() {
         InMemoryStorage<String, TrainingJobResource> jobs = spy(new InMemoryStorage<>());
         SageMakerTrainingRunner runner = mock(SageMakerTrainingRunner.class);
-        doThrow(new IllegalStateException("Docker unavailable")).when(runner).removeContainer("old-container");
         TrainingJobResource run = trainingJob("InProgress");
         run.secondaryStatus = "Training";
         run.containerId = "old-container";
@@ -739,12 +739,25 @@ class SageMakerServiceTest {
         assertEquals("Failed", result.path("SecondaryStatus").asString());
         assertTrue(result.path("FailureReason").asString().contains("restart"));
         assertTrue(result.path("TrainingEndTime").asDouble() > 0);
-        assertNull(jobs.get("us-east-1::demo-job").orElseThrow().containerId);
+        assertEquals("old-container", run.containerId);
 
         service.restorePersistedRuntime();
         assertEquals(result, service.describeTrainingJob(request, "us-east-1"));
         verify(jobs).put("us-east-1::demo-job", run);
-        verify(runner).removeContainer("old-container");
+        InterruptedContainer old = new InterruptedContainer(DEFAULT_ACCOUNT, "us-east-1::demo-job", "old-container");
+        verify(runner, times(2)).cleanupAfterRestart(List.of(old), service);
+
+        service.confirmTrainingCleanup(old);
+        assertNull(run.containerId);
+        service.restorePersistedRuntime();
+        verify(runner, times(2)).cleanupAfterRestart(any(), eq(service));
+        assertEquals(result, service.describeTrainingJob(request, "us-east-1"));
+
+        TrainingJobResource replacement = trainingJob("InProgress");
+        replacement.containerId = "new-container";
+        jobs.put(old.key(), replacement);
+        service.confirmTrainingCleanup(old);
+        assertEquals("new-container", replacement.containerId);
     }
 
     @Test
@@ -776,6 +789,34 @@ class SageMakerServiceTest {
         assertEquals("Stopped", job.secondaryStatus);
         assertNull(job.failureReason);
         assertTrue(job.trainingEndTime > 0);
+    }
+
+    @Test
+    void endpointScanFailureDoesNotStrandTrainingJobs() {
+        InMemoryStorage<String, EndpointResource> endpoints = spy(new InMemoryStorage<>());
+        doThrow(new IllegalStateException("scan failed")).when(endpoints).scan(any());
+        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
+        TrainingJobResource job = trainingJob("InProgress");
+        jobs.put("us-east-1::demo-job", job);
+        SageMakerService service = new SageMakerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                endpoints, jobs, new RegionResolver("us-east-1", DEFAULT_ACCOUNT), mapper,
+                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class));
+
+        assertThrows(IllegalStateException.class, service::restorePersistedRuntime);
+        assertEquals("Failed", job.trainingJobStatus);
+    }
+
+    @Test
+    void aFailedTrainingWriteDoesNotPreventTheNextWrite() {
+        InMemoryStorage<String, TrainingJobResource> jobs = spy(new InMemoryStorage<>());
+        jobs.put("first", trainingJob("InProgress"));
+        jobs.put("second", trainingJob("InProgress"));
+        clearInvocations(jobs);
+        doThrow(new IllegalStateException("write failed")).doCallRealMethod().when(jobs).put(any(), any());
+
+        service(jobs).restorePersistedRuntime();
+
+        verify(jobs, times(2)).put(any(), any());
     }
 
     private String describeStatus(SageMakerService service, String name) throws Exception {
