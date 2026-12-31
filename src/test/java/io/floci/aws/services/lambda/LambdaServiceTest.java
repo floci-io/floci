@@ -63,6 +63,7 @@ import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import static io.floci.aws.services.lambda.LambdaImageRequests.imageRequest;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -787,11 +788,6 @@ class LambdaServiceTest {
         service = serviceOver(new WarmPool(), ecr);
     }
 
-    private Map<String, Object> imageRequest(String name, String imageUri) {
-        return new HashMap<>(Map.of("FunctionName", name, "Role", "arn:aws:iam::000000000000:role/test-role",
-                "PackageType", "Image", "Code", Map.of("ImageUri", imageUri)));
-    }
-
     @Test
     void createImageFunctionRefusesAnImageFlociEcrHoldsNothingFor() {
         ecrHoldingAppV1();
@@ -853,6 +849,14 @@ class LambdaServiceTest {
         when(ecr.isLocallyBuilt(ECR_HOST + "built:dev")).thenReturn(true);
         service.createFunction(REGION, imageRequest("img-built", ECR_HOST + "built:dev"));
         assertEquals(ECR_HOST + "built:dev", service.getFunction(REGION, "img-built").getImageUri());
+    }
+
+    @Test
+    void createImageFunctionDoesNotStartTheRegistryForAnImageBuiltOnTheDockerDaemon() {
+        ecrHoldingAppV1();
+        when(ecr.isLocallyBuilt(ECR_HOST + "built:dev")).thenReturn(true);
+        service.createFunction(REGION, imageRequest("img-built-cold", ECR_HOST + "built:dev"));
+        verify(ecr, never()).holdsImage(any());
     }
 
     @Test

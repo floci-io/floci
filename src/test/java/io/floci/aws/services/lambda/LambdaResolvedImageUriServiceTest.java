@@ -93,8 +93,7 @@ class LambdaResolvedImageUriServiceTest {
     }
 
     private Map<String, Object> imageRequest(String uri) {
-        return new HashMap<>(Map.of("FunctionName", "img-fn", "PackageType", "Image",
-                "Role", "arn:aws:iam::000000000000:role/r", "Code", new HashMap<>(Map.of("ImageUri", uri))));
+        return LambdaImageRequests.imageRequest("img-fn", uri);
     }
 
     private JsonNode getFunctionCode() throws Exception {

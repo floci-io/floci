@@ -1211,7 +1211,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             return null;
         }
         // Only a registry that answered "absent" refuses; one that cannot say (no Docker, an error) lets it through.
-        if (ecrService.holdsImage(ref).orElse(true) || ecrService.isLocallyBuilt(imageUri)) {
+        // A daemon-built image is asked first: holdsImage starts the registry container, which that image never needs.
+        if (ecrService.isLocallyBuilt(imageUri) || ecrService.holdsImage(ref).orElse(true)) {
             return null;
         }
         return new AwsException("InvalidParameterValueException",
