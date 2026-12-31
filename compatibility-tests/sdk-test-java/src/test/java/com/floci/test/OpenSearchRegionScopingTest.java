@@ -25,6 +25,7 @@ class OpenSearchRegionScopingTest {
 
     private static final String SHARED_NAME = "os-region-" + UUID.randomUUID().toString().substring(0, 8);
     private static final String HOME_ONLY_NAME = "os-home-" + UUID.randomUUID().toString().substring(0, 8);
+    private static final String CONFLICT_NAME = "os-conflict-" + UUID.randomUUID().toString().substring(0, 8);
 
     @Test
     @DisplayName("A domain is invisible outside its region and the same name coexists in two regions")
@@ -68,9 +69,7 @@ class OpenSearchRegionScopingTest {
                         .domainStatus().clusterConfig().instanceCount()).isEqualTo(3);
 
                 away.deleteDomain(DeleteDomainRequest.builder().domainName(SHARED_NAME).build());
-                assertThatThrownBy(() -> away.describeDomain(DescribeDomainRequest.builder()
-                                .domainName(SHARED_NAME).build()))
-                        .isInstanceOf(ResourceNotFoundException.class);
+                assertThat(isGoneOrDeleting(away, SHARED_NAME)).isTrue();
                 assertThat(home.describeDomain(DescribeDomainRequest.builder().domainName(SHARED_NAME).build())
                         .domainStatus().arn()).isEqualTo(sharedArn);
             } finally {
@@ -85,13 +84,27 @@ class OpenSearchRegionScopingTest {
     @DisplayName("The same name in the same region still conflicts")
     void sameNameInTheSameRegionStillConflicts() {
         try (OpenSearchClient home = TestFixtures.openSearchClient()) {
-            home.createDomain(CreateDomainRequest.builder().domainName(HOME_ONLY_NAME).build());
+            home.createDomain(CreateDomainRequest.builder().domainName(CONFLICT_NAME).build());
 
             assertThatThrownBy(() -> home.createDomain(CreateDomainRequest.builder()
-                            .domainName(HOME_ONLY_NAME).build()))
+                            .domainName(CONFLICT_NAME).build()))
                     .isInstanceOf(ResourceAlreadyExistsException.class);
         } finally {
-            deleteQuietly(TestFixtures.openSearchClient(), HOME_ONLY_NAME);
+            deleteQuietly(TestFixtures.openSearchClient(), CONFLICT_NAME);
+        }
+    }
+
+    /**
+     * Right after DeleteDomain a domain is either gone or still described with {@code Deleted} set
+     * until its removal finishes, as AWS answers for a domain being deleted.
+     */
+    private static boolean isGoneOrDeleting(OpenSearchClient client, String name) {
+        try {
+            return Boolean.TRUE.equals(client.describeDomain(DescribeDomainRequest.builder().domainName(name).build())
+                    .domainStatus().deleted());
+        } catch (ResourceNotFoundException expected) {
+            // The deletion already finished.
+            return true;
         }
     }
 
