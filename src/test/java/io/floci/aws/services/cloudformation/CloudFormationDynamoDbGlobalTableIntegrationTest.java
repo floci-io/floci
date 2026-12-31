@@ -66,6 +66,11 @@ class CloudFormationDynamoDbGlobalTableIntegrationTest {
             "TableType": "Regional",
             "Replicas": [{"Region": "us-east-1", "DisassociationProtectionEnabled": false}]
             """;
+    private static final String STRONG_WITH_WITNESS = """
+            "MultiRegionConsistency": "STRONG",
+            "GlobalTableWitnesses": [{"Region": "us-west-2"}],
+            "Replicas": [{"Region": "us-east-1"}, {"Region": "us-east-2"}]
+            """;
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-gt-rollback");
@@ -333,19 +338,14 @@ class CloudFormationDynamoDbGlobalTableIntegrationTest {
         String oneReplica = """
                 "Replicas": [{"Region": "us-east-1"}]
                 """;
-        String withWitness = """
-                "MultiRegionConsistency": "STRONG",
-                "GlobalTableWitnesses": [{"Region": "us-west-2"}],
-                "Replicas": [{"Region": "us-east-1"}, {"Region": "us-east-2"}]
-                """;
         String failingResource = CfnStackWaits.failingResourceAfter("Orders");
         DynamoDbClient ddb = stack.client(DynamoDbClient.builder());
         stack.create(globalTableTemplate(tableName, oneReplica, ""));
 
-        stack.update(globalTableTemplate(tableName, withWitness, failingResource), "UPDATE_ROLLBACK_COMPLETE");
+        stack.update(globalTableTemplate(tableName, STRONG_WITH_WITNESS, failingResource), "UPDATE_ROLLBACK_COMPLETE");
         assertRegional(ddb, tableName);
 
-        stack.update(globalTableTemplate(tableName, withWitness, ""), "UPDATE_COMPLETE");
+        stack.update(globalTableTemplate(tableName, STRONG_WITH_WITNESS, ""), "UPDATE_COMPLETE");
         assertStrongWithWitness(ddb, tableName);
 
         stack.update(globalTableTemplate(tableName, """
@@ -369,18 +369,13 @@ class CloudFormationDynamoDbGlobalTableIntegrationTest {
     @Test
     void oneUpdateRemovesAStrongGroupAndTurnsTimeToLiveOn() {
         String tableName = stack.name();
-        String strong = """
-                "MultiRegionConsistency": "STRONG",
-                "GlobalTableWitnesses": [{"Region": "us-west-2"}],
-                "Replicas": [{"Region": "us-east-1"}, {"Region": "us-east-2"}]
-                """;
         String regionalWithTtl = """
                 "TimeToLiveSpecification": {"AttributeName": "expiresAt", "Enabled": true},
                 "Replicas": [{"Region": "us-east-1"}]
                 """;
         String failingResource = CfnStackWaits.failingResourceAfter("Orders");
         DynamoDbClient ddb = stack.client(DynamoDbClient.builder());
-        stack.create(globalTableTemplate(tableName, strong, ""));
+        stack.create(globalTableTemplate(tableName, STRONG_WITH_WITNESS, ""));
 
         stack.update(globalTableTemplate(tableName, regionalWithTtl, failingResource), "UPDATE_ROLLBACK_COMPLETE");
         assertStrongWithWitness(ddb, tableName);
@@ -390,7 +385,7 @@ class CloudFormationDynamoDbGlobalTableIntegrationTest {
         assertRegional(ddb, tableName);
         assertTrue(hasTimeToLive(ddb, tableName));
 
-        stack.update(globalTableTemplate(tableName, strong, failingResource), "UPDATE_ROLLBACK_COMPLETE");
+        stack.update(globalTableTemplate(tableName, STRONG_WITH_WITNESS, failingResource), "UPDATE_ROLLBACK_COMPLETE");
         assertRegional(ddb, tableName);
         assertTrue(hasTimeToLive(ddb, tableName));
     }
