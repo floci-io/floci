@@ -380,8 +380,8 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                         .formParam("CallerArn", "")
                     .when().post("/").then().statusCode(400)
                         .body(CODE, equalTo("ValidationError"))
-                        .body(MESSAGE, equalTo("1 validation error detected: Value at 'callerArn' failed to satisfy"
-                                + " constraint: Member must have length greater than or equal to 1")));
+                        .body(MESSAGE, equalTo("1 validation error detected: Value '' at 'callerArn' failed to"
+                                + " satisfy constraint: Member must have length greater than or equal to 1")));
     }
 
     /** Every index the request numbers is read, the bare spelling and a gap among them. */
@@ -487,8 +487,8 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
     /**
      * The constraints ahead of the operation hold either document to the shape the model declares
      * for a policy document, so one past the declared maximum is answered before the simulation
-     * runs rather than parsed into a document that matches nothing. Each is named under the index
-     * the request numbered it with.
+     * runs rather than parsed into a document that matches nothing. Each list is answered as one value, in the
+     * whole-list form AWS's evaluation suite records for the simulators' policy lists.
      */
     @Test
     void eitherDocumentIsHeldToTheShapeTheModelDeclares() {
@@ -498,26 +498,25 @@ class IamSimulatePrincipalInputDocumentsIntegrationTest {
                 .formParam(BOUNDARY + "1", "a".repeat(PAST_THE_MAXIMUM))
             .when().post("/").then().statusCode(400)
                 .body(CODE, equalTo("ValidationError"))
-                .body(MESSAGE, containsString("permissionsBoundaryPolicyInputList.1.member"));
+                .body(MESSAGE, containsString("' at 'permissionsBoundaryPolicyInputList' failed to satisfy constraint:"
+                        + " Member must satisfy constraint: [Member must have length less than or equal to"));
 
         simulate(user, "s3:GetObject")
                 .formParam(INPUT + "2", "a".repeat(PAST_THE_MAXIMUM))
             .when().post("/").then().statusCode(400)
                 .body(CODE, equalTo("ValidationError"))
-                .body(MESSAGE, containsString("policyInputList.2.member"));
+                .body(MESSAGE, containsString("' at 'policyInputList' failed to satisfy constraint:"
+                        + " Member must satisfy constraint: [Member must have length less than or equal to"));
     }
 
-    /**
-     * The custom simulator keeps the sentence it answers an empty list with, which is why the
-     * member is carried by hand in the generated constraints there and read from the model here:
-     * it is required on that operation and optional on this one.
-     */
+    /** The custom simulator requires the list, which the walk answers as the required member. */
     @Test
-    void theCustomSimulatorKeepsItsOwnWordingForAnEmptyList() {
+    void theCustomSimulatorAnswersAnAbsentListAsTheRequiredMember() {
         iam("SimulateCustomPolicy")
                 .formParam("ActionNames.member.1", "s3:GetObject")
             .when().post("/").then().statusCode(400)
                 .body(CODE, equalTo("ValidationError"))
-                .body(MESSAGE, equalTo("At least one PolicyInputList member is required."));
+                .body(MESSAGE, equalTo("1 validation error detected: Value at 'policyInputList' failed to satisfy"
+                        + " constraint: Member must not be null"));
     }
 }

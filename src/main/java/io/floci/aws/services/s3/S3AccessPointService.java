@@ -15,6 +15,7 @@ import io.floci.aws.core.common.RequestEndpoint;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import io.floci.aws.services.iam.ResourcePolicyScope;
 import io.floci.aws.services.s3.model.S3AccessPoint;
 import io.floci.core.lifecycle.Resettable;
@@ -338,7 +339,7 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
     public synchronized void putPolicy(String name, String accountId, String region, String policy) {
         S3AccessPoint accessPoint = get(name, accountId, region);
         // The ids are read before the check, so a principal the check finds is one whose id is kept.
-        Map<String, String> principalIds = S3PolicyPrincipalIds.kept(policy, this::heldPrincipalId);
+        Map<String, String> principalIds = PolicyPrincipalIds.kept(policy, this::heldPrincipalId);
         String partition = AwsArnUtils.parse(accessPoint.arn()).partition();
         S3BucketPolicyValidator.validateAccessPointPolicy(policy, ResourcePolicyScope.of(
                 S3ObjectActions.forControlOperation("PutAccessPointPolicy"), accessPoint.arn()),
@@ -377,7 +378,7 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
      * ({@link S3PolicyPrincipalIds#shown}); as put without S3.
      */
     String shownPolicy(S3AccessPoint accessPoint) {
-        return S3PolicyPrincipalIds.shown(accessPoint.getPolicy(), accessPoint.getPolicyPrincipalIds(),
+        return PolicyPrincipalIds.shown(accessPoint.getPolicy(), accessPoint.getPolicyPrincipalIds(),
                 (arn, id) -> s3Service == null ? Optional.empty() : s3Service.heldPrincipalArn(arn, id));
     }
 

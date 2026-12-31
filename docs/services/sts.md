@@ -39,9 +39,14 @@ a request carries is reported in one `ValidationError`, in the order the model l
 and a member that breaks two constraints is reported for both. A member sent empty is a member the
 request carries, so it breaks its own length rather than reading as absent, and only a member the
 request names nowhere is answered as null. A list arrives numbered under its own name,
-`Audience.member.1` or the bare `Audience.1`, a member of a list of structures carries its fields
-under that prefix as `Tags.member.1.Key` does, and each is named the way this service already
-names one, `audience.1.member` and `tags.1.member.key`, under the index the request spelled.
+`Audience.member.1` or the bare `Audience.1`. A list of strings is answered as a whole, the list
+written where the value goes and its members' constraints nested, `Value '[...]' at 'audience'
+failed to satisfy constraint: Member must satisfy constraint: [Member must have length less than or
+equal to 1000, Member must have length greater than or equal to 1]`, as AWS's evaluation suite
+records STS answering it (vendored in `src/main/resources/aws/iam-validation-answers.json`, which
+the generator reads with IAM's). A member of a list of structures carries its fields under that
+prefix as `Tags.member.1.Key` does, and is named `tags.1.member.key`, under the index the request
+spelled.
 
 What that adds is on `GetSessionToken`, whose `SerialNumber`, `TokenCode` and
 `MinimumSessionTokenSize` were accepted and ignored: each is now held to its shape, so a serial

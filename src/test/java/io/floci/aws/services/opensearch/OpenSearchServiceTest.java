@@ -11,6 +11,7 @@ import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.aws.testing.StorageTestBackends;
 import io.floci.core.storage.StorageBackend;
 import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
@@ -123,6 +124,21 @@ class OpenSearchServiceTest {
                 new OpenSearchService.DomainOptions(null, withoutMaster, null, null, null), US_EAST_1);
         assertEquals("master", service.describeDomain("secured", US_EAST_1).getSecurityPluginMasterUser(),
                 "an update that leaves MasterUserOptions out keeps the plugin's master user");
+    }
+
+    /** A domain's access policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
+    @Test
+    void anAccessPolicyKeepsItsPrincipalsByUniqueId() {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(tempDir.resolve("iam"));
+        service.useIamService(fixture.iam());
+        String policy = KeptPrincipalFixture.policy("es:ESHttpGet", "*");
+        Domain domain = service.createDomain("kept", "OpenSearch_2.19", null, null, null, policy,
+                OpenSearchService.DomainOptions.EMPTY, US_EAST_1);
+
+        assertEquals(policy, service.accessPoliciesAsKept(domain));
+
+        String kept = fixture.recreateRole(policy);
+        assertEquals(kept, service.accessPoliciesAsKept(domain));
     }
 
     @Test

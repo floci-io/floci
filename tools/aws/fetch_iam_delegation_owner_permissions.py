@@ -15,7 +15,11 @@ src/main/resources/aws/iam-delegation-owner-permissions.json, which DelegationOw
 
       https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-temporary-delegation.html
 
-  Each thing the note says an owner can do is the permission whose description begins with the same verb.
+  Each thing the note says an owner can do is the permission whose description begins with the same verb. Its note on
+  durations says the longest the root user may approve:
+
+      The maximum duration for delegated access is 12 hours. However, root users can only approve delegation requests
+      with a duration of 4 hours or less.
 
 - The API Reference ties one operation to another's permission:
 
@@ -53,13 +57,15 @@ REFERENCE = "https://servicereference.us-east-1.amazonaws.com/v1/iam/iam.json"
 PAGES = (GUIDE, SUMMARY, REFERENCE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-delegation-owner-permissions.json"
-FIELDS = ("resourceType", "onRequest", "onOwner")
+FIELDS = ("resourceType", "onRequest", "onOwner", "rootApprovalMaximum")
 
 PERMISSION_RE = re.compile(r"<tr>\s*<td\b[^>]*>(.*?)</td>\s*<td\b[^>]*>(.*?)</td>\s*</tr>", re.S)
 OWNER_RE = re.compile(r"By default, IAM principals who initiate a delegation request are automatically granted "
                       r"permissions to manage that specific request\. They can (?P<can>[^.]+)\.")
 SUMMARY_RE = re.compile(r"a party who has permissions to call (?P<with>\w+) for a given delegation request will always "
                         r"be able to retrieve the human readable summary for that request")
+ROOT_APPROVAL_RE = re.compile(r"root users can only approve delegation requests with a duration of (?P<hours>\d+) "
+                              r"hours or less")
 TITLE_RE = re.compile(r"<h1\b[^>]*>(.*?)</h1>", re.S)
 
 
@@ -86,6 +92,14 @@ def owner_permissions(page: str) -> list[str]:
     return granted
 
 
+def root_approval_maximum(page: str) -> int:
+    """The longest delegation, in seconds, the guide's note says the root user may approve."""
+    said = ROOT_APPROVAL_RE.search(text(page))
+    if said is None:
+        raise ValueError(f"{GUIDE} no longer says the longest delegation the root user may approve")
+    return int(said.group("hours")) * 3600
+
+
 def summary_permission(page: str) -> tuple[str, str]:
     """The operation the API Reference's page is of, and the one whose permission it is given with."""
     given = SUMMARY_RE.search(text(page))
@@ -97,6 +111,7 @@ def summary_permission(page: str) -> tuple[str, str]:
 
 def build(fetch) -> dict:
     granted = owner_permissions(fetch(GUIDE))
+    root_maximum = root_approval_maximum(fetch(GUIDE))
     summary, given_with = summary_permission(fetch(SUMMARY))
     if given_with not in granted:
         raise ValueError(f"{SUMMARY} gives {summary} with {given_with}, which {GUIDE} does not give an owner")
@@ -128,11 +143,13 @@ def build(fetch) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "What IAM lets the owner of a temporary delegation request do without a policy: `onRequest`, the "
                     "actions on a request of theirs, a resource of `resourceType`; `onOwner`, each action on no "
-                    "resource with the condition key that holds the owner it is asked for.",
+                    "resource with the condition key that holds the owner it is asked for; `rootApprovalMaximum`, the "
+                    "longest delegation in seconds the root user may approve, as the guide's note gives it in hours.",
         },
         "resourceType": types.pop(),
         "onRequest": on_request,
         "onOwner": on_owner,
+        "rootApprovalMaximum": root_maximum,
     }
 
 

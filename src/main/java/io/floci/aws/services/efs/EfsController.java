@@ -301,10 +301,10 @@ public class EfsController {
     @Path("/file-systems/{FileSystemId}/policy")
     public Response putFileSystemPolicy(@Context HttpHeaders headers, @PathParam("FileSystemId") String fileSystemId, PutFileSystemPolicyRequest request) {
         String region = regionResolver.resolveRegion(headers);
-        efsService.putFileSystemPolicy(region, fileSystemId, request.getPolicy());
+        String policy = efsService.putFileSystemPolicy(region, fileSystemId, request.getPolicy());
         PutFileSystemPolicyResponse res = new PutFileSystemPolicyResponse();
         res.setFileSystemId(fileSystemId);
-        res.setPolicy(request.getPolicy());
+        res.setPolicy(policy);
         return Response.ok(res).build();
     }
 

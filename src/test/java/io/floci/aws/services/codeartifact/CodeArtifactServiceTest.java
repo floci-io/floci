@@ -27,11 +27,13 @@ import io.floci.aws.services.codeartifact.model.CodeArtifactPackageVersion;
 import io.floci.aws.services.codeartifact.model.CodeArtifactRepository;
 import io.floci.aws.services.codeartifact.model.PackageGroup;
 import io.floci.aws.services.codeartifact.model.PackageOriginConfig;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -1524,6 +1526,24 @@ class CodeArtifactServiceTest {
         AwsException gone = assertThrows(AwsException.class,
                 () -> service.getRepositoryPermissionsPolicy(REGION, "dom", null, "repo"));
         assertEquals("ResourceNotFoundException", gone.getErrorCode());
+    }
+
+    /** Domain and repository policies keep each role or user they name by unique id ({@link KeptPrincipalFixture}). */
+    @Test
+    void permissionsPoliciesKeepTheirPrincipalsByUniqueId(@TempDir Path iamDir) {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(iamDir);
+        service.useIamService(fixture.iam());
+        service.createDomain(REGION, "dom", null, Map.of());
+        service.createRepository(REGION, "dom", null, "repo", null, null, Map.of());
+        String policy = KeptPrincipalFixture.policy("codeartifact:ReadFromRepository", "*");
+        service.putDomainPermissionsPolicy(REGION, "dom", null, policy, null);
+        service.putRepositoryPermissionsPolicy(REGION, "dom", null, "repo", policy, null);
+
+        String kept = fixture.recreateRole(policy);
+        assertEquals(Optional.of(kept), service.domainPolicyDocument(ACCOUNT_ID, REGION, "dom"));
+        assertEquals(Optional.of(kept), service.repositoryPolicyDocument(ACCOUNT_ID, REGION, "dom", "repo"));
+        assertEquals(kept, service.getDomainPermissionsPolicy(REGION, "dom", null).document());
+        assertEquals(kept, service.getRepositoryPermissionsPolicy(REGION, "dom", null, "repo").document());
     }
 
     // ------------------------------------------------------- external connections

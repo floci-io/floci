@@ -49,6 +49,7 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
+import io.floci.aws.services.iam.PolicyPrincipalIds;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys.BlockPublicAccessSetting;
 import io.floci.aws.services.iam.RequestPrincipal;
 import io.floci.aws.services.iam.ResourcePolicyScope;
@@ -7790,7 +7791,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             throw noSuchBucket();
         }
         // The ids are read before the check, so a principal the check finds is one whose id is kept.
-        Map<String, String> principalIds = S3PolicyPrincipalIds.kept(policy, this::heldPrincipalId);
+        Map<String, String> principalIds = PolicyPrincipalIds.kept(policy, this::heldPrincipalId);
         String partition = bucketPartition(bucketName);
         S3BucketPolicyValidator.validate(policy, ResourcePolicyScope.of(S3ObjectActions.forOperation("PutBucketPolicy"),
                 S3ResourceArns.bucket(partition, bucketName)),
@@ -7845,7 +7846,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * it no more, the principal deleted, or another created under its name ({@link S3PolicyPrincipalIds#shown}).
      */
     private String shownPolicy(Bucket bucket) {
-        return S3PolicyPrincipalIds.shown(bucket.getPolicy(), bucket.getPolicyPrincipalIds(), this::heldPrincipalArn);
+        return PolicyPrincipalIds.shown(bucket.getPolicy(), bucket.getPolicyPrincipalIds(), this::heldPrincipalArn);
     }
 
     /**

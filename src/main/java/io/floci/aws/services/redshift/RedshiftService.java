@@ -1446,9 +1446,19 @@ public class RedshiftService implements ManagedSecretRotator {
 
     /** Sets, or with {@code null} removes, the resource policy of the caller's cluster an ARN names. */
     public synchronized Optional<Cluster> setClusterResourcePolicy(String clusterArn, String policy) {
+        return setClusterResourcePolicy(clusterArn, policy, null);
+    }
+
+    /**
+     * Sets, or with {@code null} removes, the resource policy of the caller's cluster an ARN names, with the unique id
+     * it keeps each role or user it names by.
+     */
+    public synchronized Optional<Cluster> setClusterResourcePolicy(String clusterArn, String policy,
+                                                                   Map<String, String> principalIds) {
         Optional<Cluster> cluster = findClusterByArn(clusterArn);
         cluster.ifPresent(found -> {
             found.setResourcePolicy(policy);
+            found.setResourcePolicyPrincipalIds(principalIds);
             clusters.put(found.getClusterIdentifier(), found);
         });
         return cluster;

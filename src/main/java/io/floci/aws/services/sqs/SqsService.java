@@ -883,6 +883,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         queue.setAccountId(regionResolver.getAccountId());
         if (attributes != null) {
             queue.getAttributes().putAll(attributes);
+            keepPolicyPrincipals(queue);
         }
         if (tags != null) {
             SqsQueueTags.checkAdded(queueName, Map.of(), tags);
@@ -1111,6 +1112,9 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         Queue queue = getQueueByUrl(storageKey, queueUrl).orElseThrow(SqsService::nonExistentQueue);
 
         Map<String, String> attrs = new LinkedHashMap<>(queue.getAttributes());
+        if (attrs.containsKey("Policy")) {
+            attrs.put("Policy", policyAsKept(queue));
+        }
         // Add computed attributes.
         attrs.put("QueueArn", ownedQueueArn(queue, region));
         attrs.put("CreatedTimestamp", String.valueOf(queue.getCreatedTimestamp().getEpochSecond()));
@@ -2378,6 +2382,9 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                     queue.getAttributes().put(entry.getKey(), entry.getValue());
                 }
             }
+            if (attributes.containsKey("Policy")) {
+                keepPolicyPrincipals(queue);
+            }
         }
         redrivePolicyCache.remove(storageKey);
         queue.setLastModifiedTimestamp(Instant.now());
@@ -2844,7 +2851,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                         "The specified queue does not exist.", 400));
 
-        ObjectNode policy = parsePolicyOrEmpty(queue.getAttributes().get("Policy"));
+        ObjectNode policy = parsePolicyOrEmpty(policyAsKept(queue));
         ArrayNode statements = ensureStatementArray(policy);
 
         for (JsonNode stmt : statements) {
@@ -2871,6 +2878,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         statements.add(statement);
 
         queue.getAttributes().put("Policy", policy.toString());
+        keepPolicyPrincipals(queue);
         queue.setLastModifiedTimestamp(Instant.now());
         queueStore.put(storageKey, queue);
         LOG.infov("Added permission {0} to queue {1}", label, queueUrl);
@@ -2886,7 +2894,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                         "The specified queue does not exist.", 400));
 
-        ObjectNode policy = parsePolicyOrEmpty(queue.getAttributes().get("Policy"));
+        ObjectNode policy = parsePolicyOrEmpty(policyAsKept(queue));
         ArrayNode statements = ensureStatementArray(policy);
 
         int removeIndex = -1;
@@ -2908,6 +2916,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         } else {
             queue.getAttributes().put("Policy", policy.toString());
         }
+        keepPolicyPrincipals(queue);
         queue.setLastModifiedTimestamp(Instant.now());
         queueStore.put(storageKey, queue);
         LOG.infov("Removed permission {0} from queue {1}", label, queueUrl);
@@ -3027,8 +3036,24 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         AwsArnUtils.Arn arn = AwsArnUtils.parse(queueArn);
         String queueUrl = "sqs://queue/" + arn.accountId() + "/" + arn.resource();
         return getQueueByUrl(regionKey(arn.region(), queueUrl), queueUrl)
-                .map(queue -> queue.getAttributes().get("Policy"))
-                .filter(policy -> !policy.isBlank());
+                .filter(queue -> !queue.getAttributes().getOrDefault("Policy", "").isBlank())
+                .map(this::policyAsKept);
+    }
+
+    /**
+     * Keeps each role or user the {@code Policy} attribute of {@code queue} names by the unique id IAM holds it under
+     * as the policy is saved, the IAM User Guide naming "queue-based policies in Amazon SQS" among the policies that
+     * refer to a user as a principal.
+     */
+    private void keepPolicyPrincipals(Queue queue) {
+        queue.setPolicyPrincipalIds(iamService == null ? null
+                : iamService.keptPolicyPrincipals(queue.getAttributes().get("Policy")));
+    }
+
+    /** The {@code Policy} attribute of {@code queue} as it is shown and decided, by the ids it keeps. */
+    private String policyAsKept(Queue queue) {
+        String policy = queue.getAttributes().get("Policy");
+        return iamService == null ? policy : iamService.resourcePolicyAsKept(policy, queue.getPolicyPrincipalIds());
     }
 
     private String regionKey(String region, String queueUrl) {

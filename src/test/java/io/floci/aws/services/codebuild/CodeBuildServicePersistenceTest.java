@@ -11,11 +11,15 @@ import io.floci.aws.services.codebuild.model.ProjectSource;
 import io.floci.aws.services.codebuild.model.ReportGroup;
 import io.floci.aws.services.codebuild.model.SourceCredential;
 import io.floci.aws.services.codebuild.model.Webhook;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -93,6 +97,29 @@ class CodeBuildServicePersistenceTest {
         CodeBuildService afterDelete = serviceWithStorage(storage);
         assertEquals(Optional.empty(), afterDelete.webhookProject(token));
         assertEquals(Optional.empty(), afterDelete.storedResourcePolicy(arn));
+    }
+
+    /**
+     * A project policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}), still after a
+     * restart.
+     */
+    @Test
+    void aProjectPolicyKeepsItsPrincipalsByUniqueIdAcrossARestart(@TempDir Path dir) {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
+        SharedStorageFactory storage = new SharedStorageFactory();
+        CodeBuildService first = serviceWithStorage(storage, fixture.iam());
+        String arn = first.createProject(REGION, ACCOUNT, "kept", null, source("GITHUB_ENTERPRISE"), null, null,
+                artifacts("NO_ARTIFACTS"), null, new ProjectEnvironment(), "arn:aws:iam::" + ACCOUNT + ":role/cb",
+                null, null, null, null, null, null, null).getArn();
+        String policy = KeptPrincipalFixture.policy("codebuild:BatchGetProjects", arn);
+        first.putResourcePolicy(REGION, arn, policy);
+        assertEquals(policy, first.getResourcePolicy(REGION, arn));
+
+        String kept = fixture.recreateRole(policy);
+        assertEquals(kept, first.getResourcePolicy(REGION, arn));
+        CodeBuildService reloaded = serviceWithStorage(storage, fixture.iam());
+        assertEquals(kept, reloaded.getResourcePolicy(REGION, arn));
+        assertEquals(Optional.of(kept), reloaded.storedResourcePolicy(arn));
     }
 
     @Test
@@ -219,6 +246,13 @@ class CodeBuildServicePersistenceTest {
 
     private static CodeBuildService serviceWithStorage(StorageFactory storage) {
         return serviceWithStorage(storage, mock(CodeBuildRunner.class));
+    }
+
+    private static CodeBuildService serviceWithStorage(StorageFactory storage, IamService iamService) {
+        CodeBuildService service = new CodeBuildService(mock(CodeBuildRunner.class),
+                mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), storage, iamService);
+        service.initializeStorage();
+        return service;
     }
 
     private static CodeBuildService serviceWithStorage(StorageFactory storage, CodeBuildRunner runner) {

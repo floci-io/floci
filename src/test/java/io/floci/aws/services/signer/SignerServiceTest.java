@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.signer.model.SigningJob;
 import io.floci.aws.services.signer.model.SigningProfile;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -144,6 +145,23 @@ class SignerServiceTest {
         AwsException refused = assertThrows(AwsException.class,
                 () -> service.revokeSigningProfile("MyProfile", stale, REGION));
         assertEquals("ValidationException", refused.getErrorCode());
+    }
+
+    /**
+     * A permission naming a role keeps it by unique id, as the profile's policy does ({@link KeptPrincipalFixture}):
+     * once the role is deleted the permission is listed and decided as that id.
+     */
+    @Test
+    void aProfilePermissionKeepsItsPrincipalByUniqueId(@TempDir Path iamDir) throws Exception {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(iamDir);
+        service.useIamService(fixture.iam());
+        SigningProfile profile = service.putSigningProfile("MyProfile", profileRequest(), REGION);
+        service.addProfilePermission("MyProfile", objectMapper.readTree("{\"action\":\"signer:StartSigningJob\","
+                + "\"principal\":\"" + KeptPrincipalFixture.ROLE_ARN + "\",\"statementId\":\"role\"}"), REGION);
+
+        fixture.recreateRole("");
+        assertEquals(fixture.roleId(), service.listProfilePermissions("MyProfile", REGION).getFirst().getPrincipal());
+        assertEquals(fixture.roleId(), service.permissionsOn(profile.getArn()).getFirst().getPrincipal());
     }
 
     @Test

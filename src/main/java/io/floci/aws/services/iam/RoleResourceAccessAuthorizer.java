@@ -717,17 +717,25 @@ public class RoleResourceAccessAuthorizer {
     static String reason(IamPolicyEvaluator evaluator, CallerContext role, List<List<String>> scpLevels,
                          String action, String resource, Map<String, List<String>> context,
                          ResourceAccountRelationship relationship, ResourceGrant grant) {
+        // Each kind of policy is decided alone, in the place the evaluator reads that kind from, so a policy that is
+        // not identity-based keeps an incomplete ARN as it wrote it (IamIncompleteArns): the others sit beside an
+        // identity allowing everything, as the account root's does.
         List<SimulationDecision> scps = scpLevels == null ? List.of() : scpLevels.stream()
                 .filter(level -> !level.isEmpty())
-                .map(level -> simulate(evaluator, level, action, resource, context))
+                .map(level -> simulate(evaluator, CallerContext.accountRoot().withScpLevels(List.of(level)),
+                        action, resource, context))
                 .toList();
-        SimulationDecision identity = simulate(evaluator, role.identityPolicies(), action, resource, context);
+        SimulationDecision identity = simulate(evaluator, CallerContext.of(role.identityPolicies()), action, resource,
+                context);
         SimulationDecision boundary = role.boundaryPolicyDocument() == null
                 ? SimulationDecision.ALLOWED
-                : simulate(evaluator, List.of(role.boundaryPolicyDocument()), action, resource, context);
+                : simulate(evaluator, CallerContext.accountRoot().withBoundaryPolicy(role.boundaryPolicyDocument()),
+                        action, resource, context);
         SimulationDecision session = role.sessionPolicyDocuments().isEmpty()
                 ? SimulationDecision.ALLOWED
-                : simulate(evaluator, role.sessionPolicyDocuments(), action, resource, context);
+                : simulate(evaluator, new CallerContext(CallerContext.accountRoot().identityPolicies(),
+                        role.sessionPolicyDocument(), null, null, null, null, role.managedSessionPolicyDocuments()),
+                        action, resource, context);
         boolean crossAccount = relationship == ResourceAccountRelationship.CROSS_ACCOUNT;
 
         if (scps.contains(SimulationDecision.EXPLICIT_DENY)) {
@@ -760,9 +768,9 @@ public class RoleResourceAccessAuthorizer {
         return PolicyType.PERMISSIONS_BOUNDARY.noAllow(action);
     }
 
-    private static SimulationDecision simulate(IamPolicyEvaluator evaluator, List<String> documents, String action,
+    private static SimulationDecision simulate(IamPolicyEvaluator evaluator, CallerContext policies, String action,
                                                String resource, Map<String, List<String>> context) {
-        return evaluator.simulatePrincipalPolicy(CallerContext.of(documents), action, resource, context);
+        return evaluator.simulatePrincipalPolicy(policies, action, resource, context);
     }
 
     public static String denied(String roleArn, String action, String resource, String reason) {

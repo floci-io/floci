@@ -430,7 +430,7 @@ public class ApsController {
         checked("DescribeResourcePolicy", workspaceId, null);
         WorkspacePolicy policy = service.describeResourcePolicy(regionResolver.getRegion(), workspaceId);
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("policyDocument", policy.getPolicyDocument());
+        response.put("policyDocument", service.policyAsKept(policy));
         response.put("policyStatus", policy.getStatus());
         response.put("revisionId", policy.getRevisionId());
         return Response.ok(response).build();

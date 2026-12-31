@@ -64,8 +64,11 @@ public final class SmithyValidationErrors {
     }
 
     /** The awsQuery protocol's code. */
+    public static final String QUERY_CODE = "ValidationError";
+
+    /** The awsQuery protocol's code, with {@code violations}. */
     public static AwsException validationError(List<String> violations) {
-        return exception("ValidationError", violations);
+        return exception(QUERY_CODE, violations);
     }
 
     public static AwsException validationError(String violation) {
@@ -213,6 +216,16 @@ public final class SmithyValidationErrors {
         private Violations(boolean quoted, String subject) {
             this.quoted = quoted;
             this.subject = subject;
+        }
+
+        /** Whether this form writes the offending value beside the member. */
+        public boolean quoted() {
+            return quoted;
+        }
+
+        /** This form, writing the offending value beside the member or not as {@code quoted} says. */
+        public Violations quoting(boolean quoted) {
+            return quoted == this.quoted ? this : new Violations(quoted, subject);
         }
 
         /**
