@@ -1423,6 +1423,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (client.getSupportedIdentityProviders().isEmpty()) {
             client.setSupportedIdentityProviders(List.of("COGNITO"));
         }
+        requireDefinedClientScopes(userPoolId, client.getAllowedOAuthScopes(), List.of());
         client.setClientId(clientId);
         client.setUserPoolId(userPoolId);
         client.setGenerateSecret(generateSecret);
@@ -1658,6 +1659,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     supportedIdentityProviders, tokenValidityUnits, writeAttributes, refreshTokenRotation,
                     enableTokenRevocation, authSessionValidity,
                     enablePropagateAdditionalUserContextData);
+            requireDefinedClientScopes(userPoolId, settings.getAllowedOAuthScopes(),
+                    normalizeStringList(stored.getAllowedOAuthScopes()));
             UserPoolClient client = copyOf(stored);
             copyUserPoolClientSettings(settings, client);
 
@@ -6677,13 +6680,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             }
         }
 
-        Set<String> validCustomScopes = new HashSet<>();
-        for (ResourceServer server : listResourceServers(userPoolId)) {
-            for (ResourceServerScope serverScope : server.getScopes()) {
-                validCustomScopes.add(server.getIdentifier() + "/" + serverScope.getScopeName());
-            }
-        }
-
+        Set<String> validCustomScopes = resourceServerScopes(userPoolId);
         for (String scope : effectiveScopes) {
             if (isBuiltInScope(scope)) {
                 continue;
@@ -6694,6 +6691,31 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
 
         return String.join(" ", effectiveScopes);
+    }
+
+    private void requireDefinedClientScopes(String userPoolId, List<String> requested, List<String> previous) {
+        Set<String> definedScopes = null;
+        for (String scope : requested) {
+            if (isBuiltInScope(scope) || previous.contains(scope)) {
+                continue;
+            }
+            if (definedScopes == null) {
+                definedScopes = resourceServerScopes(userPoolId);
+            }
+            if (!definedScopes.contains(scope)) {
+                throw new AwsException("ScopeDoesNotExistException", "Invalid scope requested: " + scope, 400);
+            }
+        }
+    }
+
+    private Set<String> resourceServerScopes(String userPoolId) {
+        Set<String> definedScopes = new HashSet<>();
+        for (ResourceServer server : listResourceServers(userPoolId)) {
+            for (ResourceServerScope serverScope : server.getScopes()) {
+                definedScopes.add(server.getIdentifier() + "/" + serverScope.getScopeName());
+            }
+        }
+        return definedScopes;
     }
 
     private String normalizeRequestedScope(String scope) {
