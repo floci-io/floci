@@ -12,11 +12,13 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 
 /**
@@ -132,16 +134,8 @@ class ResourceGroupsTaggingIntegrationTest {
     @Test
     @Order(3)
     void getResourcesAll() {
-        given()
-            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
-            .contentType(CONTENT_TYPE)
-            .body("{}")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body("ResourceTagMappingList.size()", greaterThanOrEqualTo(3))
-            .body("ResourceTagMappingList.ResourceARN", hasItems(ARN_INSTANCE, ARN_BUCKET, ARN_FUNCTION));
+        List<String> arns = TaggingApiPages.readAll("GetResources", "ResourceTagMappingList.ResourceARN");
+        assertThat(arns, hasItems(ARN_INSTANCE, ARN_BUCKET, ARN_FUNCTION));
     }
 
     @Test

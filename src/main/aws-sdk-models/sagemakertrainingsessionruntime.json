@@ -13,7 +13,7 @@
   "ComputeLogprobsConfig": {"type": "structure", "members": {"prompt": {"shape": "ModelInput", "sdkName": "Prompt"}, "modelPackageArn": {"shape": "string", "sdkName": "ModelPackageArn"}}},
   "Datum": {"type": "structure", "members": {"modelInput": {"shape": "ModelInput", "sdkName": "ModelInput"}, "lossFnInputs": {"shape": "TensorDataMap", "sdkName": "LossFnInputs"}}},
   "DatumList": {"type": "list", "member": "Datum"},
-  "Document": {"type": "structure", "members": {}},
+  "Document": {"type": "structure", "members": {}, "document": true},
   "EncodedTextChunk": {"type": "structure", "members": {"tokens": {"shape": "IntegerList", "sdkName": "Tokens"}, "type": {"shape": "string", "sdkName": "Type"}}},
   "EncodedTextChunkList": {"type": "list", "member": "EncodedTextChunk"},
   "ExecuteSamplingOperationInput": {"type": "structure", "members": {"trainingSessionName": {"shape": "string", "location": "uri", "locationName": "trainingSessionName", "sdkName": "TrainingSessionName"}, "operationConfig": {"shape": "SampleOperationConfig", "sdkName": "OperationConfig"}}},

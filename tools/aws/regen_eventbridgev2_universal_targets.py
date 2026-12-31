@@ -110,15 +110,38 @@ MEASURED_SCHEDULER_UNSUPPORTED = {
         'not supported." on 2026-12-25 in us-east-1, https://github.com/floci-io/floci/pull/12249')),
 }
 
+# ---------------------------------------------------------------------------------------------------------------------
+# MEASURED: a service whose error text in the AWS SDK for Java ends with an Extended Request ID, the x-amz-id-2 header
+# of its response, which no model names. An entry is admitted only when the service is generated and the evidence holds
+# an https:// link to the measurement.
+# ---------------------------------------------------------------------------------------------------------------------
+_EXTENDED_EVIDENCE = (
+    "the errorMessage of EventBridge V2's dead-letter queue message, measured on 2026-12-28 in us-east-1 with 19 "
+    "services, https://github.com/floci-io/floci/pull/13146 ({})")
+MEASURED_EXTENDED_REQUEST_IDS = {
+    "kinesis": _EXTENDED_EVIDENCE.format("kinesis:putRecord"),
+    "s3": _EXTENDED_EVIDENCE.format("s3:deleteBucket"),
+    "s3control": _EXTENDED_EVIDENCE.format("s3control:deleteAccessPoint"),
+}
 
-def service_name(service_id: str) -> str:
-    """The name Step Functions gives a service in `aws-sdk:<service>:<apiAction>`, from its model's `serviceId`."""
-    name = re.sub(r"[^A-Za-z0-9]", "", service_id).lower()
+# ---------------------------------------------------------------------------------------------------------------------
+# The error codes the AWS SDK for Java takes for a throttled call whatever their status, THROTTLING_ERROR_CODES of
+# https://github.com/aws/aws-sdk-java-v2/blob/2.59.7/core/aws-core/src/main/java/software/amazon/awssdk/awscore/internal/AwsErrorCode.java
+# EventBridge V2 records such an error as THROTTLING. SdkActionCallerTest compares them with the SDK Floci tests with.
+# ---------------------------------------------------------------------------------------------------------------------
+THROTTLING_CODES = (
+    "Throttling ThrottlingException ThrottledException ProvisionedThroughputExceededException SlowDown "
+    "TooManyRequestsException RequestLimitExceeded BandwidthLimitExceeded RequestThrottled RequestThrottledException "
+    "EC2ThrottledException TransactionInProgressException").split()
+
+
+def bare(name: str) -> str:
+    """The name of a service without the vendor in front of it and `service` behind it."""
     for prefix in ("amazon", "aws"):
-        if name.startswith(prefix) and len(name) > len(prefix):
+        if name.lower().startswith(prefix) and len(name) > len(prefix):
             name = name[len(prefix):]
             break
-    if name.endswith("service") and len(name) > len("service"):
+    if name.lower().endswith("service") and len(name) > len("service"):
         name = name[:-len("service")]
     return name
 
@@ -148,6 +171,11 @@ RENAMED = {
     ("sns", "AddPermissionInput", "AWSAccountId"): "AwsAccountIds",
     ("sns", "AddPermissionInput", "ActionName"): "ActionNames",
 }
+
+
+def service_name(service_id: str) -> str:
+    """The name Step Functions gives a service in `aws-sdk:<service>:<apiAction>`, from its model's `serviceId`."""
+    return bare(re.sub(r"[^A-Za-z0-9]", "", service_id).lower())
 
 
 def action_name(operation: str) -> str:
@@ -211,6 +239,18 @@ def load_models(data: Path) -> dict[str, dict]:
     if clashes:
         raise SystemExit("error: botocore models map to one service name: " + "; ".join(clashes))
     return models
+
+
+def sdk_name(name: str) -> str:
+    """The class name the AWS SDK for Java makes of a service id or an operation: each word with only its first letter
+    raised. `ModifyDBInstance` is `ModifyDbInstance` and `DynamoDB` is `DynamoDb`."""
+    spaced = re.sub(r"[^A-Za-z0-9]+", " ", name)
+    spaced = re.sub(r"([^a-z]{2,})v([0-9]+)", r"\1 v\2 ", spaced)
+    spaced = re.sub(r"([^A-Z]{2,})V([0-9]+)", r"\1 V\2 ", spaced)
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z][a-zA-Z0-9])", " ", spaced)
+    spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", spaced)
+    spaced = re.sub(r"([0-9])([a-zA-Z])", r"\1 \2", spaced)
+    return "".join(word.capitalize() for word in spaced.split())
 
 
 def namespace_of(model: dict, scope_namespaces: dict[str, str]) -> str:
@@ -283,6 +323,14 @@ def scheduler_unsupported(services: dict[str, dict], prefixes: list[str],
     return result
 
 
+def extended_request_ids(services: dict[str, dict], measured: dict[str, str]) -> list[str]:
+    for name, evidence in measured.items():
+        if name not in services:
+            raise SystemExit(f"error: the measured extended request id of {name} is for a service that is not generated")
+        require_cited("extended request id", name, evidence)
+    return sorted(measured)
+
+
 def resolve_templated(models: dict[str, dict], templated: dict,
                       scope_namespaces: dict[str, str]) -> tuple[dict[str, list[str]], dict[str, dict[str, str]],
                                                                  list[str]]:
@@ -341,7 +389,7 @@ def build(models: dict[str, dict], source: dict, provenance: str, scope_namespac
           measured_codes: dict[str, tuple[str, str]], measured_statuses: dict[str, tuple[int, str]],
           measured_spellings: dict[str, tuple[str, str]], templated: dict[str, list[str]],
           unsupported_prefixes: list[str], measured_unsupported: dict[str, tuple[str, str]],
-          parameters: dict[str, dict[str, str]], dead_letter: str) -> dict:
+          parameters: dict[str, dict[str, str]], dead_letter: str, measured_extended: dict[str, str]) -> dict:
     """The vendored document from each service's model, by the name Step Functions gives it, and the source read from
     the Step Functions Developer Guide."""
     unsupported = source["unsupportedOperations"]
@@ -367,6 +415,9 @@ def build(models: dict[str, dict], source: dict, provenance: str, scope_namespac
         "unsupportedPrefixes": unsupported_prefixes,
         "schedulerUnsupported": scheduler_unsupported(services, unsupported_prefixes, measured_unsupported),
         "services": services,
+        "sdkNames": {name: bare(sdk_name(models[name]["metadata"]["serviceId"])) for name in services},
+        "extendedRequestIds": extended_request_ids(services, measured_extended),
+        "throttlingCodes": THROTTLING_CODES,
         "namespaces": namespaces,
         "accessDenied": access_denied(models, namespaces, measured_codes, measured_statuses, measured_spellings),
         "templatedTargets": templated,
@@ -391,7 +442,9 @@ def render(doc: dict) -> str:
         lines += member_lines(actions, "   ")
         lines.append("  }" + ("," if index < len(services) - 1 else ""))
     lines.append(" },")
-    for key in ("namespaces", "accessDenied", "templatedTargets", "templatedParameters"):
+    for key in ("extendedRequestIds", "throttlingCodes"):
+        lines.append(" " + json.dumps(key) + ": " + json.dumps(doc[key]) + ",")
+    for key in ("sdkNames", "namespaces", "accessDenied", "templatedTargets", "templatedParameters"):
         entries = [f"  {json.dumps(name)}: {json.dumps(value, sort_keys=True)}" for name, value in doc[key].items()]
         lines.append(f" {json.dumps(key)}: {{")
         lines.append(",\n".join(entries))
@@ -422,7 +475,7 @@ def main(argv: list[str] | None = None) -> int:
     fresh = render(build(models, source, provenance, scope_namespaces, MEASURED_CODES, MEASURED_STATUSES,
                          MEASURED_SPELLINGS, templated,
                          json.loads(UNSUPPORTED_SOURCE.read_text(encoding="utf-8"))["prefixes"],
-                         MEASURED_SCHEDULER_UNSUPPORTED, parameters, dead_letter))
+                         MEASURED_SCHEDULER_UNSUPPORTED, parameters, dead_letter, MEASURED_EXTENDED_REQUEST_IDS))
 
     if args.check:
         current = args.output.read_text(encoding="utf-8") if args.output.exists() else ""

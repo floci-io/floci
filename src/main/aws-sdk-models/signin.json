@@ -4,19 +4,19 @@
   "batchRevokeSessions": {"method": "POST", "uri": "/batch-revoke-sessions", "input": "BatchRevokeSessionsInput"},
   "createBearerToken": {"method": "POST", "uri": "/v1/token?x-amz-token-request-type=bearer", "input": "CreateBearerTokenRequest"},
   "createOAuth2Token": {"method": "POST", "uri": "/v1/token", "input": "CreateOAuth2TokenRequest"},
-  "createOAuth2TokenWithIAM": {"method": "POST", "uri": "/v1/token?x-amz-client-auth-method=iam", "input": "CreateOAuth2TokenWithIAMRequest"},
+  "createOAuth2TokenWithIAM": {"method": "POST", "uri": "/v1/token?x-amz-client-auth-method=iam", "input": "CreateOAuth2TokenWithIAMRequest", "sdkName": "CreateOAuth2TokenWithIam"},
   "createOAuth2TokenWithTokenExchange": {"method": "POST", "uri": "/v1/token?x-amz-oauth-token-method=token-exchange", "input": "CreateOAuth2TokenWithTokenExchangeRequest"},
   "deleteConsoleAuthorizationConfiguration": {"method": "POST", "uri": "/delete-console-authorization-configuration", "input": "DeleteConsoleAuthorizationConfigurationInput"},
   "deleteResourcePermissionStatement": {"method": "POST", "uri": "/delete-resource-permission-statement", "input": "DeleteResourcePermissionStatementInput"},
   "getConsoleAuthorizationConfiguration": {"method": "POST", "uri": "/get-console-authorization-configuration", "input": "GetConsoleAuthorizationConfigurationInput"},
   "getResourcePolicy": {"method": "POST", "uri": "/get-resource-policy", "input": "GetResourcePolicyInput"},
   "getSession": {"method": "POST", "uri": "/get-session", "input": "GetSessionInput"},
-  "introspectOAuth2TokenWithIAM": {"method": "POST", "uri": "/v1/introspect?x-amz-client-auth-method=iam", "input": "IntrospectOAuth2TokenWithIAMRequest"},
+  "introspectOAuth2TokenWithIAM": {"method": "POST", "uri": "/v1/introspect?x-amz-client-auth-method=iam", "input": "IntrospectOAuth2TokenWithIAMRequest", "sdkName": "IntrospectOAuth2TokenWithIam"},
   "listResourcePermissionStatements": {"method": "POST", "uri": "/list-resource-permission-statements", "input": "ListResourcePermissionStatementsInput"},
   "listSessions": {"method": "POST", "uri": "/list-sessions", "input": "ListSessionsInput"},
   "putConsoleAuthorizationConfiguration": {"method": "POST", "uri": "/put-console-authorization-configuration", "input": "PutConsoleAuthorizationConfigurationInput"},
   "putResourcePermissionStatement": {"method": "POST", "uri": "/put-resource-permission-statement", "input": "PutResourcePermissionStatementInput"},
-  "revokeOAuth2TokenWithIAM": {"method": "POST", "uri": "/v1/revoke?x-amz-client-auth-method=iam", "input": "RevokeOAuth2TokenWithIAMRequest"}
+  "revokeOAuth2TokenWithIAM": {"method": "POST", "uri": "/v1/revoke?x-amz-client-auth-method=iam", "input": "RevokeOAuth2TokenWithIAMRequest", "sdkName": "RevokeOAuth2TokenWithIam"}
  },
  "shapes": {
   "BatchRevokeSessionsInput": {"type": "structure", "members": {"principalArn": {"shape": "string", "sdkName": "PrincipalArn"}, "sessionArns": {"shape": "SessionArnList", "sdkName": "SessionArns"}, "reason": {"shape": "string", "sdkName": "Reason"}}},

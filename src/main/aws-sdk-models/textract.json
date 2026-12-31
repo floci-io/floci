@@ -3,7 +3,7 @@
  "operations": {
   "analyzeDocument": {"input": "AnalyzeDocumentRequest"},
   "analyzeExpense": {"input": "AnalyzeExpenseRequest"},
-  "analyzeID": {"input": "AnalyzeIDRequest"},
+  "analyzeID": {"input": "AnalyzeIDRequest", "sdkName": "AnalyzeId"},
   "createAdapter": {"input": "CreateAdapterRequest"},
   "createAdapterVersion": {"input": "CreateAdapterVersionRequest"},
   "createBlueprint": {"input": "CreateBlueprintRequest"},

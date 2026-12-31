@@ -6,6 +6,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
 import software.amazon.awssdk.services.codedeploy.model.AppSpecContent;
@@ -27,6 +28,8 @@ import software.amazon.awssdk.services.codedeploy.model.GetApplicationResponse;
 import software.amazon.awssdk.services.codedeploy.model.GetDeploymentConfigResponse;
 import software.amazon.awssdk.services.codedeploy.model.GetDeploymentGroupResponse;
 import software.amazon.awssdk.services.codedeploy.model.GetDeploymentResponse;
+import software.amazon.awssdk.services.codedeploy.model.InstanceNameRequiredException;
+import software.amazon.awssdk.services.codedeploy.model.InvalidInstanceNameException;
 import software.amazon.awssdk.services.codedeploy.model.InvalidOperationException;
 import software.amazon.awssdk.services.codedeploy.model.ListApplicationsResponse;
 import software.amazon.awssdk.services.codedeploy.model.ListDeploymentConfigsResponse;
@@ -284,6 +287,32 @@ class CodeDeployTest {
 
         ListApplicationsResponse after = codedeploy.listApplications(r -> r.build());
         assertThat(after.applications()).doesNotContain("sdk-lambda-app");
+    }
+
+    @Test
+    @Order(18)
+    void onPremisesInstanceNamesAreValidated() {
+        assertThatThrownBy(() -> codedeploy.deregisterOnPremisesInstance(r -> r.instanceName("i-1234567890abcdef0")))
+                .isInstanceOf(InvalidInstanceNameException.class)
+                .satisfies(e -> assertThat(((AwsServiceException) e).awsErrorDetails().errorMessage())
+                        .isEqualTo("Host name cannot start with \"i-\""));
+        assertThatThrownBy(() -> codedeploy.getOnPremisesInstance(r -> r.instanceName("bad name")))
+                .isInstanceOf(InvalidInstanceNameException.class)
+                .satisfies(e -> assertThat(((AwsServiceException) e).awsErrorDetails().errorMessage())
+                        .isEqualTo("Instance name contains invalid characters."));
+        assertThatThrownBy(() -> codedeploy.batchGetOnPremisesInstances(r -> r.instanceNames(List.of())))
+                .isInstanceOf(InstanceNameRequiredException.class)
+                .satisfies(e -> assertThat(((AwsServiceException) e).awsErrorDetails().errorMessage())
+                        .isEqualTo("Instance name is missing"));
+        Tag tag = Tag.builder().key("k").value("v").build();
+        assertThatThrownBy(() -> codedeploy.addTagsToOnPremisesInstances(r -> r.instanceNames(List.of()).tags(tag)))
+                .isInstanceOf(InstanceNameRequiredException.class)
+                .satisfies(e -> assertThat(((AwsServiceException) e).awsErrorDetails().errorMessage())
+                        .isEqualTo("Instance name is missing"));
+        assertThatThrownBy(() -> codedeploy.removeTagsFromOnPremisesInstances(r -> r.instanceNames(List.of()).tags(tag)))
+                .isInstanceOf(InstanceNameRequiredException.class)
+                .satisfies(e -> assertThat(((AwsServiceException) e).awsErrorDetails().errorMessage())
+                        .isEqualTo("Instance name is missing"));
     }
 
     // ---- Phase 2: Lambda deployment via CodeDeploy ----

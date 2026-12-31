@@ -13,6 +13,7 @@ For the upstream API shape, see the AWS documentation:
 - [`BatchExecuteStatement`](https://docs.aws.amazon.com/redshift-data/latest/APIReference/API_BatchExecuteStatement.html)
 - [`DescribeStatement`](https://docs.aws.amazon.com/redshift-data/latest/APIReference/API_DescribeStatement.html)
 - [`GetStatementResult`](https://docs.aws.amazon.com/redshift-data/latest/APIReference/API_GetStatementResult.html)
+- [`GetStatementResultV2`](https://docs.aws.amazon.com/redshift-data/latest/APIReference/API_GetStatementResultV2.html)
 
 ## Supported Actions
 
@@ -22,8 +23,8 @@ For the upstream API shape, see the AWS documentation:
 | `ExecuteStatement` | Submit one SQL statement asynchronously against the cluster container |
 | `BatchExecuteStatement` | Run `Sqls` in order on one connection, in a single transaction or each committed on its own (`ExecutionMode`) |
 | `DescribeStatement` | Return a stored statement's status, timings, row counts, and sub-statements |
-| `GetStatementResult` | Page through a finished statement's rows as typed `Records` |
-| `GetStatementResultV2` | Same rows in the V2 envelope, with `CSVRecords` when the statement used `ResultFormat=CSV` |
+| `GetStatementResult` | Page through JSON statement results as typed `Records` |
+| `GetStatementResultV2` | Page through CSV statement results as `CSVRecords` strings |
 | `ListStatements` | List stored statements newest first, filtered by `StatementName` or `Status` |
 | `ListSessions` | List caller-owned session metadata, with lifecycle status, target filters and pagination |
 | `CancelStatement` | Cancel queued or running SQL; returns whether cancellation was accepted, and rejects terminal statements |
@@ -153,12 +154,12 @@ for the idle timeout, 24-hour lifetime and single-query constraints.
 
 ## Compatibility Notes
 
-- **Execution is asynchronous.** `ExecuteStatement` and `BatchExecuteStatement` return an `Id` after admission to the shared bounded worker pool. `DescribeStatement` progresses through `SUBMITTED`, `STARTED`, and `FINISHED`, `FAILED` or `ABORTED`. Poll before reading results. Optional `WaitTimeSeconds` accepts integers from 1 to 30 and waits up to that duration. HTTP, Step Functions and Scheduler use the same executor. Saturation returns `ActiveStatementsExceededException`.
+- **Execution is asynchronous.** `ExecuteStatement` and `BatchExecuteStatement` return an `Id` after admission to the shared bounded worker pool. `DescribeStatement` progresses through `SUBMITTED`, `STARTED`, and `FINISHED`, `FAILED` or `ABORTED`. Poll before reading results. Optional `WaitTimeSeconds` accepts integers from 1 to 30 and waits up to that duration. The response carries the `Status` the statement has by then. HTTP, Step Functions and Scheduler use the same executor. Saturation returns `ActiveStatementsExceededException`.
 - **Execution errors are not HTTP errors.** A statement that fails to run is stored with `Status=FAILED` and an `Error` message, and `ExecuteStatement` still returns 200 with the statement `Id`. Callers see the failure through `DescribeStatement`, matching AWS.
 - **Storage and recovery.** Statement metadata and results use the configured storage mode. A sweep evicts terminal statements older than the 24 hour TTL; active statements are retained. With persistence enabled, interrupted nonterminal statements become `FAILED` after restart, without replaying SQL or emitting events. Memory mode loses results on restart.
 - **`ExecuteStatement` takes one statement.** If the `Sql` contains more than one statement separated by `;`, it is rejected with `ValidationException`. Use `BatchExecuteStatement` for multiple statements.
-- **`BatchExecuteStatement`** runs every entry of `Sqls` in order on one connection in a single transaction: it commits at the end, and on the first failing sub-statement it rolls back and marks the batch `FAILED` with that sub-statement's error. With `ExecutionMode` set to `AUTO_COMMIT`, each entry commits on its own and a failure does not stop the entries after it: the batch ends `FAILED` with the error `Failed SubQueries: [2]`, naming the positions that failed, and the results of the entries that finished stay readable by their sub-statement ids. `DescribeStatement` on the parent id returns `SubStatements`, one per entry, each with its own id `<parentId>:<n>`. `GetStatementResult` on the parent id returns the rows of the last sub-statement that produced a result set; on a sub-statement id it returns that sub-statement's rows.
-- **`GetStatementResult` and `GetStatementResultV2`** return the typed `Records` shape. `GetStatementResultV2` also returns `ResultFormat`, and when the statement was run with `ResultFormat=CSV` it returns `Records` as `CSVRecords` strings. A statement that produced no result set (an `INSERT`, `UPDATE`, `DELETE`, or DDL statement) returns `ValidationException` with the message `Statement has no result set`.
+- **`BatchExecuteStatement`** runs every entry of `Sqls` in order on one connection in a single transaction: it commits at the end, and on the first failing sub-statement it rolls back and marks the batch `FAILED` with that sub-statement's error. `DescribeStatement` on the parent id returns `SubStatements`, one per entry, each with its own id `<parentId>:<n>`. Use `GetStatementResult` for JSON or `GetStatementResultV2` for CSV: the parent id returns the rows of the last sub-statement that produced a result set, while a sub-statement id returns that sub-statement's rows. With `ExecutionMode` set to `AUTO_COMMIT`, each entry commits on its own and a failure does not stop the entries after it: the batch ends `FAILED` with the error `Failed SubQueries: [2]`, naming the positions that failed, and the results of the entries that finished stay readable by their sub-statement ids.
+- **`GetStatementResult`** returns typed `Records` for statements with `ResultFormat=JSON` (the default). **`GetStatementResultV2`** returns `ResultFormat=CSV` and `Records` as objects containing `CSVRecords` strings for statements with `ResultFormat=CSV`. Both execution operations reject unsupported result formats with `ValidationException`. Calling the retrieval operation for the other result format also returns `ValidationException`; batch sub-statements use their parent's result format. A statement that produced no result set (an `INSERT`, `UPDATE`, `DELETE`, or DDL statement) returns `ValidationException` with the message `Statement has no result set`.
 - **Paging.** The page size is 1000 rows. `NextToken` is an opaque base64 row offset; there is no server-side cursor.
 - **`SqlParameters` / `Parameters`** are bound into a `PreparedStatement`. Named `:placeholder` markers are rewritten to positional JDBC bind parameters. Colons inside string literals, quoted identifiers, comments, PostgreSQL `::` casts, dollar-quoted strings, and `struct<name:type>` column types are left untouched. Redshift Data API parameter values are always strings on the wire; PostgreSQL coerces each bound value to the column type. The supplied names must be exactly the ones the SQL references: missing, unused, duplicate or malformed parameters are rejected with `ValidationException` before the statement is accepted. Parameter names can contain letters, digits and underscores, including names consisting only of digits. Values must be non-empty strings.
 - **Batch `Parameters`** are shared by every entry in `Sqls`. Each statement can use a subset of the supplied parameters, and every supplied parameter must be referenced by at least one statement. `DescribeStatement` and `ListStatements` return the original batch parameters in `QueryParameters`; SQL text retains its named placeholders.
@@ -198,7 +199,7 @@ SQL. Hybrid mode retains its write-behind behavior: disk flush failures are logg
 in-memory state remains available.
 The token deadline is independent of result retention: if a configured result TTL shorter than
 8 hours removes the statement, its receipt still returns the original admission response until
-the token expires, without restoring results.
+the token expires, but without `Status` and without restoring results.
 
 Floci scopes tokens by account, region and execute operation. Requests for new connections validate
 and resolve the database target before looking up a receipt, including on retries. SessionId-only

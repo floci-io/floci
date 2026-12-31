@@ -2,7 +2,7 @@
  "metadata": {"protocol": "rest-json", "endpointPrefix": "oidc", "signingName": "sso-oauth"},
  "operations": {
   "createToken": {"method": "POST", "uri": "/token", "input": "CreateTokenRequest"},
-  "createTokenWithIAM": {"method": "POST", "uri": "/token?aws_iam=t", "input": "CreateTokenWithIAMRequest"},
+  "createTokenWithIAM": {"method": "POST", "uri": "/token?aws_iam=t", "input": "CreateTokenWithIAMRequest", "sdkName": "CreateTokenWithIam"},
   "registerClient": {"method": "POST", "uri": "/client/register", "input": "RegisterClientRequest"},
   "startDeviceAuthorization": {"method": "POST", "uri": "/device_authorization", "input": "StartDeviceAuthorizationRequest"}
  },

@@ -772,6 +772,20 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
     }
 
     @Test
+    void returnsEscapeStringLiteralsInSimpleAndExtendedQuery() throws Exception {
+        for (String url : List.of(simpleQueryJdbcUrl(sharedCluster), namedPreparedJdbcUrl(sharedCluster))) {
+            try (Connection c = waitForConnection(url, "admin", "Secret123");
+                    Statement s = c.createStatement();
+                    ResultSet rs = s.executeQuery("SELECT E'a\\';b', e'it''s \\'quoted\\'', 'c\\';")) {
+                assertTrue(rs.next());
+                assertEquals("a';b", rs.getString(1));
+                assertEquals("it's 'quoted'", rs.getString(2));
+                assertEquals("c\\", rs.getString(3));
+            }
+        }
+    }
+
+    @Test
     void supportsDateaddDatediffAndSysdateInSimpleAndExtendedQuery() throws Exception {
         for (String url : List.of(simpleQueryJdbcUrl(sharedCluster), namedPreparedJdbcUrl(sharedCluster))) {
             try (Connection c = waitForConnection(url, "admin", "Secret123")) {

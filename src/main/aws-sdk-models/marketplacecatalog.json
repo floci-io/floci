@@ -79,7 +79,7 @@
   "FilterList": {"type": "list", "member": "Filter"},
   "FrameworkFilters": {"type": "structure", "members": {"AMISecurityFilters": {"shape": "AMISecurityFilters", "sdkName": "AmiSecurityFilters"}, "ContainerSecurityFilters": {"shape": "ContainerSecurityFilters"}}},
   "GetResourcePolicyRequest": {"type": "structure", "members": {"ResourceArn": {"shape": "string", "location": "querystring", "locationName": "resourceArn"}}},
-  "JsonDocumentType": {"type": "structure", "members": {}},
+  "JsonDocumentType": {"type": "structure", "members": {}, "document": true},
   "ListAssessmentsRequest": {"type": "structure", "members": {"Catalog": {"shape": "string"}, "FrameworkId": {"shape": "string"}, "AssessmentTargetFilter": {"shape": "AssessmentTargetFilter"}, "FrameworkFilters": {"shape": "FrameworkFilters"}, "MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}}},
   "ListChangeSetsRequest": {"type": "structure", "members": {"Catalog": {"shape": "string"}, "FilterList": {"shape": "FilterList"}, "Sort": {"shape": "Sort"}, "MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}}},
   "ListEntitiesRequest": {"type": "structure", "members": {"Catalog": {"shape": "string"}, "EntityType": {"shape": "string"}, "FilterList": {"shape": "FilterList"}, "Sort": {"shape": "Sort"}, "NextToken": {"shape": "string"}, "MaxResults": {"shape": "integer"}, "OwnershipType": {"shape": "string"}, "EntityTypeFilters": {"shape": "EntityTypeFilters"}, "EntityTypeSort": {"shape": "EntityTypeSort"}}},

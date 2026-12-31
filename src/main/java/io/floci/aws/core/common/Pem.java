@@ -17,16 +17,18 @@ import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.Signature;
+import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.security.interfaces.ECKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 
 /**
- * Reading PEM certificate and private-key material, and checking that the two belong together.
+ * Reading and writing PEM certificate and private-key material, and checking that the two belong together.
  *
  * <p>These are stateless and have no connection to any one AWS service: {@code config} reads the
  * emulator's own TLS material with them, IoT and the RDS proxy read device and endpoint material,
@@ -40,6 +42,13 @@ public final class Pem {
     private static final Logger LOG = Logger.getLogger(Pem.class);
 
     private Pem() {
+    }
+
+    /** The PEM block of {@code certificate}, its lines of 64 characters ended by a line feed, the last one too. */
+    public static String encode(X509Certificate certificate) throws CertificateEncodingException {
+        return "-----BEGIN CERTIFICATE-----\n"
+                + Base64.getMimeEncoder(64, new byte[] {'\n'}).encodeToString(certificate.getEncoded())
+                + "\n-----END CERTIFICATE-----\n";
     }
 
     /** The certificate a PEM block holds. */

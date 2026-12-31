@@ -368,9 +368,28 @@ class IamAuthorizedActionsTest {
         assertEquals("c", flagged.member());
         assertEquals(List.of("true"), flagged.values());
         assertFalse(flagged.readsPath());
+        // A member given any value, as a ModifyDBClusterGroup's EngineVersion is.
+        IamAuthorizedActions.Companion given = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"apigateway:GetPortalProduct\", \"held\": \"a.b\", \"member\": \"c\", "
+                + "\"types\": [\"PortalProduct\"]}]}}}")).companions().get("apigateway:PublishPortal").getFirst();
+        assertEquals("c", given.member());
+        assertEquals(List.of(), given.values());
+        // Checked on * where the record holds a resource of the types, as a blue/green deployment's Source.
+        IamAuthorizedActions.Companion anywhere = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"apigateway:GetPortalProduct\", \"held\": \"a\", \"types\": [\"PortalProduct\"], "
+                + "\"anyResource\": true, \"keys\": {}}]}}}")).companions().get("apigateway:PublishPortal")
+                .getFirst();
+        assertTrue(anywhere.anyResource());
+        assertEquals("a", anywhere.held());
+        assertEquals(List.of("PortalProduct"), anywhere.types());
         for (String companion : List.of(
                 // Beside a member but a flag of the request's own on what the record holds of a type, a key, every
-                // request or any resource; with no types; or holding nothing.
+                // request or any resource; with no types; or holding nothing; checked on * with a member, or held in
+                // a list's entries.
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"anyResource\": true, "
+                        + "\"member\": \"c\", \"types\": [\"PortalProduct\"]}",
+                "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a.b\", \"anyResource\": true, "
+                        + "\"types\": [\"PortalProduct\"]}",
                 "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"member\": \"a\"}",
                 "{\"action\": \"apigateway:GetPortalProduct\", \"held\": \"a\", \"member\": \"a\", "
                         + "\"values\": [\"true\"]}",
