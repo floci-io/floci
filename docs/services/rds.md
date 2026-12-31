@@ -179,7 +179,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `DeleteDBSnapshot` | Delete an available manual DB snapshot and its saved data |
 | `CopyDBSnapshot` | Copy an available DB snapshot, optionally copying tags or overriding the option group and KMS key |
 | `ModifyDBSnapshot` | Change the engine version or option group of an available manual DB snapshot |
-| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from a snapshot; `Engine` must be the snapshot's, or MariaDB for a MySQL 5.6 or 5.7 snapshot |
+| `RestoreDBInstanceFromDBSnapshot` | Create a new DB instance from a DB snapshot or a Multi-AZ DB cluster snapshot; `Engine` must be the snapshot's, or MariaDB for a MySQL 5.6 or 5.7 snapshot |
 | `RestoreDBInstanceToPointInTime` | Create a new DB instance from a source instance at a time in its restorable window; see [Point in time restore](#point-in-time-restore) |
 | `DescribeDBInstanceAutomatedBackups` | List the Region's instance automated backups: `active` for live instances, `retained` and `replicating` ones; see [Automated backups](#automated-backups) |
 | `DeleteDBInstanceAutomatedBackup` | Delete a retained instance automated backup by `DbiResourceId` or `DBInstanceAutomatedBackupsArn` |
@@ -309,7 +309,11 @@ Performance Insights is enabled.
     identifier and declares no fault for a request with nothing to change. Snapshots are
     region-scoped like DB instances and clusters: `DBSnapshotArn` reflects the request's signed region, and a snapshot is only visible to `Describe`/`Tag` calls signed
     for that same region. Cluster snapshots follow the same lifecycle: `CreateDBClusterSnapshot`
-    dumps the cluster's database, `RestoreDBClusterFromSnapshot` loads it into a new cluster, and
+    dumps the cluster's database, `RestoreDBClusterFromSnapshot` loads it into a new cluster
+    (and `RestoreDBInstanceFromDBSnapshot`, named by `DBClusterSnapshotIdentifier`, into a new DB
+    instance where the snapshot is of a Multi-AZ DB cluster; the instance takes the class of the
+    cluster's instances where the request names none, the cluster's storage and storage type, and
+    no Provisioned IOPS but the request's), and
     `Copy`, `Delete` and the `restore` attribute behave as they do for instance snapshots, under
     `arn:aws:rds:<region>:<account>:cluster-snapshot:<name>`. RDS reserved instances aren't
     modeled (there's no reserved-instance API), so tagging doesn't apply to them.
@@ -1786,7 +1790,14 @@ reports us-east-1's certificates under its own ARN.
 
 The identifier is metadata: the auth proxy presents a certificate from Floci's own CA whatever
 the instance names, so clients trust Floci's CA (see [TLS / SSL](#tls-ssl)), not AWS's bundle.
-Multi-AZ DB clusters do not take `CACertificateIdentifier` yet.
+Multi-AZ DB clusters do not take `CACertificateIdentifier` yet. A Multi-AZ DB cluster keeps the
+`DBClusterInstanceClass`, `AllocatedStorage`, `StorageType` and `Iops` that `CreateDBCluster` gives
+its instances, with `io1` where no type is given (the API reference's default), and
+`DescribeDBClusters` reports them. `ModifyDBCluster` sets the ones it names; a cluster restored from
+a snapshot takes the snapshot's class, storage and type, and one restored to a point in time its
+source's four, under what the restore request names. An Aurora cluster keeps none of them: the
+class, storage and IOPS are "Valid for Cluster Type: Multi-AZ DB clusters only", and Floci does not
+report an Aurora storage type.
 
 ## TLS / SSL
 

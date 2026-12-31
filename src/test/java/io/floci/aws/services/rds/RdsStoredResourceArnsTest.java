@@ -4,6 +4,7 @@ import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
 import io.floci.aws.services.rds.model.DatabaseEngine;
+import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbSnapshot;
 import org.junit.jupiter.api.Test;
@@ -73,6 +74,32 @@ class RdsStoredResourceArnsTest {
         snapshot.setIops(null);
         assertEquals(List.of(), lookup.recordedValues(arn, members).get("Iops"));
         when(rds.storedSnapshot(arn)).thenReturn(Optional.empty());
+        assertEquals(Map.of(), lookup.recordedValues(arn, members));
+    }
+
+    /**
+     * A Multi-AZ DB cluster snapshot records what an instance restored from it takes: the class of the cluster's
+     * instances, its engine and storage. The restore takes no Provisioned IOPS from it, so on a storage type carrying
+     * them Iops is recorded with no value, and on another it is not recorded.
+     */
+    @Test
+    void aMultiAzClusterSnapshotIsRecordedAsWhatARestoredInstanceTakesOfIt() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:cluster-snapshot:multi-snap";
+        RdsService rds = mock(RdsService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
+                mock(RdsExportTaskService.class));
+        DbClusterSnapshot snapshot = new DbClusterSnapshot();
+        snapshot.setDbClusterInstanceClass("db.m6gd.large");
+        snapshot.setEngineIdentifier("postgres");
+        snapshot.setAllocatedStorage(100);
+        snapshot.setStorageType("gp2");
+        when(rds.storedClusterSnapshot(arn)).thenReturn(Optional.of(snapshot));
+        List<String> members = List.of("DBInstanceClass", "Engine", "Iops", "AllocatedStorage");
+        assertEquals(Map.of("DBInstanceClass", List.of("db.m6gd.large"), "Engine", List.of("postgres"),
+                "AllocatedStorage", List.of("100")), lookup.recordedValues(arn, members));
+        snapshot.setStorageType("io1");
+        assertEquals(List.of(), lookup.recordedValues(arn, members).get("Iops"));
+        when(rds.storedClusterSnapshot(arn)).thenReturn(Optional.empty());
         assertEquals(Map.of(), lookup.recordedValues(arn, members));
     }
 
