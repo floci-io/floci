@@ -968,10 +968,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       Ec2InstanceTypeCatalog instanceTypeCatalog, StorageFactory storageFactory,
                       jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance,
                       VpcNetworkManager vpcNetworkManager, IamService iamService,
-                      jakarta.enterprise.inject.Instance<ClusterNodeInstanceProvider> clusterNodeInstanceProviders,
-                      Ec2VolumeBlockDeviceManager volumeBlockDeviceManager) {
+                      jakarta.enterprise.inject.Instance<ClusterNodeInstanceProvider> clusterNodeInstanceProviders) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
-                instanceTypeCatalog, storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager);
+                instanceTypeCatalog, storageFactory, requestContextInstance, iamService);
         this.vpcNetworkManager = vpcNetworkManager;
         this.clusterNodeInstanceProviders = clusterNodeInstanceProviders;
     }
@@ -1044,18 +1043,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance,
                       IamService iamService) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
-                instanceTypeCatalog, storageFactory, requestContextInstance, iamService, null);
-    }
-
-    public Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
-                      Ec2PortForwardManager portForwardManager,
-                      AmiImageResolver amiImageResolver, Ec2ImageCatalog imageCatalog,
-                      Ec2InstanceTypeCatalog instanceTypeCatalog, StorageFactory storageFactory,
-                      jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance,
-                      IamService iamService,
-                      Ec2VolumeBlockDeviceManager volumeBlockDeviceManager) {
-        this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog, instanceTypeCatalog,
-                storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager, null, null);
+                instanceTypeCatalog, storageFactory, requestContextInstance, iamService, null, null, null);
     }
 
     public Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
@@ -14061,7 +14049,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * A file read without a pin is left to its last reader to delete.
      */
     private void deleteSnapshotData(Snapshot snapshot) {
-        if ((snapshot.isHoldsData() || !"completed".equals(snapshot.getState())) && blockDevicesAvailable()) {
+        if ((snapshot.isHoldsData() || !"completed".equals(snapshot.getState())) && volumeBlockDeviceManager != null) {
             if (snapshotFileHolds.deferDelete(snapshot.getSnapshotId())) {
                 return;
             }
@@ -21501,11 +21489,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw new AwsException("VolumeInUse",
                         "Volume " + volumeId + " is currently attached to an instance", 400);
             }
-            if (volumeBlockDeviceManager != null && volumeBlockDeviceManager.isAvailable()) {
+            if (blockDevicesAvailable()) {
                 if (!deleteVolumeFile(volumeId)) {
                     throw new AwsException("InternalError",
                             "Failed to delete backing storage for volume " + volumeId, 500);
                 }
+            } else if (volumeBlockDeviceManager != null) {
+                deleteGoneVolumeFile(volumeId);
             }
             volumes.delete(key(region, volumeId));
             removeTags(region, volumeId);

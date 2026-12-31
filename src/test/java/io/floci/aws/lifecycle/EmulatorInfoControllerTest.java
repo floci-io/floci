@@ -432,14 +432,31 @@ class EmulatorInfoControllerTest {
         StorageException failure = new StorageException("cannot list the data directory", new IOException());
         lenient().when(containerTeardowns.iterator()).thenReturn(List.of(sageMakerTeardown).iterator());
         when(resettables.iterator()).thenReturn(List.of(resettable).iterator());
-        EmulatorInfoController unreadable = new EmulatorInfoController(serviceRegistry, initLifecycleState,
-                storageFactory, resettables, containerTeardowns, certificateAuthority, config, infoContributors, () -> {
+
+        assertSame(failure, assertThrows(StorageException.class, resetThatCannotTellWhatToKeep(failure)::reset));
+
+        InOrder rollback = inOrder(resettable);
+        rollback.verify(resettable).checkReset();
+        rollback.verify(resettable).cancelResetCheck();
+        verifyNoMoreInteractions(resettable);
+        verifyNoInteractions(sageMakerTeardown, storageFactory);
+    }
+
+    @Test
+    void aServicesRefusalComesBeforeAResetThatCannotTellWhatToKeep() {
+        IllegalStateException refusal = new IllegalStateException("backend refuses reset");
+        doThrow(refusal).when(resettable).checkReset();
+        when(resettables.iterator()).thenReturn(List.of(resettable).iterator());
+
+        assertSame(refusal, assertThrows(IllegalStateException.class,
+                resetThatCannotTellWhatToKeep(new StorageException("cannot list", new IOException()))::reset));
+    }
+
+    private EmulatorInfoController resetThatCannotTellWhatToKeep(StorageException failure) {
+        return new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory, resettables,
+                containerTeardowns, certificateAuthority, config, infoContributors, () -> {
                     throw failure;
                 });
-
-        assertSame(failure, assertThrows(StorageException.class, unreadable::reset));
-
-        verifyNoInteractions(resettable, sageMakerTeardown, storageFactory);
     }
 
     @Test
