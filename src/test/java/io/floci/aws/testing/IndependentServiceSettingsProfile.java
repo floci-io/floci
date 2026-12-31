@@ -81,6 +81,8 @@ import java.util.Map;
  *   <li>{@code floci.services.glue.runner-mode=docker} runs a Spark job's script through the Docker
  *   runner rather than simulating the run. {@code GlueScriptRunIntegrationTest} relies on it, with
  *   the container replaced by a mock runner.</li>
+ *   <li>{@code floci.services.dynamodb.point-in-time-history-mb=1} keeps 1 MiB of point-in-time
+ *   recovery history per table. {@code DynamoDbPointInTimeHistorySizeIntegrationTest} relies on it.</li>
  *   <li>{@code floci.jackson.max-string-length=}{@value #MAX_STRING_LENGTH} limits a string in a JSON request.
  *   {@code ApiGatewayV2ImportStringLimitIntegrationTest} relies on it.</li>
  * </ul>
@@ -90,7 +92,8 @@ import java.util.Map;
  * Neptune cluster creation, Route53 VPC association and authorization, CloudFront origin fetches,
  * Cognito app client validation, the Scheduler dispatcher, the RDS Data API and Aurora auto-pause,
  * Firehose delivery, the Lambda runtime image resolver, the IoT MQTT broker, EC2, SageMaker
- * training jobs, Bedrock Runtime, ElastiCache, Service Quotas, Glue job runs and the ELBv2 data plane, which
+ * training jobs, Bedrock Runtime, ElastiCache, Service Quotas, Glue job runs, the
+ * point-in-time recovery of DynamoDB and the ELBv2 data plane, which
  * only acts once a class creates a listener or registers a target. Each class is the only one here
  * that calls its service, so no override reaches another class. Strict claiming is read for every
  * request, but only changes the answer to an RPC-signaled request no protocol claims, which only
@@ -145,6 +148,7 @@ public class IndependentServiceSettingsProfile implements QuarkusTestProfile {
                 Map.entry("floci.services.elbv2.mock", "false"),
                 Map.entry("floci.services.elbv2.backend-keep-alive", "false"),
                 Map.entry("floci.services.glue.runner-mode", "docker"),
+                Map.entry("floci.services.dynamodb.point-in-time-history-mb", "1"),
                 Map.entry("floci.jackson.max-string-length", Integer.toString(MAX_STRING_LENGTH))));
         overrides.putAll(new YamlConfigSource("runtime-images", """
                 floci:

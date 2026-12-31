@@ -163,14 +163,21 @@ class Ec2InternetGatewayDependencyIntegrationTest {
                 "The vpc ID 'vpc-0123456789abcdef0' does not exist");
     }
 
+    /**
+     * A dry run of deleting an attached gateway is answered with DryRunOperation, as AWS checks only permissions
+     * on it (measured in us-east-1); detaching from a VPC the gateway isn't attached to keeps its error (not
+     * measured).
+     */
     @Test
-    void validationIsAnsweredBeforeDryRun() {
+    void aDryRunDeleteOfAnAttachedGatewayIsAnsweredWithDryRunOperation() {
         String vpc1 = vpc("198.51.105.0/24");
         String vpc2 = vpc("198.51.106.0/24");
         String gw = igw();
         call("AttachInternetGateway", gw, vpc1, 200, null, null);
 
-        call("DeleteInternetGateway", gw, null, true, 400, "DependencyViolation",
+        call("DeleteInternetGateway", gw, null, true, 412, "DryRunOperation",
+                "Request would have succeeded, but DryRun flag is set.");
+        call("DeleteInternetGateway", gw, null, 400, "DependencyViolation",
                 "The internetGateway '" + gw + "' has dependencies and cannot be deleted.");
         call("DetachInternetGateway", gw, vpc2, true, 400, "Gateway.NotAttached",
                 "resource " + gw + " is not attached to network " + vpc2);

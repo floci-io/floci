@@ -2,6 +2,9 @@ package io.floci.aws.services.cognitoidentity;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.FederatedLogins;
+import io.floci.aws.core.common.FederatedLogins.Standing;
+import io.floci.aws.core.common.IdentityPoolTokenKeys;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -66,6 +69,7 @@ class CognitoIdentityServiceTest {
 
     private final InMemoryStorage<String, IdentityPool> raw = new InMemoryStorage<>();
     private final CognitoService userPools = userPools();
+    private final FederatedLogins federatedLogins = mock(FederatedLogins.class);
     private final ManualClock clock = new ManualClock(Instant.parse("2026-12-27T10:00:00.123456Z"));
     private final CognitoIdentityService service = new CognitoIdentityService(
             new InMemoryStorageFactory(ACCOUNT).withStore("cognitoidentity-pools.json",
@@ -73,6 +77,7 @@ class CognitoIdentityServiceTest {
             new RegionResolver(REGION, ACCOUNT),
             JacksonConfig.jsonMapper(),
             userPools,
+            federatedLogins,
             clock);
 
     // A user pool issues its tokens under Floci's base URL, as CognitoService.getIssuer gives it, and a token here
@@ -433,6 +438,28 @@ class CognitoIdentityServiceTest {
     }
 
     @Test
+    void theKeyOfADeletedPoolIsKeptWhileItsTokensMayBeValid() {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("retired");
+        spec.setAllowUnauthenticatedIdentities(true);
+        String poolId = service.createIdentityPool(spec, REGION).getIdentityPoolId();
+        service.getOpenIdToken(service.getId(poolId, Map.of(), REGION), Map.of(), REGION);
+        String issuer = CognitoIdentityService.issuerForRegion(REGION);
+        IdentityPoolTokenKeys.PoolKey key = service.findSigningKey(issuer, poolId).orElseThrow();
+        assertEquals(ACCOUNT, key.accountId());
+        assertEquals("cognito-identity.amazonaws.com", key.listedIssuer());
+        assertEquals(Optional.empty(), service.findSigningKey("https://other.example.com", poolId));
+        assertEquals(Optional.empty(), service.findSigningKey(issuer, IDENTITY));
+        assertEquals(Optional.empty(), service.findSigningKey(issuer, "other"));
+
+        service.deleteIdentityPool(poolId, REGION);
+
+        assertEquals(Optional.of(key), service.findSigningKey(issuer, poolId));
+        clock.advance(Duration.ofDays(1));
+        assertEquals(Optional.empty(), service.findSigningKey(issuer, poolId));
+    }
+
+    @Test
     void anUnlinkedSamlLoginResolvesToANewIdentity() {
         String saml = "arn:aws:iam::" + ACCOUNT + ":saml-provider/corp";
         IdentityPool spec = new IdentityPool();
@@ -671,6 +698,85 @@ class CognitoIdentityServiceTest {
 
         assertExpired(1_000_000_000L, () -> service.getId(poolId, Map.of("oidc.example.com", expired), REGION));
         assertTrue(service.getId(poolId, Map.of("oidc.example.com", live), REGION).matches(IDENTITY_ID));
+    }
+
+    @Test
+    void withIamEnforcedAnOpenIdConnectLoginStandsForItsUserOnlyOnceItsProviderIsVerified() {
+        String arn = "arn:aws:iam::" + ACCOUNT + ":oidc-provider/oidc.example.com";
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("oidc");
+        spec.setOpenIdConnectProviderArns(List.of(arn));
+        String poolId = service.createIdentityPool(spec, REGION).getIdentityPoolId();
+        String token = publicToken("https://oidc.example.com");
+        Map<String, String> login = Map.of("oidc.example.com", token);
+        String identityId = service.getId(poolId, login, REGION);
+        when(federatedLogins.checked()).thenReturn(true);
+
+        when(federatedLogins.withRegisteredProvider(arn, token)).thenReturn(Standing.UNVERIFIED);
+        assertRefusedLogin("Invalid login token. Token signature invalid.", poolId, identityId, login);
+        when(federatedLogins.withRegisteredProvider(arn, token)).thenReturn(Standing.WRONG_AUDIENCE);
+        assertRefusedLogin("Invalid login token. Incorrect token audience.", poolId, identityId, login);
+
+        when(federatedLogins.withRegisteredProvider(arn, token)).thenReturn(Standing.TRUSTED);
+        assertEquals(identityId, service.getId(poolId, login, REGION));
+        assertEquals(identityId, service.getOpenIdToken(identityId, login, REGION).identityId());
+    }
+
+    @Test
+    void aLoginCheckedBeforeThePoolChangedItsProviderIsRefused() {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("social");
+        spec.setSupportedLoginProviders(Map.of("accounts.google.com", "app"));
+        String poolId = service.createIdentityPool(spec, REGION).getIdentityPoolId();
+        String token = publicToken("https://accounts.google.com");
+        when(federatedLogins.checked()).thenReturn(true);
+        when(federatedLogins.withPublicProvider("accounts.google.com", "app", token)).thenAnswer(call -> {
+            IdentityPool changed = new IdentityPool();
+            changed.setIdentityPoolId(poolId);
+            changed.setIdentityPoolName("social");
+            changed.setSupportedLoginProviders(Map.of("accounts.google.com", "other-app"));
+            service.updateIdentityPool(changed, REGION);
+            return Standing.TRUSTED;
+        });
+
+        assertRefused("NotAuthorizedException", "Invalid login token. Incorrect token audience.",
+                () -> service.getId(poolId, Map.of("accounts.google.com", token), REGION));
+    }
+
+    @Test
+    void withIamEnforcedASocialLoginIsVerifiedOrGetsNoToken() {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("social");
+        spec.setSupportedLoginProviders(Map.of("accounts.google.com", "app", "graph.facebook.com", "app"));
+        String poolId = service.createIdentityPool(spec, REGION).getIdentityPoolId();
+        String token = publicToken("https://accounts.google.com");
+        Map<String, String> google = Map.of("accounts.google.com", token);
+        String identityId = service.getId(poolId, google, REGION);
+        when(federatedLogins.checked()).thenReturn(true);
+
+        when(federatedLogins.withPublicProvider("accounts.google.com", "app", token)).thenReturn(Standing.UNVERIFIED);
+        assertRefusedLogin("Invalid login token. Token signature invalid.", poolId, identityId, google);
+        when(federatedLogins.withPublicProvider("accounts.google.com", "app", token)).thenReturn(Standing.TRUSTED);
+        assertEquals(identityId, service.getOpenIdToken(identityId, google, REGION).identityId());
+
+        // An access token names no user, so it only ever stands for itself, and nobody vouches for it.
+        Map<String, String> facebook = Map.of("graph.facebook.com", "bogus");
+        String other = service.getId(poolId, facebook, REGION);
+        assertRefused("NotAuthorizedException", "Invalid login token. Not a valid OpenId Connect identity token.",
+                () -> service.getOpenIdToken(other, facebook, REGION));
+    }
+
+    private void assertRefusedLogin(String message, String poolId, String identityId, Map<String, String> login) {
+        assertRefused("NotAuthorizedException", message, () -> service.getId(poolId, login, REGION));
+        assertRefused("NotAuthorizedException", message, () -> service.getOpenIdToken(identityId, login, REGION));
+        assertRefused("NotAuthorizedException", message, () -> service.unlinkIdentity(identityId, login,
+                List.copyOf(login.keySet()), REGION));
+    }
+
+    private static String publicToken(String issuer) {
+        return Base64Url.encode("{\"alg\":\"RS256\"}") + "." + Base64Url.encode("{\"iss\":\"" + issuer
+                + "\",\"sub\":\"ivy\",\"aud\":\"app\",\"exp\":" + (Instant.now().getEpochSecond() + 3600) + "}")
+                + ".c2ln";
     }
 
     @Test

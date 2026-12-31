@@ -1739,7 +1739,7 @@
     "lightsail:CreateRelationalDatabase": {"tagging": ["lightsail:TagResource"], "requestTags": true, "tags": [{"member": "tags[]", "key": "key", "value": "value"}]},
     "lightsail:CreateRelationalDatabaseFromSnapshot": {"tagging": ["lightsail:TagResource"], "requestTags": true, "tags": [{"member": "tags[]", "key": "key", "value": "value"}]},
     "lightsail:CreateRelationalDatabaseSnapshot": {"tagging": ["lightsail:TagResource"], "requestTags": true, "tags": [{"member": "tags[]", "key": "key", "value": "value"}]},
-    "lightsail:CreateSubdomain": {"tagging": ["lightsail:TagResource"], "tags": [{"member": "tags[]", "key": "key", "value": "value"}]},
+    "lightsail:CreateSubdomain": {"tagging": ["lightsail:TagResource"], "requestTags": true, "tags": [{"member": "tags[]", "key": "key", "value": "value"}]},
     "lightsail:PutAlarm": {"tagging": ["lightsail:TagResource"], "requestTags": true, "tags": [{"member": "tags[]", "key": "key", "value": "value"}]},
     "lightsail:TagResource": {"tagging": [], "requestTags": true, "tags": [{"member": "tags[]", "key": "key", "value": "value"}]},
     "lightsail:UntagResource": {"tagging": [], "requestTags": true, "tagKeys": [{"member": "tagKeys[]"}]},

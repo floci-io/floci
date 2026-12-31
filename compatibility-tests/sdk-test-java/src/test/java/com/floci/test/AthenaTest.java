@@ -675,4 +675,32 @@ class AthenaTest {
             athena.deleteWorkGroup(r -> r.workGroup(groupName).recursiveDeleteOption(true));
         }
     }
+
+    @Test
+    @Order(19)
+    @DisplayName("regexp_like selects a boolean and filters rows, and is NULL for a NULL argument")
+    void regexpLikeMatchesAnywhereInTheString() throws InterruptedException {
+        String id = athena.startQueryExecution(StartQueryExecutionRequest.builder()
+                .queryString("SELECT name, regexp_like(name, '^[a-z]+$') AS matches "
+                        + "FROM (VALUES (1, 'plan'), (2, 'plan 9'), (3, NULL), (4, 'order')) AS t (id, name) "
+                        + "WHERE name IS NULL OR regexp_like(name, 'la') ORDER BY id")
+                .workGroup("primary")
+                .resultConfiguration(ResultConfiguration.builder()
+                        .outputLocation("s3://floci-athena-results/sdk-tests/")
+                        .build())
+                .build()).queryExecutionId();
+
+        QueryExecutionStatus status = TestFixtures.awaitAthenaQueryTerminal(athena, id, Duration.ofSeconds(60));
+        assertThat(status.state())
+                .as("Athena query did not succeed: %s", status.stateChangeReason())
+                .isEqualTo(QueryExecutionState.SUCCEEDED);
+
+        ResultSet results = athena.getQueryResults(r -> r.queryExecutionId(id)).resultSet();
+        assertThat(results.resultSetMetadata().columnInfo()).extracting(ColumnInfo::type)
+                .containsExactly("varchar", "boolean");
+        assertThat(results.rows()).hasSize(4);
+        assertThat(results.rows().get(1).data()).extracting(Datum::varCharValue).containsExactly("plan", "true");
+        assertThat(results.rows().get(2).data()).extracting(Datum::varCharValue).containsExactly("plan 9", "false");
+        assertThat(results.rows().get(3).data()).extracting(Datum::varCharValue).containsExactly(null, null);
+    }
 }

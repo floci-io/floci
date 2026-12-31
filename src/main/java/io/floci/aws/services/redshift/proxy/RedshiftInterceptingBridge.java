@@ -33,6 +33,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
@@ -414,13 +415,20 @@ public class RedshiftInterceptingBridge {
         }
 
         byte[] packet = message.toPacketBytes();
+        String baseRewritten = sql;
         try {
-            String rewritten = rewriteSql(sql);
-            if (!rewritten.equals(sql)) {
-                packet = PostgresWireDecoder.encodeQuery(rewritten);
-            }
+            baseRewritten = rewriteSql(sql);
         } catch (RuntimeException e) {
             LOG.warnv("RedshiftSqlInterceptor failed, forwarding original query: {0}", e.getMessage());
+        }
+        String rewritten = baseRewritten;
+        try {
+            rewritten = rewriteSuperNavigation(baseRewritten, false, backendOut);
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "RedshiftSuperSqlRewriter failed, forwarding base SQL");
+        }
+        if (!rewritten.equals(sql)) {
+            packet = PostgresWireDecoder.encodeQuery(rewritten);
         }
         coordinator.register(BackendResponseCoordinator.Operation.SIMPLE_QUERY, null, auditResponses(sql));
         write(backendOut, packet);
@@ -513,6 +521,26 @@ public class RedshiftInterceptingBridge {
         }
         CopyStatementParser.S3Statement statement = parse.parameterTypeOids().isEmpty()
                 ? parseS3Statement(parse.sql()) : null;
+        String superRewritten = null;
+        if (showModelRewritten == null && statement == null) {
+            String baseRewritten = parse.sql();
+            try {
+                baseRewritten = rewriteSql(parse.sql());
+            } catch (RuntimeException e) {
+                LOG.warnv("RedshiftSqlInterceptor failed, forwarding original Parse: {0}", e.getMessage());
+            }
+            superRewritten = baseRewritten;
+            try {
+                superRewritten = rewriteSuperNavigation(baseRewritten, true, backendOut);
+            } catch (RuntimeException e) {
+                if (relationalBackend.isFailedUntilSync() || e instanceof SpectrumReadException) {
+                    LOG.warnv(e, "SUPER catalog lookup failed during Parse");
+                    writeParseSpectrumError(e);
+                    return;
+                }
+                LOG.warnv(e, "RedshiftSuperSqlRewriter failed, forwarding base SQL");
+            }
+        }
         ExtendedQuerySession.Mutation mutation = session.stageParse(parse.statementName(), statement, parse.sql());
         coordinator.register(BackendResponseCoordinator.Operation.PARSE, mutation);
 
@@ -524,12 +552,8 @@ public class RedshiftInterceptingBridge {
             rewritten = "DO $$BEGIN NULL; END$$";
         } else if (statement instanceof CopyStatementParser.S3Unload unload) {
             rewritten = S3CopySimulator.unloadBackendSql(unload);
-        } else {
-            try {
-                rewritten = rewriteSql(parse.sql());
-            } catch (RuntimeException e) {
-                LOG.warnv("RedshiftSqlInterceptor failed, forwarding original Parse: {0}", e.getMessage());
-            }
+        } else if (superRewritten != null) {
+            rewritten = superRewritten;
         }
         byte[] packet = rewritten.equals(parse.sql())
                 ? message.toPacketBytes() : PostgresWireDecoder.encodeParse(parse, rewritten);
@@ -852,6 +876,35 @@ public class RedshiftInterceptingBridge {
     private String rewriteSql(String sql) {
         String statement = CopyJobSql.rewrite(sql, false);
         return RedshiftSqlInterceptor.rewrite(statement);
+    }
+
+    private String rewriteSuperNavigation(String sql, boolean extendedQuery, OutputStream backendOut)
+            throws IOException {
+        if (!RedshiftSuperSqlRewriter.mightContainSuperNavigation(sql)) {
+            return sql;
+        }
+        Set<RedshiftSuperSqlRewriter.TableRef> refs = RedshiftSuperSqlRewriter.extractTableReferences(sql);
+        if (refs.isEmpty()) {
+            return RedshiftSuperSqlRewriter.rewrite(sql, RedshiftSuperSqlRewriter.SuperColumnResolver.EMPTY);
+        }
+        if (coordinator.lastReadyStatus() == 'E'
+                || (extendedQuery && (coordinator.isDiscardingUntilSync() || relationalBackend.isFailedUntilSync()))) {
+            return sql;
+        }
+        if (extendedQuery) {
+            write(backendOut, new byte[]{'H', 0, 0, 0, 4});
+        }
+        RedshiftSuperSqlRewriter.SuperColumnResolver[] resolved =
+                new RedshiftSuperSqlRewriter.SuperColumnResolver[1];
+        boolean owned = runWithBackendOwned(() -> {
+            BackendSql lookupBackend = extendedQuery ? relationalBackend : new PostgresBackendSession(backend);
+            resolved[0] = SuperCatalogLookup.resolve(refs, lookupBackend);
+            return true;
+        });
+        if (!owned || resolved[0] == null) {
+            return sql;
+        }
+        return RedshiftSuperSqlRewriter.rewrite(sql, resolved[0]);
     }
 
     private CopyStatementParser.S3Statement parseS3Statement(String sql) {
