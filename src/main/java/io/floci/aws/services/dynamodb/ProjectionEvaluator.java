@@ -64,7 +64,8 @@ final class ProjectionEvaluator {
             if (item == null) {
                 return null;
             }
-            ObjectNode projected = projectMapEntries(item, root);
+            JsonNode read = item instanceof DynamoDbHeldItem held ? held.only(root.names.keySet()) : item;
+            ObjectNode projected = projectMapEntries(read, root);
             return projected != null ? projected : MAPPER.createObjectNode();
         };
     }

@@ -34,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -148,9 +149,19 @@ class DynamoDbBlockItemsInServiceTest {
             DynamoDbBlockItems items = new DynamoDbBlockItems();
             items.put("k", item);
 
-            Set<String> names = Set.of("a7", "text", "missing");
-            assertEquals(ProjectionEvaluator.trimToAttributes(item, names),
-                    ProjectionEvaluator.trimToAttributes((ObjectNode) items.get("k"), names));
+            for (Set<String> names : List.of(Set.of("a7", "text", "missing"), Set.of("missing"), Set.<String>of(),
+                    Set.of("a0"), Set.of("a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"))) {
+                JsonNode stored = items.get("k");
+                stored.get("a3");
+                assertNull(stored.get((String) null));
+                assertEquals(ProjectionEvaluator.trimToAttributes(item, names),
+                        ProjectionEvaluator.trimToAttributes((ObjectNode) stored, names));
+                assertEquals(item, stored);
+            }
+            for (String expression : List.of("a7, nope", "filler.nope, a0", "a1, a2, a3, a4, a5, a6")) {
+                assertEquals(ProjectionEvaluator.project(item, expression, null),
+                        ProjectionEvaluator.project(items.get("k"), expression, null));
+            }
         }
     }
 
