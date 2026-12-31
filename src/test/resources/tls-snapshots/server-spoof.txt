@@ -825,3 +825,4 @@ san=2:*.s3-fips.dualstack.us-west-2.amazonaws.com
 san=2:*.s3-us-west-2.amazonaws.com
 san=2:*.s3-website-us-west-2.amazonaws.com
 san=2:oidc.eks.us-west-2.amazonaws.com
+san=2:api.ecr.us-east-1.amazonaws.com
