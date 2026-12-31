@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -8,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import java.util.Locale;
 import java.util.UUID;
@@ -17,20 +15,17 @@ import java.util.concurrent.ThreadLocalRandom;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.latestSms;
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** SMS and email message MFA after a password, over the JSON 1.1 wire protocol. */
 @QuarkusTest
 class CognitoMessageMfaIntegrationTest {
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String PASSWORD = "Perm1234!";
     private static final String SMS_CONFIG = """
             "SmsMfaConfiguration":{"SmsAuthenticationMessage":"Your MFA code is {####}"}""";
@@ -141,7 +136,7 @@ class CognitoMessageMfaIntegrationTest {
                 """.formatted(poolId, clientId, user.username(), PASSWORD));
         assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asString());
         assertEquals("EMAIL", challenge.path("ChallengeParameters").path("CODE_DELIVERY_DELIVERY_MEDIUM").asString());
-        JsonNode email = latestEmail(user.email());
+        JsonNode email = CognitoCodes.latestEmail(user.email());
         assertEquals("Your MFA code", email.path("Subject").asString());
         String code = CognitoCodes.sixDigitCode(email.path("Body").path("text_part").asString());
 
@@ -172,7 +167,7 @@ class CognitoMessageMfaIntegrationTest {
         JsonNode emailChallenge = cognitoJson("RespondToAuthChallenge", respond(clientId, "SELECT_MFA_TYPE", select,
                 user, "ANSWER", "EMAIL_OTP"));
         assertEquals("EMAIL_OTP", emailChallenge.path("ChallengeName").asString());
-        String code = CognitoCodes.sixDigitCode(latestEmail(user.email()).path("Body").path("text_part").asString());
+        String code = CognitoCodes.latestMailedCode(user.email());
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", respond(clientId, "EMAIL_OTP", emailChallenge,
                 user, "EMAIL_OTP_CODE", code));
         assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
@@ -235,7 +230,7 @@ class CognitoMessageMfaIntegrationTest {
                  "AuthParameters":{"USERNAME":"%s","PREFERRED_CHALLENGE":"EMAIL_OTP"}}
                 """.formatted(clientId, user.username()));
         assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asString());
-        JsonNode email = latestEmail(user.email());
+        JsonNode email = CognitoCodes.latestEmail(user.email());
         assertEquals("Your MFA code", email.path("Subject").asString());
         String body = email.path("Body").path("text_part").asString();
         assertTrue(body.startsWith("Your MFA code is "), body);
@@ -320,7 +315,7 @@ class CognitoMessageMfaIntegrationTest {
 
         JsonNode challenge = passwordLogin(clientId, user);
         assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asString());
-        String code = CognitoCodes.sixDigitCode(latestEmail(user.email()).path("Body").path("text_part").asString());
+        String code = CognitoCodes.latestMailedCode(user.email());
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", respond(clientId, "EMAIL_OTP", challenge, user,
                 "EMAIL_OTP_CODE", code));
         assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
@@ -348,7 +343,7 @@ class CognitoMessageMfaIntegrationTest {
         JsonNode challenge = passwordLogin(clientId, user);
         assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asString());
         assertTrue(challenge.path("AuthenticationResult").isMissingNode(), "no tokens before the code");
-        String code = CognitoCodes.sixDigitCode(latestEmail(user.email()).path("Body").path("text_part").asString());
+        String code = CognitoCodes.latestMailedCode(user.email());
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", respond(clientId, "EMAIL_OTP", challenge, user,
                 "EMAIL_OTP_CODE", code));
         assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
@@ -453,21 +448,5 @@ class CognitoMessageMfaIntegrationTest {
                  "ChallengeResponses":{"USERNAME":"%s","%s":"%s"}}
                 """.formatted(clientId, challengeName, challenge.path("Session").asString(), user.username(), key,
                 value);
-    }
-
-    /** The newest message to {@code recipient}: {@code /_aws/ses?email=} filters by sender, so match the recipient here. */
-    private static JsonNode latestEmail(String recipient) throws Exception {
-        JsonNode messages = JSON.readTree(given().get("/_aws/ses")
-                .then().statusCode(200).extract().asString()).path("messages");
-        JsonNode latest = null;
-        for (JsonNode message : messages) {
-            for (JsonNode to : message.path("Destination").path("ToAddresses")) {
-                if (recipient.equals(to.asString())) {
-                    latest = message;
-                }
-            }
-        }
-        assertNotNull(latest, "an email should have been sent to " + recipient);
-        return latest;
     }
 }

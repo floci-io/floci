@@ -23,7 +23,15 @@ final class CognitoRequestShapes {
     }
 
     static void check(String operation, JsonNode request) {
-        List<String> violations = CHECK.violations(operation, request);
+        refuse(CHECK.violations(operation, request));
+    }
+
+    /** Checks {@code member} alone, for an operation that checks the rest of its request itself. */
+    static void checkMember(String operation, String member, JsonNode request) {
+        refuse(CHECK.violations(operation, List.of(member), request));
+    }
+
+    private static void refuse(List<String> violations) {
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.exception("InvalidParameterException", violations);
         }

@@ -1985,6 +1985,79 @@ class S3CopySimulatorTest {
     }
 
     @Test
+    void streamCopyInput_skipsQuotedMultilineCsvHeadersPerObject() throws Exception {
+        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY people FROM 's3://wh/p/' CSV IGNOREHEADER 1");
+        when(s3.getObject("wh", "p/a.csv")).thenReturn(new S3Object("wh", "p/a.csv",
+                "\"col\n1\",col2\n1,hello\n".getBytes(StandardCharsets.UTF_8), "text/csv"));
+        when(s3.getObject("wh", "p/b.csv")).thenReturn(new S3Object("wh", "p/b.csv",
+                "\"col\"\"2\r\nnext\",col2\r\n2,world\n".getBytes(StandardCharsets.UTF_8), "text/csv"));
+        S3CopySimulator.CopyInput input =
+                new S3CopySimulator.CopyInput(spec, List.of("p/a.csv", "p/b.csv"), s3, null, null, null, null);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        S3CopySimulator.streamCopyInput(input, out);
+
+        assertEquals("1,hello\n2,world\n", copyDataPayload(out.toByteArray()));
+    }
+
+    @Test
+    void streamCopyInput_ignoresBareCrOnlyHeaderAndDoesNotNeedTransformMemory() throws Exception {
+        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY people FROM 's3://wh/p/' CSV IGNOREHEADER 1");
+        when(s3.getObject("wh", "p/a.csv")).thenReturn(new S3Object("wh", "p/a.csv",
+                "name\rAlice\r".getBytes(StandardCharsets.UTF_8), "text/csv"));
+        when(s3.getObject("wh", "p/b.csv")).thenReturn(new S3Object("wh", "p/b.csv",
+                "\"header\nline\"\nBob\n".getBytes(StandardCharsets.UTF_8), "text/csv"));
+        S3CopySimulator.CopyInput input =
+                new S3CopySimulator.CopyInput(spec, List.of("p/a.csv", "p/b.csv"), s3, null, null, null, null);
+        int permits = S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.drainPermits();
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            S3CopySimulator.streamCopyInput(input, out);
+            assertEquals("Bob\n", copyDataPayload(out.toByteArray()));
+            assertEquals(0, S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.availablePermits());
+        } finally {
+            S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.release(permits);
+        }
+    }
+
+    @Test
+    void malformedCsvHeaderReturnsOriginalSqlstateAndBackendReadyStatus() throws Exception {
+        when(s3.objectExists("wh", "k")).thenReturn(true);
+        when(s3.getObject("wh", "k")).thenReturn(new S3Object("wh", "k",
+                "\"unterminated\nAlice\n".getBytes(StandardCharsets.UTF_8), "text/csv"));
+        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY t FROM 's3://wh/k' CSV IGNOREHEADER 1");
+        Thread backend = backendThread(() -> {
+            OutputStream out = testBackend.getOutputStream();
+            PostgresWireDecoder in = new PostgresWireDecoder(testBackend.getInputStream());
+            assertEquals('Q', in.nextMessage().type());
+            out.write(new byte[]{'G', 0, 0, 0, 7, 0, 0, 0});
+            out.flush();
+            assertEquals('f', in.nextMessage().type());
+            byte[] err = "SERROR\0C57014\0MCOPY aborted\0\0".getBytes(StandardCharsets.US_ASCII);
+            out.write('E');
+            out.write(intBytes(4 + err.length));
+            out.write(err);
+            out.write(new byte[]{'Z', 0, 0, 0, 5, 'E'});
+            out.flush();
+        });
+        AtomicReference<Integer> status = new AtomicReference<>();
+        S3CopySimulator.runCopyFrom(simClient, simBackend, spec, s3, null, 'T', status::set);
+        joinBackend(backend);
+        PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
+        PostgresWireDecoder.FrontendMessage error = in.nextMessage();
+        assertEquals('E', error.type());
+        assertTrue(new String(error.body(), StandardCharsets.UTF_8).contains("C22P04\0"));
+        PostgresWireDecoder.FrontendMessage ready = in.nextMessage();
+        assertEquals('Z', ready.type());
+        assertEquals('E', ready.body()[0]);
+        assertEquals((int) 'E', status.get());
+        assertNoMoreClientBytes(simClient, testClient);
+    }
+
+    @Test
     void streamCopyInput_transformsAfterGzipDecodeAndHeaderSkip() throws Exception {
         CopyStatementParser.CopyTransforms transforms =
                 new CopyStatementParser.CopyTransforms(false, true, false, false, null);

@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1817,6 +1818,49 @@ class RequestResourcesTest {
         assertEquals(List.of(prefix + "shop/prod"), of("elasticbeanstalk:SwapEnvironmentCNAMEs",
                 form("Action=SwapEnvironmentCNAMEs&SourceEnvironmentId=e-one&DestinationEnvironmentId=e-two"),
                 stored));
+    }
+
+    /**
+     * A point-in-time restore naming its source DB instance by its resource ID alone, its identifier left out, is
+     * checked on the instance RDS finds of that resource ID ("The resource ID of the source DB instance from which to
+     * restore"), or on any DB instance when it finds none; an identifier given names it, the resource ID beside it read
+     * no more, and a blank one is read as left out.
+     */
+    @Test
+    void aPointInTimeRestoreNamingItsSourceByItsResourceIdIsCheckedOnTheInstanceOfThatId() {
+        String prefix = "arn:aws:rds:us-east-1:000000000000:db:";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.findByMembers("db", List.of("SourceDbiResourceId"), List.of("db-SOURCE"), "us-east-1"))
+                .thenReturn(Optional.of(prefix + "source"));
+        String restore = "Action=RestoreDBInstanceToPointInTime&TargetDBInstanceIdentifier=restored"
+                + "&UseLatestRestorableTime=true";
+        String operation = "rds:RestoreDBInstanceToPointInTime";
+        assertEquals(List.of(prefix + "source"), of(operation, form(restore + "&SourceDbiResourceId=db-SOURCE"),
+                stored));
+        assertEquals(List.of(prefix + "*"), of(operation, form(restore + "&SourceDbiResourceId=db-GONE"), stored));
+        assertEquals(List.of(prefix + "named"), of(operation,
+                form(restore + "&SourceDBInstanceIdentifier=named&SourceDbiResourceId=db-SOURCE"), stored));
+        assertEquals(List.of(prefix + "source"), of(operation,
+                form(restore + "&SourceDBInstanceIdentifier=%20&SourceDbiResourceId=db-SOURCE"), stored));
+    }
+
+    /**
+     * The table finds a DB instance of the rds namespace by its resource ID alone, as the point-in-time restore's
+     * {@code SourceDbiResourceId}: RDS answers each such find by resource ID, so a find by another member must change
+     * that reader too.
+     */
+    @Test
+    void theTableFindsADbInstanceByItsResourceIdAlone() {
+        Set<List<String>> found = new HashSet<>();
+        RequestResourceMembers.table().operations().forEach((operation, resources) -> {
+            if (operation.startsWith("rds:")) {
+                resources.stream().filter(resource -> List.of("db").equals(resource.types())
+                                && !resource.find().isEmpty())
+                        .forEach(resource -> found.add(resource.find().stream()
+                                .map(RequestResourceMembers.Member::path).toList()));
+            }
+        });
+        assertEquals(Set.of(List.of("SourceDbiResourceId")), found);
     }
 
     /**

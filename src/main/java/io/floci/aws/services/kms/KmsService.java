@@ -765,8 +765,9 @@ public class KmsService implements ResourceProvider {
         }
 
         // Token-based retirement: scan all grants in the region for matching token. A token no grant of the region
-        // has is not one KMS gave, which AWS refuses as InvalidGrantTokenException with no message member, a dry
-        // run included (measured).
+        // has, whether KMS never gave it or gave it for a grant already retired or revoked, is refused as
+        // InvalidGrantTokenException with no message member, as AWS refuses a token it never gave, a dry run
+        // included (measured).
         if (hasToken) {
             KmsGrant found = findGrantByToken(grantToken, region)
                     .orElseThrow(() -> new AwsException("InvalidGrantTokenException", null, 400));

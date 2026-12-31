@@ -2034,3 +2034,218 @@ GRANT EXECUTE ON FUNCTION floci_internal.median_float(double precision[]) TO PUB
 GRANT EXECUTE ON FUNCTION floci_internal.median_date(date[]) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.median_timestamp(timestamp without time zone[]) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.median_timestamptz(timestamp with time zone[]) TO PUBLIC;
+
+-- 25. SUPER PartiQL navigation and lax casting
+CREATE OR REPLACE FUNCTION floci_internal.super_field(doc pg_catalog.super, field text)
+RETURNS pg_catalog.super LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(doc) <> 'object' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (doc -> field)::pg_catalog.super;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_subscript(doc pg_catalog.super, field text)
+RETURNS pg_catalog.super LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(doc) = 'array' THEN
+        IF field ~ '^[0-9]+$' THEN
+            RETURN floci_internal.super_subscript(doc, field::bigint);
+        END IF;
+        RETURN NULL;
+    END IF;
+    RETURN floci_internal.super_field(doc, field);
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_subscript(doc pg_catalog.super, idx bigint)
+RETURNS pg_catalog.super LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF idx < 0 OR jsonb_typeof(doc) <> 'array'
+       OR idx >= jsonb_array_length(doc) THEN
+        RETURN NULL;
+    END IF;
+    RETURN (doc -> idx::integer)::pg_catalog.super;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_text(value pg_catalog.super)
+RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    CASE jsonb_typeof(value)
+        WHEN 'string' THEN
+            RETURN value #>> '{}';
+        WHEN 'number', 'boolean' THEN
+            RETURN value::text;
+        ELSE
+            RETURN NULL;
+    END CASE;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_int2(value pg_catalog.super)
+RETURNS smallint LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'number' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value::text)::numeric::smallint;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_int4(value pg_catalog.super)
+RETURNS integer LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'number' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value::text)::numeric::integer;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_int8(value pg_catalog.super)
+RETURNS bigint LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'number' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value::text)::numeric::bigint;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_numeric(value pg_catalog.super)
+RETURNS numeric LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'number' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value::text)::numeric;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_numeric(value pg_catalog.super,
+                                                           precision_arg integer,
+                                                           scale_arg integer)
+RETURNS numeric LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    num numeric;
+    rounded numeric;
+BEGIN
+    IF jsonb_typeof(value) <> 'number' OR precision_arg <= 0 THEN
+        RETURN NULL;
+    END IF;
+    num := (value::text)::numeric;
+    rounded := round(num, scale_arg);
+    IF abs(rounded) >= power(10::numeric, precision_arg - scale_arg) THEN
+        RETURN NULL;
+    END IF;
+    RETURN rounded;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_float4(value pg_catalog.super)
+RETURNS real LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'number' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value::text)::real;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_float8(value pg_catalog.super)
+RETURNS double precision LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'number' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value::text)::double precision;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_bool(value pg_catalog.super)
+RETURNS boolean LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    num numeric;
+BEGIN
+    IF jsonb_typeof(value) = 'boolean' THEN
+        RETURN (value::text)::boolean;
+    END IF;
+    IF jsonb_typeof(value) = 'number' THEN
+        num := (value::text)::numeric;
+        IF scale(num) = 0 THEN
+            RETURN num <> 0;
+        END IF;
+    END IF;
+    RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_date(value pg_catalog.super)
+RETURNS date LANGUAGE plpgsql STABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'string' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value #>> '{}')::date;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_timestamp(value pg_catalog.super)
+RETURNS timestamp without time zone LANGUAGE plpgsql STABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'string' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value #>> '{}')::timestamp without time zone;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.super_to_timestamptz(value pg_catalog.super)
+RETURNS timestamp with time zone LANGUAGE plpgsql STABLE STRICT AS $floci$
+BEGIN
+    IF jsonb_typeof(value) <> 'string' THEN
+        RETURN NULL;
+    END IF;
+    RETURN (value #>> '{}')::timestamp with time zone;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.super_field(pg_catalog.super, text) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_subscript(pg_catalog.super, text) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_subscript(pg_catalog.super, bigint) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_text(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_int2(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_int4(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_int8(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_numeric(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_numeric(pg_catalog.super, integer, integer) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_float4(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_float8(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_bool(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_date(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_timestamp(pg_catalog.super) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.super_to_timestamptz(pg_catalog.super) TO PUBLIC;
