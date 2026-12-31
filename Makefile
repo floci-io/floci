@@ -1817,6 +1817,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_rds_conditions.py \
 	tools/aws/sources/ssm-condition-keys.json tools/aws/fetch_ssm_conditions.py \
 	tools/aws/test_fetch_ssm_conditions.py \
+	tools/aws/sources/sso-condition-keys.json tools/aws/fetch_sso_conditions.py \
+	tools/aws/test_fetch_sso_conditions.py \
 	tools/aws/sources/sqs-redrive-permissions.json tools/aws/fetch_sqs_redrive_permissions.py \
 	tools/aws/test_fetch_sqs_redrive_permissions.py \
 	tools/aws/sources/resource-explorer-permissions.json tools/aws/fetch_resource_explorer_permissions.py \

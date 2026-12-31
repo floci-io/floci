@@ -140,21 +140,29 @@ public class SsoAdminJsonHandler {
             }
             node.put("OwnerAccountId", instance.ownerAccountId());
             node.put("CreatedDate", EpochSeconds.fromMillis(instance.createdDateEpochMillis()));
-            node.put("PrimaryRegion", instance.primaryRegion());
-            ArrayNode regionNodes = node.putArray("Regions");
-            service.listRegionsForInstance(instance).forEach(region -> {
-                ObjectNode regionNode = regionNodes.addObject();
-                regionNode.put("RegionName", region.regionName());
-                regionNode.put("Status", region.status());
-                regionNode.put("IsPrimaryRegion", region.primaryRegion());
-                regionNode.put("AddedDate", service.regionAddedDateEpochSeconds(region));
-            });
+            putRegions(node, instance);
             node.put("Status", instance.status());
             if (instance.statusReason() != null) {
                 node.put("StatusReason", instance.statusReason());
             }
         });
         return Response.ok(response).build();
+    }
+
+    /**
+     * The instance's {@code PrimaryRegion} and {@code Regions}, which botocore's {@code InstanceMetadata} and
+     * {@code DescribeInstanceResponse} both hold.
+     */
+    private void putRegions(ObjectNode node, SsoInstance instance) {
+        node.put("PrimaryRegion", instance.primaryRegion());
+        ArrayNode regionNodes = node.putArray("Regions");
+        service.listRegionsForInstance(instance).forEach(region -> {
+            ObjectNode regionNode = regionNodes.addObject();
+            regionNode.put("RegionName", region.regionName());
+            regionNode.put("Status", region.status());
+            regionNode.put("IsPrimaryRegion", region.primaryRegion());
+            regionNode.put("AddedDate", service.regionAddedDateEpochSeconds(region));
+        });
     }
 
     private Response createInstance(JsonNode request, String callerAccountId, String region) {
@@ -178,6 +186,7 @@ public class SsoAdminJsonHandler {
             response.put("Name", updateState.name());
         }
         response.put("OwnerAccountId", instance.ownerAccountId());
+        putRegions(response, instance);
         response.put("PermissionSetsEnabled", updateState.permissionSetsEnabled());
         ObjectNode encryption = response.putObject("EncryptionConfigurationDetails");
         encryption.put("EncryptionStatus", updateState.encryptionStatus());
