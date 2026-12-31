@@ -122,6 +122,23 @@ class RedshiftServerlessCfnProvisionerTest {
         return workgroup;
     }
 
+    /** The attribute as Fn::GetAtt resolves it, from the text the stack stores. */
+    private JsonNode resolved(StackResource r, String attribute) {
+        return provisioner.attributeValue(r.getResourceType(), attribute, r.getAttributes().get(attribute));
+    }
+
+    /** Stacks saved by an earlier version hold this text, so it must keep resolving. */
+    @Test
+    void listAttributesOfASavedStackResolveToLists() {
+        JsonNode subnets = mapper.valueToTree(List.of("subnet-1", "subnet-2"));
+
+        assertEquals(subnets, provisioner.attributeValue(WORKGROUP_TYPE, "Workgroup.SubnetIds", "subnet-1,subnet-2"));
+        assertEquals(mapper.createArrayNode(),
+                provisioner.attributeValue(WORKGROUP_TYPE, "Workgroup.SecurityGroupIds", ""));
+        assertEquals("my-ns",
+                provisioner.attributeValue(WORKGROUP_TYPE, "Workgroup.NamespaceName", "my-ns").stringValue());
+    }
+
     @Test
     void createNamespaceSendsPropertiesAndRecordsEveryDottedAttribute() {
         when(service.createNamespace(eq("my-ns"), eq("admin"), eq("Secret123"), eq("analytics"), isNull(),
@@ -147,8 +164,9 @@ class RedshiftServerlessCfnProvisionerTest {
         assertEquals("AVAILABLE", attributes.get("Namespace.Status"));
         assertEquals("2026-10-03T00:00:00Z", attributes.get("Namespace.CreationDate"));
         assertEquals("admin", attributes.get("Namespace.AdminUsername"));
-        assertEquals("arn:aws:iam::000000000000:role/a", attributes.get("Namespace.IamRoles"));
-        assertEquals("userlog", attributes.get("Namespace.LogExports"));
+        assertEquals(mapper.valueToTree(List.of("arn:aws:iam::000000000000:role/a")),
+                resolved(r, "Namespace.IamRoles"));
+        assertEquals(mapper.valueToTree(List.of("userlog")), resolved(r, "Namespace.LogExports"));
         assertFalse(attributes.containsKey("Namespace.DefaultIamRoleArn"));
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, String>> tags = ArgumentCaptor.forClass(Map.class);
@@ -456,7 +474,8 @@ class RedshiftServerlessCfnProvisionerTest {
         assertEquals("localhost", attributes.get("Workgroup.Endpoint.Address"));
         assertEquals("7100", attributes.get("Workgroup.Endpoint.Port"));
         assertEquals("32", attributes.get("Workgroup.BaseCapacity"));
-        assertEquals("sg-1,sg-2", attributes.get("Workgroup.SecurityGroupIds"));
+        assertEquals(mapper.valueToTree(List.of("sg-1", "sg-2")), resolved(r, "Workgroup.SecurityGroupIds"));
+        assertEquals(mapper.createArrayNode(), resolved(r, "Workgroup.SubnetIds"));
         assertEquals("[{\"ParameterKey\":\"datestyle\",\"ParameterValue\":\"ISO, MDY\"}]",
                 attributes.get("Workgroup.ConfigParameters"));
         assertEquals("AVAILABLE", attributes.get("Workgroup.Status"));

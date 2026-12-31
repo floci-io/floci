@@ -1,7 +1,6 @@
 package io.floci.aws.services.cognito;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
-import io.floci.aws.testutil.SesMailbox;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
@@ -23,7 +22,6 @@ import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * GetUserAuthFactors over the JSON 1.1 wire protocol. The pools use email as a username
@@ -148,7 +146,7 @@ class CognitoGetUserAuthFactorsIntegrationTest {
                 }
                 """.formatted(passwordlessClientId, challenge.path("Session").asString(),
                 challenge.path("ChallengeParameters").path("USERNAME").asString(),
-                fetchLatestSesCode(email)));
+                CognitoCodes.latestMailedSignInCode(email)));
         String accessToken = auth.path("AuthenticationResult").path("AccessToken").asString();
 
         cognitoAction("GetUserAuthFactors", accessTokenBody(accessToken))
@@ -353,11 +351,5 @@ class CognitoGetUserAuthFactorsIntegrationTest {
 
     private static String uniqueEmail() {
         return "factors+" + UUID.randomUUID() + "@example.com";
-    }
-
-    private static String fetchLatestSesCode(String recipient) throws Exception {
-        JsonNode messages = SesMailbox.messagesTo(recipient);
-        assertTrue(messages.isArray() && !messages.isEmpty(), "an EMAIL_OTP code should have been sent");
-        return CognitoCodes.emailSignInCode(messages.get(0).path("Body").path("text_part").asString());
     }
 }

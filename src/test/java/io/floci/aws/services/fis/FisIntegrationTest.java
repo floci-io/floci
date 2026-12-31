@@ -1,6 +1,7 @@
 package io.floci.aws.services.fis;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.KinesisTestStreams;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
+import software.amazon.awssdk.services.kinesis.model.ExpiredIteratorException;
 import software.amazon.awssdk.services.kinesis.model.ProvisionedThroughputExceededException;
 
 import java.util.List;
@@ -546,28 +548,14 @@ class FisIntegrationTest {
     @Test
     void aRunningKinesisThroughputActionFailsItsStreamsCallsUntilTheExperimentStops() {
         String account = "000000000313";
-        String orders = "orders-" + UUID.randomUUID();
-        String other = "other-" + UUID.randomUUID();
-        try (KinesisClient kinesis = AwsTestClients.create(KinesisClient.builder(), account, Region.of(REGION))) {
-            for (String stream : List.of(orders, other)) {
-                kinesis.createStream(request -> request.streamName(stream).shardCount(1));
-            }
+        try (KinesisClient kinesis = AwsTestClients.create(KinesisClient.builder(), account, Region.of(REGION));
+             KinesisTestStreams streams = new KinesisTestStreams(kinesis)) {
+            String orders = streams.create("orders", 1);
+            String other = streams.create("other", 1);
             String iterator = shardIterator(kinesis, orders);
 
-            String templateId = createTemplate(account, """
-                    {
-                      "clientToken":"%s",
-                      "description":"throttle the orders stream",
-                      "roleArn":"arn:aws:iam::%s:role/fis-role",
-                      "stopConditions":[{"source":"none"}],
-                      "targets":{"streams":{"resourceType":"aws:kinesis:stream","selectionMode":"ALL",
-                                            "resourceArns":["arn:aws:kinesis:%s:%s:stream/%s"]}},
-                      "actions":{"throttle":{
-                        "actionId":"aws:kinesis:stream-provisioned-throughput-exception",
-                        "targets":{"KinesisStreams":"streams"},
-                        "parameters":{"percentage":"100","duration":"PT10M"}}}
-                    }
-                    """.formatted(UUID.randomUUID(), account, REGION, account, orders));
+            String templateId = createStreamTemplate(account, orders,
+                    "aws:kinesis:stream-provisioned-throughput-exception");
             String experimentId = startExperiment(account, templateId).extract().path("experiment.id");
             try {
                 for (Executable call : List.<Executable>of(
@@ -587,10 +575,54 @@ class FisIntegrationTest {
 
             putRecord(kinesis, orders);
             assertEquals(1, kinesis.getRecords(request -> request.shardIterator(iterator)).records().size());
-            for (String stream : List.of(orders, other)) {
-                kinesis.deleteStream(request -> request.streamName(stream));
-            }
         }
+    }
+
+    @Test
+    void aRunningKinesisExpiredIteratorActionFailsGetRecordsUntilTheExperimentStops() {
+        String account = "000000000314";
+        try (KinesisClient kinesis = AwsTestClients.create(KinesisClient.builder(), account, Region.of(REGION));
+             KinesisTestStreams streams = new KinesisTestStreams(kinesis)) {
+            String orders = streams.create("orders", 1);
+            String other = streams.create("other", 1);
+            String iterator = shardIterator(kinesis, orders);
+            String otherIterator = shardIterator(kinesis, other);
+
+            String templateId = createStreamTemplate(account, orders,
+                    "aws:kinesis:stream-expired-iterator-exception");
+            String experimentId = startExperiment(account, templateId).extract().path("experiment.id");
+            try {
+                assertThrows(ExpiredIteratorException.class,
+                        () -> kinesis.getRecords(request -> request.shardIterator(iterator)));
+                String renewed = shardIterator(kinesis, orders);
+                assertThrows(ExpiredIteratorException.class,
+                        () -> kinesis.getRecords(request -> request.shardIterator(renewed)));
+                putRecord(kinesis, orders);
+                kinesis.getRecords(request -> request.shardIterator(otherIterator));
+            } finally {
+                stopExperiment(account, experimentId);
+                deleteTemplate(account, templateId);
+            }
+
+            assertEquals(1, kinesis.getRecords(request -> request.shardIterator(iterator)).records().size());
+        }
+    }
+
+    private static String createStreamTemplate(String account, String stream, String actionId) {
+        return createTemplate(account, """
+                {
+                  "clientToken":"%s",
+                  "description":"impair the calls to a stream",
+                  "roleArn":"arn:aws:iam::%s:role/fis-role",
+                  "stopConditions":[{"source":"none"}],
+                  "targets":{"streams":{"resourceType":"aws:kinesis:stream","selectionMode":"ALL",
+                                        "resourceArns":["arn:aws:kinesis:%s:%s:stream/%s"]}},
+                  "actions":{"impair":{
+                    "actionId":"%s",
+                    "targets":{"KinesisStreams":"streams"},
+                    "parameters":{"percentage":"100","duration":"PT10M"}}}
+                }
+                """.formatted(UUID.randomUUID(), account, REGION, account, stream, actionId));
     }
 
     private static void putRecord(KinesisClient kinesis, String stream) {

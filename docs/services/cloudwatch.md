@@ -570,6 +570,11 @@ request needs at least one datum. Then a non-empty `Namespace` is required. In a
 request fails there. Before all of these, such an index of 0, one above 214748369, or one that skips
 more than 10 members fails the request with `MalformedInput`.
 
+Floci accepts `PutMetricData` in AWS service namespaces. For example, a local test can publish
+`CPUUtilization` in `AWS/EC2` to exercise a predictive scaling policy. For custom metrics on AWS,
+choose a namespace outside `AWS/` to avoid conflicts with service metrics.
+[CloudWatch API reference](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_PutMetricData.html)
+
 JSON and Query metric publication require finite numeric values in the inclusive range -2^360
 through 2^360. They reject incomplete `StatisticValues` sets and datums combining `Value` with
 `StatisticValues` before storing any part of the batch. Missing statistics return `MissingParameter`;

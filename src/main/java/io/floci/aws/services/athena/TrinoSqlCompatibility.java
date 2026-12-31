@@ -28,7 +28,8 @@ import java.util.stream.Stream;
  * answers differently: {@code json_extract_scalar} (NULL for an object or array, where DuckDB's
  * {@code json_extract_string} returns its text), {@code json_parse}, {@code json_format},
  * {@code json_size} and {@code is_json_scalar}. {@code json_extract} and {@code json_array_length}
- * are DuckDB's own and already answer as Trino does. It also defines {@code from_iso8601_timestamp},
+ * are DuckDB's own and already answer as Trino does. {@code regexp_like} is DuckDB's {@code regexp_matches},
+ * which also looks for the pattern anywhere in the string. It also defines {@code from_iso8601_timestamp},
  * which DuckDB lacks: a cast to {@code TIMESTAMP WITH TIME ZONE}, which reads an ISO 8601 calendar
  * date with an optional time and offset, after giving a time written to the minute its seconds, and
  * truncated to milliseconds, the precision of Trino's result. A value without an offset is read in
@@ -177,6 +178,7 @@ final class TrinoSqlCompatibility {
                     + " OR typeof(x) = '\"NULL\"' THEN " + let("floci_v", "to_json(x)", "floci_json_count(floci_v)")
                     + " ELSE error('Unexpected parameters (' || typeof(x) || ') for function cardinality') END;",
             "CREATE OR REPLACE MACRO is_json_scalar(j) AS json_type(json(j)) NOT IN ('OBJECT', 'ARRAY');",
+            "CREATE OR REPLACE MACRO regexp_like(s, p) AS regexp_matches(s, p);",
             "CREATE OR REPLACE MACRO floci_two_digit_year(t) AS list_transform([t], lambda floci_t:"
                     + " CASE WHEN year(floci_t) = 1969 THEN floci_t + INTERVAL 100 YEAR ELSE floci_t END)[1];",
             "CREATE OR REPLACE MACRO from_iso8601_timestamp(s) AS date_trunc('millisecond', CAST(regexp_replace(s, "

@@ -207,7 +207,8 @@ class KmsServiceTest {
     /**
      * The enforcement filter resolves the key a grant operation acts on through this lookup for
      * the same reason it reads {@code findKeyArn}: a request naming no grant the account holds
-     * answers its own {@code NotFoundException}, so the check must not refuse the request first.
+     * answers its own error ({@code InvalidGrantTokenException} for a token, {@code NotFoundException}
+     * for an id), so the check must not refuse the request first.
      * The token wins over the id, as {@code retireGrant} resolves the grant it deletes.
      */
     @Test
@@ -1000,11 +1001,13 @@ class KmsServiceTest {
     }
 
     @Test
-    void retireGrantUnknownTokenThrowsNotFound() {
+    void retireGrantUnknownTokenThrowsInvalidGrantToken() {
         AwsException ex = assertThrows(AwsException.class, () ->
                 kmsService.retireGrant("nonexistent-token-value", null, null, REGION));
 
-        assertEquals("NotFoundException", ex.getErrorCode());
+        // As AWS refuses a grant token KMS didn't give (measured): with no message member.
+        assertEquals("InvalidGrantTokenException", ex.getErrorCode());
+        assertNull(ex.getMessage());
     }
 
     @Test

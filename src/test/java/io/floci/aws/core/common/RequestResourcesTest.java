@@ -1,5 +1,9 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.ec2.model.NetworkInterface;
+import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
@@ -20,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -376,14 +381,16 @@ class RequestResourcesTest {
     }
 
     /**
-     * A launch is checked on the resources of each type a scenario of RunInstances requires that the service answers
-     * the launch uses, asked with the request's own parameters (the VPC's default group for a launch naming none, the
-     * interface and volume it makes), beside those it names; none where the service answers none.
+     * A launch is checked on the resources of each type a scenario of RunInstances requires that its service's dry run
+     * of the request says it uses, asked once with the request's own parameters: the group it takes, by its id, and,
+     * open, the volume it makes; beside those it names. None without a service.
      */
     @Test
     void aLaunchIsCheckedOnTheResourcesItsServiceSaysItUses() {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";
-        Map<String, Map<String, String>> asked = new LinkedHashMap<>();
+        List<Map<String, String>> asked = new ArrayList<>();
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId("sg-default");
         StoredResourceArns stored = new StoredResourceArns() {
             @Override
             public String namespace() {
@@ -396,37 +403,34 @@ class RequestResourcesTest {
             }
 
             @Override
-            public List<Used> used(String operation, String type, Map<String, String> request, String region) {
-                asked.put(type, request);
-                return switch (type) {
-                    case "security-group" -> List.of(new Used("sg-default"));
-                    case "volume" -> List.of(Used.made());
-                    default -> List.of();
-                };
+            public PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
+                asked.add(request);
+                return new PlannedResources.Plan(List.of(new PlannedResources.Made(new Volume(), false)),
+                        List.of(group), List.of());
             }
         };
         String launch = "Action=RunInstances&MinCount=1&MaxCount=1&ImageId=ami-0own";
         assertEquals(List.of("arn:aws:ec2:us-east-1::image/ami-0own", prefix + "instance/*",
                 prefix + "security-group/sg-default", prefix + "volume/*"),
                 of("ec2:RunInstances", form(launch), stored));
-        // Each type a scenario requires and the launch does not make, as the reference stars them.
-        assertEquals(Set.of("image", "network-interface", "security-group", "subnet", "volume"), asked.keySet());
-        assertEquals("ami-0own", asked.get("security-group").get("ImageId"));
+        assertEquals(1, asked.size());
+        assertEquals("ami-0own", asked.getFirst().get("ImageId"));
         // No service, nothing beyond what the request names.
         assertEquals(List.of("arn:aws:ec2:us-east-1::image/ami-0own", prefix + "instance/*"),
                 of("ec2:RunInstances", form(launch)));
     }
 
     /**
-     * A fleet's launches, as the service answers them, are each read as RunInstances naming the launch's template reads
-     * it: the template's ARN from the members the config names it by, its id or its name, and the resources its
-     * image, group and subnet give, from what the launch takes; none of them the request's own. None for an operation
-     * whose launches the table checks as no other action, or without a service.
+     * A fleet's launches, as its service's dry run tells them, are each read as RunInstances naming the launch's
+     * template reads it: the template's ARN from what names it, read by the members the config names it by, its id or
+     * its name, and the resources its image, group and subnet give, from what the launch takes; none of them the
+     * request's own. None for an operation whose launches the table checks as no other action, or without a service.
      */
     @Test
     void aFleetsLaunchesAreReadAsRunInstancesNamingTheirTemplates() throws Exception {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";
-        JsonNode taken = new ObjectMapper().readTree("""
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode taken = mapper.readTree("""
                 {"imageId":"ami-0template","networkInterfaces":[{"deviceIndex":0,"subnetId":"subnet-template"}],
                 "securityGroupIds":["sg-template"]}""");
         List<String> asked = new ArrayList<>();
@@ -443,17 +447,20 @@ class RequestResourcesTest {
             }
 
             @Override
-            public List<Launch> launches(String operation, String type, Map<String, String> request, String region) {
-                asked.add(operation + " " + type + " " + region);
-                return List.of(new Launch(Map.of("LaunchTemplateId", "lt-0abc", "Version", "1"), taken),
-                        new Launch(Map.of("LaunchTemplateName", "web"), new ObjectMapper().readTree("{}")));
+            public PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
+                asked.add(operation + " " + region);
+                return new PlannedResources.Plan(List.of(), List.of(), List.of(
+                        new PlannedResources.Launch(mapper.readTree("""
+                                {"launchTemplateId":"lt-0abc","version":"1"}"""), taken, List.of(), List.of()),
+                        new PlannedResources.Launch(mapper.readTree("""
+                                {"launchTemplateName":"web"}"""), mapper.readTree("{}"), List.of(), List.of())));
             }
         };
         String fleet = "Action=CreateFleet&Type=instant"
                 + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-0abc";
         List<RequestResources.Launch> launches = RequestResources.launches("ec2:CreateFleet", form(fleet), "aws",
                 "us-east-1", "000000000000", stored);
-        assertEquals(List.of("ec2:CreateFleet launch-template us-east-1"), asked);
+        assertEquals(List.of("ec2:CreateFleet us-east-1"), asked);
         assertEquals(List.of("ec2:RunInstances", "ec2:RunInstances"),
                 launches.stream().map(RequestResources.Launch::action).toList());
         RequestResources.Inheritance first = launches.getFirst().inheritance();
@@ -473,15 +480,26 @@ class RequestResourcesTest {
     }
 
     /**
-     * A fleet's launch is read with what it uses beside what it takes, as the service gives it, of each type the
-     * table's {@code inheritedAs} says it is checked as {@code ec2:RunInstances} on ({@code uses}): the interface and
-     * volumes it makes, open, and the group it takes, by its id; not of a type RunInstances' rows read as used that the
-     * entry leaves out (a subnet). What it makes travels with it, by type.
+     * A fleet's launch is read with what its dry run says it uses beside what it takes, of each type the table's
+     * {@code inheritedAs} says it is checked as {@code ec2:RunInstances} on ({@code uses}): the interface and volumes
+     * it makes, open, and the group it takes, by its id; not of a type RunInstances' rows read as used that the entry
+     * leaves out (a subnet), nor a volume the request's own parameters define (an override's), which is the fleet's
+     * own. What it makes travels with it, by type.
      */
     @Test
     void aFleetsLaunchIsReadWithWhatItUsesOfTheTypesItsEntryGives() throws Exception {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";
-        Object volume = new Object();
+        NetworkInterface eni = new NetworkInterface();
+        Volume volume = new Volume();
+        Volume defined = new Volume();
+        SecurityGroup group = new SecurityGroup();
+        group.setGroupId("sg-0default");
+        Subnet subnet = new Subnet();
+        subnet.setSubnetId("subnet-0used");
+        PlannedResources.Launch made = new PlannedResources.Launch(new ObjectMapper().readTree("""
+                {"launchTemplateId":"lt-0abc"}"""), new ObjectMapper().readTree("{}"),
+                List.of(new PlannedResources.Made(eni, false), new PlannedResources.Made(volume, false),
+                        new PlannedResources.Made(defined, true)), List.of(group, subnet));
         StoredResourceArns stored = new StoredResourceArns() {
             @Override
             public String namespace() {
@@ -494,12 +512,8 @@ class RequestResourcesTest {
             }
 
             @Override
-            public List<Launch> launches(String operation, String type, Map<String, String> request, String region) {
-                return List.of(new Launch(Map.of("LaunchTemplateId", "lt-0abc"), new ObjectMapper().readTree("{}"),
-                        Map.of("network-interface", List.of(Used.made()), "volume", List.of(Used.made()),
-                                "security-group", List.of(new Used("sg-0default")),
-                                "subnet", List.of(new Used("subnet-0used"))),
-                        Map.of("volume", List.of(volume))));
+            public PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
+                return new PlannedResources.Plan(made.made(), made.used(), List.of(made));
             }
         };
         List<RequestResources.Launch> launches = RequestResources.launches("ec2:CreateFleet", form(
@@ -507,11 +521,18 @@ class RequestResourcesTest {
                 "aws", "us-east-1", "000000000000", stored);
         assertEquals(List.of(prefix + "network-interface/*", prefix + "security-group/sg-0default",
                 prefix + "volume/*"), launches.getFirst().used().stream().sorted().toList());
-        assertEquals(Map.of("volume", List.of(volume)), launches.getFirst().made());
+        assertEquals(Map.of("network-interface", List.of(eni), "volume", List.of(volume)),
+                launches.getFirst().made());
         assertEquals(Map.of("ec2:IsLaunchTemplateResource", List.of("true"),
                         "ec2:LaunchTemplate", List.of(prefix + "launch-template/lt-0abc")),
                 RequestResources.inheritedKeys("ec2:RunInstances", prefix + "volume/*",
                         launches.getFirst().inheritance()));
+        // The fleet's own check of the volumes it uses reads those its parameters define; a launch whose resources no
+        // other action checks (RunInstances') reads every volume it makes. A type it neither makes nor uses, none.
+        PlannedResources.Plan plan = stored.planned("ec2:CreateFleet", Map.of(), "us-east-1");
+        assertEquals(List.of(defined), RequestResources.madeRecords("ec2:CreateFleet", "volume", plan));
+        assertEquals(List.of(volume, defined), RequestResources.madeRecords("ec2:RunInstances", "volume", plan));
+        assertEquals(List.of(), RequestResources.madeRecords("ec2:CreateFleet", "network-interface", plan));
     }
 
     /**
@@ -1797,6 +1818,49 @@ class RequestResourcesTest {
         assertEquals(List.of(prefix + "shop/prod"), of("elasticbeanstalk:SwapEnvironmentCNAMEs",
                 form("Action=SwapEnvironmentCNAMEs&SourceEnvironmentId=e-one&DestinationEnvironmentId=e-two"),
                 stored));
+    }
+
+    /**
+     * A point-in-time restore naming its source DB instance by its resource ID alone, its identifier left out, is
+     * checked on the instance RDS finds of that resource ID ("The resource ID of the source DB instance from which to
+     * restore"), or on any DB instance when it finds none; an identifier given names it, the resource ID beside it read
+     * no more, and a blank one is read as left out.
+     */
+    @Test
+    void aPointInTimeRestoreNamingItsSourceByItsResourceIdIsCheckedOnTheInstanceOfThatId() {
+        String prefix = "arn:aws:rds:us-east-1:000000000000:db:";
+        StoredResourceArns stored = mock(StoredResourceArns.class);
+        when(stored.findByMembers("db", List.of("SourceDbiResourceId"), List.of("db-SOURCE"), "us-east-1"))
+                .thenReturn(Optional.of(prefix + "source"));
+        String restore = "Action=RestoreDBInstanceToPointInTime&TargetDBInstanceIdentifier=restored"
+                + "&UseLatestRestorableTime=true";
+        String operation = "rds:RestoreDBInstanceToPointInTime";
+        assertEquals(List.of(prefix + "source"), of(operation, form(restore + "&SourceDbiResourceId=db-SOURCE"),
+                stored));
+        assertEquals(List.of(prefix + "*"), of(operation, form(restore + "&SourceDbiResourceId=db-GONE"), stored));
+        assertEquals(List.of(prefix + "named"), of(operation,
+                form(restore + "&SourceDBInstanceIdentifier=named&SourceDbiResourceId=db-SOURCE"), stored));
+        assertEquals(List.of(prefix + "source"), of(operation,
+                form(restore + "&SourceDBInstanceIdentifier=%20&SourceDbiResourceId=db-SOURCE"), stored));
+    }
+
+    /**
+     * The table finds a DB instance of the rds namespace by its resource ID alone, as the point-in-time restore's
+     * {@code SourceDbiResourceId}: RDS answers each such find by resource ID, so a find by another member must change
+     * that reader too.
+     */
+    @Test
+    void theTableFindsADbInstanceByItsResourceIdAlone() {
+        Set<List<String>> found = new HashSet<>();
+        RequestResourceMembers.table().operations().forEach((operation, resources) -> {
+            if (operation.startsWith("rds:")) {
+                resources.stream().filter(resource -> List.of("db").equals(resource.types())
+                                && !resource.find().isEmpty())
+                        .forEach(resource -> found.add(resource.find().stream()
+                                .map(RequestResourceMembers.Member::path).toList()));
+            }
+        });
+        assertEquals(Set.of(List.of("SourceDbiResourceId")), found);
     }
 
     /**

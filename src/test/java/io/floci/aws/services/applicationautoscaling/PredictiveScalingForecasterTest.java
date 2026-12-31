@@ -113,7 +113,9 @@ class PredictiveScalingForecasterTest {
     }
 
     private Forecast forecast(Instant start, Instant end) {
-        return forecaster.forecast(policy, start, end, NOW, "us-east-1");
+        return forecaster.forecast(policy.getPredictiveScalingConfiguration().metricSpecifications().getFirst(),
+                predefined -> ApplicationAutoScalingService.predefinedLoadMetric(policy, predefined),
+                Instant.ofEpochSecond((long) policy.getCreationTime()), start, end, NOW, "us-east-1");
     }
 
     /** Stores the load of each of the {@code hours} hours before the current one. */

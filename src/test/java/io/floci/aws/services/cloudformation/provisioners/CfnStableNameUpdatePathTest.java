@@ -238,7 +238,7 @@ class CfnStableNameUpdatePathTest {
     @Test
     void sqsUpdateReconcilesTheQueueItAlreadyOwnsInsteadOfRecreatingIt() {
         SqsService sqs = mock(SqsService.class);
-        when(sqs.createQueue(anyString(), any(), anyString()))
+        when(sqs.createQueue(anyString(), any(), any(), anyString()))
                 .thenAnswer(inv -> new Queue(inv.getArgument(0), "http://q/" + inv.getArgument(0)));
         SqsCfnProvisioner provisioner = new SqsCfnProvisioner(sqs);
         JsonNode props = mapper.createObjectNode().put("VisibilityTimeout", 45);
@@ -258,7 +258,7 @@ class CfnStableNameUpdatePathTest {
         assertEquals(generatedName, updated.getAttributes().get("QueueName"));
         // createQueue on an existing name answers QueueAlreadyExists once an attribute differs, so
         // the update goes through SetQueueAttributes. Exactly one create.
-        verify(sqs, times(1)).createQueue(eq(generatedName), any(), anyString());
+        verify(sqs, times(1)).createQueue(eq(generatedName), any(), any(), anyString());
         verify(sqs).setQueueAttributes(eq(queueUrl), any(), anyString());
     }
 

@@ -1934,13 +1934,20 @@ def render(document: dict) -> str:
 
 def _source_resource(resource) -> bool:
     """Whether a `sourceMembers` resource is one `source_members` writes: a type and the members filling its
-    variables, or the types an ARN a member gives may be of and that member."""
+    variables, the types an ARN a member gives may be of and that member, or a type its service finds by the one member
+    and when the request leaves another out."""
     if not isinstance(resource, dict):
         return False
     if set(resource) == {"type", "fill"}:
         return isinstance(resource["type"], str) and bool(resource["type"]) \
             and isinstance(resource["fill"], dict) and bool(resource["fill"]) \
             and all(isinstance(part, str) and part for pair in resource["fill"].items() for part in pair)
+    if "find" in resource:
+        return {"type", "fill", "find"} <= set(resource) <= FOUND_SOURCE_KEYS \
+            and isinstance(resource["type"], str) and bool(resource["type"]) and resource["fill"] == {} \
+            and isinstance(resource["find"], list) and len(resource["find"]) == 1 \
+            and isinstance(resource["find"][0], str) and bool(resource["find"][0]) \
+            and all(isinstance(resource.get(part, {}), dict) for part in ("when", "unless"))
     return set(resource) == {"types", "arn"} and isinstance(resource["arn"], str) and bool(resource["arn"]) \
         and isinstance(resource["types"], list) and bool(resource["types"]) \
         and all(isinstance(kind, str) and kind for kind in resource["types"])
@@ -2620,6 +2627,8 @@ PLACING_VARIABLES = ("Partition", "Region", "Account")
 # What a resource of the request resources table gives besides what names it: the action of an operation's part it is
 # checked for, whether the request makes it, the APIs reading it, and when it is checked at all.
 JOINED_RESOURCE_KEYS = {"type", "fill", "arnOf", "defaults", "action", "made", "apis", "when", "unless"}
+# The parts of a resource its service finds by one member, as `source_members` writes it: that member, and when read.
+FOUND_SOURCE_KEYS = {"type", "fill", "find", "when", "unless"}
 
 
 def _own_variables(arn_format: str) -> list[str]:
@@ -2703,9 +2712,10 @@ def source_members(actions: dict[str, list[str]], members: dict[str, dict[str, l
     resource filled from it, else the type whose ARN ends in the variable every resource of the namespace fills from a
     member of that name (CreateDBInstanceReadReplica's `SourceDBInstanceIdentifier`, a `db`, as a
     RestoreDBInstanceToPointInTime's names it); one giving an ARN as the action's own resource giving it is
-    (`SourceDBInstanceAutomatedBackupsArn`). A member no resource of the table names gives none here
-    (`SourceDbiResourceId`, a DB instance's resource ID, which no ARN holds), and a key the action takes no member of
-    fails the run (`sourceMembers`)."""
+    (`SourceDBInstanceAutomatedBackupsArn`); one its service finds a resource by, the resource as the action's own
+    finds it (`SourceDbiResourceId`, a DB instance's resource ID, which no ARN holds, read only where the request leaves
+    `SourceDBInstanceIdentifier` out). A member no resource of the table names gives none here, and a key the action
+    takes no member of fails the run (`sourceMembers`)."""
     table = _request_resources()
     formats, operations = table["arnFormats"], table["operations"]
     filled: dict[str, dict[str, set[str]]] = {}
@@ -2732,8 +2742,15 @@ def source_members(actions: dict[str, list[str]], members: dict[str, dict[str, l
                     if resource is None and unread:
                         raise ValueError(f"{action} names a source of {key} by the ARN {given['member']} gives in a "
                                          f"resource giving {unread}, which no source reads")
+                    finding = [row for row in rows if row.get("find") == [given["member"]] and "type" in row
+                               and not row.get("fill")]
+                    unread = sorted({part for row in finding for part in row} - FOUND_SOURCE_KEYS - {"action", "apis"})
+                    if resource is None and not arns and unread:
+                        raise ValueError(f"{action} names a source of {key} found by {given['member']} in a "
+                                         f"resource giving {unread}, which no source reads")
                     named += [resource] if resource is not None else [{"types": row["types"], "arn": row["arn"]}
-                                                                      for row in arns]
+                                                                      for row in arns] if arns else [
+                        {part: row[part] for part in sorted(FOUND_SOURCE_KEYS) if part in row} for row in finding]
                 if named:
                     found.setdefault(action, {})[key] = {"member": source["recorded"],
                                                          **({"unset": source["unset"]} if "unset" in source else {}),

@@ -2938,19 +2938,33 @@ for the request beside those the request names: EC2's `RunInstances`, whose scen
 `EC2-VPC-EBS-Subnet`, `EC2-VPC-InstanceStore` and the others) require a security group in every one, a network
 interface in every VPC one, a volume in each EBS one and a subnet only in the `-Subnet` ones, is checked on
 `volume/*` for each volume it makes, the root every Floci launch makes among them, on `network-interface/*` for the
-interface it makes unless
-it is placed on an existing one, and on the `default` security group of the VPC it is placed in (by its subnet, else
-its zone or its dedicated host's) where it has no group of its own, of its launch template's or of an existing
-interface; a launch naming no subnet is not checked on the default subnet it takes, and is placed in the subnet the
-check took for it, refused if that subnet is gone by then. The EC2 User Guide's policy that "allows users to launch
+interface it makes unless it is placed on an existing one, on the security groups it applies where it is placed on no
+existing interface, which brings its own: its own, else its launch template's, else the `default` group of the VPC it is
+placed in (by its subnet, else its zone or its dedicated host's), and on the subnet it is placed in, the one it names,
+its existing interface's, or the one it takes naming none, as the guide's Subnets example checks it ("The group can't
+launch instances into any another subnet"). A launch naming no subnet is placed in the subnet its check took for it,
+refused if that subnet is gone by then. The EC2 User Guide's policy that "allows users to launch
 instances using only the specified AMIs" lists `volume/*`, `security-group/*` and `network-interface/*` beside the
 images, so it lets a launch through, a policy leaving out either made resource refuses every launch, and one allowing a
 single group refuses a launch taking the VPC's default. `tools/aws/fetch_required_resource_types.py` copies each
-scenario's starred types from the reference's page, `used` in `iam-request-resources.json` marks each type a scenario
-requires that the operation does not make, and EC2 answers which of its resources the launch uses as its handler applies
-the request. Each resource the launch makes is checked on its own, on the keys it will hold (`StoredResourceArns.made`),
-which are the generated `resourceKeys` of `iam-request-resources.json` for its type, valued from the resource as EC2
-will hold it, as they are for a resource it holds: each instance on its type and EBS optimization, the launch's own else
+scenario's starred types from the reference's page, and `used` in `iam-request-resources.json` marks each type a
+scenario requires that the operation does not make. What the launch makes and uses is EC2's own handler's to say: the
+check serves the request through it as a dry run (`StoredResourceArns.planned`), which does every check the request is
+refused for and stores nothing, and the handler tells, before it stops, each record it would store and each it holds
+that it would use (`PlannedResources`), as `RunInstances`, `CreateVolume` and `CreateFleet` store them. Only an
+operation whose request botocore gives a `DryRun` flag is served so (`dryRuns` in `iam-request-resources.json`); one
+whose request has none would make what it makes, so it is checked on nothing it makes beside what it names. A record is
+of the type whose botocore shape its class is named as, and named by the member holding its id (`recordShapes`, from
+botocore's structure of the type and the key reading its id: a security group's `SecurityGroup` and `GroupId`), and
+which types an action makes or uses stays the table's. The handler tells them once it has checked the request's own
+parameters and read what decides them, before it checks what EC2 holds now (an existing interface another instance has
+taken, capacity, an address in use, a snapshot's state). So a request refused for those is still checked on what it
+makes, and a policy allowing it gets EC2's own error for them (a launch held to a Capacity Reservation none matches is
+refused `InsufficientInstanceCapacity`), and a `ClientToken` retry of a launch onto an existing interface, which [AWS
+answers with the first launch](https://docs.aws.amazon.com/ec2/latest/devguide/ec2-api-idempotency.html), is checked as
+that launch was. A request refused for its parameters tells nothing, and is then refused by EC2 itself. Each resource the launch makes is checked on its own, on the keys it will hold, which are the generated
+`resourceKeys` of `iam-request-resources.json` for its type, valued from the record as EC2 will hold it, as they are
+for a resource it holds: each instance on its type and EBS optimization, the launch's own else
 its launch template's, and its root device type (`ec2:InstanceType`, `ec2:EbsOptimized`, `ec2:RootDeviceType`), and on
 the zone it is placed in, that zone's id as a subnet in it reports it, and the tenancy it names, host tenancy for a
 launch onto a host naming none, from the placement it will hold (`ec2:AvailabilityZone`, `ec2:AvailabilityZoneId`,
@@ -2962,14 +2976,16 @@ mappings, the launch's own over them, its snapshot and the Region's encryption b
 `ec2:VolumeSize`, `ec2:VolumeIops`, `ec2:VolumeThroughput`, `ec2:Encrypted`, `ec2:KmsKeyId`, and `ec2:ParentSnapshot` as
 the snapshot's ARN), its IOPS and throughput raised to its type's baseline as the stored volume's are (a gp2 volume's
 IOPS for its size, a gp3 volume's 3000 IOPS and 125 MiB/s), and a volume made with no IOPS, throughput or snapshot, as
-`DescribeVolumes` answers it, carrying no key for it. So the guide's policy that "allows users to launch instances using
+`DescribeVolumes` answers it, carrying no key for it. The dry run gives a Region its default network as any EC2
+request does, the one AWS gives every Region before any request. So the guide's policy that "allows users to launch instances using
 only the t2.micro or t2.small instance type" refuses a launch of another type, its policy keeping launches to one subnet
 "by denying permission to create a network interface, except where subnet subnet-12345678 is specified" lets a launch
 into that subnet through, its policy that "allows users to launch instances only if the EBS volumes for the instance are
 encrypted" refuses a launch making any volume that is not, and the EBS User Guide's condition allowing a volume "only if
 the volume size is less than 20 GiB" refuses a launch making a larger one. The launch then makes its volumes with the
 Region's encryption by default and default key the check read, whatever they become in between.
-A `CreateVolume` is checked the same way on the volume it makes, as EC2 will hold it: of the size it asks, at least its
+A `CreateVolume` is checked the same way on the volume its dry run tells of, as EC2 will hold it: of the size it asks,
+at least its
 snapshot's, of the type, IOPS and throughput it asks, raised to the type's baseline, gp2 for no type, in the zone it
 names, encrypted where it asks, where its snapshot is or where the Region encrypts new volumes by default, under the key
 it names, else the Region's default, and made from the snapshot it names (`ec2:ParentSnapshot`); one naming a snapshot
@@ -2990,10 +3006,11 @@ the zone each launch is placed in, its override's subnet's or zone, else its tem
 template's metadata options, as Floci's fleet launches them. A fleet is checked as well on the volumes its overrides
 define: botocore documents an override's `BlockDeviceMappings` as "The block device mappings, which define the EBS
 volumes and instance store volumes to attach to the instance at launch", from which
-`tools/aws/regen_iam_request_resources.py` marks `volume` used for `CreateFleet`, and EC2 answers that the fleet makes
-one, checked on `volume/*`, and each volume on the keys it will hold, where a launch its capacity reaches has an
-override mapping a device, each merged over its template's as Floci's fleet launches it. The volumes its image and its
-template give a launch are not the request's own and are not checked as `CreateFleet`. `CreateImage`'s snapshots and the
+`tools/aws/regen_iam_request_resources.py` marks `volume` used for `CreateFleet`, and the fleet's dry run tells each
+launch it makes from a template, serving each its target capacity reaches as a `RunInstances` dry run: the volumes of
+the devices an override maps, merged over its template's as Floci's fleet launches it, are the fleet's own, checked on
+`volume/*` and each on the keys it will hold. The volumes its image and its template give a launch, its interface and
+the groups it takes are the launch's, checked as `ec2:RunInstances` (`inheritedAs`), not as `CreateFleet`. `CreateImage`'s snapshots and the
 attachments carry none of their own keys yet, so a grant on them conditioned on such a key refuses the create.
 A field of each value of a map of structures, named after a type the action acts
 on, names one resource for each: an FIS experiment template's create and update are checked on each action
@@ -5243,9 +5260,11 @@ floci populates:
   the one of those Floci holds, and none where it holds neither (`StoredResourceArns.holds`). The guide's keys
   constraining an input parameter are read from the request (`elasticbeanstalk:FromApplicationVersion`, below).
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
-  `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the key names, an ARN
-  for a key the Service Reference types as one. `resourceKeys` in `iam-request-resources.json` gives each type's keys
-  and members, generated from the Service Reference and botocore by `tools/aws/regen_iam_request_resources.py`. A key
+  `ec2:NetworkInterfaceID`: for every EC2 action on a resource EC2 holds, the members of the resource the key names, an
+  ARN for a key the Service Reference types as one, read from the record EC2 holds for the caller
+  (`StoredResourceArns.heldRecord`) as every namespace's are, below. `resourceKeys` in `iam-request-resources.json`
+  gives each type's keys and members, generated from the Service Reference and botocore by
+  `tools/aws/regen_iam_request_resources.py`. A key
   the Service Reference types as an ARN that no member is named as, naming a type of EC2, is the one member botocore
   documents as the ID of that type, from which the type's ARN is made: a network interface's `ec2:Vpc` and `ec2:Subnet`
   its `VpcId` ("The ID of the VPC") and `SubnetId`, a subnet's `ec2:Vpc` its `VpcId` ("The ID of the VPC the subnet is
@@ -5297,7 +5316,11 @@ floci populates:
   changing it: a share the caller may see, an invitation sent to it, an application of its account, a deployment or
   revision of its account and the request's Region. A key whose member the record does not hold stays absent: Floci's
   resource shares hold no `resourceShareConfiguration`, so their `ram:RetainSharingOnAccountLeaveOrganization` is
-  absent, and its ElastiCache snapshots no `KmsKeyId`, so their `elasticache:KmsKeyId` is absent.
+  absent, and its ElastiCache snapshots no `KmsKeyId`, so their `elasticache:KmsKeyId` is absent. A key is read for
+  the actions of a service the Service Reference lists it for (`policyConditionKeys`), whatever service the request is
+  of: an EC2 resource's keys for EC2's own actions, but not for `ssm:SendCommand` on the instance it runs on or
+  `ebs:StartSnapshot` on a snapshot, and a KMS key's not for `kinesis:StartStreamEncryption`, whose services list none
+  of them.
 - A VPC peering connection's `ec2:AccepterVpc` and `ec2:RequesterVpc`: the ARN of each VPC it joins, in
   that VPC's own Region and account, from the `AccepterVpcInfo` and `RequesterVpcInfo` it holds, for
   `AcceptVpcPeeringConnection`, `RejectVpcPeeringConnection`, `DeleteVpcPeeringConnection` and
@@ -5372,7 +5395,14 @@ floci populates:
   ("The ID of the environment to terminate") is checked on `environment/<application>/<name>` of the environment of
   that id, and so are the other requests taking an `EnvironmentId` beside an `EnvironmentName`. A name given names the
   environment, the id beside it read no more. Kinesis's `StreamId`, "Not Implemented. Reserved for future use", names
-  nothing.
+  nothing. So does a member whose documentation calls it an ID of what the name's own documentation says the name is
+  of, word for word, however the two are named: RDS's `RestoreDBInstanceToPointInTime` naming its source by
+  `SourceDbiResourceId` ("The resource ID of the source DB instance from which to restore") beside
+  `SourceDBInstanceIdentifier` ("The identifier of the source DB instance from which to restore") is checked on
+  `db:<identifier>` of the instance RDS holds of that resource ID, live or kept by its retained automated backup, and
+  on `db:*` where RDS holds none. A blank `SourceDBInstanceIdentifier` is read as left out, so such a restore is
+  checked on the instance of its resource ID; the restore itself refuses a blank identifier beside a
+  `SourceDbiResourceId`, as one matching no existing instance.
 - A member taking one type by its name or its ARN and another by its ARN alone: botocore documents
   `RestoreDBClusterFromSnapshot`'s `SnapshotIdentifier` so ("You can use either the name or the Amazon Resource Name
   (ARN) to specify a DB cluster snapshot. However, you can use only the ARN to specify a DB snapshot."), so the restore
@@ -6346,16 +6376,18 @@ floci populates:
   the class, engine and provisioned IOPS its snapshot holds of the instance it was taken from ("Default: The same
   DBInstanceClass as the original DB instance.", "Default: The same as source", "the IOPS value is taken from the
   backup"), `rds:Piops` `0` for a snapshot without them, and a `RestoreDBInstanceToPointInTime` the class and engine
-  of its source instance, or of the instance its automated backup was kept of. A snapshot keeps its instance's class
+  of its source instance, or of the instance its automated backup was kept of, the live source for a backup replicated
+  from another Region, which the restore reads. A snapshot keeps its instance's class
   as AWS's emulator keeps it, "what a restore of this snapshot provisions when the request names no class of its
   own", and a retained automated backup as the RDS user guide says it does ("They also include your DB instance
   properties like allocated storage and DB instance class, which are required to restore it to an active
   instance."). A source the request names by its ARN in another Region is the one at that ARN, which the handler
   reads, and a snapshot kept before Floci kept a snapshot's IOPS, on a storage type carrying them, gives no
   `rds:Piops`, what it held not being known. A blank member is left out, as the handler reads it. A point-in-time
-  restore naming its source by `SourceDbiResourceId` carries none of them: no generated table yet ties a DB
-  instance's resource ID to the `db` it names. An instance restore from a Multi-AZ DB cluster snapshot carries none
-  either: Floci keeps no instance class, storage type or IOPS of a Multi-AZ DB cluster.
+  restore naming its source by `SourceDbiResourceId` takes them from what RDS holds of that resource ID: the live
+  instance, or, where it is deleted, its retained automated backup, even where a live instance of its name holds its
+  ARN now. An instance restore from a Multi-AZ DB cluster snapshot carries none: Floci keeps no instance class,
+  storage type or IOPS of a Multi-AZ DB cluster.
   `tools/aws/fetch_rds_conditions.py` vendors the rows of the [Service Authorization
   Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_rds.html) with the members of
   botocore's `DBInstance` they name, and botocore's sentences on what a restore or a read replica takes with the

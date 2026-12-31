@@ -1,14 +1,17 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.core.common.PlannedResources;
 import jakarta.enterprise.context.RequestScoped;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
 /**
  * Keeps name and version resolution stable between IAM evaluation and the operation in the same request, the
- * subnet a launch naming none is placed in, and the EBS defaults the volumes a launch makes take.
+ * subnet a launch naming none is placed in, the EBS defaults the volumes a launch makes take, and what the request's
+ * dry run said it makes and uses.
  */
 @RequestScoped
 public class Ec2LaunchTemplateSelections {
@@ -33,6 +36,7 @@ public class Ec2LaunchTemplateSelections {
     private final Map<VersionKey, String> versions = new HashMap<>();
     private final Map<SubnetKey, String> subnets = new HashMap<>();
     private final Map<RegionKey, Ec2EbsEncryptionService.EbsDefaults> ebsDefaults = new HashMap<>();
+    private final Map<List<Object>, PlannedResources.Plan> plans = new HashMap<>();
 
     Selection resolve(String account, String region, String name, Supplier<String> lookup) {
         return selections.computeIfAbsent(new Key(account, region, name), ignored -> new Selection(lookup.get()));
@@ -71,6 +75,22 @@ public class Ec2LaunchTemplateSelections {
     /** Records the EBS defaults IAM read for the volumes a launch makes in the region; the first reading stands. */
     void pinEbsDefaults(String account, String region, Ec2EbsEncryptionService.EbsDefaults defaults) {
         ebsDefaults.putIfAbsent(new RegionKey(account, region), defaults);
+    }
+
+    /**
+     * What a request of {@code account} in {@code region} whose own parameters are {@code request} makes and uses, as
+     * {@code plan}, its dry run through its handler, says, run once for the request: its authorization reads it for
+     * each resource it is checked on.
+     */
+    PlannedResources.Plan plan(String account, String region, Map<String, String> request,
+                               Supplier<PlannedResources.Plan> plan) {
+        List<Object> key = List.of(account, region, new HashMap<>(request));
+        PlannedResources.Plan found = plans.get(key);
+        if (found == null) {
+            found = plan.get();
+            plans.put(key, found);
+        }
+        return found;
     }
 
     /** The EBS defaults {@link #pinEbsDefaults} recorded, or null. */

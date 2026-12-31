@@ -9,6 +9,7 @@ import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.PointInTimeChange;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.RandomText;
 import io.floci.aws.testing.StorageFactories;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -35,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.Deflater;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -51,7 +53,8 @@ class DynamoDbPointInTimeRecoveryTest {
     private final MutableClock clock = new MutableClock();
     private final StorageBackend<String, PointInTimeChange> store = new InMemoryStorage<>();
     private final DynamoDbPointInTimeRecovery recovery =
-            new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), false, clock);
+            new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5),
+                    DynamoDbPointInTimeRecovery.DEFAULT_MAX_HISTORY_BYTES, false, clock);
     private final TableDefinition table = new TableDefinition("Items",
             List.of(new KeySchemaElement("pk", "HASH")), List.of(new AttributeDefinition("pk", "S")));
     private final Map<String, JsonNode> live = new ConcurrentHashMap<>();
@@ -61,11 +64,11 @@ class DynamoDbPointInTimeRecoveryTest {
         table.setPointInTimeRecoveryEnabled(true);
         table.setPointInTimeRecoveryStartDateTime(clock.instant());
         JsonNode large = largeItem();
-        for (int i = 0; i < 50; i++) {
+        for (int i = 0; i < 100; i++) {
             recovery.recordItem(ACCOUNT, TABLE_KEY, table, "k", large);
         }
 
-        assertTrue(store.keys().size() < 50, "stored changes: " + store.keys().size());
+        assertTrue(store.keys().size() < 100, "stored changes: " + store.keys().size());
     }
 
     @Test
@@ -555,7 +558,7 @@ class DynamoDbPointInTimeRecoveryTest {
             long bytes = store.keys().stream()
                     .map(key -> store.get(key).orElseThrow())
                     .mapToLong(change -> DynamoDbItemSize.calculateItemSize(change.getOldItem())
-                            + DynamoDbPointInTimeRecovery.CHANGE_OVERHEAD_BYTES)
+                            + PointInTimeHistory.CHANGE_OVERHEAD_BYTES)
                     .sum();
             assertTrue(bytes <= cap, "after write " + i + ": " + bytes + " bytes");
         }
@@ -693,7 +696,8 @@ class DynamoDbPointInTimeRecoveryTest {
         try {
             AccountAwareStorageBackend<PointInTimeChange> history = openHistory(factory);
             DynamoDbPointInTimeRecovery uncapped =
-                    new DynamoDbPointInTimeRecovery(history, ACCOUNT, Duration.ofMinutes(5), persistentStore, clock);
+                    new DynamoDbPointInTimeRecovery(history, ACCOUNT, Duration.ofMinutes(5),
+                            DynamoDbPointInTimeRecovery.DEFAULT_MAX_HISTORY_BYTES, persistentStore, clock);
             for (int i = 0; i < 20; i++) {
                 uncapped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
                 clock.advance(Duration.ofSeconds(1));
@@ -745,7 +749,7 @@ class DynamoDbPointInTimeRecoveryTest {
 
     private long oneChangeBytes() {
         return DynamoDbItemSize.calculateItemSize(item("A"))
-                + DynamoDbPointInTimeRecovery.CHANGE_OVERHEAD_BYTES;
+                + PointInTimeHistory.CHANGE_OVERHEAD_BYTES;
     }
 
     private DynamoDbPointInTimeRecovery cappedRecovery(StorageBackend<String, PointInTimeChange> storage,
@@ -753,10 +757,13 @@ class DynamoDbPointInTimeRecoveryTest {
         return cappedRecovery(storage, retainedChanges, false);
     }
 
+    /** Packs nothing, so each change is an entry of the store. */
     private DynamoDbPointInTimeRecovery cappedRecovery(StorageBackend<String, PointInTimeChange> storage,
                                                        int retainedChanges, boolean persistentStore) {
-        return new DynamoDbPointInTimeRecovery(storage, ACCOUNT, Duration.ofMinutes(5),
-                oneChangeBytes() * retainedChanges, persistentStore, clock);
+        PointInTimeStore withoutPacking = new PointInTimeStore(storage, ACCOUNT, persistentStore,
+                BlockCompression.gzip(Deflater.BEST_SPEED), Integer.MAX_VALUE);
+        return new DynamoDbPointInTimeRecovery(withoutPacking, Duration.ofMinutes(5),
+                oneChangeBytes() * retainedChanges, clock);
     }
 
     /**
@@ -805,10 +812,11 @@ class DynamoDbPointInTimeRecoveryTest {
         return item;
     }
 
+    /** Its text is random, so that it does not pack to nothing. */
     private static JsonNode largeItem() {
         ObjectNode item = MAPPER.createObjectNode();
         item.putObject("pk").put("S", "k");
-        item.putObject("v").put("S", "x".repeat(400_000));
+        item.putObject("v").put("S", RandomText.of(1, 400_000));
         return item;
     }
 }

@@ -8,12 +8,15 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -22,6 +25,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -83,14 +87,25 @@ class Ec2RunInstancesPublicIpParamTest {
         assertEquals(List.of(), forward(p).securityGroupIds());
     }
 
-    @Test
-    void topLevelAndInterfaceGroupsTogetherAreRefused() {
+    @ParameterizedTest
+    @CsvSource({
+            "NetworkInterface.1.SecurityGroupId.1, sg-0123456789abcdef0",
+            "NetworkInterface.1.SubnetId, subnet-0123456789abcdef0",
+            "NetworkInterface.1.NetworkInterfaceId, eni-0123456789abcdef0",
+            "NetworkInterface.1.DeviceIndex, 1"
+    })
+    void topLevelGroupsBesideAnInterfaceAreRefused(String parameter, String value) {
         MultivaluedMap<String, String> p = baseParams();
-        p.putSingle("NetworkInterface.1.SecurityGroupId.1", "sg-0123456789abcdef0");
+        p.putSingle(parameter, value);
         p.putSingle("SecurityGroupId.1", "sg-0fedcba9876543210");
-        Response response = handler(mock(Ec2Service.class)).handle("RunInstances", p, REGION);
+        Ec2Service service = mock(Ec2Service.class);
+        Response response = handler(service).handle("RunInstances", p, REGION);
         assertEquals(400, response.getStatus());
-        assertEquals(true, String.valueOf(response.getEntity()).contains("InvalidParameterCombination"));
+        String error = String.valueOf(response.getEntity());
+        assertTrue(error.contains("InvalidParameterCombination"), error);
+        assertTrue(error.contains("Network interfaces and an instance-level security groups may not be specified on the "
+                + "same request"), error);
+        verifyNoInteractions(service);
     }
 
     /** The interface-spec arguments of the runInstances call the handler forwarded. */
@@ -107,7 +122,8 @@ class Ec2RunInstancesPublicIpParamTest {
                 nullable(Boolean.class), nullable(String.class), anyInt(), nullable(String.class),
                 nullable(LaunchTemplateData.MetadataOptions.class), nullable(String.class), nullable(String.class), eq(false),
                 nullable(String.class), nullable(String.class), nullable(List.class), eq(false), nullable(String.class),
-                nullable(LaunchTemplateData.CapacityReservationSpecification.class), nullable(String.class), isNull()))
+                nullable(LaunchTemplateData.CapacityReservationSpecification.class), nullable(String.class), isNull(),
+                nullable(Boolean.class)))
                 .thenReturn(new Reservation());
         handler(service).handle("RunInstances", p, REGION);
 
@@ -119,7 +135,8 @@ class Ec2RunInstancesPublicIpParamTest {
                 associatePublicIp.capture(), nullable(String.class), anyInt(), nullable(String.class),
                 nullable(LaunchTemplateData.MetadataOptions.class), nullable(String.class), nullable(String.class), eq(false),
                 nullable(String.class), nullable(String.class), nullable(List.class), eq(false), nullable(String.class),
-                nullable(LaunchTemplateData.CapacityReservationSpecification.class), nullable(String.class), isNull());
+                nullable(LaunchTemplateData.CapacityReservationSpecification.class), nullable(String.class), isNull(),
+                nullable(Boolean.class));
         return new Forwarded(groups.getValue(), associatePublicIp.getValue());
     }
 

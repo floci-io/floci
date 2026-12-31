@@ -36,6 +36,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -1595,7 +1596,10 @@ class RequestResourceMembersTest {
                         String parameter = ec2Wire == null ? parameter(member) : ec2Parameter(member, ec2Wire);
                         form.append('&').append(parameter).append('=').append(encoded(sent));
                     });
+                    // A resource the service uses is one its dry run tells of, for an operation it serves so.
+                    Object used = resource.used() ? usedRecord(operation.getKey(), namespace, type) : null;
                     List<String> named = operation.getValue().stream()
+                            .filter(other -> other != resource || !resource.used() || used != null)
                             .filter(other -> (other == resource || named(other) && !other.signer()
                                     || signedFor(other, given) || sharesAMember(other, given)
                                     || selectedAlone(other, given)
@@ -1617,8 +1621,7 @@ class RequestResourceMembersTest {
                                     .formats().get(namespace).get(other.types().getFirst()).format(), other,
                                     accountGiven(other, given), given.keySet()))), other).stream())
                             .distinct().toList();
-                    StoredResourceArns stored = runningOn(namespace, arn, resource.byDefault(),
-                            resource.used() ? type : null);
+                    StoredResourceArns stored = runningOn(namespace, arn, resource.byDefault(), used);
                     // A request whose members its path, query or headers carry is a REST one.
                     WireProtocol protocol = located.isEmpty() ? WireProtocol.AWS_JSON_1_1 : WireProtocol.REST;
                     ContainerRequestContext sentJson = routedAt(sentWith(servedBy(json(body.toString()),
@@ -1874,14 +1877,34 @@ class RequestResourceMembersTest {
     }
 
     /**
-     * As {@link #runningOn(String, String, boolean)}, giving the resource of type {@code used} the service uses, none
-     * for null, by the id {@code x}, which the format of an example ARN ({@link #example}) names it by.
+     * A record of the namespace's {@code type} holding the id {@code x}, which the format of an example ARN
+     * ({@link #example}) names it by, as its service's model holds one: of the class named as the type's botocore
+     * shape, the id in the member the table gives ({@code recordShapes}); null for an operation no dry run serves
+     * ({@code dryRuns}), whose service is never asked what it uses.
      */
-    private static StoredResourceArns runningOn(String namespace, String arn, boolean defaults, String used) {
+    private static Object usedRecord(String operation, String namespace, String type)
+            throws ReflectiveOperationException {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        RequestResourceMembers.RecordShape shape = table.recordShapes().getOrDefault(namespace, Map.of()).get(type);
+        if (!table.dryRuns().contains(operation)) {
+            return null;
+        }
+        assertNotNull(shape, operation + " uses " + type + ", of no record shape");
+        Class<?> model = Class.forName("io.floci.aws.services." + namespace + ".model." + shape.shape());
+        Object record = model.getDeclaredConstructor().newInstance();
+        model.getMethod("set" + shape.id(), String.class).invoke(record, "x");
+        return record;
+    }
+
+    /**
+     * As {@link #runningOn(String, String, boolean)}, its dry run of a request telling of {@code used}, a record the
+     * service holds, as one the request uses, none for null.
+     */
+    private static StoredResourceArns runningOn(String namespace, String arn, boolean defaults, Object used) {
         return new StoredResourceArns() {
             @Override
-            public List<Used> used(String operation, String type, Map<String, String> request, String region) {
-                return type.equals(used) ? List.of(new Used("x")) : List.of();
+            public PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
+                return new PlannedResources.Plan(List.of(), used == null ? List.of() : List.of(used), List.of());
             }
 
             @Override

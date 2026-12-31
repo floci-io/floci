@@ -11,7 +11,11 @@
     "DescribeAccountSettings": "DescribeAccountSettingsType",
     "DescribeNotificationConfigurations": "DescribeNotificationConfigurationsType",
     "ExecutePolicy": "ExecutePolicyType",
+    "GetPredictiveScalingForecast": "GetPredictiveScalingForecastType",
+    "LaunchInstances": "LaunchInstancesRequest",
+    "PutAccountSetting": "PutAccountSettingType",
     "PutNotificationConfiguration": "PutNotificationConfigurationType",
+    "PutScalingPolicy": "PutScalingPolicyType",
     "RollbackInstanceRefresh": "RollbackInstanceRefreshType"
   },
   "shapes": {
@@ -36,6 +40,16 @@
     },
     "AutoScalingNotificationTypes": {
       "type": "list",
+      "member": "XmlStringMaxLen255"
+    },
+    "AvailabilityZoneIdsLimit1": {
+      "type": "list",
+      "max": 1,
+      "member": "XmlStringMaxLen255"
+    },
+    "AvailabilityZonesLimit1": {
+      "type": "list",
+      "max": 1,
       "member": "XmlStringMaxLen255"
     },
     "BatchDeleteScheduledActionType": {
@@ -73,6 +87,27 @@
         "WaitForTransitioningInstances": "BooleanType"
       }
     },
+    "ClientToken": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[A-Za-z0-9\\-_\\/]+"
+    },
+    "Cooldown": {
+      "type": "integer"
+    },
+    "CustomizedMetricSpecification": {
+      "type": "structure",
+      "members": {
+        "MetricName": "MetricName",
+        "Namespace": "MetricNamespace",
+        "Dimensions": "MetricDimensions",
+        "Statistic": "MetricStatistic",
+        "Unit": "MetricUnit",
+        "Period": "MetricGranularityInSeconds",
+        "Metrics": "TargetTrackingMetricDataQueries"
+      }
+    },
     "DeleteNotificationConfigurationType": {
       "type": "structure",
       "required": [
@@ -101,6 +136,12 @@
         "MaxRecords": "MaxRecords"
       }
     },
+    "DisableScaleIn": {
+      "type": "boolean"
+    },
+    "EstimatedInstanceWarmup": {
+      "type": "integer"
+    },
     "ExecutePolicyType": {
       "type": "structure",
       "required": [
@@ -114,17 +155,311 @@
         "BreachThreshold": "MetricScale"
       }
     },
+    "GetPredictiveScalingForecastType": {
+      "type": "structure",
+      "required": [
+        "AutoScalingGroupName",
+        "PolicyName",
+        "StartTime",
+        "EndTime"
+      ],
+      "members": {
+        "AutoScalingGroupName": "XmlStringMaxLen255",
+        "PolicyName": "XmlStringMaxLen255"
+      }
+    },
     "HonorCooldown": {
       "type": "boolean"
     },
     "IncludeManagedResources": {
       "type": "boolean"
     },
+    "LaunchInstancesRequest": {
+      "type": "structure",
+      "required": [
+        "AutoScalingGroupName",
+        "RequestedCapacity",
+        "ClientToken"
+      ],
+      "members": {
+        "AutoScalingGroupName": "XmlStringMaxLen255",
+        "RequestedCapacity": "RequestedCapacity",
+        "ClientToken": "ClientToken",
+        "AvailabilityZones": "AvailabilityZonesLimit1",
+        "AvailabilityZoneIds": "AvailabilityZoneIdsLimit1",
+        "SubnetIds": "SubnetIdsLimit1",
+        "RetryStrategy": "RetryStrategy"
+      }
+    },
     "MaxRecords": {
       "type": "integer"
     },
+    "Metric": {
+      "type": "structure",
+      "required": [
+        "Namespace",
+        "MetricName"
+      ],
+      "members": {
+        "Namespace": "MetricNamespace",
+        "MetricName": "MetricName",
+        "Dimensions": "MetricDimensions"
+      }
+    },
+    "MetricDataQueries": {
+      "type": "list",
+      "member": "MetricDataQuery"
+    },
+    "MetricDataQuery": {
+      "type": "structure",
+      "required": [
+        "Id"
+      ],
+      "members": {
+        "Id": "XmlStringMaxLen255",
+        "Expression": "XmlStringMaxLen1023",
+        "MetricStat": "MetricStat",
+        "Label": "XmlStringMetricLabel",
+        "ReturnData": "ReturnData"
+      }
+    },
+    "MetricDimension": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "Value"
+      ],
+      "members": {
+        "Name": "MetricDimensionName",
+        "Value": "MetricDimensionValue"
+      }
+    },
+    "MetricDimensionName": {
+      "type": "string"
+    },
+    "MetricDimensionValue": {
+      "type": "string"
+    },
+    "MetricDimensions": {
+      "type": "list",
+      "member": "MetricDimension"
+    },
+    "MetricGranularityInSeconds": {
+      "type": "integer",
+      "min": 1
+    },
+    "MetricName": {
+      "type": "string"
+    },
+    "MetricNamespace": {
+      "type": "string"
+    },
     "MetricScale": {
       "type": "double"
+    },
+    "MetricStat": {
+      "type": "structure",
+      "required": [
+        "Metric",
+        "Stat"
+      ],
+      "members": {
+        "Metric": "Metric",
+        "Stat": "XmlStringMetricStat",
+        "Unit": "MetricUnit"
+      }
+    },
+    "MetricStatistic": {
+      "type": "string",
+      "enum": [
+        "Average",
+        "Minimum",
+        "Maximum",
+        "SampleCount",
+        "Sum"
+      ]
+    },
+    "MetricType": {
+      "type": "string",
+      "enum": [
+        "ASGAverageCPUUtilization",
+        "ASGAverageCPUUtilizationHighResolution",
+        "ASGAverageNetworkIn",
+        "ASGAverageNetworkOut",
+        "ALBRequestCountPerTarget"
+      ]
+    },
+    "MetricUnit": {
+      "type": "string"
+    },
+    "MinAdjustmentMagnitude": {
+      "type": "integer"
+    },
+    "MinAdjustmentStep": {
+      "type": "integer"
+    },
+    "PolicyIncrement": {
+      "type": "integer"
+    },
+    "PredefinedLoadMetricType": {
+      "type": "string",
+      "enum": [
+        "ASGTotalCPUUtilization",
+        "ASGTotalNetworkIn",
+        "ASGTotalNetworkOut",
+        "ALBTargetGroupRequestCount"
+      ]
+    },
+    "PredefinedMetricPairType": {
+      "type": "string",
+      "enum": [
+        "ASGCPUUtilization",
+        "ASGNetworkIn",
+        "ASGNetworkOut",
+        "ALBRequestCount"
+      ]
+    },
+    "PredefinedMetricSpecification": {
+      "type": "structure",
+      "required": [
+        "PredefinedMetricType"
+      ],
+      "members": {
+        "PredefinedMetricType": "MetricType",
+        "ResourceLabel": "XmlStringMaxLen1023"
+      }
+    },
+    "PredefinedScalingMetricType": {
+      "type": "string",
+      "enum": [
+        "ASGAverageCPUUtilization",
+        "ASGAverageNetworkIn",
+        "ASGAverageNetworkOut",
+        "ALBRequestCountPerTarget"
+      ]
+    },
+    "PredictiveScalingConfiguration": {
+      "type": "structure",
+      "required": [
+        "MetricSpecifications"
+      ],
+      "members": {
+        "MetricSpecifications": "PredictiveScalingMetricSpecifications",
+        "Mode": "PredictiveScalingMode",
+        "SchedulingBufferTime": "PredictiveScalingSchedulingBufferTime",
+        "MaxCapacityBreachBehavior": "PredictiveScalingMaxCapacityBreachBehavior",
+        "MaxCapacityBuffer": "PredictiveScalingMaxCapacityBuffer"
+      }
+    },
+    "PredictiveScalingCustomizedCapacityMetric": {
+      "type": "structure",
+      "required": [
+        "MetricDataQueries"
+      ],
+      "members": {
+        "MetricDataQueries": "MetricDataQueries"
+      }
+    },
+    "PredictiveScalingCustomizedLoadMetric": {
+      "type": "structure",
+      "required": [
+        "MetricDataQueries"
+      ],
+      "members": {
+        "MetricDataQueries": "MetricDataQueries"
+      }
+    },
+    "PredictiveScalingCustomizedScalingMetric": {
+      "type": "structure",
+      "required": [
+        "MetricDataQueries"
+      ],
+      "members": {
+        "MetricDataQueries": "MetricDataQueries"
+      }
+    },
+    "PredictiveScalingMaxCapacityBreachBehavior": {
+      "type": "string",
+      "enum": [
+        "HonorMaxCapacity",
+        "IncreaseMaxCapacity"
+      ]
+    },
+    "PredictiveScalingMaxCapacityBuffer": {
+      "type": "integer",
+      "min": 0,
+      "max": 100
+    },
+    "PredictiveScalingMetricSpecification": {
+      "type": "structure",
+      "required": [
+        "TargetValue"
+      ],
+      "members": {
+        "TargetValue": "MetricScale",
+        "PredefinedMetricPairSpecification": "PredictiveScalingPredefinedMetricPair",
+        "PredefinedScalingMetricSpecification": "PredictiveScalingPredefinedScalingMetric",
+        "PredefinedLoadMetricSpecification": "PredictiveScalingPredefinedLoadMetric",
+        "CustomizedScalingMetricSpecification": "PredictiveScalingCustomizedScalingMetric",
+        "CustomizedLoadMetricSpecification": "PredictiveScalingCustomizedLoadMetric",
+        "CustomizedCapacityMetricSpecification": "PredictiveScalingCustomizedCapacityMetric"
+      }
+    },
+    "PredictiveScalingMetricSpecifications": {
+      "type": "list",
+      "member": "PredictiveScalingMetricSpecification"
+    },
+    "PredictiveScalingMode": {
+      "type": "string",
+      "enum": [
+        "ForecastAndScale",
+        "ForecastOnly"
+      ]
+    },
+    "PredictiveScalingPredefinedLoadMetric": {
+      "type": "structure",
+      "required": [
+        "PredefinedMetricType"
+      ],
+      "members": {
+        "PredefinedMetricType": "PredefinedLoadMetricType",
+        "ResourceLabel": "XmlStringMaxLen1023"
+      }
+    },
+    "PredictiveScalingPredefinedMetricPair": {
+      "type": "structure",
+      "required": [
+        "PredefinedMetricType"
+      ],
+      "members": {
+        "PredefinedMetricType": "PredefinedMetricPairType",
+        "ResourceLabel": "XmlStringMaxLen1023"
+      }
+    },
+    "PredictiveScalingPredefinedScalingMetric": {
+      "type": "structure",
+      "required": [
+        "PredefinedMetricType"
+      ],
+      "members": {
+        "PredefinedMetricType": "PredefinedScalingMetricType",
+        "ResourceLabel": "XmlStringMaxLen1023"
+      }
+    },
+    "PredictiveScalingSchedulingBufferTime": {
+      "type": "integer",
+      "min": 0
+    },
+    "PutAccountSettingType": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "Value"
+      ],
+      "members": {
+        "Name": "AsciiStringMaxLen255",
+        "Value": "AsciiStringMaxLen255"
+      }
     },
     "PutNotificationConfigurationType": {
       "type": "structure",
@@ -139,11 +474,48 @@
         "NotificationTypes": "AutoScalingNotificationTypes"
       }
     },
+    "PutScalingPolicyType": {
+      "type": "structure",
+      "required": [
+        "AutoScalingGroupName",
+        "PolicyName"
+      ],
+      "members": {
+        "AutoScalingGroupName": "XmlStringMaxLen255",
+        "PolicyName": "XmlStringMaxLen255",
+        "PolicyType": "XmlStringMaxLen64",
+        "AdjustmentType": "XmlStringMaxLen255",
+        "MinAdjustmentStep": "MinAdjustmentStep",
+        "MinAdjustmentMagnitude": "MinAdjustmentMagnitude",
+        "ScalingAdjustment": "PolicyIncrement",
+        "Cooldown": "Cooldown",
+        "MetricAggregationType": "XmlStringMaxLen32",
+        "StepAdjustments": "StepAdjustments",
+        "EstimatedInstanceWarmup": "EstimatedInstanceWarmup",
+        "TargetTrackingConfiguration": "TargetTrackingConfiguration",
+        "Enabled": "ScalingPolicyEnabled",
+        "PredictiveScalingConfiguration": "PredictiveScalingConfiguration"
+      }
+    },
+    "RequestedCapacity": {
+      "type": "integer",
+      "min": 1
+    },
     "ResourceName": {
       "type": "string",
       "min": 1,
       "max": 1600,
       "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
+    },
+    "RetryStrategy": {
+      "type": "string",
+      "enum": [
+        "retry-with-group-configuration",
+        "none"
+      ]
+    },
+    "ReturnData": {
+      "type": "boolean"
     },
     "RollbackInstanceRefreshType": {
       "type": "structure",
@@ -153,6 +525,9 @@
       "members": {
         "AutoScalingGroupName": "XmlStringMaxLen255"
       }
+    },
+    "ScalingPolicyEnabled": {
+      "type": "boolean"
     },
     "ScheduledActionNames": {
       "type": "list",
@@ -176,14 +551,112 @@
       "type": "list",
       "member": "ScheduledUpdateGroupActionRequest"
     },
+    "StepAdjustment": {
+      "type": "structure",
+      "required": [
+        "ScalingAdjustment"
+      ],
+      "members": {
+        "MetricIntervalLowerBound": "MetricScale",
+        "MetricIntervalUpperBound": "MetricScale",
+        "ScalingAdjustment": "PolicyIncrement"
+      }
+    },
+    "StepAdjustments": {
+      "type": "list",
+      "member": "StepAdjustment"
+    },
+    "SubnetIdsLimit1": {
+      "type": "list",
+      "max": 1,
+      "member": "XmlStringMaxLen255"
+    },
+    "TargetTrackingConfiguration": {
+      "type": "structure",
+      "required": [
+        "TargetValue"
+      ],
+      "members": {
+        "PredefinedMetricSpecification": "PredefinedMetricSpecification",
+        "CustomizedMetricSpecification": "CustomizedMetricSpecification",
+        "TargetValue": "MetricScale",
+        "DisableScaleIn": "DisableScaleIn"
+      }
+    },
+    "TargetTrackingMetricDataQueries": {
+      "type": "list",
+      "member": "TargetTrackingMetricDataQuery"
+    },
+    "TargetTrackingMetricDataQuery": {
+      "type": "structure",
+      "required": [
+        "Id"
+      ],
+      "members": {
+        "Id": "XmlStringMaxLen64",
+        "Expression": "XmlStringMaxLen2047",
+        "MetricStat": "TargetTrackingMetricStat",
+        "Label": "XmlStringMetricLabel",
+        "Period": "MetricGranularityInSeconds",
+        "ReturnData": "ReturnData"
+      }
+    },
+    "TargetTrackingMetricStat": {
+      "type": "structure",
+      "required": [
+        "Metric",
+        "Stat"
+      ],
+      "members": {
+        "Metric": "Metric",
+        "Stat": "XmlStringMetricStat",
+        "Unit": "MetricUnit",
+        "Period": "MetricGranularityInSeconds"
+      }
+    },
     "XmlString": {
       "type": "string",
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
+    },
+    "XmlStringMaxLen1023": {
+      "type": "string",
+      "min": 1,
+      "max": 1023,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
+    },
+    "XmlStringMaxLen2047": {
+      "type": "string",
+      "min": 1,
+      "max": 2047,
       "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
     },
     "XmlStringMaxLen255": {
       "type": "string",
       "min": 1,
       "max": 255,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
+    },
+    "XmlStringMaxLen32": {
+      "type": "string",
+      "min": 1,
+      "max": 32,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
+    },
+    "XmlStringMaxLen64": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
+    },
+    "XmlStringMetricLabel": {
+      "type": "string",
+      "max": 2047,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
+    },
+    "XmlStringMetricStat": {
+      "type": "string",
+      "min": 1,
+      "max": 100,
       "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
     }
   }

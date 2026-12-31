@@ -13,6 +13,7 @@ import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,7 +31,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -99,10 +99,7 @@ class RedshiftServerlessJsonHandlerTest {
         RedshiftServerlessEndpoints endpoints = mock(RedshiftServerlessEndpoints.class);
         when(endpoints.allocate()).thenReturn(new Endpoint("localhost", 7100));
         RedshiftServerlessRuntime runtime = mock(RedshiftServerlessRuntime.class);
-        when(runtime.generatePassword()).thenReturn("Generated123");
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         when(runtime.issueCredential(any(), any(), any(), any(), anyInt())).thenAnswer(invocation ->
                 new TempCredential(invocation.getArgument(3), "tempPassword1",
                         Instant.ofEpochSecond(1_800_000_000L), List.of()));
@@ -616,6 +613,35 @@ class RedshiftServerlessJsonHandlerTest {
     }
 
     @Test
+    void indefiniteSnapshotRetentionIsReturnedOnCreateGetAndList() {
+        create("retention-handler-ns");
+        for (String name : List.of("default-retention", "explicit-retention", "finite-retention")) {
+            ObjectNode createRequest = request("snapshotName", name);
+            createRequest.put("namespaceName", "retention-handler-ns");
+            if ("explicit-retention".equals(name)) {
+                createRequest.put("retentionPeriod", -1);
+            } else if ("finite-retention".equals(name)) {
+                createRequest.put("retentionPeriod", 30);
+            }
+            int expected = "finite-retention".equals(name) ? 30 : -1;
+            JsonNode created = body(handler.handle("CreateSnapshot", createRequest, REGION)).get("snapshot");
+            assertEquals(expected, created.path("snapshotRetentionPeriod").asInt());
+            JsonNode fetched = body(handler.handle("GetSnapshot", request("snapshotName", name), REGION))
+                    .get("snapshot");
+            assertEquals(expected, fetched.path("snapshotRetentionPeriod").asInt());
+            assertEquals(expected == -1, fetched.path("snapshotRemainingDays").isMissingNode());
+        }
+
+        JsonNode listed = body(handler.handle("ListSnapshots", request("namespaceName", "retention-handler-ns"),
+                REGION)).get("snapshots");
+        assertEquals(3, listed.size());
+        for (JsonNode snapshot : listed) {
+            int expected = "finite-retention".equals(snapshot.path("snapshotName").asString()) ? 30 : -1;
+            assertEquals(expected, snapshot.path("snapshotRetentionPeriod").asInt());
+        }
+    }
+
+    @Test
     void updateSnapshotReturnsTheUpdatedSnapshotAndRejectsABadRetention() {
         create("upd-handler-ns");
         body(handler.handle("CreateSnapshot",
@@ -630,7 +656,8 @@ class RedshiftServerlessJsonHandlerTest {
 
         JsonNode indefinite = body(handler.handle("UpdateSnapshot",
                 parse("{\"snapshotName\":\"upd-handler\",\"retentionPeriod\":-1}"), REGION)).get("snapshot");
-        assertTrue(indefinite.path("snapshotRetentionPeriod").isMissingNode());
+        assertEquals(-1, indefinite.path("snapshotRetentionPeriod").asInt());
+        assertTrue(indefinite.path("snapshotRemainingDays").isMissingNode());
 
         assertEquals(400, handler.handle("UpdateSnapshot",
                 parse("{\"snapshotName\":\"upd-handler\",\"retentionPeriod\":0}"), REGION).getStatus());

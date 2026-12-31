@@ -1406,7 +1406,9 @@ def test_a_source_is_the_resource_its_member_fills_or_gives_the_arn_of(monkeypat
         "svc:Restore": {"resources": [{"type": "snapshot", "fill": {"SnapshotName": "SnapshotIdentifier"},
                                        "apis": ["query/2014-10-31"]}]},
         "svc:RestoreToTime": {"resources": [{"type": "db", "fill": {"DbInstanceName": "SourceIdentifier"}},
-                                            {"types": ["auto-backup", "db"], "arn": "BackupsArn"}]},
+                                            {"types": ["auto-backup", "db"], "arn": "BackupsArn"},
+                                            {"type": "db", "fill": {}, "find": ["ResourceId"],
+                                             "when": {"SourceIdentifier": [None]}, "apis": ["query/2014-10-31"]}]},
         "svc:Replicate": {"resources": [{"type": "db", "fill": {"DbInstanceName": "Identifier"}}]}}}))
     monkeypatch.setattr(r, "REQUEST_RESOURCES", table)
 
@@ -1415,19 +1417,21 @@ def test_a_source_is_the_resource_its_member_fills_or_gives_the_arn_of(monkeypat
                 "from": [{"member": member, "by": "identifier", "thing": "source"} for member in members]}
     monkeypatch.setattr(r, "SERVICES", {"svc": {**r.NO_SERVICE, "sources": {"svc:Class": [
         source("Restore", "SnapshotIdentifier", unset="0"),
-        source("RestoreToTime", "BackupsArn", "SourceIdentifier", "ResourceId"),
+        source("RestoreToTime", "BackupsArn", "SourceIdentifier", "ResourceId", "TenantId"),
         source("Replicate", "SourceIdentifier")]}}})
     actions = {action: ["svc:Class"] for action in ("svc:Restore", "svc:RestoreToTime", "svc:Replicate")}
     members = {action: {"svc:Class": ["Class"]} for action in actions}
     instance = {"type": "db", "fill": {"DbInstanceName": "SourceIdentifier"}}
     # Replicate's own resources fill nothing from SourceIdentifier, so it takes the type every resource of the
-    # namespace filling one from it gives; a resource ID no resource names gives none.
+    # namespace filling one from it gives; a resource ID its service finds the resource by gives it as the action's
+    # own resource finds it, and a member no resource names gives none.
     assert r.source_members(actions, members) == {
         "svc:Replicate": {"svc:Class": {"member": "Class", "sources": [instance]}},
         "svc:Restore": {"svc:Class": {"member": "Class", "unset": "0", "sources": [
             {"type": "snapshot", "fill": {"SnapshotName": "SnapshotIdentifier"}}]}},
         "svc:RestoreToTime": {"svc:Class": {"member": "Class", "sources": [
-            {"types": ["auto-backup", "db"], "arn": "BackupsArn"}, instance]}}}
+            {"types": ["auto-backup", "db"], "arn": "BackupsArn"}, instance,
+            {"type": "db", "fill": {}, "find": ["ResourceId"], "when": {"SourceIdentifier": [None]}}]}}}
     with pytest.raises(ValueError, match="the action takes no member of the key"):
         r.source_members({**actions, "svc:Restore": []}, members)
 
@@ -1441,11 +1445,22 @@ def test_a_restore_or_a_replica_takes_the_rds_keys_of_what_it_names():
         "rds:DatabaseClass": {"member": "DBInstanceClass", "sources": [db]}}
     assert sources["rds:RestoreDBInstanceFromDBSnapshot"]["rds:Piops"] == {"member": "Iops", "unset": "0",
                                                                            "sources": snapshots}
+    found = {"type": "db", "fill": {}, "find": ["SourceDbiResourceId"],
+             "when": {"SourceDBInstanceIdentifier": [None]}}
+    backups = {"types": ["auto-backup", "db", "db-capacity-reservation", "og", "pg", "subgrp"],
+               "arn": "SourceDBInstanceAutomatedBackupsArn"}
+    assert sources["rds:RestoreDBInstanceToPointInTime"]["rds:DatabaseClass"] == {
+        "member": "DBInstanceClass", "sources": [backups, db, found]}
 
 
 @pytest.mark.parametrize("resource", [{}, {"type": "db"}, {"type": "db", "fill": {}},
                                       {"type": "db", "fill": {"DbInstanceName": 1}}, {"types": [], "arn": "Arn"},
-                                      {"types": ["db"], "arn": "Arn", "fill": {"DbInstanceName": "Id"}}])
+                                      {"types": ["db"], "arn": "Arn", "fill": {"DbInstanceName": "Id"}},
+                                      {"type": "db", "fill": {}, "find": []},
+                                      {"type": "db", "fill": {}, "find": ["Id", "Other"]},
+                                      {"type": "db", "fill": {"DbInstanceName": "Name"}, "find": ["Id"]},
+                                      {"type": "db", "fill": {}, "find": ["Id"], "arn": "Arn"},
+                                      {"type": "db", "fill": {}, "find": ["Id"], "when": ["Name"]}])
 def test_a_source_naming_no_resource_the_way_the_generator_writes_one_fails_validation(resource):
     document = json.loads(OUTPUT.read_text())
     broken = {**document["sourceMembers"], "rds:CreateDBInstanceReadReplica": {
