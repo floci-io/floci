@@ -5308,7 +5308,7 @@ public class NativeDynamoDbJsonHandler {
             TransactionCanceledException.CancellationReason reason = reasons.get(i);
             boolean duplicate = i < statements.size()
                     && statements.get(i) instanceof DynamoDbPartiQLParser.Stmt.Insert
-                    && "ConditionalCheckFailed".equals(reason.code());
+                    && reason.isFailedCondition();
             mapped.add(duplicate
                     ? new TransactionCanceledException.CancellationReason("DuplicateItem", null,
                             DynamoDbPartiQLHandler.DUPLICATE_ITEM_MESSAGE)

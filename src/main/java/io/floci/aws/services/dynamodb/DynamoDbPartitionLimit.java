@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.dynamodb.DynamoDbThrottledException.HotKey;
+import io.floci.aws.services.dynamodb.TransactionCanceledException.CancellationReason;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 
 import java.util.ArrayList;
@@ -12,6 +13,7 @@ import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Opt-in throttling of hot partition keys: each partition key of a table or a global secondary index gets the same
@@ -81,22 +83,80 @@ final class DynamoDbPartitionLimit {
             return;
         }
         synchronized (this) {
-            long now = now();
+            long now = nanoTime.getAsLong();
             DynamoDbThrottledException refusal = refusal(charges, now);
             if (refusal != null) {
                 throw refusal;
             }
-            charges.forEach(charge -> take(charge, now));
+            take(charges, now);
+        }
+    }
+
+    /** The same for charges that take time to compute, which it asks for only while the limit is on. */
+    void admit(Supplier<List<DynamoDbKeyCharge>> charges) {
+        if (isOn()) {
+            admit(charges.get());
+        }
+    }
+
+    /**
+     * Decides what a write transaction answers that fails for {@code reasons} and has members on hot keys. The reason of
+     * such a member is the throttling. The transaction is cancelled when another member has a reason of its own, and fails
+     * with the plain throttling exception when none has. Measured on AWS on 2026-12-30 for a failed condition, a conflict
+     * and an update that is invalid for its item.
+     *
+     * <p>Without a member on a hot key it returns, and takes the units when a condition failed. {@code chargesByMember}
+     * holds a list for each member.
+     */
+    void admitFailedTransaction(List<CancellationReason> reasons,
+                                Supplier<List<List<DynamoDbKeyCharge>>> chargesByMember) {
+        if (!isOn()) {
+            return;
+        }
+        List<List<DynamoDbKeyCharge>> charges = chargesByMember.get();
+        List<DynamoDbKeyCharge> all = charges.stream().flatMap(List::stream).toList();
+        // One lock and one time for all steps, so that no key is used up or refilled between them.
+        synchronized (this) {
+            long now = nanoTime.getAsLong();
+            DynamoDbThrottledException refusal = refusal(all, now);
+            if (refusal == null) {
+                if (reasons.stream().anyMatch(CancellationReason::isFailedCondition)) {
+                    take(all, now);
+                }
+                return;
+            }
+            List<CancellationReason> withThrottling = new ArrayList<>(reasons);
+            boolean otherReason = false;
+            for (int i = 0; i < reasons.size(); i++) {
+                DynamoDbThrottledException ofMember = refusal(charges.get(i), now);
+                if (ofMember != null) {
+                    withThrottling.set(i, ofMember.cancellationReason());
+                } else {
+                    otherReason |= !reasons.get(i).code().isEmpty();
+                }
+            }
+            throw otherReason ? new TransactionCanceledException(withThrottling) : refusal;
+        }
+    }
+
+    /** Throws what {@link #admit} would throw for this charge, but takes nothing. */
+    void requireUnits(DynamoDbKeyCharge charge) {
+        if (!isOn()) {
+            return;
+        }
+        DynamoDbThrottledException refusal = refusal(List.of(charge));
+        if (refusal != null) {
+            throw refusal;
         }
     }
 
     /** What {@link #admit} throws for these charges, null when it takes them. Takes nothing. */
-    DynamoDbThrottledException refusal(List<DynamoDbKeyCharge> charges) {
-        return refusal(charges, now());
+    synchronized DynamoDbThrottledException refusal(List<DynamoDbKeyCharge> charges) {
+        return refusal(charges, nanoTime.getAsLong());
     }
 
-    /** The same at the time {@code now}. Checks that belong together share it, so no key gets units between them. */
-    synchronized DynamoDbThrottledException refusal(List<DynamoDbKeyCharge> charges, long now) {
+    /** Called under the lock, and so is the clock: a time from before the wait for it could refuse a key that is free again. */
+    private DynamoDbThrottledException refusal(List<DynamoDbKeyCharge> charges, long now) {
         sweep(now);
         List<HotKey> hotKeys = new ArrayList<>();
         for (DynamoDbKeyCharge charge : charges) {
@@ -113,8 +173,8 @@ final class DynamoDbPartitionLimit {
         return hotKeys.isEmpty() ? null : DynamoDbThrottledException.of(hotKeys);
     }
 
-    long now() {
-        return nanoTime.getAsLong();
+    private void take(List<DynamoDbKeyCharge> charges, long now) {
+        charges.forEach(charge -> take(charge, now));
     }
 
     private void take(DynamoDbKeyCharge charge, long now) {
