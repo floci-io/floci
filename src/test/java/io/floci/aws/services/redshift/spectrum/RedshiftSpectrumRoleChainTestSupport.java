@@ -7,13 +7,9 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.floci.duck.FlociDuckClient.S3Credentials;
 import io.floci.aws.services.glue.GlueService;
-import io.floci.aws.services.glue.model.Column;
-import io.floci.aws.services.glue.model.Database;
-import io.floci.aws.services.glue.model.Partition;
-import io.floci.aws.services.glue.model.StorageDescriptor;
-import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.lakeformation.LakeFormationAuthorizer;
+import io.floci.aws.services.redshift.SpectrumEventsTable;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleChainFixture;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleChainFixture.RoleChain;
 import io.floci.aws.services.s3.S3Service;
@@ -176,7 +172,13 @@ abstract class RedshiftSpectrumRoleChainTestSupport {
         chains.putObjectAs(BUCKET_ACCOUNT, bucket, key, "1,10\n");
 
         String database = ("spectrum_" + suffix).replace('-', '_');
-        RequestScopes.runAs(CLUSTER_ACCOUNT, () -> createTable(database, bucket, held == Held.PARTITIONS));
+        RequestScopes.runAs(CLUSTER_ACCOUNT, () -> {
+            if (held == Held.PARTITIONS) {
+                SpectrumEventsTable.createPartitioned(glue, database, bucket);
+            } else {
+                SpectrumEventsTable.create(glue, database, bucket);
+            }
+        });
         cleanup.register(() -> RequestScopes.runAs(CLUSTER_ACCOUNT, () -> glue.deleteDatabase(database)));
 
         ExternalSchemaBinding binding = new ExternalSchemaBinding(CLUSTER_ACCOUNT, CLUSTER_ACCOUNT + ":" + suffix,
@@ -185,40 +187,6 @@ abstract class RedshiftSpectrumRoleChainTestSupport {
                 new ExternalTableMaterializer(duckOverHttp(), catalog, s3, iam, config, lakeFormation));
         setup.allowLastRole();
         return setup;
-    }
-
-    private void createTable(String databaseName, String bucket, boolean partitioned) {
-        Database database = new Database();
-        database.setName(databaseName);
-        glue.createDatabase(database);
-        Table table = new Table();
-        table.setName(TABLE);
-        table.setStorageDescriptor(csvAt("s3://" + bucket + "/events/"));
-        if (partitioned) {
-            table.setPartitionKeys(List.of(column("day", "int")));
-        }
-        glue.createTable(databaseName, table);
-        if (partitioned) {
-            Partition partition = new Partition();
-            partition.setValues(List.of("1"));
-            partition.setStorageDescriptor(csvAt("s3://" + bucket + "/events/day=1/"));
-            glue.createPartition(databaseName, TABLE, partition);
-        }
-    }
-
-    private static StorageDescriptor csvAt(String location) {
-        StorageDescriptor descriptor = new StorageDescriptor();
-        descriptor.setInputFormat("org.apache.hadoop.mapred.TextInputFormat");
-        descriptor.setLocation(location);
-        descriptor.setColumns(List.of(column("id", "int"), column("amount", "int")));
-        return descriptor;
-    }
-
-    private static Column column(String name, String type) {
-        Column column = new Column();
-        column.setName(name);
-        column.setType(type);
-        return column;
     }
 
     private FlociDuckClient duckOverHttp() {
