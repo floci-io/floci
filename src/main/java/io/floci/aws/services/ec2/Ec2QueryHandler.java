@@ -50,6 +50,7 @@ import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.ManagedPrefixList;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.NatGatewayAddress;
+import io.floci.aws.services.ec2.model.NatGatewayZoneAddress;
 import io.floci.aws.services.ec2.model.NetworkAcl;
 import io.floci.aws.services.ec2.model.NetworkAclAssociation;
 import io.floci.aws.services.ec2.model.NetworkAclEntry;
@@ -5313,9 +5314,9 @@ public class Ec2QueryHandler {
     // ─── NAT Gateway handlers ─────────────────────────────────────────────────
 
     private Response handleCreateNatGateway(MultivaluedMap<String, String> p, String region) {
-        Ec2Service.requireZonalNatGateway(p.getFirst("AvailabilityMode"));
+        boolean regional = Ec2Service.isRegionalNatGateway(p.getFirst("AvailabilityMode"));
         List<Tag> resourceTags = parseTagsForResource(p, "natgateway");
-        NatGateway natGateway = service.createNatGateway(
+        NatGateway natGateway = regional ? createRegionalNatGateway(p, region, resourceTags) : service.createNatGateway(
                 region,
                 p.getFirst("SubnetId"),
                 p.getFirst("AllocationId"),
@@ -5334,6 +5335,28 @@ public class Ec2QueryHandler {
                 .start("natGateway").raw(natGatewayXml(natGateway)).end("natGateway")
                 .end("CreateNatGatewayResponse");
         return xmlResponse(xml.build());
+    }
+
+    private NatGateway createRegionalNatGateway(MultivaluedMap<String, String> p, String region, List<Tag> tags) {
+        Map<String, String> zonalOnly = new LinkedHashMap<>();
+        for (String name : List.of("SubnetId", "AllocationId", "PrivateIpAddress", "SecondaryPrivateIpAddressCount")) {
+            zonalOnly.put(name, p.getFirst(name));
+        }
+        for (String name : List.of("SecondaryAllocationId", "SecondaryPrivateIpAddress")) {
+            zonalOnly.put(name, String.join(",", getList(p, name)));
+        }
+        Ec2Service.requireRegionalNatGatewayRequest(p.getFirst("ConnectivityType"), zonalOnly);
+        List<NatGatewayZoneAddress> zoneAddresses = new ArrayList<>();
+        for (int i = 1; ; i++) {
+            String prefix = "AvailabilityZoneAddress." + i + ".";
+            if (p.keySet().stream().noneMatch(key -> key.startsWith(prefix))) {
+                break;
+            }
+            zoneAddresses.add(new NatGatewayZoneAddress(p.getFirst(prefix + "AvailabilityZone"),
+                    p.getFirst(prefix + "AvailabilityZoneId"), getList(p, prefix + "AllocationId")));
+        }
+        return service.createRegionalNatGateway(region, p.getFirst("VpcId"), zoneAddresses, tags,
+                p.getFirst("ClientToken"), dryRun(p));
     }
 
     private Response handleDescribeNatGateways(MultivaluedMap<String, String> p, String region) {
@@ -6901,6 +6924,8 @@ public class Ec2QueryHandler {
     }
 
     private String natGatewayXml(NatGateway natGateway) {
+        boolean regional = "regional".equals(natGateway.getAvailabilityMode());
+        String automatic = natGateway.isAutoProvisionZones() ? "enabled" : "disabled";
         XmlBuilder xml = new XmlBuilder()
                 .elem("natGatewayId", natGateway.getNatGatewayId())
                 .elem("subnetId", natGateway.getSubnetId())
@@ -6909,9 +6934,14 @@ public class Ec2QueryHandler {
                 .elem("failureCode", natGateway.getFailureCode())
                 .elem("failureMessage", natGateway.getFailureMessage())
                 .elem("connectivityType", natGateway.getConnectivityType())
-                // Every gateway Floci creates sits in one subnet. The Terraform AWS provider reads
-                // network_interface_id, private_ip and public_ip only from a gateway reported as zonal.
-                .elem("availabilityMode", "zonal");
+                // The Terraform AWS provider reads network_interface_id, private_ip and public_ip only
+                // from a gateway reported as zonal, and the three elements below only from a regional one.
+                .elem("availabilityMode", regional ? "regional" : "zonal");
+        if (regional) {
+            xml.elem("autoProvisionZones", automatic)
+                    .elem("autoScalingIps", automatic)
+                    .elem("routeTableId", natGateway.getRouteTableId());
+        }
         if (natGateway.getCreateTime() != null) {
             xml.elem("createTime", ISO_FMT.format(natGateway.getCreateTime()));
         }
@@ -6929,8 +6959,13 @@ public class Ec2QueryHandler {
             if (address.getPublicIp() != null) {
                 xml.elem("publicIp", address.getPublicIp());
             }
-            xml.elem("isPrimary", String.valueOf(address.isPrimary()))
-                    .elem("status", address.getStatus())
+            if (regional) {
+                xml.elem("availabilityZone", address.getAvailabilityZone())
+                        .elem("availabilityZoneId", address.getAvailabilityZoneId());
+            } else {
+                xml.elem("isPrimary", String.valueOf(address.isPrimary()));
+            }
+            xml.elem("status", address.getStatus())
                     .end("item");
         }
         // A gateway restored from a store written before addresses were modelled has none, but
@@ -7656,6 +7691,7 @@ public class Ec2QueryHandler {
                 .elem("associationId", addr.getAssociationId())
                 .elem("networkInterfaceId", addr.getNetworkInterfaceId())
                 .elem("privateIpAddress", addr.getPrivateIpAddress())
+                .elem("serviceManaged", addr.getServiceManaged())
                 .raw(tagSetXml(addr.getTags()));
         return xml.build();
     }
