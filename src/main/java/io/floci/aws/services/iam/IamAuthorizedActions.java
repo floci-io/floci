@@ -1261,7 +1261,12 @@ public final class IamAuthorizedActions {
      * record holds there of those types: a PublishPortal needs {@code apigateway:GetPortalProduct} on each portal
      * product its portal includes. With a {@code member} and its {@code values} too, only a request setting that flag
      * needs it: an RDS DeleteDBCluster setting {@code DeleteDBInstances} needs {@code rds:DeleteDBInstance} on each DB
-     * instance its cluster's {@code DBClusterMembers} name.
+     * instance its cluster's {@code DBClusterMembers} name; with a {@code member} alone, a request giving it any value:
+     * a ModifyDBClusterGroup giving an {@code EngineVersion} needs {@code rds:ModifyDBCluster} on each member cluster.
+     * With {@code anyResource} too, the action is checked on {@code *} where the record holds a resource of those types
+     * there: an RDS SwitchoverBlueGreenDeployment of a deployment whose {@code Source} is a DB instance needs
+     * {@code rds:PromoteReadReplica}, as the Amazon RDS user guide lists it for a user who switches over a blue/green
+     * deployment, of resources it names alone ("Only wildcards (*) are supported").
      *
      * <p>With {@code keyResource}, the action is checked on the resource that condition key holds the ARN of, where
      * the request names one: a Converse applying a guardrail needs {@code bedrock:ApplyGuardrail} on it.
@@ -4728,15 +4733,18 @@ public final class IamAuthorizedActions {
                     continue;
                 }
                 if (held != null) {
-                    // One the resource's record calls for, with nothing of the request beside it but a flag a member
-                    // named on its own sets to one of its values.
+                    // One the resource's record calls for, with nothing of the request beside it but a member named
+                    // on its own it gives a value, or one of its values; or, checked on *, one what the record holds
+                    // there calls for by being of some types.
                     List<String> values = texts(companion.path("values"));
                     if (held.isEmpty() || attribute != null || claim != null || key != null
-                            || carried != null || always || anyResource || companion.has("header")
-                            || (member == null) != values.isEmpty() || member != null && (member.indexOf('.') >= 0
+                            || carried != null || always || companion.has("header")
+                            || member == null && !values.isEmpty() || member != null && (member.indexOf('.') >= 0
                             || member.startsWith("/") || member.startsWith("?") || !companion.has("types"))
                             || companion.has("on")
-                            || companion.has("types") && texts(companion.path("types")).isEmpty()) {
+                            || companion.has("types") && texts(companion.path("types")).isEmpty()
+                            || anyResource && (member != null || texts(companion.path("types")).isEmpty()
+                            || held.indexOf('.') >= 0)) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                                 + operation.getKey() + " a companion a resource's record calls for that names "
                                 + "another source or no type");
@@ -4744,7 +4752,7 @@ public final class IamAuthorizedActions {
                     needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
                             member, null, null, null, null,
                             JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
-                            texts(companion.path("types")), null, values, false, null, false, false,
+                            texts(companion.path("types")), null, values, false, null, false, anyResource,
                             companion.has("keys") ? companionKeys(namespace.getKey() + ":" + operation.getKey(),
                                     companion.path("keys")) : Map.of(),
                             List.of(), held, null));

@@ -1,7 +1,9 @@
 package io.floci.aws.services.rolesanywhere;
 
+import io.floci.aws.core.common.AccountPurgeable;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -9,7 +11,9 @@ import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.rolesanywhere.model.AttributeMapping;
+import io.floci.aws.services.rolesanywhere.model.CredentialSummary;
 import io.floci.aws.services.rolesanywhere.model.Crl;
+import io.floci.aws.services.rolesanywhere.model.InstanceProperty;
 import io.floci.aws.services.rolesanywhere.model.MappingRule;
 import io.floci.aws.services.rolesanywhere.model.NotificationSettingDetail;
 import io.floci.aws.services.rolesanywhere.model.Profile;
@@ -28,8 +32,10 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.Certificate;
+import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -42,16 +48,21 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.services.rolesanywhere.RolesAnywhereErrors.notFound;
+import static io.floci.aws.services.rolesanywhere.RolesAnywhereErrors.validation;
+
 /**
  * IAM Roles Anywhere control plane: trust anchors, profiles, attribute mappings,
- * CRLs, subjects, notification settings, and tags.
+ * CRLs, subjects, notification settings, and tags. {@link RolesAnywhereSessionService} reads them to authenticate a
+ * {@code CreateSession} request.
  */
 @ApplicationScoped
-public class RolesAnywhereService implements Resettable {
+public class RolesAnywhereService implements Resettable, AccountPurgeable {
 
     static final String SERVICE = "rolesanywhere";
 
@@ -93,6 +104,8 @@ public class RolesAnywhereService implements Resettable {
     private final AccountAwareStorageBackend<Subject> subjects;
     private final RegionResolver regionResolver;
     private final StripedLocks resourceLocks = new StripedLocks(RESOURCE_LOCK_STRIPES);
+    /** The ID of the subject of each X.509 subject seen since the start; the store alone says what exists. */
+    final Map<String, String> subjectIds = new ConcurrentHashMap<>();
 
     @Inject
     public RolesAnywhereService(StorageFactory storageFactory, RegionResolver regionResolver) {
@@ -604,6 +617,103 @@ public class RolesAnywhereService implements Resettable {
         return paginate(all, Subject::getSubjectId, pageSize, nextToken);
     }
 
+    /**
+     * Records that {@code certificate} authenticated a request, on the one subject of its X.509 subject, created the
+     * first time it is seen. A subject holds each certificate once, with the last request it made.
+     *
+     * @param failed whether the authenticated request was refused its session
+     */
+    Subject recordAuthentication(X509Certificate certificate, Map<String, String> instanceProperties, boolean failed,
+                                 String region) {
+        String name = certificate.getSubjectX500Principal().getName();
+        String now = Instant.now().toString();
+        synchronized (resourceLock(region, "subject", name)) {
+            Subject subject = findSubject(name, region).orElseGet(() -> newSubject(name, now, region));
+            CredentialSummary credential = credentialSummary(certificate, failed, now);
+            List<CredentialSummary> credentials = new ArrayList<>(subject.getCredentials());
+            credentials.removeIf(known -> credential.getSerialNumber().equals(known.getSerialNumber())
+                    && credential.getIssuer().equals(known.getIssuer()));
+            credentials.addFirst(credential);
+            subject.setCredentials(credentials);
+            if (!instanceProperties.isEmpty()) {
+                InstanceProperty property = new InstanceProperty();
+                property.setSeenAt(now);
+                property.setProperties(instanceProperties);
+                property.setFailed(failed);
+                subject.setInstanceProperties(List.of(property));
+            }
+            subject.setLastSeenAt(now);
+            subject.setUpdatedAt(now);
+            subjects.put(key(region, subject.getSubjectId()), subject);
+            subjectIds.put(subjectIdKey(name, region), subject.getSubjectId());
+            return subject;
+        }
+    }
+
+    /** Reads every subject only for a name not seen since the start. */
+    private Optional<Subject> findSubject(String x509Subject, String region) {
+        return Optional.ofNullable(subjectIds.get(subjectIdKey(x509Subject, region)))
+                .flatMap(id -> subjects.get(key(region, id)))
+                .or(() -> listByRegion(subjects, region, Comparator.comparing(Subject::getSubjectId)).stream()
+                        .filter(known -> x509Subject.equals(known.getX509Subject()))
+                        .findFirst());
+    }
+
+    private String subjectIdKey(String x509Subject, String region) {
+        return regionResolver.getAccountId() + ":" + region + ":" + x509Subject;
+    }
+
+    private Subject newSubject(String x509Subject, String now, String region) {
+        String id = UUID.randomUUID().toString();
+        Subject subject = new Subject();
+        subject.setSubjectId(id);
+        subject.setSubjectArn(regionResolver.buildArn(SERVICE, region, "subject/" + id));
+        subject.setEnabled(true);
+        subject.setX509Subject(x509Subject);
+        subject.setCreatedAt(now);
+        return subject;
+    }
+
+    private static CredentialSummary credentialSummary(X509Certificate certificate, boolean failed, String now) {
+        CredentialSummary credential = new CredentialSummary();
+        credential.setSeenAt(now);
+        credential.setSerialNumber(certificate.getSerialNumber().toString());
+        credential.setIssuer(certificate.getIssuerX500Principal().getName());
+        credential.setEnabled(true);
+        credential.setX509CertificateData(pem(certificate));
+        credential.setFailed(failed);
+        return credential;
+    }
+
+    private static String pem(X509Certificate certificate) {
+        try {
+            return Pem.encode(certificate);
+        } catch (CertificateEncodingException e) {
+            throw new IllegalStateException("A certificate that was read cannot be written", e);
+        }
+    }
+
+    /** The trust anchor that {@code arn}, its own ARN or its alias's, names in the calling account and Region. */
+    Optional<TrustAnchor> findTrustAnchor(String arn, String region) {
+        return listByRegion(trustAnchors, region, Comparator.comparing(TrustAnchor::getTrustAnchorId)).stream()
+                .filter(anchor -> arn.equals(anchor.getTrustAnchorArn()) || arn.equals(anchor.getAliasArn()))
+                .findFirst();
+    }
+
+    /** The profile that {@code arn}, its own ARN or its alias's, names in the calling account and Region. */
+    Optional<Profile> findProfile(String arn, String region) {
+        return listByRegion(profiles, region, Comparator.comparing(Profile::getProfileId)).stream()
+                .filter(profile -> arn.equals(profile.getProfileArn()) || arn.equals(profile.getAliasArn()))
+                .findFirst();
+    }
+
+    /** The enabled certificate revocation lists of a trust anchor. */
+    List<Crl> enabledCrls(String trustAnchorArn, String region) {
+        return listByRegion(crls, region, Comparator.comparing(Crl::getCrlId)).stream()
+                .filter(crl -> crl.isEnabled() && trustAnchorArn.equals(crl.getTrustAnchorArn()))
+                .toList();
+    }
+
     // ------------------------------------------------------------------ tags
 
     public void tagResource(String resourceArn, JsonNode tagsNode) {
@@ -651,6 +761,12 @@ public class RolesAnywhereService implements Resettable {
         profiles.clear();
         crls.clear();
         subjects.clear();
+        subjectIds.clear();
+    }
+
+    @Override
+    public void purgeAccount(String accountId) {
+        subjectIds.keySet().removeIf(subject -> subject.startsWith(accountId + ":"));
     }
 
     // --------------------------------------------------------------- helpers
@@ -1010,12 +1126,17 @@ public class RolesAnywhereService implements Resettable {
     }
 
     private int validateDuration(int duration) {
-        String violation = SmithyValidationErrors.outOfRange(
-                "durationSeconds", duration, MIN_DURATION_SECONDS, MAX_DURATION_SECONDS);
+        String violation = durationViolation(duration);
         if (violation != null) {
             throw SmithyValidationErrors.validationException(violation);
         }
         return duration;
+    }
+
+    /** What is wrong with {@code duration} as the seconds of a profile or a session; null for nothing. */
+    static String durationViolation(int duration) {
+        return SmithyValidationErrors.outOfRange(
+                "durationSeconds", duration, MIN_DURATION_SECONDS, MAX_DURATION_SECONDS);
     }
 
     private String validateEvent(String event) {
@@ -1149,14 +1270,6 @@ public class RolesAnywhereService implements Resettable {
             throw validation(field + " is required");
         }
         return text;
-    }
-
-    private static AwsException validation(String message) {
-        return new AwsException("ValidationException", message, 400);
-    }
-
-    private static AwsException notFound(String message) {
-        return new AwsException("ResourceNotFoundException", message, 404);
     }
 
     private static AwsException tooManyTags() {

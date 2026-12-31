@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import org.h2.Driver;
 import org.junit.jupiter.api.Test;
+import org.mockito.stubbing.Answer;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -145,22 +146,18 @@ class RedshiftDataAsyncServiceTest {
     @Test
     void returnsIdBeforeDatabaseConnectionCompletes() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
-        RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
-                "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "localhost", 5439, "dev", "admin", "password"));
-        RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
-        when(factory.open(any())).thenAnswer(invocation -> {
+        Answer<Connection> openConnection = invocation -> {
             started.countDown();
             assertTrue(release.await(5, TimeUnit.SECONDS));
             throw new SQLException("connection refused");
-        });
+        };
         try (RedshiftDataExecutor executor = new RedshiftDataExecutor(1, 1, 1)) {
-            RedshiftDataService service = new RedshiftDataService(resolver, factory,
-                    new RedshiftDataStatementStore(24, Clock.systemUTC()), mapper, null, executor, null);
+            RedshiftDataService service = serviceWith(openConnection, executor);
             ObjectNode request = mapper.createObjectNode().put("Sql", "select 1").put("ClusterIdentifier", "wh");
             ObjectNode response = service.executeStatement(request, "us-east-1");
+            assertEquals("SUBMITTED", response.path("Status").asString());
             assertTrue(started.await(5, TimeUnit.SECONDS));
             ObjectNode id = mapper.createObjectNode().put("Id", response.path("Id").asString());
             assertEquals("STARTED", service.describeStatement(id).path("Status").asString());
@@ -170,6 +167,25 @@ class RedshiftDataAsyncServiceTest {
                     assertEquals("FAILED", service.describeStatement(id).path("Status").asString()));
             AwsException rejected = assertThrows(AwsException.class, () -> service.cancelStatement(id));
             assertEquals("ValidationException", rejected.getErrorCode());
+        }
+    }
+
+    @Test
+    void returnsTheCurrentStatusWhenTheWaitRunsOut() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        CountDownLatch release = new CountDownLatch(1);
+        Answer<Connection> openConnection = invocation -> {
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            throw new SQLException("connection refused");
+        };
+        try (RedshiftDataExecutor executor = new RedshiftDataExecutor(1, 1, 1)) {
+            RedshiftDataService service = serviceWith(openConnection, executor);
+            ObjectNode request = mapper.createObjectNode().put("Sql", "select 1").put("WaitTimeSeconds", 1);
+            try {
+                assertEquals("STARTED", service.executeStatement(request, "us-east-1").path("Status").asString());
+            } finally {
+                release.countDown();
+            }
         }
     }
 
@@ -184,5 +200,17 @@ class RedshiftDataAsyncServiceTest {
             assertThrows(AwsException.class, () -> service.executeStatement(request, "us-east-1"));
             verifyNoInteractions(resolver);
         }
+    }
+
+    /** A service with one resolvable cluster, whose connections are opened by {@code openConnection}. */
+    private static RedshiftDataService serviceWith(Answer<Connection> openConnection, RedshiftDataExecutor executor)
+            throws SQLException {
+        RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
+        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+                "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "localhost", 5439, "dev", "admin", "password"));
+        RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
+        when(factory.open(any())).thenAnswer(openConnection);
+        return new RedshiftDataService(resolver, factory, new RedshiftDataStatementStore(24, Clock.systemUTC()),
+                JacksonConfig.jsonMapper(), null, executor, null);
     }
 }

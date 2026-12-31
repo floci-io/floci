@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.core.storage.InMemoryStorage;
-import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -13,6 +12,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.testing.DynamoDbRequests.handle;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -62,14 +62,7 @@ class DynamoDbUpdateIndexKeyTypeTest {
     }
 
     private JsonNode call(String action, String request) {
-        try {
-            Response response = handler.handle(action, mapper.readTree(request), REGION);
-            return mapper.convertValue(response.getEntity(), JsonNode.class);
-        } catch (RuntimeException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
+        return handle(handler, action, mapper.readTree(request), REGION);
     }
 
     private AwsException refused(String action, String request) {

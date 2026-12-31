@@ -17,11 +17,9 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
-import java.security.cert.CertificateEncodingException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -108,10 +106,10 @@ public final class ContainerCaBundle {
         }
         StringBuilder pem = new StringBuilder();
         for (X509Certificate root : roots) {
-            pem.append(toPem(root));
+            pem.append(Pem.encode(root));
         }
         for (X509Certificate anchor : anchors) {
-            pem.append(toPem(anchor));
+            pem.append(Pem.encode(anchor));
         }
         Files.createDirectories(tlsDir);
         Path target = replace(tlsDir.resolve(FILE_NAME), pem.toString().getBytes(StandardCharsets.UTF_8));
@@ -176,7 +174,7 @@ public final class ContainerCaBundle {
     public static String certificatePem(String pem) throws IOException, GeneralSecurityException {
         StringBuilder certificates = new StringBuilder();
         for (X509Certificate certificate : Pem.certificatesIn(pem)) {
-            certificates.append(toPem(certificate));
+            certificates.append(Pem.encode(certificate));
         }
         return certificates.toString();
     }
@@ -478,11 +476,5 @@ public final class ContainerCaBundle {
             }
         }
         return roots;
-    }
-
-    private static String toPem(X509Certificate certificate) throws CertificateEncodingException {
-        return "-----BEGIN CERTIFICATE-----\n"
-                + Base64.getMimeEncoder(64, new byte[] {'\n'}).encodeToString(certificate.getEncoded())
-                + "\n-----END CERTIFICATE-----\n";
     }
 }

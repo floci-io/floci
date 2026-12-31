@@ -1694,7 +1694,8 @@ order) through its own S3 service and streams the rows into the backing PostgreS
 - `FORMAT AS JSON 'auto'` loads JSON objects, mapping JSON keys to table columns with exact case
   sensitivity. `FORMAT AS JSON 'auto ignorecase'` performs case-insensitive key matching. Input
   objects can be separated by any whitespace, including multiline pretty-printed JSON. Non-object root
-  values abort the load. When columns are not specified in the COPY statement, table column names and
+  values abort the load. Redshift does not support `NULL AS` with JSON input. When columns are not
+  specified in the COPY statement, table column names and
   order are automatically discovered from the database catalog when the statement executes, through
   Simple Query, Extended Query and the Data API. Nested objects and arrays are serialized as JSON strings.
   With `MAXERROR` greater than 1 or `IGNOREALLERRORS`, multiline objects are still read as logical

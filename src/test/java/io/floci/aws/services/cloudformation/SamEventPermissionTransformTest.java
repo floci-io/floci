@@ -17,15 +17,18 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A SAM function's {@code DeadLetterQueue}, its {@code SNS}, {@code EventBridgeRule}, {@code CloudWatchEvent} and
- * {@code Schedule} events, and the AWS managed policies of the role SAM creates for it, expanded as AWS's SAM
- * translator expands them: each expectation is what the translator's own tests record it writing for the same template
- * ({@code tests/translator/output} of aws/serverless-application-model: {@code function_with_dlq}, {@code sns},
- * {@code sns_sqs}, {@code sns_existing_sqs}, {@code eventbridgerule_with_dlq}, {@code function_with_tracing} and its
- * {@code aws-cn} output, {@code sqs}, and the {@code error_function_with_*_dlq_*} errors). The {@code Schedule} event
- * combines {@code eventbridgerule_schedule_properties}, {@code eventbridgerule_with_retry_policy} and
+ * A SAM function's {@code DeadLetterQueue}, its {@code SNS}, {@code EventBridgeRule}, {@code CloudWatchEvent},
+ * {@code Schedule} and {@code ScheduleV2} events, and the AWS managed policies of the role SAM creates for it,
+ * expanded as AWS's SAM translator expands them: each expectation is what the translator's own tests record it writing
+ * for the same template ({@code tests/translator/output} of aws/serverless-application-model:
+ * {@code function_with_dlq}, {@code sns}, {@code sns_sqs}, {@code sns_existing_sqs}, {@code eventbridgerule_with_dlq},
+ * {@code function_with_tracing} and its {@code aws-cn} output, {@code sqs}, and the
+ * {@code error_function_with_*_dlq_*} errors). The {@code Schedule} event combines
+ * {@code eventbridgerule_schedule_properties}, {@code eventbridgerule_with_retry_policy} and
  * {@code eventbridgerule_with_dlq}; its {@code Input} and its missing {@code Schedule}, which no output there records,
- * follow the translator's {@code Schedule} class.
+ * follow the translator's {@code Schedule} class. {@code ScheduleV2} is {@code function_with_event_schedule_state},
+ * {@code eventbridgerule_with_dlq} and {@code error_function_with_schedulev2}; what these do not record, a queue SAM
+ * makes, a given role and an alias, follows the translator's {@code SchedulerEventSource} class.
  */
 class SamEventPermissionTransformTest {
 
@@ -222,6 +225,116 @@ class SamEventPermissionTransformTest {
         assertEquals("Resource with id [FnNightly] is invalid. Missing required property 'Schedule'.",
                 refused(",\"Events\":{\"Nightly\":{\"Type\":\"Schedule\",\"Properties\":{\"Name\":\"MyRule\"}}}")
                         .getMessage());
+    }
+
+    private JsonNode expandScheduleV2(String eventProperties) {
+        return expand(",\"Events\":{\"Nightly\":{\"Type\":\"ScheduleV2\",\"Properties\":" + eventProperties + "}}",
+                "");
+    }
+
+    @Test
+    void aScheduleV2EventMakesAScheduleWithARoleThatMayInvokeTheFunction() {
+        JsonNode resources = expandScheduleV2("{\"ScheduleExpression\":\"rate(1 minute)\"}");
+
+        assertEquals(mapper.readTree("""
+                {"Type":"AWS::Scheduler::Schedule","Properties":{"Name":"FnNightly",
+                  "ScheduleExpression":"rate(1 minute)","FlexibleTimeWindow":{"Mode":"OFF"},
+                  "Target":{"Arn":{"Fn::GetAtt":["Fn","Arn"]},"RoleArn":{"Fn::GetAtt":["FnNightlyRole","Arn"]}}}}
+                """), resources.path("FnNightly"));
+        assertEquals(mapper.readTree("""
+                {"Type":"AWS::IAM::Role","Properties":{
+                  "AssumeRolePolicyDocument":{"Version":"2012-10-17","Statement":[{"Action":["sts:AssumeRole"],
+                    "Effect":"Allow","Principal":{"Service":["scheduler.amazonaws.com"]}}]},
+                  "Policies":[{"PolicyName":"FnNightlyLambdaPolicy","PolicyDocument":{"Statement":[{
+                    "Action":"lambda:InvokeFunction","Effect":"Allow","Resource":{"Fn::GetAtt":["Fn","Arn"]}}]}}]}}
+                """), resources.path("FnNightlyRole"));
+        assertFalse(resources.has("FnNightlyPermission"));
+    }
+
+    @Test
+    void aScheduleV2EventPassesItsPropertiesToTheScheduleAndItsBoundaryToTheRole() {
+        JsonNode resources = expandScheduleV2("""
+                {"ScheduleExpression":"rate(1 minute)","Name":"test-scheduler","Description":"Test Schedule",
+                 "FlexibleTimeWindow":{"Mode":"FLEXIBLE","MaximumWindowInMinutes":5},"State":{"Ref":"ScheduleState"},
+                 "StartDate":"2014-10-02T15:01:23","EndDate":"2015-10-02T15:01:23",
+                 "ScheduleExpressionTimezone":"UTC","GroupName":"group-name","KmsKeyArn":{"Ref":"Key"},
+                 "PermissionsBoundary":"boundary","Input":"{}"}""");
+
+        assertEquals(mapper.readTree("""
+                {"ScheduleExpression":"rate(1 minute)","Name":"test-scheduler","Description":"Test Schedule",
+                 "FlexibleTimeWindow":{"Mode":"FLEXIBLE","MaximumWindowInMinutes":5},"State":{"Ref":"ScheduleState"},
+                 "StartDate":"2014-10-02T15:01:23","EndDate":"2015-10-02T15:01:23",
+                 "ScheduleExpressionTimezone":"UTC","GroupName":"group-name","KmsKeyArn":{"Ref":"Key"},
+                 "Target":{"Arn":{"Fn::GetAtt":["Fn","Arn"]},"RoleArn":{"Fn::GetAtt":["FnNightlyRole","Arn"]},
+                   "Input":"{}"}}
+                """), resources.at("/FnNightly/Properties"));
+        assertEquals("boundary", resources.at("/FnNightlyRole/Properties/PermissionsBoundary").asString());
+    }
+
+    @Test
+    void aScheduleV2EventThatOmitsItsNameLeavesItToCloudFormation() {
+        JsonNode resources = expandScheduleV2("{\"ScheduleExpression\":\"rate(1 minute)\",\"OmitName\":true}");
+
+        assertFalse(resources.at("/FnNightly/Properties").has("Name"));
+        assertFalse(resources.at("/FnNightly/Properties").has("OmitName"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "{\"Arn\":\"ARN\"} | \"ARN\"",
+        "{\"Type\":\"SQS\"} | {\"Fn::GetAtt\":[\"FnNightlyQueue\",\"Arn\"]}",
+        "{\"Type\":\"SQS\",\"QueueLogicalId\":\"Failed\"} | {\"Fn::GetAtt\":[\"Failed\",\"Arn\"]}",
+    })
+    void aScheduleV2EventsRoleMaySendToItsDeadLetterQueue(String deadLetterConfig, String queueArn) {
+        JsonNode resources = expandScheduleV2("{\"ScheduleExpression\":\"rate(1 minute)\",\"RetryPolicy\":{"
+                + "\"MaximumRetryAttempts\":5},\"DeadLetterConfig\":" + deadLetterConfig + "}");
+
+        JsonNode target = resources.at("/FnNightly/Properties/Target");
+        assertEquals(mapper.readTree("{\"Arn\":" + queueArn + "}"), target.path("DeadLetterConfig"));
+        assertEquals(mapper.readTree("{\"MaximumRetryAttempts\":5}"), target.path("RetryPolicy"));
+        assertEquals(mapper.readTree("""
+                {"PolicyName":"FnNightlySQSPolicy","PolicyDocument":{"Statement":[{"Action":"sqs:SendMessage",
+                  "Effect":"Allow","Resource":%s}]}}
+                """.formatted(queueArn)), resources.at("/FnNightlyRole/Properties/Policies/1"));
+        JsonNode madeId = mapper.readTree(queueArn).at("/Fn::GetAtt/0");
+        if (!madeId.isMissingNode()) {
+            assertEquals("AWS::SQS::Queue", resources.path(madeId.asString()).path("Type").asString());
+        }
+        assertFalse(resources.has("FnNightlyQueuePolicy"));
+    }
+
+    @Test
+    void aScheduleV2EventWithARoleOfItsOwnGetsNoOther() {
+        JsonNode resources = expandScheduleV2("{\"ScheduleExpression\":\"rate(1 minute)\",\"RoleArn\":\"ROLE\"}");
+
+        assertEquals("ROLE", resources.at("/FnNightly/Properties/Target/RoleArn").asString());
+        assertFalse(resources.has("FnNightlyRole"));
+    }
+
+    @Test
+    void aScheduleV2EventOfAFunctionWithAnAliasReachesTheAlias() {
+        JsonNode resources = expand(",\"AutoPublishAlias\":\"live\",\"Events\":{\"Nightly\":{\"Type\":\"ScheduleV2\","
+                + "\"Properties\":{\"ScheduleExpression\":\"rate(1 minute)\"}}}", "");
+
+        JsonNode alias = mapper.readTree("{\"Ref\":\"FnAliasLive\"}");
+        assertEquals(alias, resources.at("/FnNightly/Properties/Target/Arn"));
+        assertEquals(alias, resources.at("/FnNightlyRole/Properties/Policies/0/PolicyDocument/Statement/0/Resource"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "{} | Resource with id [FnNightly] is invalid. Missing required property 'ScheduleExpression'.",
+        "{\"ScheduleExpression\":\"rate(1 minute)\",\"OmitName\":\"prd\"}"
+                + " | Resource with id [FnNightly] is invalid. Type of property 'OmitName' is invalid.",
+        "{\"ScheduleExpression\":\"rate(1 minute)\",\"OmitName\":true,\"Name\":\"n\"}"
+                + " | Resource with id [Fn] is invalid. Event with id [FnNightly] is invalid. Name cannot be set when"
+                + " OmitName is True",
+        "{\"ScheduleExpression\":\"rate(1 minute)\",\"DeadLetterConfig\":{\"Type\":\"SNS\"}}"
+                + " | Resource with id [Fn] is invalid. Event with id [FnNightly] is invalid. The only valid value for"
+                + " 'Type' property of DeadLetterConfig is 'SQS'.",
+    })
+    void aScheduleV2EventIsRefusedAsSamRefusesIt(String eventProperties, String message) {
+        assertEquals(message, assertThrows(AwsException.class, () -> expandScheduleV2(eventProperties)).getMessage());
     }
 
     @Test

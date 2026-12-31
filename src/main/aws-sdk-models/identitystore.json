@@ -30,7 +30,7 @@
   "AlternateIdentifier": {"type": "structure", "members": {"ExternalId": {"shape": "ExternalId"}, "UniqueAttribute": {"shape": "UniqueAttribute"}}},
   "AttributeOperation": {"type": "structure", "members": {"AttributePath": {"shape": "string"}, "AttributeValue": {"shape": "AttributeValue"}}},
   "AttributeOperations": {"type": "list", "member": "AttributeOperation"},
-  "AttributeValue": {"type": "structure", "members": {}},
+  "AttributeValue": {"type": "structure", "members": {}, "document": true},
   "CreateGroupMembershipRequest": {"type": "structure", "members": {"IdentityStoreId": {"shape": "string"}, "GroupId": {"shape": "string"}, "MemberId": {"shape": "MemberId"}}},
   "CreateGroupRequest": {"type": "structure", "members": {"IdentityStoreId": {"shape": "string"}, "DisplayName": {"shape": "string"}, "Description": {"shape": "string"}}},
   "CreateUserRequest": {"type": "structure", "members": {"IdentityStoreId": {"shape": "string"}, "UserName": {"shape": "string"}, "Name": {"shape": "Name"}, "DisplayName": {"shape": "string"}, "NickName": {"shape": "string"}, "ProfileUrl": {"shape": "string"}, "Emails": {"shape": "Emails"}, "Addresses": {"shape": "Addresses"}, "PhoneNumbers": {"shape": "PhoneNumbers"}, "UserType": {"shape": "string"}, "Title": {"shape": "string"}, "PreferredLanguage": {"shape": "string"}, "Locale": {"shape": "string"}, "Timezone": {"shape": "string"}, "Photos": {"shape": "Photos"}, "Website": {"shape": "string"}, "Birthdate": {"shape": "string"}, "Roles": {"shape": "Roles"}, "Extensions": {"shape": "Extensions"}}},
