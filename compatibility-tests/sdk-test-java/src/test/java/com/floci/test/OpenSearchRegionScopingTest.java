@@ -10,6 +10,7 @@ import software.amazon.awssdk.services.opensearch.model.ClusterConfig;
 import software.amazon.awssdk.services.opensearch.model.CreateDomainRequest;
 import software.amazon.awssdk.services.opensearch.model.DeleteDomainRequest;
 import software.amazon.awssdk.services.opensearch.model.DescribeDomainRequest;
+import software.amazon.awssdk.services.opensearch.model.DomainProcessingStatusType;
 import software.amazon.awssdk.services.opensearch.model.ListDomainNamesRequest;
 import software.amazon.awssdk.services.opensearch.model.ResourceAlreadyExistsException;
 import software.amazon.awssdk.services.opensearch.model.ResourceNotFoundException;
@@ -98,13 +99,13 @@ class OpenSearchRegionScopingTest {
     }
 
     /**
-     * Right after DeleteDomain a domain is either gone or still described with {@code Deleted} set
-     * until its removal finishes, as AWS answers for a domain being deleted.
+     * Right after DeleteDomain a domain is either gone or still described with a
+     * {@code DomainProcessingStatus} of {@code Deleting} until its removal finishes.
      */
     private static boolean isGoneOrDeleting(OpenSearchClient client, String name) {
         try {
-            return Boolean.TRUE.equals(client.describeDomain(DescribeDomainRequest.builder().domainName(name).build())
-                    .domainStatus().deleted());
+            return client.describeDomain(DescribeDomainRequest.builder().domainName(name).build())
+                    .domainStatus().domainProcessingStatus() == DomainProcessingStatusType.DELETING;
         } catch (ResourceNotFoundException expected) {
             // The deletion already finished.
             return true;
