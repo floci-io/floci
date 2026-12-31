@@ -219,7 +219,8 @@ class MarketplaceAgreementServiceTest {
                 {"EntityType":"Offer@1.0","EntityId":"offer-1","DetailsDocument":{
                  "AgreementProposalId":"ap-1","Terms":[{"Type":"PaymentScheduleTerm","Id":"schedule",
                  "Schedule":[{"ChargeDate":"2020-12-01T00:00:00.000Z","ChargeAmount":"100.00"},
-                             {"ChargeDate":1609459200,"ChargeAmount":"50.00"}]}]}}
+                             {"ChargeDate":1609459200,"ChargeAmount":"50.00"},
+                             {"ChargeDate":"2021-12-01","ChargeAmount":"25.00"}]}]}}
                 """));
         JsonNode created = call("CreateAgreementRequest", mapper.readTree("""
                 {"intent":"NEW","agreementProposalIdentifier":"ap-1","requestedTerms":[{"id":"schedule"}]}
@@ -228,6 +229,34 @@ class MarketplaceAgreementServiceTest {
         assertEquals(1606780800d, schedule.at("/0/chargeDate").doubleValue());
         assertEquals("100.00", schedule.at("/0/chargeAmount").asString());
         assertEquals(1609459200, schedule.at("/1/chargeDate").intValue());
+        assertEquals(1638316800d, schedule.at("/2/chargeDate").doubleValue());
+    }
+
+    @Test
+    void dateOnlyValidityTermCoversTheFullUtcDay() {
+        catalog.put("offer-1", mapper.readTree("""
+                {"EntityType":"Offer@1.0","EntityId":"offer-1","DetailsDocument":{
+                 "AgreementProposalId":"ap-1","Terms":[{"Type":"ValidityTerm","Id":"validity",
+                 "AgreementStartDate":"2021-08-01","AgreementEndDate":"2021-08-01"}]}}
+                """));
+        JsonNode created = call("CreateAgreementRequest", mapper.readTree("""
+                {"intent":"NEW","agreementProposalIdentifier":"ap-1","requestedTerms":[{"id":"validity"}]}
+                """));
+        JsonNode validity = call("GetAgreementRequestTerms", created).at("/terms/0/validityTerm");
+        assertEquals(1627776000d, validity.path("agreementStartDate").doubleValue());
+        assertEquals(1627862399.999d, validity.path("agreementEndDate").doubleValue());
+    }
+
+    @Test
+    void storedTermsPreservePreciseEndTimeAndUnrecognizedDates() {
+        requests.put("ar-1", mapper.readTree("""
+                {"terms":[{"validityTerm":{"agreementStartDate":1627776000,"agreementEndDate":"2021-08-01T12:00:00.123Z"}},
+                          {"paymentScheduleTerm":{"schedule":[{"chargeDate":"invalid"}]}}]}
+                """));
+        JsonNode terms = call("GetAgreementRequestTerms", requestId("ar-1")).path("terms");
+        assertEquals(1627776000, terms.at("/0/validityTerm/agreementStartDate").intValue());
+        assertEquals(1627819200.123d, terms.at("/0/validityTerm/agreementEndDate").doubleValue());
+        assertEquals("invalid", terms.at("/1/paymentScheduleTerm/schedule/0/chargeDate").asString());
     }
 
     @Test

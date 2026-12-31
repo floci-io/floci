@@ -19,6 +19,8 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -273,10 +275,44 @@ public class MarketplaceAgreementService implements Resettable {
                     continue;
                 }
                 try {
-                    Instant date = Instant.parse(item.get("chargeDate").stringValue());
+                    String rawDate = item.get("chargeDate").stringValue();
+                    Instant date;
+
+                    try {
+                        date = Instant.parse(rawDate);
+                    } catch (DateTimeParseException e) {
+                        date = LocalDate.parse(rawDate)
+                                .atStartOfDay(ZoneOffset.UTC)
+                                .toInstant();
+                    }
+
                     item.put("chargeDate", EpochSeconds.fromInstant(date));
                 } catch (DateTimeParseException | ArithmeticException ignored) {
                     // Preserve unrecognized or out-of-range Catalog values.
+                }
+            }
+            if (term.path("validityTerm") instanceof ObjectNode validity) {
+                for (String field : List.of("agreementStartDate", "agreementEndDate")) {
+                    if (!validity.path(field).isString()) {
+                        continue;
+                    }
+                    try {
+                        String rawDate = validity.get(field).stringValue();
+                        Instant date;
+                        try {
+                            date = Instant.parse(rawDate);
+                        } catch (DateTimeParseException e) {
+                            date = LocalDate.parse(rawDate)
+                                    .atStartOfDay(ZoneOffset.UTC)
+                                    .toInstant();
+                            if (field.equals("agreementEndDate")) {
+                                date = date.plusSeconds(86400).minusMillis(1);
+                            }
+                        }
+                        validity.put(field, EpochSeconds.fromInstant(date));
+                    } catch (DateTimeParseException | ArithmeticException ignored) {
+                        // Preserve unrecognized or out-of-range Catalog values.
+                    }
                 }
             }
         }
