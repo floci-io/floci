@@ -1,5 +1,6 @@
 package io.floci.aws.services.cognito;
 
+import io.floci.aws.testing.CognitoRequests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -121,12 +122,7 @@ class CognitoSesSenderAuthorizationIntegrationTest {
     }
 
     private static ValidatableResponse cognito(String operation, String body) {
-        return given()
-                .header("Authorization", EnforcementFixtures.auth(OWNER, "cognito-idp"))
-                .header("X-Amz-Target", "AWSCognitoIdentityProviderService." + operation)
-                .contentType("application/x-amz-json-1.1")
-                .body(body)
-                .when().post("/").then();
+        return CognitoRequests.userPools(OWNER, operation, body);
     }
 
     private static ValidatableResponse query(String action, Map<String, String> params) {

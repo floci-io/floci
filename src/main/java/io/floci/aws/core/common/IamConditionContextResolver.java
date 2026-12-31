@@ -1470,7 +1470,7 @@ public class IamConditionContextResolver {
             };
             return withSourceValues(entry, requestConditions(entry, member -> formattedValues(entry, member, values),
                     filled, named, found, spelling, carried), given, member -> formattedValues(entry, member, values),
-                    named, () -> arnProviders.find(namespace));
+                    named, region, () -> arnProviders.find(namespace));
         }
         // Each entry is authorized on its own, so each is read alone: the first's keys are the request's, the others'
         // are kept for entryContexts.
@@ -1945,8 +1945,9 @@ public class IamConditionContextResolver {
     /**
      * {@code conditions} with each key the request for {@code entry} takes from a resource it names where it carries
      * none of the key's members ({@link RequestConditionKeys#sources}): what the records of the resources the request
-     * names of them ({@code named}) hold in the member the table gives, as their service keeps them
-     * ({@link StoredResourceArns#recordedValues}, of the service {@code provider} gives, asked for only then), or the
+     * names of them ({@code named}, in {@code region}) hold in the member the table gives, as their service keeps them
+     * ({@link StoredResourceArns#recordedValues}, of the service {@code provider} gives, asked for only then; for one
+     * it finds by the members the request gives, {@link StoredResourceArns#foundRecordedValues}), or the
      * key's unset value where those records hold others and leave that member out. A CreateDBInstanceReadReplica naming
      * no DBInstanceClass holds the class of the instance its SourceDBInstanceIdentifier names as
      * {@code rds:DatabaseClass}. {@code conditions} as they are where the table gives the request none, and a key stays
@@ -1956,7 +1957,7 @@ public class IamConditionContextResolver {
                                                               Predicate<String> carried,
                                                               Function<String, List<String>> values,
                                                               Function<RequestResourceMembers.Resource,
-                                                                      List<String>> named,
+                                                                      List<String>> named, String region,
                                                               Supplier<StoredResourceArns> provider) {
         Map<String, RequestConditionKeys.Source> sources = RequestConditionKeys.sources(entry);
         StoredResourceArns stored = sources.isEmpty() ? null : provider.get();
@@ -1965,9 +1966,20 @@ public class IamConditionContextResolver {
         }
         Set<String> members = sources.values().stream().map(RequestConditionKeys.Source::member)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
-        Map<String, Map<String, List<String>>> records = new HashMap<>();
-        Function<String, Map<String, List<String>>> record = arn -> records.computeIfAbsent(arn,
-                held -> stored.recordedValues(held, members));
+        Map<List<String>, Map<String, List<String>>> records = new HashMap<>();
+        // A resource its service finds by the members the request gives is the one it found, whose record its ARN may
+        // not name alone (StoredResourceArns#foundRecordedValues).
+        BiFunction<RequestResourceMembers.Resource, String, Map<String, List<String>>> record = (resource, arn) -> {
+            List<String> paths = resource.find().stream().map(RequestResourceMembers.Member::path).toList();
+            List<String> names = paths.stream().map(values).filter(held -> held.size() == 1).map(List::getFirst)
+                    .toList();
+            if (paths.isEmpty() || names.size() != paths.size()) {
+                return records.computeIfAbsent(List.of(arn), held -> stored.recordedValues(arn, members));
+            }
+            List<String> key = Stream.concat(Stream.of(arn, resource.types().getFirst()), names.stream()).toList();
+            return records.computeIfAbsent(key, held -> stored.foundRecordedValues(arn, resource.types().getFirst(),
+                    paths, names, region, members));
+        };
         Map<String, List<String>> result = conditions == null ? new LinkedHashMap<>() : new LinkedHashMap<>(conditions);
         sources.forEach((key, source) -> {
             if (!result.containsKey(key) && RequestConditionKeys.members(entry, key).stream().noneMatch(carried)) {
@@ -1990,7 +2002,8 @@ public class IamConditionContextResolver {
      */
     private static List<String> sourceValue(RequestConditionKeys.Source source, Function<String, List<String>> given,
                                             Function<RequestResourceMembers.Resource, List<String>> named,
-                                            Function<String, Map<String, List<String>>> record) {
+                                            BiFunction<RequestResourceMembers.Resource, String,
+                                                    Map<String, List<String>>> record) {
         Set<String> values = new LinkedHashSet<>();
         boolean leftOut = false;
         for (RequestResourceMembers.Resource resource : source.resources()) {
@@ -1998,7 +2011,7 @@ public class IamConditionContextResolver {
             List<String> asGiven = Stream.concat(Stream.ofNullable(resource.arn()), resource.fill().values().stream())
                     .flatMap(member -> given.apply(member.path()).stream()).filter(arns::contains).distinct().toList();
             for (String arn : asGiven.isEmpty() ? arns : asGiven) {
-                Map<String, List<String>> recorded = record.apply(arn);
+                Map<String, List<String>> recorded = record.apply(resource, arn);
                 values.addAll(recorded.getOrDefault(source.member(), List.of()));
                 leftOut |= !recorded.isEmpty() && !recorded.containsKey(source.member());
             }

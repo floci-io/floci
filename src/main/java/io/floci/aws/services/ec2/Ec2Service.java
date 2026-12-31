@@ -200,6 +200,7 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.entriesOnceIn
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.entryInAnyAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInRecordAccount;
 import static io.floci.aws.services.ec2.Ec2Ids.randomHex;
+import static io.floci.aws.services.ec2.Ec2Ids.wellFormedId;
 
 @ApplicationScoped
 public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettable {
@@ -234,9 +235,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             + "|eipalloc|rtbassoc|subnet|fleet|cagw|dopt|eice|eigw|snap|vpce|acl|ami|cgw|eni|igw|key|nat|pcx|rtb|scr"
             + "|sfr|sgr|sir|tgw|tms|vgw|vol|vpc|vpn|cr|fl|lt|pl|sg|h|i|r)-";
     private static final Pattern ZEROED_IGW_ID = Pattern.compile("igw-0+");
+    /** An id of the VPC family as AWS forms it. */
+    private static final Pattern WELL_FORMED_VPC_FAMILY_ID = wellFormedId("(vpc|subnet|igw|sg|rtb)");
+    /** A volume id as AWS forms one; another is malformed rather than missing (measured). */
+    private static final Pattern WELL_FORMED_VOLUME_ID = wellFormedId("vol");
+    private static final Pattern WELL_FORMED_PREFIX_LIST_ID = wellFormedId("pl");
     private static final Pattern TAGGABLE_RESOURCE_ID = Pattern.compile(TAGGABLE_RESOURCE_TYPES
             + "(?:[0-9a-f]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})");
     private static final Pattern TAGGABLE_RESOURCE_PREFIX = Pattern.compile(TAGGABLE_RESOURCE_TYPES);
+
     private static final int MAX_USER_TAGS_PER_RESOURCE = 50;
     private static final int MAX_TAG_KEY_LENGTH = 128;
     private static final int MAX_TAG_VALUE_LENGTH = 256;
@@ -291,11 +298,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // The ASN AWS assigns when CreateTransitGateway omits Options.AmazonSideAsn.
     private static final long DEFAULT_AMAZON_SIDE_ASN = 64512L;
     private static final Pattern DEVICE_NAME_PATTERN = Pattern.compile("^(/dev/)?[a-zA-Z0-9/_-]+$");
-    private static final Pattern TRANSIT_GATEWAY_ID_PATTERN = Pattern.compile("^tgw-[0-9a-f]{8}([0-9a-f]{9})?$");
-    private static final Pattern TRANSIT_GATEWAY_ROUTE_TABLE_ID_PATTERN =
-            Pattern.compile("^tgw-rtb-[0-9a-f]{8}([0-9a-f]{9})?$");
-    private static final Pattern TRANSIT_GATEWAY_ATTACHMENT_ID_PATTERN =
-            Pattern.compile("^tgw-attach-[0-9a-f]{8}([0-9a-f]{9})?$");
+    private static final Pattern TRANSIT_GATEWAY_ID_PATTERN = wellFormedId("tgw");
+    private static final Pattern TRANSIT_GATEWAY_ROUTE_TABLE_ID_PATTERN = wellFormedId("tgw-rtb");
+    private static final Pattern TRANSIT_GATEWAY_ATTACHMENT_ID_PATTERN = wellFormedId("tgw-attach");
     private static final Set<String> TRANSIT_GATEWAY_ATTACHMENT_FILTER_NAMES = Set.of(
             "association.state", "association.transit-gateway-policy-table-id",
             "association.transit-gateway-route-table-id", "resource-id", "resource-owner-id", "resource-type",
@@ -333,6 +338,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "ecs-telemetry", "ecs-t",
             "data.iot", "",
             "dynamodb", "");
+    /**
+     * The services confirmed so far to have no endpoint on the partition's plain DNS suffix, by the
+     * token in the endpoint service name: AWS documents them on the dual-stack suffix alone, such as
+     * {@code eks-auth.<region>.api.aws}. A service missing here gets the plain suffix.
+     */
+    private static final Set<String> DUAL_STACK_ONLY_SERVICES = Set.of("dsql", "eks-auth", "s3vectors");
     // A first launch may need to pull a large AMI-backed image. Keep a finite CloudFormation
     // bound, but allow enough time for that legitimate cold-start path before cancellation.
     private static final Duration CONTAINER_LAUNCH_TIMEOUT = Duration.ofMinutes(5);
@@ -3089,7 +3100,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         continue;
                     }
                     if (list == null || list.getPrefixListId() == null
-                            || !list.getPrefixListId().matches("pl-(?:[0-9a-f]{8}|[0-9a-f]{17})")
+                            || !WELL_FORMED_PREFIX_LIST_ID.matcher(list.getPrefixListId()).matches()
                             || list.getPrefixListName() == null || list.getPrefixListName().isBlank()
                             || list.getCidrs() == null || list.getCidrs().isEmpty()
                             || (list.getWeight() != null && list.getWeight() < 1)
@@ -3395,6 +3406,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return AvailabilityZones.names(region, MODELLED_ZONE_SUFFIXES.length);
     }
 
+    /**
+     * A Local Zone's name after its Region id ({@code -bos-1a} in {@code us-east-1-bos-1a}), or a Wavelength Zone's,
+     * in either form AWS names them ({@code -wl1-bos-wlz-1} in {@code us-east-1-wl1-bos-wlz-1}, {@code -cmn-wlz-1a}
+     * in {@code eu-west-3-cmn-wlz-1a}).
+     */
+    private static final Pattern LOCAL_OR_WAVELENGTH_ZONE_SUFFIX =
+            Pattern.compile("^-(?:[a-z]{3}-[0-9]+[a-z]|wl[0-9]+-[a-z]{3}-wlz-[0-9]+|[a-z]{3}-wlz-[0-9]+[a-z])$");
+
+    /**
+     * Refuses a CreateVolume in a zone of the Region no AWS zone name can have, such as {@code us-east-1zz}, with
+     * InvalidZone.NotFound, as AWS refuses it, its dry run included (measured). A zone name of the Region's shape
+     * (the Region id and an ASCII letter, or a Local or Wavelength Zone's, {@code us-east-1-bos-1a}) is accepted, as
+     * before, whether or not Floci models it; so is a request that names no zone, or a zone of another Region (not
+     * measured).
+     */
+    public static void requireVolumeZone(String region, String zone) {
+        if (isSet(zone) && region != null && zone.startsWith(region) && !AvailabilityZones.isZoneOf(zone, region)
+                && !LOCAL_OR_WAVELENGTH_ZONE_SUFFIX.matcher(zone.substring(region.length())).matches()) {
+            throw new AwsException("InvalidZone.NotFound", "The zone '" + zone + "' does not exist.", 400);
+        }
+    }
+
     public static boolean isModelledAvailabilityZone(String region, String zone) {
         return zone != null && modelledAvailabilityZones(region).contains(zone);
     }
@@ -3692,7 +3725,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     List<TransitGateway> describeTransitGateways(String region, List<String> transitGatewayIds,
                                                  List<Map.Entry<String, List<String>>> filters) {
         transitGatewayIds.forEach(Ec2Service::requireWellFormedTransitGatewayId);
-        requireModeledFilters(filters, TRANSIT_GATEWAY_FILTER_NAMES);
+        requireModeledTransitGatewayFilters(filters, TRANSIT_GATEWAY_FILTER_NAMES);
         List<TransitGateway> all = new ArrayList<>(visibleTransitGateways(region));
         // A deleted gateway stays describable by id, in state deleted; unfiltered it is gone.
         for (String transitGatewayId : transitGatewayIds) {
@@ -4127,17 +4160,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** A filter name the operation does not model is refused; {@code tag:<key>} is always modeled. */
-    private static void requireModeledFilters(List<Map.Entry<String, List<String>>> filters, Set<String> modeled) {
-        for (Map.Entry<String, List<String>> filter : filters) {
-            String name = filter.getKey();
-            if (!modeled.contains(name) && !name.startsWith("tag:")) {
-                throw new AwsException("InvalidParameterValue",
-                        "Value (" + name + ") for parameter Filter is invalid. ", 400);
-            }
-        }
-    }
-
     static void requireWellFormedTransitGatewayId(String transitGatewayId) {
         if (!TRANSIT_GATEWAY_ID_PATTERN.matcher(transitGatewayId).matches()) {
             throw new AwsException("InvalidTransitGatewayID.Malformed",
@@ -4389,7 +4411,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private List<TransitGatewayVpcAttachment> describeTransitGatewayVpcAttachments(
             String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters,
             Set<String> modeledFilters) {
-        requireModeledFilters(filters, modeledFilters);
+        requireModeledTransitGatewayFilters(filters, modeledFilters);
         attachmentIds.forEach(Ec2Service::requireWellFormedAttachmentId);
         List<TransitGatewayVpcAttachment> all = transitGatewayVpcAttachments.scan(k -> true).stream()
                 .filter(attachment -> region.equals(attachment.getRegion()))
@@ -4432,7 +4454,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     void describeTransitGatewayConnects(
             String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters) {
-        requireModeledFilters(filters, TRANSIT_GATEWAY_CONNECT_FILTER_NAMES);
+        requireModeledTransitGatewayFilters(filters, TRANSIT_GATEWAY_CONNECT_FILTER_NAMES);
         attachmentIds.forEach(Ec2Service::requireWellFormedAttachmentId);
         if (!attachmentIds.isEmpty()) {
             throw new AwsException("InvalidTransitGatewayConnectID.NotFound",
@@ -4690,7 +4712,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     List<TransitGatewayPeeringAttachment> describeTransitGatewayPeeringAttachments(
             String region, List<String> attachmentIds, List<Map.Entry<String, List<String>>> filters) {
         attachmentIds.forEach(Ec2Service::requireWellFormedAttachmentId);
-        requireModeledFilters(filters, TRANSIT_GATEWAY_PEERING_FILTER_NAMES);
+        requireModeledTransitGatewayFilters(filters, TRANSIT_GATEWAY_PEERING_FILTER_NAMES);
         String account = callerAccountId();
         List<TransitGatewayPeeringAttachment> visible = allPeeringAttachments().stream()
                 .filter(attachment -> isPartyTo(attachment, account, region))
@@ -5046,7 +5068,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     List<TransitGatewayRouteTable> describeTransitGatewayRouteTables(
             String region, List<String> routeTableIds, List<Map.Entry<String, List<String>>> filters) {
         routeTableIds.forEach(Ec2Service::requireWellFormedRouteTableId);
-        requireModeledFilters(filters, TRANSIT_GATEWAY_ROUTE_TABLE_FILTER_NAMES);
+        requireModeledTransitGatewayFilters(filters, TRANSIT_GATEWAY_ROUTE_TABLE_FILTER_NAMES);
         List<TransitGatewayRouteTable> all = transitGatewayRouteTables.scan(k -> true).stream()
                 .filter(routeTable -> region.equals(routeTable.getRegion()))
                 .collect(Collectors.toList());
@@ -8098,17 +8120,32 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return setInstanceMonitoring(region, instanceIds, enabled, false);
     }
 
+    /** An instance id as AWS forms one; another is malformed rather than missing (measured). */
+    private static final Pattern WELL_FORMED_INSTANCE_ID = wellFormedId("i");
+
     /**
-     * As above; with {@code dryRun} every instance must exist, and the request is then answered with
-     * DryRunOperation, no instance's monitoring changed.
+     * Refuses an instance id AWS wouldn't form with InvalidInstanceID.Malformed, as AWS refuses StopInstances'
+     * (measured), its dry run included.
+     */
+    public static void requireWellFormedInstanceIds(List<String> instanceIds) {
+        for (String id : instanceIds) {
+            if (id == null || !WELL_FORMED_INSTANCE_ID.matcher(id).matches()) {
+                throw new AwsException("InvalidInstanceID.Malformed", "The instance ID '" + id + "' is malformed", 400);
+            }
+        }
+    }
+
+    /**
+     * As above; with {@code dryRun} the request is answered with DryRunOperation before any instance is looked
+     * up, as AWS answers MonitorInstances and UnmonitorInstances naming one that doesn't exist (measured). No
+     * instance's monitoring is changed.
      */
     public List<String> setInstanceMonitoring(String region, List<String> instanceIds, boolean enabled,
                                               boolean dryRun) {
-        ensureDefaultResources(region);
         if (dryRun) {
-            instanceIds.forEach(id -> getRequiredInstance(region, id));
             throw dryRunOperation();
         }
+        ensureDefaultResources(region);
         List<String> changed = new ArrayList<>();
         for (String id : instanceIds) {
             Instance inst = getRequiredInstance(region, id);
@@ -8781,10 +8818,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * ModifyInstanceAttribute's checks for a dry run, in the order the change makes them, changing
-     * nothing: with any part to change, the instance exists; new user data needs it stopped; each
-     * security group exists in the instance's VPC. With nothing to change, as for the change, there
-     * is nothing to check.
+     * ModifyInstanceAttribute's checks, in the order the change makes them, changing nothing: with any part to
+     * change, the instance exists; new user data needs it stopped; each security group exists in the instance's
+     * VPC. With nothing to change, as for the change, there is nothing to check. A block device mapping change runs
+     * them before its own checks, so it refuses nothing it would have changed.
      */
     public void checkInstanceAttributeChange(String region, String instanceId, boolean userData,
                                              String attribute, List<String> groupIds) {
@@ -9826,13 +9863,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     static void requireSupportedFilters(Collection<String> filterNames, Set<String> supportedFilters, String errorCode) {
+        requireSupportedFilters(filterNames, supportedFilters, errorCode, name -> "The filter '" + name + "' is invalid");
+    }
+
+    static void requireSupportedFilters(Collection<String> filterNames, Set<String> supportedFilters, String errorCode,
+            Function<String, String> message) {
         filterNames.stream()
                 .filter(name -> !supportedFilters.contains(name)
                         && !(supportedFilters.contains("tag-key") && name.startsWith("tag:")))
                 .findFirst()
                 .ifPresent(name -> {
-                    throw new AwsException(errorCode, "The filter '" + name + "' is invalid", 400);
+                    throw new AwsException(errorCode, message.apply(name), 400);
                 });
+    }
+
+    /** The transit gateway operations' refusal of a filter name, worded as EC2 words it. */
+    private static void requireModeledTransitGatewayFilters(
+            List<Map.Entry<String, List<String>>> filters, Set<String> modeled) {
+        requireSupportedFilters(filterNames(filters), modeled, "InvalidParameterValue",
+                name -> "Value (" + name + ") for parameter Filter is invalid. ");
     }
 
     public void deleteVpc(String region, String vpcId) {
@@ -9840,12 +9889,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the VPC must exist and hold nothing DeleteVpc refuses to delete it
-     * with, and the request is then answered with DryRunOperation, the VPC and its default resources kept.
+     * As above; with {@code dryRun} the request is answered with DryRunOperation once it names a well-formed VPC id,
+     * before the VPC is looked up, as AWS answers it (measured): one that doesn't exist, or that still holds what
+     * DeleteVpc refuses to delete it with, is answered so too. An id AWS wouldn't form goes on to the lookup, which
+     * refuses it ({@link #answerDryRunBeforeLookups}). The VPC and its default resources are kept.
      */
     public void deleteVpc(String region, String vpcId, boolean dryRun) {
+        answerDryRunBeforeLookups(dryRun, vpcId);
         ensureDefaultResources(region);
         getRequiredVpc(region, vpcId);
+        if (dryRun) {
+            throw dryRunOperation();
+        }
         synchronized (attachmentTopologyLock(region)) {
             requireNoTransitGatewayAttachment(region,
                     attachment -> vpcId.equals(attachment.getVpcId()),
@@ -9853,9 +9908,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             requireNoProviderDependency(provider -> provider.hasVpcDependency(region, vpcId),
                     "The vpc '" + vpcId + "' has dependencies and cannot be deleted.");
             requireNoVpcDependents(region, vpcId);
-            if (dryRun) {
-                throw dryRunOperation();
-            }
             deleteVpcDefaultResources(region, vpcId);
             vpcs.delete(key(region, vpcId));
             removeTags(region, vpcId);
@@ -10874,13 +10926,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * The private DNS name of the interface endpoints of an AWS service, such as
      * {@code api.ecr.<region>.amazonaws.com} for {@code com.amazonaws.<region>.ecr.api}, or null for
-     * the services AWS serves no private name for. DescribeVpcEndpoints reports it as the private
-     * DnsEntry and DescribeVpcEndpointServices as the service's PrivateDnsName, so both agree.
+     * the services AWS serves no private name for. The suffix is the partition's plain one, or
+     * the dual-stack one for the services confirmed so far to be on it alone
+     * ({@link #DUAL_STACK_ONLY_SERVICES}). DescribeVpcEndpoints reports it as the private DnsEntry
+     * and DescribeVpcEndpointServices as the service's PrivateDnsName, so both agree.
      */
     static String awsServicePrivateDnsName(String serviceName, String region) {
         String serviceToken = endpointServiceToken(serviceName, region);
         String privateName = PRIVATE_DNS_NAMES.getOrDefault(serviceToken, serviceToken);
-        return privateName.isEmpty() ? null : privateName + "." + region + "." + AwsRegions.dnsSuffixFor(region);
+        if (privateName.isEmpty()) {
+            return null;
+        }
+        AwsPartition partition = AwsPartitions.forRegionOrCommercial(region);
+        String dnsSuffix = DUAL_STACK_ONLY_SERVICES.contains(serviceToken)
+                ? partition.dualStackDnsSuffix() : partition.dnsSuffix();
+        return privateName + "." + region + "." + dnsSuffix;
     }
 
     private static String endpointDnsDiscriminator(String endpointId) {
@@ -11338,13 +11398,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the subnet must exist and nothing may still use it, and the request is
-     * then answered with DryRunOperation, the subnet kept.
+     * As above; with {@code dryRun} the request is answered with DryRunOperation once it names a well-formed subnet
+     * id, before the subnet is looked up, as AWS answers it (measured): one that doesn't exist, or that something
+     * still uses, is answered so too. An id AWS wouldn't form goes on to the lookup, which refuses it
+     * ({@link #answerDryRunBeforeLookups}). The subnet is kept.
      */
     public void deleteSubnet(String region, String subnetId, boolean dryRun) {
+        answerDryRunBeforeLookups(dryRun, subnetId);
         ensureDefaultResources(region);
         if (subnets.get(key(region, subnetId)).isEmpty()) {
             throw new AwsException("InvalidSubnetID.NotFound", "The subnet ID '" + subnetId + "' does not exist", 400);
+        }
+        if (dryRun) {
+            throw dryRunOperation();
         }
         synchronized (attachmentTopologyLock(region)) {
             requireNoTransitGatewayAttachment(region,
@@ -11354,9 +11420,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     "The subnet '" + subnetId + "' has dependencies and cannot be deleted.");
             requireNoProviderDependency(provider -> provider.hasSubnetDependency(region, subnetId),
                     "The subnet '" + subnetId + "' has dependencies and cannot be deleted.");
-            if (dryRun) {
-                throw dryRunOperation();
-            }
             subnets.delete(key(region, subnetId));
         }
         if (vpcNetworkManager != null) {
@@ -12015,11 +12078,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the group must exist, and the request is then answered with DryRunOperation,
-     * no rule removed.
+     * As above; with {@code dryRun} the request is answered with DryRunOperation once it names a well-formed group
+     * id, before the group is looked up, as AWS answers one naming a group that doesn't exist (measured). An id AWS
+     * wouldn't form goes on to the lookup, which refuses it ({@link #answerDryRunBeforeLookups}). No rule is
+     * removed.
      */
     public void revokeSecurityGroupEgress(String region, String groupId, List<IpPermission> permissions,
                                          boolean dryRun) {
+        answerDryRunBeforeLookups(dryRun, groupId);
         ensureDefaultResources(region);
         synchronized (lockFor(key(region, groupId))) {
             SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
@@ -12047,13 +12113,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} every id must name a rule of the group in the requested direction, and the
-     * request is then answered with DryRunOperation, no rule removed.
+     * As above; with {@code dryRun} the request is answered with DryRunOperation before the ids are matched
+     * against the group's rules, as AWS answers a revoke of a rule the group doesn't have (measured): an ingress
+     * revoke once its group exists, an egress revoke before its group is looked up, as AWS answers one naming a
+     * group that doesn't exist (measured). No rule is removed.
      */
     public void revokeSecurityGroupRulesByIds(String region, String groupId, List<String> ruleIds,
                                               boolean egress, boolean dryRun) {
+        if (egress) {
+            answerDryRunBeforeLookups(dryRun, groupId);
+        }
         ensureDefaultResources(region);
         getRequiredSecurityGroup(region, groupId);
+        if (dryRun) {
+            throw dryRunOperation();
+        }
         synchronized (lockFor(key(region, groupId))) {
             List<SecurityGroupRule> rules = new ArrayList<>();
             for (String ruleId : ruleIds) {
@@ -12063,9 +12137,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             "The security group rule ID '" + ruleId + "' does not exist", 400);
                 }
                 rules.add(rule);
-            }
-            if (dryRun) {
-                throw dryRunOperation();
             }
             for (SecurityGroupRule rule : rules) {
                 removeRuleFromGroup(region, rule);
@@ -15215,6 +15286,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return new AwsException("DryRunOperation", "Request would have succeeded, but DryRun flag is set.", 412);
     }
 
+    /**
+     * Answers a dry run with DryRunOperation once the request names every id in {@code ids}, before anything is
+     * looked up, as AWS answers the VPC, subnet, internet gateway, route and egress revoke calls (measured): a
+     * resource that doesn't exist, or one the real call refuses for its state, is answered so too. A request that
+     * leaves an id out, or names one AWS wouldn't form (not measured), goes on to the real call's lookups, which
+     * refuse it as before; each caller answers the dry run after its lookup all the same.
+     */
+    private static void answerDryRunBeforeLookups(boolean dryRun, String... ids) {
+        if (dryRun && Arrays.stream(ids)
+                .allMatch(id -> id != null && WELL_FORMED_VPC_FAMILY_ID.matcher(id).matches())) {
+            throw dryRunOperation();
+        }
+    }
+
     // ─── Tags ──────────────────────────────────────────────────────────────────
 
     public void createTags(String region, List<String> resourceIds, List<Tag> tagList) {
@@ -15937,8 +16022,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * As above. A gateway still attached to a VPC is refused with {@code DependencyViolation} until it is
      * detached, as AWS refuses it, so no route keeps pointing at a gateway that is gone. With {@code dryRun}
-     * the gateway must exist and be detached, and the request is then answered with DryRunOperation, the
-     * gateway kept.
+     * the request is answered with DryRunOperation once its gateway id is well formed, before the gateway is
+     * looked up, as AWS answers it (measured): one that doesn't exist, or that is attached, is answered so too.
+     * The gateway is kept.
      */
     public void deleteInternetGateway(String region, String igwId, boolean dryRun) {
         ensureDefaultResources(region);
@@ -15946,14 +16032,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidInternetGatewayId.Malformed",
                     "The internet-gateway ID '" + igwId + "' is malformed", 400);
         }
+        answerDryRunBeforeLookups(dryRun, igwId);
         synchronized (attachmentTopologyLock(region)) {
             InternetGateway igw = getRequiredInternetGateway(region, igwId);
+            if (dryRun) {
+                throw dryRunOperation();
+            }
             if (!igw.getAttachments().isEmpty()) {
                 throw new AwsException("DependencyViolation",
                         "The internetGateway '" + igwId + "' has dependencies and cannot be deleted.", 400);
-            }
-            if (dryRun) {
-                throw dryRunOperation();
             }
             internetGateways.delete(key(region, igwId));
         }
@@ -15964,14 +16051,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the VPC and the gateway must exist, and the request is then answered
-     * with DryRunOperation, nothing attached.
+     * As above; with {@code dryRun} the request is answered with DryRunOperation once it names a well-formed gateway
+     * id and VPC id, before either is looked up, as AWS answers it (measured): a gateway attached already is
+     * answered so too, and so is a VPC that doesn't exist. An id AWS wouldn't form goes on to the lookups, which
+     * refuse it ({@link #answerDryRunBeforeLookups}). Nothing is attached.
      */
     public void attachInternetGateway(String region, String igwId, String vpcId, boolean dryRun) {
+        answerDryRunBeforeLookups(dryRun, igwId, vpcId);
         ensureDefaultResources(region);
         synchronized (attachmentTopologyLock(region)) {
             getRequiredVpc(region, vpcId);
             InternetGateway igw = getRequiredInternetGateway(region, igwId);
+            if (dryRun) {
+                throw dryRunOperation();
+            }
             if (!igw.getAttachments().isEmpty()) {
                 throw new AwsException("Resource.AlreadyAssociated", "resource " + igwId
                         + " is already attached to network " + igw.getAttachments().get(0).getVpcId(), 400);
@@ -15981,9 +16074,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (vpcHasGateway) {
                 throw new AwsException("InvalidParameterValue",
                         "Network " + vpcId + " already has an internet gateway attached", 400);
-            }
-            if (dryRun) {
-                throw dryRunOperation();
             }
             igw.getAttachments().add(new InternetGatewayAttachment(vpcId, "available"));
             internetGateways.put(key(region, igwId), igw);
@@ -17404,17 +17494,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the route table must hold a route to the destination, and not the
-     * local route, and the request is then answered with DryRunOperation, the route kept.
+     * As above; with {@code dryRun} the request is answered with DryRunOperation once it names a well-formed route
+     * table id and exactly one destination, before the table is looked up, as AWS answers it (measured): a route the
+     * table doesn't hold is answered so too, and so is the local route. An id AWS wouldn't form goes on to the
+     * lookup, which refuses it ({@link #answerDryRunBeforeLookups}). The route is kept.
      */
     public void deleteRoute(String region, String routeTableId, String destinationCidrBlock,
                             String destinationIpv6CidrBlock, String destinationPrefixListId, boolean dryRun) {
         requireExactlyOneDestination("DeleteRoute", destinationCidrBlock, destinationIpv6CidrBlock,
                 destinationPrefixListId);
         final String canonicalDestinationCidrBlock = canonicalizeIpv4Cidr(destinationCidrBlock);
+        answerDryRunBeforeLookups(dryRun, routeTableId);
         ensureDefaultResources(region);
         synchronized (lockFor(key(region, routeTableId))) {
             RouteTable current = getRequiredRouteTable(region, routeTableId);
+            if (dryRun) {
+                throw dryRunOperation();
+            }
             List<Route> next = new ArrayList<>(current.getRoutes());
             List<Route> matched = next.stream()
                     .filter(r -> matchesDestination(r, canonicalDestinationCidrBlock, destinationIpv6CidrBlock,
@@ -17433,9 +17529,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             "cannot remove local route " + route.getDestinationCidrBlock()
                                     + " in route table " + routeTableId, 400);
                 }
-            }
-            if (dryRun) {
-                throw dryRunOperation();
             }
             next.removeAll(matched);
             current.setRoutes(next);
@@ -21334,24 +21427,30 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the volume must still exist and be detached, and the request
-     * is then answered with DryRunOperation, the volume and its backing storage left in place.
+     * As above; with {@code dryRun} the volume must still exist, and the request is then answered with
+     * DryRunOperation whether it is attached or not, as AWS answers it (measured), the volume and its backing
+     * storage left in place. A volume id AWS wouldn't form is refused as malformed, a dry run's included (measured).
      */
     public void deleteVolume(String region, String volumeId, boolean dryRun) {
         if (volumeId == null || volumeId.isBlank()) {
             throw new AwsException("MissingParameter", "The parameter VolumeId is missing", 400);
+        }
+        if (!WELL_FORMED_VOLUME_ID.matcher(volumeId).matches()) {
+            throw new AwsException("InvalidParameterValue", "The volume ID '" + volumeId + "' is malformed", 400);
         }
         withVolumeLock(volumeId, () -> {
             ensureDefaultResources(region);
             Volume volume = volumes.get(key(region, volumeId)).flatMap(v -> settleEndedHolders(region, v))
                     .orElseThrow(() -> new AwsException("InvalidVolume.NotFound",
                             "The volume '" + volumeId + "' does not exist.", 400));
+            // Answered once the volume exists, before its attachments are checked, as AWS answers one deleting an
+            // attached volume (measured).
+            if (dryRun) {
+                throw dryRunOperation();
+            }
             if ("in-use".equals(volume.getState()) || !volume.getAttachments().isEmpty()) {
                 throw new AwsException("VolumeInUse",
                         "Volume " + volumeId + " is currently attached to an instance", 400);
-            }
-            if (dryRun) {
-                throw dryRunOperation();
             }
             if (volumeBlockDeviceManager != null && volumeBlockDeviceManager.isAvailable()) {
                 if (!deleteVolumeFile(volumeId)) {
@@ -21759,8 +21858,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the volume, the instance and the device pass every check an
-     * attachment makes, and the request is then answered with DryRunOperation, nothing attached.
+     * As above; with {@code dryRun} the volume and the instance must exist and the request be well formed, and it
+     * is then answered with DryRunOperation before the volume's and the device's use are checked, as AWS answers
+     * one attaching a volume in use (measured). Nothing is attached.
      */
     public VolumeAttachment attachVolume(String region, String volumeId, String instanceId, String device,
                                          boolean dryRun) {
@@ -21792,6 +21892,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .filter(volume -> volume.getRestoreSnapshotId() != null && "available".equals(volume.getState()))
                     .ifPresent(volume -> restoreLaunchVolumeData(callerAccountId(), storeKey, volume));
         }
+        if (dryRun) {
+            // A dry run reserves no device, so an attachment in progress answers it as a finished one does, and it
+            // never makes a real attach of the device wait or fail.
+            return withVolumeLock(volumeId, () -> attachVolumeToInstance(region, volumeId, instanceId, device, true));
+        }
         return withVolumeLock(volumeId, () -> {
             String normalizedDevice = device.startsWith("/") ? device : "/dev/" + device;
             VolumeDevice target = new VolumeDevice(callerAccountId(), region, instanceId, normalizedDevice);
@@ -21800,7 +21905,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         "The device '" + device + "' is already in use by an attachment in progress", 400);
             }
             try {
-                return attachVolumeToInstance(region, volumeId, instanceId, device, dryRun);
+                return attachVolumeToInstance(region, volumeId, instanceId, device, false);
             } finally {
                 pendingVolumeAttachments.remove(target);
             }
@@ -21845,6 +21950,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (creating && !dryRun || "error".equals(volume.getState())) {
             throw new AwsException("IncorrectState", volumeId + " is not 'available'.", 400);
         }
+        // Answered before the volume's and the device's use are checked, as AWS answers one attaching a volume in
+        // use (measured).
+        if (dryRun) {
+            throw dryRunOperation();
+        }
         if (!"available".equals(volume.getState()) && !creating) {
             throw new AwsException("VolumeInUse",
                     "Volume '" + volumeId + "' is already attached", 400);
@@ -21866,9 +21976,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     }
                 }
             }
-        }
-        if (dryRun) {
-            throw dryRunOperation();
         }
 
         if (volumeBlockDeviceManager != null) {

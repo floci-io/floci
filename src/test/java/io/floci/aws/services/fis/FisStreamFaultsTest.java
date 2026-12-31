@@ -32,7 +32,8 @@ class FisStreamFaultsTest {
     @BeforeEach
     void setUp() {
         when(config.services().fis().enabled()).thenReturn(true);
-        when(fisService.activeStreamFaults(REGION)).thenReturn(List.of(new FisStreamFault(40, Set.of(ORDERS))));
+        when(fisService.activeStreamFaults(REGION)).thenReturn(List.of(
+                new FisStreamFault(FisStreamFault.Kind.THROUGHPUT_EXCEEDED, 40, Set.of(ORDERS))));
     }
 
     @Test
@@ -50,6 +51,20 @@ class FisStreamFaultsTest {
         assertDoesNotThrow(() -> check("PutRecord", ORDERS + "-archive"));
         assertDoesNotThrow(() -> check("PutRecord", null));
         assertDoesNotThrow(() -> check("SubscribeToShard", ORDERS));
+    }
+
+    @Test
+    void anExpiredIteratorActionFailsGetRecordsOnly() {
+        when(fisService.activeStreamFaults(REGION)).thenReturn(List.of(
+                new FisStreamFault(FisStreamFault.Kind.EXPIRED_ITERATOR, 100, Set.of(ORDERS))));
+
+        AwsException refused = assertThrows(AwsException.class, () -> check("GetRecords", ORDERS));
+        assertEquals("ExpiredIteratorException", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        for (String operation : List.of("GetShardIterator", "PutRecord", "PutRecords")) {
+            assertDoesNotThrow(() -> check(operation, ORDERS));
+        }
+        assertDoesNotThrow(() -> check("GetRecords", ORDERS + "-archive"));
     }
 
     @Test

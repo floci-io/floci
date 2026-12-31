@@ -432,7 +432,7 @@ services:
     doc: docs/services/rds.md
     sources:
       - { path: services/rds/RdsQueryHandler.java, mode: switch }
-    exclude_actions: [SubnetIds, VpcSecurityGroupIds, OptionsToRemove, ValuesToAdd, ValuesToRemove]
+    exclude_actions: [SubnetIds, VpcSecurityGroupIds, OptionsToRemove, ValuesToAdd, ValuesToRemove, SourceIds, EventCategories]
   - service: redshift
     doc: docs/services/redshift.md
     sources:

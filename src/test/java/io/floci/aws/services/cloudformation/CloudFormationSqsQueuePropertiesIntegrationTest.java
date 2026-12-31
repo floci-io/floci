@@ -1,11 +1,14 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.SqsQueueAssertions;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -31,6 +34,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @QuarkusTest
 class CloudFormationSqsQueuePropertiesIntegrationTest {
+
+    @Inject
+    SqsService queues;
 
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
@@ -288,6 +294,120 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         assertThat(CfnStackWaits.failedResourceReason(FIFO_FALSE_STACK, CFN_AUTH),
                 containsString("Unknown Attribute FifoQueue."));
         cloudFormation(FIFO_FALSE_STACK, "DeleteStack", null);
+    }
+
+    @Test
+    void aTagTheQueueRefusesMakesNoQueueAndUndoesTheUpdate() {
+        String name = "cfn-sqs-tags-" + UUID.randomUUID();
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {
+                      "Type": "AWS::SQS::Queue",
+                      "Properties": {"QueueName": "%s", "VisibilityTimeout": %d, "Tags": [{"Key": "%s", "Value": "%s"}]}
+                    }
+                  }
+                }
+                """;
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, name, template.formatted(name, 60, "team", "v".repeat(257)),
+                    "ROLLBACK_COMPLETE");
+            try {
+                SqsQueueAssertions.assertQueueAbsent(name);
+            } finally {
+                CfnStackWaits.deleteStack(cfn, name);
+            }
+
+            CfnStackWaits.createStack(cfn, name, template.formatted(name, 60, "team", "a"), "CREATE_COMPLETE");
+            try {
+                CfnStackWaits.updateStack(cfn, name, template.formatted(name, 45, "owner", "v".repeat(257)),
+                        "UPDATE_ROLLBACK_COMPLETE");
+
+                String queueUrl = SqsQueueAssertions.queueUrl(name);
+                assertEquals("60", queueAttributes(queueUrl).get("VisibilityTimeout"));
+                assertEquals(Map.of("team", "a"), sqs.listQueueTags(request -> request.queueUrl(queueUrl)).tags());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, name);
+            }
+        }
+    }
+
+    @Test
+    void aStandardQueueSavedWithContentBasedDeduplicationTakesAnUpdateThatKeepsIt() {
+        String name = "cfn-sqs-saved-" + UUID.randomUUID();
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {
+                      "Type": "AWS::SQS::Queue",
+                      "Properties": {"QueueName": "%s", "VisibilityTimeout": %d%s}
+                    }
+                  }
+                }
+                """;
+        String declared = ", \"ContentBasedDeduplication\": %b";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test",
+                Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, name, template.formatted(name, 60, ""), "CREATE_COMPLETE");
+            try {
+                savedQueue(name).getAttributes().put("ContentBasedDeduplication", "false");
+                String queueUrl = SqsQueueAssertions.queueUrl(name);
+
+                CfnStackWaits.updateStack(cfn, name, template.formatted(name, 45, declared.formatted(false)),
+                        "UPDATE_COMPLETE");
+                assertEquals("45", queueAttributes(queueUrl).get("VisibilityTimeout"));
+
+                CfnStackWaits.updateStack(cfn, name, template.formatted(name, 30, declared.formatted(true)),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals("45", queueAttributes(queueUrl).get("VisibilityTimeout"));
+            } finally {
+                CfnStackWaits.deleteStack(cfn, name);
+            }
+        }
+    }
+
+    @Test
+    void anUpdateThatFailsLaterGivesTheQueueBackTagsItCouldNoLongerGet() {
+        String name = "cfn-sqs-saved-tags-" + UUID.randomUUID();
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {
+                      "Type": "AWS::SQS::Queue",
+                      "Properties": {"QueueName": "%s", "Tags": [{"Key": "team", "Value": "%s"}]}
+                    }%s
+                  }
+                }
+                """;
+        String failing = """
+                ,
+                    "Later": {
+                      "Type": "AWS::SQS::Queue",
+                      "DependsOn": "Queue",
+                      "Properties": {"FifoQueue": false}
+                    }""";
+        Map<String, String> saved = Map.of("team", "v".repeat(300), "aws:owner", "me");
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, name, template.formatted(name, "a", ""), "CREATE_COMPLETE");
+            try {
+                savedQueue(name).setTags(saved);
+
+                CfnStackWaits.updateStack(cfn, name, template.formatted(name, "b", failing),
+                        "UPDATE_ROLLBACK_COMPLETE");
+
+                String queueUrl = SqsQueueAssertions.queueUrl(name);
+                assertEquals(saved, sqs.listQueueTags(request -> request.queueUrl(queueUrl)).tags());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, name);
+            }
+        }
+    }
+
+    /** The queue as the store holds it, to give it what an earlier version could save. */
+    private Queue savedQueue(String name) {
+        return queues.listQueues(name, "us-east-1").getFirst();
     }
 
     @Test

@@ -303,14 +303,17 @@ class Ec2ServiceTest {
         String igwId = service.createInternetGateway("us-east-1").getInternetGatewayId();
         service.attachInternetGateway("us-east-1", igwId, vpcId);
 
-        for (boolean dryRun : List.of(false, true)) {
-            AwsException error = assertThrows(AwsException.class,
-                    () -> service.deleteInternetGateway("us-east-1", igwId, dryRun));
-            assertEquals("DependencyViolation", error.getErrorCode());
-            assertEquals(400, error.getHttpStatus());
-            assertEquals("The internetGateway '" + igwId + "' has dependencies and cannot be deleted.",
-                    error.getMessage());
-        }
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.deleteInternetGateway("us-east-1", igwId, false));
+        assertEquals("DependencyViolation", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("The internetGateway '" + igwId + "' has dependencies and cannot be deleted.",
+                error.getMessage());
+        // AWS checks only permissions on a dry run, so an attached gateway's is answered (measured in us-east-1).
+        AwsException attachedDryRun = assertThrows(AwsException.class,
+                () -> service.deleteInternetGateway("us-east-1", igwId, true));
+        assertEquals("DryRunOperation", attachedDryRun.getErrorCode());
+        assertEquals(412, attachedDryRun.getHttpStatus());
         assertEquals(1, service.describeInternetGateways("us-east-1", List.of(igwId), Map.of()).size());
 
         service.detachInternetGateway("us-east-1", igwId, vpcId);
@@ -8357,6 +8360,48 @@ class Ec2ServiceTest {
         assertDoesNotThrow(() -> service.restoreAttachedVolumesForInstance("us-east-1", instance));
         assertEquals("in-use", stored.getState());
         assertEquals(1, stored.getAttachments().size());
+    }
+
+    /**
+     * A dry run attaching another volume to a device an attachment in progress holds is answered as it is once that
+     * attachment is done, with DryRunOperation, before the device's use is checked (measured for a volume in use).
+     */
+    @Test
+    void aDryRunAttachToADeviceWithAnAttachmentInProgressIsAnsweredWithDryRunOperation() throws Exception {
+        VolumeAttachmentFixture fixture = volumeAttachmentFixture();
+        Ec2VolumeBlockDeviceManager blockDevices = fixture.blockDevices();
+        Ec2Service service = fixture.service();
+        Instance instance = fixture.instance();
+        Volume volume = fixture.volume();
+        Volume other = service.createVolume("us-east-1", instance.getPlacement().getAvailabilityZone(), "gp3", 1,
+                false, 0, null, null, List.of());
+        CountDownLatch attaching = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(blockDevices.attachVolume(any(), any(), anyString())).thenAnswer(invocation -> {
+            attaching.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return Optional.of("/dev/xvdf");
+        });
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<VolumeAttachment> attach = executor.submit(() -> service.attachVolume("us-east-1",
+                    volume.getVolumeId(), instance.getInstanceId(), "/dev/xvdf"));
+            assertTrue(attaching.await(10, TimeUnit.SECONDS));
+
+            AwsException pending = assertThrows(AwsException.class, () -> service.attachVolume("us-east-1",
+                    other.getVolumeId(), instance.getInstanceId(), "/dev/xvdf", true));
+            assertEquals("DryRunOperation", pending.getErrorCode());
+
+            release.countDown();
+            assertEquals("attached", attach.get(10, TimeUnit.SECONDS).getState());
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+        AwsException done = assertThrows(AwsException.class, () -> service.attachVolume("us-east-1",
+                other.getVolumeId(), instance.getInstanceId(), "/dev/xvdf", true));
+        assertEquals("DryRunOperation", done.getErrorCode());
+        verify(blockDevices, times(1)).attachVolume(any(), any(), anyString());
     }
 
     @Test

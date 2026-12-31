@@ -11,8 +11,12 @@ import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** The transit gateway refusals the form-post tests pin, as an SDK client sees them. */
+/**
+ * The transit gateway refusals as an SDK client sees them, with the read after a refusal that could have
+ * moved state. The wire shapes the SDK cannot show are in {@code Ec2TransitGatewayValidationIntegrationTest}.
+ */
 @QuarkusTest
 class Ec2TransitGatewayRefusalSdkIntegrationTest {
 
@@ -46,10 +50,16 @@ class Ec2TransitGatewayRefusalSdkIntegrationTest {
         try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
             String routeTable = client.createTransitGatewayRouteTable(r -> r.transitGatewayId(createGateway(client)))
                     .transitGatewayRouteTable().transitGatewayRouteTableId();
+            client.createTransitGatewayRoute(r -> r.transitGatewayRouteTableId(routeTable)
+                    .destinationCidrBlock("10.215.99.0/24").blackhole(true));
             refused(() -> client.deleteTransitGatewayRoute(
                             r -> r.transitGatewayRouteTableId(routeTable).destinationCidrBlock("192.0.2.0/24")),
                     "InvalidRoute.NotFound",
                     "Route 192.0.2.0/24 does not exists in Transit Gateway Route Table " + routeTable + ".");
+            assertEquals("10.215.99.0/24", client.searchTransitGatewayRoutes(r -> r
+                    .transitGatewayRouteTableId(routeTable)
+                    .filters(f -> f.name("route-search.exact-match").values("10.215.99.0/24")))
+                    .routes().get(0).destinationCidrBlock());
         }
     }
 
@@ -61,6 +71,9 @@ class Ec2TransitGatewayRefusalSdkIntegrationTest {
                             .peerTransitGatewayId(BOGUS_GATEWAY).peerAccountId("000000000000").peerRegion("us-east-1")),
                     "InvalidTransitGatewayID.NotFound",
                     "Transit Gateway " + BOGUS_GATEWAY + " was deleted or does not exist.");
+            assertTrue(client.describeTransitGatewayPeeringAttachments(r -> r
+                    .filters(f -> f.name("transit-gateway-id").values(requester)))
+                    .transitGatewayPeeringAttachments().isEmpty());
         }
     }
 

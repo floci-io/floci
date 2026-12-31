@@ -162,7 +162,9 @@ class CloudFormationGetStackOutputEnforcementIntegrationTest {
     /** A stack in the owning account whose output VpcId is {@code vpcId}. */
     private String producer(String vpcId) {
         String producer = name("producer-" + vpcId);
-        createStack(OWNER, producer, "{\"Outputs\": {\"VpcId\": {\"Value\": \"" + vpcId + "\"}}}");
+        createStack(OWNER, producer, """
+                {"Resources": {"Handle": {"Type": "AWS::CloudFormation::WaitConditionHandle"}},
+                 "Outputs": {"VpcId": {"Value": "%s"}}}""".formatted(vpcId));
         assertEquals("CREATE_COMPLETE",
                 CfnStackWaits.awaitTerminal(producer, auth(OWNER, REGION, "cloudformation")).status());
         return producer;

@@ -22,7 +22,6 @@ class Ec2TransitGatewayValidationIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
     private static final String ERROR = "Response.Errors.Error.";
     private static final String BOGUS_ATTACHMENT = "tgw-attach-00000000000000000";
-    private static final String BOGUS_GATEWAY = "tgw-00000000000000000";
 
     private static ValidatableResponse call(String action, String... params) {
         RequestSpecification request =
@@ -83,39 +82,6 @@ class Ec2TransitGatewayValidationIntegrationTest {
                 "InvalidTransitGatewayAttachmentID.NotFound", message);
         refused(call("DeleteTransitGatewayVpcAttachment", "TransitGatewayAttachmentId", BOGUS_ATTACHMENT),
                 "InvalidTransitGatewayAttachmentID.NotFound", message);
-    }
-
-    @Test
-    void deletingARouteThatIsNotThereNamesTheTableAndLeavesItsRoutesAlone() {
-        String gateway = createGateway();
-        String routeTable = call("CreateTransitGatewayRouteTable", "TransitGatewayId", gateway).statusCode(200)
-                .extract().path("CreateTransitGatewayRouteTableResponse.transitGatewayRouteTable"
-                        + ".transitGatewayRouteTableId");
-        call("CreateTransitGatewayRoute", "TransitGatewayRouteTableId", routeTable,
-                "DestinationCidrBlock", "10.215.99.0/24", "Blackhole", "true").statusCode(200);
-
-        refused(call("DeleteTransitGatewayRoute", "TransitGatewayRouteTableId", routeTable,
-                        "DestinationCidrBlock", "192.0.2.0/24"),
-                "InvalidRoute.NotFound",
-                "Route 192.0.2.0/24 does not exists in Transit Gateway Route Table " + routeTable + ".");
-
-        call("SearchTransitGatewayRoutes", "TransitGatewayRouteTableId", routeTable,
-                "Filter.1.Name", "route-search.exact-match", "Filter.1.Value.1", "10.215.99.0/24")
-                .statusCode(200)
-                .body("SearchTransitGatewayRoutesResponse.routeSet.item.destinationCidrBlock", equalTo("10.215.99.0/24"));
-    }
-
-    @Test
-    void creatingAPeeringToAnUnknownOwnGatewayIsRefusedAndStoresNothing() {
-        String requester = createGateway();
-        refused(call("CreateTransitGatewayPeeringAttachment",
-                        "TransitGatewayId", requester, "PeerTransitGatewayId", BOGUS_GATEWAY,
-                        "PeerAccountId", "000000000000", "PeerRegion", "us-east-1"),
-                "InvalidTransitGatewayID.NotFound",
-                "Transit Gateway " + BOGUS_GATEWAY + " was deleted or does not exist.");
-        noItems(call("DescribeTransitGatewayPeeringAttachments",
-                "Filter.1.Name", "transit-gateway-id", "Filter.1.Value.1", requester).statusCode(200),
-                "DescribeTransitGatewayPeeringAttachmentsResponse.transitGatewayPeeringAttachments.item");
     }
 
     @Test

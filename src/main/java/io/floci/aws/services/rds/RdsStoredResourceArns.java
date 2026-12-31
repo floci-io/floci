@@ -57,6 +57,22 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         return find(type, names, region);
     }
 
+    /**
+     * As {@link #recordedValues}, and for the DB instance found by its resource ID, what the one RDS holds of that ID
+     * recorded: the live instance's description, or what the automated backup kept of it in the Region holds, the one
+     * retained after its deletion even where a live instance of the same name holds its ARN now.
+     */
+    @Override
+    public Map<String, List<String>> foundRecordedValues(String arn, String type, List<String> members,
+                                                         List<String> names, String region,
+                                                         Collection<String> recorded) {
+        if (DB_INSTANCE.equals(type)) {
+            return names.size() == 1 ? rds.storedRecordArnByResourceId(names.getFirst(), region)
+                    .map(held -> recordedValues(held, recorded)).orElse(Map.of()) : Map.of();
+        }
+        return recordedValues(arn, recorded);
+    }
+
     @Override
     public List<String> through(String member, String value, String region) {
         return "ExportTaskIdentifier".equals(member)
@@ -84,7 +100,9 @@ public class RdsStoredResourceArns implements StoredResourceArns {
      * what the DB snapshot it names holds of the instance it was taken from (the Engine, Iops and AllocatedStorage
      * DescribeDBSnapshots reports, and its DBInstanceClass, which AWS's emulator keeps as "what a restore of this
      * snapshot provisions when the request names no class of its own"), or what the automated backup it names holds
-     * of its instance (the Engine and AllocatedStorage DescribeDBInstanceAutomatedBackups reports, and its
+     * of its instance, or of its live source where it is replicated, as a restore from it reads it
+     * ({@link RdsService#storedBackupInstance}) (the Engine and AllocatedStorage DescribeDBInstanceAutomatedBackups
+     * reports, and its
      * DBInstanceClass: the RDS user guide's retained automated backups "include your DB instance properties like
      * allocated storage and DB instance class"). A snapshot kept before Floci kept a snapshot's IOPS, on a storage type
      * carrying them, records Iops with no value: what it held is not known. Empty for none.
