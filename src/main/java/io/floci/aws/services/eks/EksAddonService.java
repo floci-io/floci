@@ -16,10 +16,12 @@ import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.CreateAddonRequest;
 import io.floci.aws.services.eks.model.CreatePodIdentityAssociationRequest;
+import io.floci.aws.services.eks.model.ErrorDetail;
 import io.floci.aws.services.eks.model.PodIdentityAssociation;
 import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateAddonRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
+import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.iam.IamService;
 import io.floci.core.storage.StorageBackend;
@@ -85,13 +87,20 @@ public class EksAddonService {
         this.podIdentityAssociations = podIdentityAssociations;
     }
 
+    private static final String VERSION_UPDATE = "VersionUpdate";
+
     @RegisterForReflection
     public record StoredAddon(Addon addon, String clientRequestToken) {}
 
     @RegisterForReflection
-    public record StoredUpdate(Update update, String addonName, UpdateClusterConfigRequest request) {
+    public record StoredUpdate(Update update, String addonName, UpdateClusterConfigRequest request,
+                               UpdateClusterVersionRequest versionRequest) {
         public StoredUpdate(Update update, String addonName) {
-            this(update, addonName, null);
+            this(update, addonName, null, null);
+        }
+
+        public StoredUpdate(Update update, String addonName, UpdateClusterConfigRequest request) {
+            this(update, addonName, request, null);
         }
     }
 
@@ -416,6 +425,46 @@ public class EksAddonService {
         return update;
     }
 
+    /** Stores the {@code InProgress} update an UpdateClusterVersion {@code request} makes, with its request. */
+    public Update startVersionUpdate(Cluster cluster, UpdateClusterVersionRequest request) {
+        Update update = new Update(UUID.randomUUID().toString(), "InProgress", VERSION_UPDATE,
+                List.of(new UpdateParam("Version", request.version()),
+                        new UpdateParam("PlatformVersion", cluster.getPlatformVersion())),
+                EpochSeconds.fromInstant(Instant.now()), List.of());
+        updatesStorage.put(prefix(cluster) + update.id(), new StoredUpdate(update, null, null, request));
+        return update;
+    }
+
+    /**
+     * Ends the cluster's version update in progress, if it has one: {@code Successful} when the cluster now runs the
+     * version it asked for, {@code Failed} when the cluster kept its own.
+     */
+    public void finishVersionUpdate(Cluster cluster) {
+        String p = prefix(cluster);
+        for (StoredUpdate stored : updatesStorage.scan(k -> k.startsWith(p))) {
+            Update update = stored.update();
+            if (stored.versionRequest() == null || !"InProgress".equals(update.status())) {
+                continue;
+            }
+            boolean applied = stored.versionRequest().version().equals(cluster.getVersion());
+            List<ErrorDetail> errors = applied ? List.of() : List.of(new ErrorDetail("Unknown",
+                    "The control plane could not be started on Kubernetes " + stored.versionRequest().version()
+                            + "; the cluster keeps version " + cluster.getVersion(), List.of(cluster.getName())));
+            updatesStorage.put(p + update.id(), new StoredUpdate(new Update(update.id(),
+                    applied ? "Successful" : "Failed", update.type(), update.params(), update.createdAt(), errors),
+                    null, null, stored.versionRequest()));
+        }
+    }
+
+    /** The update an earlier UpdateClusterVersion with this {@code clientRequestToken} made, with its request. */
+    public Optional<StoredUpdate> findVersionUpdateByToken(Cluster cluster, String token) {
+        String p = prefix(cluster);
+        return updatesStorage.scan(k -> k.startsWith(p)).stream()
+                .filter(stored -> stored.versionRequest() != null
+                        && token.equals(stored.versionRequest().clientRequestToken()))
+                .findFirst();
+    }
+
     /** The update an earlier UpdateClusterConfig with this {@code clientRequestToken} made, with its request. */
     public Optional<StoredUpdate> findConfigUpdateByToken(Cluster cluster, String token) {
         String p = prefix(cluster);
@@ -467,8 +516,11 @@ public class EksAddonService {
         return storedUpdate(cluster, updateId).addonName();
     }
 
+    /** Found whatever the cluster's status: a version update is polled while the cluster is UPDATING. */
     private StoredUpdate storedUpdate(Cluster cluster, String updateId) {
-        requireActiveCluster(cluster);
+        if (cluster == null) {
+            throw new AwsException("ResourceNotFoundException", "Cluster not found", 404);
+        }
         if (updateId == null || updateId.isBlank()) {
             throw new AwsException("InvalidParameterException", "updateId is required", 400);
         }

@@ -2339,6 +2339,36 @@ public class EksClusterManager
         return replaceClusterContainer(cluster, null);
     }
 
+    /** Pulls the image a node of Kubernetes {@code version} runs, so replacing the node does not wait for it. */
+    void pullVersionImage(Cluster cluster, String version) {
+        Cluster next = cluster.copy();
+        next.setVersion(version);
+        next.setExplicitVersion(true);
+        imageProvider.ensureImageExists(containerBuilder.resolveImage(resolveClusterImage(next)));
+    }
+
+    /**
+     * Replaces the cluster's node with one of Kubernetes {@code version} on the same data volume, so the cluster's
+     * objects stay. Answers false, with the cluster on its previous version, when the replacement failed and the old
+     * node was restored.
+     */
+    boolean replaceNodeForVersion(Cluster cluster, String version) {
+        String previousVersion = cluster.getVersion();
+        boolean previousExplicit = cluster.isExplicitVersion();
+        cluster.setVersion(version);
+        cluster.setExplicitVersion(true);
+        boolean replaced = false;
+        try {
+            replaced = replaceClusterContainer(cluster, null);
+        } finally {
+            if (!replaced) {
+                cluster.setVersion(previousVersion);
+                cluster.setExplicitVersion(previousExplicit);
+            }
+        }
+        return replaced;
+    }
+
     /** Recreate the shared node with its named data volume intact, restoring its old type on failure. */
     boolean restartForNodeCapacity(Cluster cluster, String previousType) {
         if (cluster.getContainerId() == null) {

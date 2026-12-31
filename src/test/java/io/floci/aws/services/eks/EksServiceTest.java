@@ -59,6 +59,7 @@ import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
+import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpgradePolicy;
 import io.floci.aws.testing.ParallelLocks;
@@ -795,6 +796,90 @@ class EksServiceTest {
         // Turning it off leaves the address until the node next starts, as a preserved add-on does.
         verify(clusterManager, times(1)).autoModeComputeTurnedOn(any());
         verify(clusterManager, never()).podIdentityAgentChanged(any());
+    }
+
+    /** A version update whose node can't be replaced ends Failed once the old node is ready, on the old version. */
+    @Test
+    void aVersionUpdateThatKeepsTheOldNodeFailsAndKeepsTheVersion() {
+        Cluster cluster = activeCluster();
+        cluster.setArn("arn:aws:eks:us-east-1:000000000000:cluster/running-cluster");
+        cluster.setVersion("1.35");
+        cluster.setPlatformVersion("eks.1");
+        cluster.setContainerId("k3s-old");
+        EksClusterManager clusterManager = mock(EksClusterManager.class);
+        when(clusterManager.replaceNodeForVersion(any(), eq("1.36"))).thenReturn(false);
+        when(clusterManager.isReady(any())).thenReturn(true);
+        EksAddonService addons = new EksAddonService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), null, null, null);
+        EksService service = new EksService(fixedStorageFactory(clusterStoreWith(cluster)), testConfig(false),
+                new RegionResolver("us-east-1", "000000000000"), clusterManager, null,
+                new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
+                        JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
+                mock(EksPodIdentityAssociationService.class), addons);
+
+        Update started = service.updateClusterVersion("running-cluster",
+                new UpdateClusterVersionRequest("1.36", null, null));
+
+        assertEquals("InProgress", started.status());
+        await().until(cluster::isFinalizePending);
+        assertEquals(ClusterStatus.UPDATING, cluster.getStatus());
+        assertEquals("InProgress", addons.describeUpdate(cluster, started.id(), null).status());
+
+        await().untilAsserted(() -> {
+            service.pollClusterReadiness();
+            assertEquals("Failed", addons.describeUpdate(cluster, started.id(), null).status());
+        });
+        Update ended = addons.describeUpdate(cluster, started.id(), null);
+        assertEquals(1, ended.errors().size());
+        assertEquals("1.35", cluster.getVersion());
+        assertEquals(ClusterStatus.ACTIVE, cluster.getStatus());
+    }
+
+    /** A cluster deleted as its version update starts leaves nothing that keeps one made again under its name waiting. */
+    @Test
+    void aClusterMadeAgainAfterADeleteDuringAVersionUpdateBecomesActive() {
+        StorageBackend<String, Cluster> deletedOnceUpdating = new InMemoryStorage<>() {
+            @Override
+            public void put(String key, Cluster value) {
+                super.put(key, value);
+                if (value.getStatus() == ClusterStatus.UPDATING) {
+                    delete(key);
+                }
+            }
+        };
+        AccountAwareStorageBackend<Cluster> clusterStore =
+                new AccountAwareStorageBackend<>(deletedOnceUpdating, null, "000000000000");
+        String key = EksService.clusterKey("us-east-1", "running-cluster");
+        clusterStore.putForAccount("000000000000", key, versionedCluster(ClusterStatus.ACTIVE));
+        EksClusterManager clusterManager = mock(EksClusterManager.class);
+        when(clusterManager.isReady(any())).thenReturn(true);
+        EksService service = new EksService(fixedStorageFactory(clusterStore), testConfig(false),
+                new RegionResolver("us-east-1", "000000000000"), clusterManager, null,
+                new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
+                        JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
+                mock(EksPodIdentityAssociationService.class), new EksAddonService(new InMemoryStorage<>(),
+                        new InMemoryStorage<>(), new InMemoryStorage<>(), null, null, null));
+
+        service.updateClusterVersion("running-cluster", new UpdateClusterVersionRequest("1.36", null, null));
+        Cluster madeAgain = versionedCluster(ClusterStatus.CREATING);
+        clusterStore.putForAccount("000000000000", key, madeAgain);
+
+        await().untilAsserted(() -> {
+            service.pollClusterReadiness();
+            assertEquals(ClusterStatus.ACTIVE, madeAgain.getStatus());
+        });
+        verify(clusterManager, never()).replaceNodeForVersion(any(), any());
+    }
+
+    private static Cluster versionedCluster(ClusterStatus status) {
+        Cluster cluster = new Cluster();
+        cluster.setName("running-cluster");
+        cluster.setArn("arn:aws:eks:us-east-1:000000000000:cluster/running-cluster");
+        cluster.setStatus(status);
+        cluster.setVersion("1.35");
+        cluster.setPlatformVersion("eks.1");
+        cluster.setContainerId("k3s-running");
+        return cluster;
     }
 
     /** An authentication change whose node entry failed makes it on the retry the client token returns. */

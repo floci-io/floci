@@ -64,6 +64,7 @@ import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
 import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
+import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpgradePolicy;
 import io.floci.core.storage.StorageBackend;
@@ -155,6 +156,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      */
     private final ScheduledExecutorService nodeRenewer = Executors.newSingleThreadScheduledExecutor();
     private final ExecutorService nodeRenewals = Executors.newVirtualThreadPerTaskExecutor();
+    private final ExecutorService versionUpdates = Executors.newVirtualThreadPerTaskExecutor();
+    /** ARNs of the clusters whose node a version update has yet to replace: the poller leaves them alone. */
+    private final Set<String> clustersChangingVersion = ConcurrentHashMap.newKeySet();
     /** The clusters, by ARN, whose renewal still runs: the next one is skipped, not queued behind it. */
     private final Set<String> renewingClusters = ConcurrentHashMap.newKeySet();
     /** How often the nodes Floci registered are renewed: a kubelet renews its node Lease every 10 seconds. */
@@ -315,7 +319,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             Cluster cluster = entry.value();
             if (cluster.getContainerId() != null
                     || (cluster.getStatus() != ClusterStatus.ACTIVE
-                            && cluster.getStatus() != ClusterStatus.CREATING)) {
+                            && cluster.getStatus() != ClusterStatus.CREATING
+                            && cluster.getStatus() != ClusterStatus.UPDATING)) {
                 continue;
             }
             // Cluster.accountId is @JsonIgnore, so a reloaded record carries none — the owning
@@ -821,6 +826,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         poller.shutdownNow();
         nodeRenewer.shutdownNow();
         nodeRenewals.shutdownNow();
+        versionUpdates.shutdownNow();
         if (!config.services().eks().mock()) {
             boolean keepRunning = config.services().eks().keepRunningOnShutdown();
             for (Cluster cluster : allClusters()) {
@@ -1526,6 +1532,143 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         LOG.infov("Updated the configuration of EKS cluster {0}: {1}", cluster.getName(),
                 updates.stream().map(Update::type).toList());
         return updates;
+    }
+
+    /**
+     * UpdateClusterVersion: moves the control plane one minor version up. Answers with the update {@code InProgress}
+     * and the cluster {@code UPDATING}, as EKS does; the node is then replaced on its data volume in the background,
+     * and the readiness poller ends the update once the new API server answers. A cluster with no node, in mock mode or
+     * without a Docker daemon, is updated at once. Rolling back to the previous version is refused.
+     */
+    public Update updateClusterVersion(String name, UpdateClusterVersionRequest request) {
+        if (request == null || request.version() == null || request.version().isBlank()) {
+            throw new AwsException("InvalidParameterException", "version is required", 400);
+        }
+        Cluster found = requireClusterInRequestRegion(name);
+        String accountId = regionResolver.getAccountId();
+        String key = clusterKey(found);
+        synchronized (capacityLock(accountId, key)) {
+            Cluster cluster = requireClusterInRequestRegion(name);
+            String token = request.clientRequestToken();
+            if (token != null && !token.isBlank()) {
+                Optional<EksAddonService.StoredUpdate> previous = addons.findVersionUpdateByToken(cluster, token);
+                if (previous.isPresent()) {
+                    if (previous.get().versionRequest().equals(request)) {
+                        return previous.get().update();
+                    }
+                    throw new AwsException("InvalidParameterException", EksAddonService.TOKEN_REUSED, 400);
+                }
+            }
+            EksAddonService.requireActiveCluster(cluster);
+            requireNextMinorVersion(cluster, request.version(), accountId);
+            boolean runsNode = !config.services().eks().mock() && clusterManager != null
+                    && cluster.getContainerId() != null;
+            if (runsNode) {
+                clustersChangingVersion.add(cluster.getArn());
+            }
+            Update update = addons.startVersionUpdate(cluster, request);
+            saveClusterIfNotDeleting(accountId, key, current -> {
+                if (runsNode) {
+                    current.setStatus(ClusterStatus.UPDATING);
+                } else {
+                    current.setVersion(request.version());
+                    current.setExplicitVersion(true);
+                }
+            });
+            if (runsNode) {
+                String region = clusterRegion(cluster);
+                String arn = cluster.getArn();
+                versionUpdates.execute(() -> {
+                    try {
+                        RequestScopes.runAs(accountId, region,
+                                () -> replaceNodeForVersion(accountId, key, request.version()));
+                    } finally {
+                        // Also when the cluster was deleted meanwhile: one made again under its name is polled.
+                        clustersChangingVersion.remove(arn);
+                    }
+                });
+            } else {
+                addons.finishVersionUpdate(cluster);
+            }
+            LOG.infov("Updating EKS cluster {0} to Kubernetes {1}", name, request.version());
+            return update;
+        }
+    }
+
+    private void requireNextMinorVersion(Cluster cluster, String version, String accountId) {
+        Matcher requested = K8S_VERSION_PATTERN.matcher(version);
+        if (!requested.matches()) {
+            throw new AwsException("InvalidParameterException",
+                    "The specified parameter version is not valid: " + version, 400);
+        }
+        int next = Integer.parseInt(requested.group(1));
+        int current = minorVersion(cluster.getVersion());
+        if (next == current - 1) {
+            throw new AwsException("InvalidParameterException",
+                    "Floci does not support rolling a cluster back to its previous Kubernetes version yet", 400);
+        }
+        if (next != current + 1) {
+            throw new AwsException("InvalidParameterException", "Unsupported Kubernetes minor version update from "
+                    + cluster.getVersion() + " to " + version, 400);
+        }
+        if (!EksClusterManager.SUPPORTED_K8S_VERSIONS.containsKey(version)) {
+            throw new AwsException("InvalidParameterException", "unsupported Kubernetes version", 400);
+        }
+        // Kubernetes lets a kubelet be up to three minor versions older than the API server.
+        List<String> tooOld = nodeGroupStorage.scan(k -> k.startsWith(clusterKey(cluster) + "/")).stream()
+                .filter(group -> group.getAccountId() == null || accountId.equals(group.getAccountId()))
+                .filter(group -> group.getVersion() != null && K8S_VERSION_PATTERN.matcher(group.getVersion()).matches()
+                        && next - minorVersion(group.getVersion()) > MAX_KUBELET_MINOR_SKEW)
+                .map(Nodegroup::getNodegroupName).sorted().toList();
+        if (!tooOld.isEmpty()) {
+            throw new AwsException("InvalidRequestException", "Node groups " + tooOld + " must be updated before the "
+                    + "cluster is updated to Kubernetes " + version, 400);
+        }
+    }
+
+    private static int minorVersion(String version) {
+        return Integer.parseInt(version.substring(version.indexOf('.') + 1));
+    }
+
+    /**
+     * Swaps the node under the lock a delete and a node group's capacity change wait on. The image is pulled before,
+     * so neither waits for the pull. Whether it worked is read from the cluster's version by
+     * {@link EksAddonService#finishVersionUpdate} once the node, new or restored, is ready.
+     */
+    private void replaceNodeForVersion(String accountId, String key, String version) {
+        Cluster found = findClusterForAccount(accountId, key).orElse(null);
+        if (found == null) {
+            return;
+        }
+        try {
+            clusterManager.pullVersionImage(found, version);
+        } catch (RuntimeException e) {
+            // The replacement asks for the image again and, without it, keeps the node.
+            LOG.warnv("Could not pull the image of Kubernetes {0} for EKS cluster {1}: {2}", version,
+                    found.getName(), e.getMessage());
+        }
+        synchronized (capacityLock(accountId, key)) {
+            Cluster cluster = findClusterForAccount(accountId, key).orElse(null);
+            try {
+                // Not UPDATING: deleted meanwhile and made again under its name.
+                if (cluster == null || cluster.getStatus() != ClusterStatus.UPDATING
+                        || isClusterDeleting(accountId, cluster)) {
+                    return;
+                }
+                if (!clusterManager.replaceNodeForVersion(cluster, version)) {
+                    LOG.warnv("EKS cluster {0} keeps Kubernetes {1}: its node could not be replaced with one of {2}",
+                            cluster.getName(), cluster.getVersion(), version);
+                }
+                cluster.setStatus(ClusterStatus.UPDATING);
+                cluster.setFinalizePending(true);
+            } catch (RuntimeException e) {
+                cluster.setStatus(ClusterStatus.FAILED);
+                addons.finishVersionUpdate(cluster);
+                LOG.errorv("EKS cluster {0} could not recover after its update to Kubernetes {1}: {2}",
+                        cluster.getName(), version, e.getMessage());
+            }
+            putClusterForAccount(accountId, cluster);
+        }
     }
 
     private static boolean updateParametersMatch(UpdateClusterConfigRequest existing, UpdateClusterConfigRequest request) {
@@ -3278,6 +3421,7 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public static final String DEFAULT_K8S_VERSION = "1.29";
     public static final Pattern K8S_VERSION_PATTERN = Pattern.compile("^1\\.(\\d+)$");
     public static final int MIN_SUPPORTED_K8S_MINOR = 28;
+    private static final int MAX_KUBELET_MINOR_SKEW = 3;
 
     static void validateServiceIpv4Cidr(String cidr) {
         if (cidr == null || !SecurityGroupPolicy.validCidr(cidr)) {
@@ -3770,10 +3914,14 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         try {
             for (AccountAwareStorageBackend.AccountEntry<Cluster> entry : allClusterEntries()) {
                 Cluster cluster = entry.value();
+                if (changingVersion(cluster)) {
+                    continue;
+                }
                 // A node replaced, or started again after it exited by itself, is set up and finalized again. Only
                 // the restart read here is marked done: one during the finalize is verified by the next poll.
                 long restart = clusterManager.nodeRestart(cluster);
-                boolean replacedNode = cluster.getStatus() == ClusterStatus.ACTIVE
+                boolean replacedNode = (cluster.getStatus() == ClusterStatus.ACTIVE
+                        || cluster.getStatus() == ClusterStatus.UPDATING)
                         && (cluster.isFinalizePending() || restart != 0);
                 if (cluster.getStatus() == ClusterStatus.CREATING || replacedNode) {
                     if (clusterManager.isReady(cluster)) {
@@ -3781,13 +3929,15 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                         // A delete that ran while the API server was probed must not get its
                         // cluster written back.
                         synchronized (clustersBeingDeleted) {
-                            if (isClusterDeleting(entry.accountId(), cluster)) {
+                            if (isClusterDeleting(entry.accountId(), cluster)
+                                    || changingVersion(cluster)) {
                                 continue;
                             }
                             cluster.setFinalizePending(false);
                             cluster.setStatus(ClusterStatus.ACTIVE);
                             putCluster(cluster);
                         }
+                        finishVersionUpdate(entry.accountId(), cluster);
                         if (restart != 0) {
                             clusterManager.restartedNodeFinalized(cluster, restart);
                         }
@@ -3805,6 +3955,17 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
         } catch (Exception e) {
             LOG.error("Error in EKS readiness poller", e);
+        }
+    }
+
+    private boolean changingVersion(Cluster cluster) {
+        return cluster.getArn() != null && clustersChangingVersion.contains(cluster.getArn());
+    }
+
+    /** Ends the version update the ready cluster had in progress, also one a restart of Floci interrupted. */
+    private void finishVersionUpdate(String accountId, Cluster cluster) {
+        if (addons != null) {
+            RequestScopes.runAs(accountId, clusterRegion(cluster), () -> addons.finishVersionUpdate(cluster));
         }
     }
 
