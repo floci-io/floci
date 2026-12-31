@@ -13,7 +13,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
@@ -61,14 +60,10 @@ class RedshiftDataAuditTest {
                 assertTrue(releaseTail.await(5, TimeUnit.SECONDS));
                 return false;
             });
-            ObjectNode request = fixture.request("unused");
+            ObjectNode request = sameEntry
+                    ? fixture.batchRequest("CREATE USER alice", command + "; SELECT 1")
+                    : fixture.batchRequest("CREATE USER alice", command, "SELECT 1");
             request.remove("WaitTimeSeconds");
-            ArrayNode sqls = request.putArray("Sqls").add("CREATE USER alice");
-            if (sameEntry) {
-                sqls.add(command + "; SELECT 1");
-            } else {
-                sqls.add(command).add("SELECT 1");
-            }
             String id = fixture.service.batchExecuteStatement(request, "us-east-1").path("Id").asString();
             ObjectNode identifier = fixture.mapper.createObjectNode().put("Id", id);
             try {
@@ -188,10 +183,8 @@ class RedshiftDataAuditTest {
         try (Fixture fixture = new Fixture()) {
             Connection connection = fixture.mockSuccessfulBackend();
             when(connection.prepareStatement(" SELECT broken")).thenThrow(new SQLException("broken", "42P01"));
-            ObjectNode request = fixture.request("unused").put("ExecutionMode", "AUTO_COMMIT");
-            request.remove("Sql");
-            request.putArray("Sqls").add("CREATE USER before").add("CREATE USER discarded; SELECT broken")
-                    .add("CREATE USER after");
+            ObjectNode request = fixture.batchRequest("CREATE USER before", "CREATE USER discarded; SELECT broken",
+                    "CREATE USER after").put("ExecutionMode", "AUTO_COMMIT");
             ObjectNode response = fixture.service.batchExecuteStatement(request, "us-east-1");
             assertEquals("Failed SubQueries: [2]", fixture.service.describeStatement(fixture.mapper.createObjectNode()
                     .put("Id", response.path("Id").asString())).path("Error").asString());
@@ -213,10 +206,9 @@ class RedshiftDataAuditTest {
                 assertTrue(release.await(5, TimeUnit.SECONDS));
                 throw new SQLException("canceling statement due to user request", "57014");
             });
-            ObjectNode request = fixture.request("unused").put("ExecutionMode", "AUTO_COMMIT");
-            request.remove("Sql");
+            ObjectNode request = fixture.batchRequest(committed, "SELECT 2", "CREATE USER never_run")
+                    .put("ExecutionMode", "AUTO_COMMIT");
             request.remove("WaitTimeSeconds");
-            request.putArray("Sqls").add(committed).add("SELECT 2").add("CREATE USER never_run");
             ObjectNode identifier = fixture.mapper.createObjectNode().put("Id",
                     fixture.service.batchExecuteStatement(request, "us-east-1").path("Id").asString());
             try {
@@ -251,8 +243,8 @@ class RedshiftDataAuditTest {
             String session = fixture.service.executeStatement(fixture.request("BEGIN")
                     .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
             fixture.reuse(session, "CREATE USER kept");
-            ObjectNode request = fixture.mapper.createObjectNode().put("SessionId", session).put("WaitTimeSeconds", 5);
-            request.putArray("Sqls").add("SAVEPOINT s").add("CREATE USER discarded").add("ROLLBACK TO s");
+            ObjectNode request = fixture.sessionBatchRequest(session, "SAVEPOINT s", "CREATE USER discarded",
+                    "ROLLBACK TO s");
             fixture.assertFinished(fixture.service.batchExecuteStatement(request, "us-east-1"));
             assertEquals(List.of("kept"), fixture.loggedUsers());
         }
@@ -267,8 +259,7 @@ class RedshiftDataAuditTest {
             fixture.reuse(session, "CREATE USER kept");
             fixture.reuse(session, "SAVEPOINT s");
             fixture.reuse(session, "CREATE USER discarded");
-            ObjectNode request = fixture.mapper.createObjectNode().put("SessionId", session).put("WaitTimeSeconds", 5);
-            request.putArray("Sqls").add("ROLLBACK TO s");
+            ObjectNode request = fixture.sessionBatchRequest(session, "ROLLBACK TO s");
             fixture.assertFinished(fixture.service.batchExecuteStatement(request, "us-east-1"));
             assertEquals(List.of("kept"), fixture.loggedUsers());
         }
@@ -415,13 +406,16 @@ class RedshiftDataAuditTest {
         }
 
         private ObjectNode batch(String... sqls) {
-            ObjectNode request = request("unused");
-            request.remove("Sql");
-            ArrayNode statements = request.putArray("Sqls");
-            for (String sql : sqls) {
-                statements.add(sql);
-            }
-            return service.batchExecuteStatement(request, "us-east-1");
+            return service.batchExecuteStatement(batchRequest(sqls), "us-east-1");
+        }
+
+        private ObjectNode batchRequest(String... sqls) {
+            return RedshiftDataRequests.batch(request("unused"), sqls);
+        }
+
+        private ObjectNode sessionBatchRequest(String session, String... sqls) {
+            return RedshiftDataRequests.batch(mapper.createObjectNode().put("SessionId", session)
+                    .put("WaitTimeSeconds", 5), sqls);
         }
 
         @Override
