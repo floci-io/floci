@@ -320,6 +320,10 @@
       "name": "MediaConvert",
       "shape": "Operation"
     },
+    "memorydb": {
+      "name": "MemoryDb",
+      "shape": "Attempts"
+    },
     "monitoring": {
       "name": "AmazonCloudWatch",
       "shape": "Proxied"
