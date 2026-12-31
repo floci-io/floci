@@ -1230,9 +1230,6 @@ class RedshiftServiceTest {
         EmulatorConfig.StorageConfig storageConfig = mock(EmulatorConfig.StorageConfig.class);
         when(config.storage()).thenReturn(storageConfig);
         when(storageConfig.persistentPath()).thenReturn("target/test-data");
-        EmulatorConfig.ServiceStorageOverrides overrides =
-                mock(EmulatorConfig.ServiceStorageOverrides.class, RETURNS_DEEP_STUBS);
-        when(storageConfig.services()).thenReturn(overrides);
 
         EmulatorConfig.ServicesConfig servicesConfig =
                 mock(EmulatorConfig.ServicesConfig.class);

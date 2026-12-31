@@ -2,6 +2,7 @@ package io.floci.aws.services.timestreaminfluxdb.container;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
@@ -13,6 +14,7 @@ import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.RetryingTarCopier;
+import io.floci.core.storage.StorageSettings;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -30,7 +32,6 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
@@ -66,6 +67,8 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
     private final ContainerDetector containerDetector;
     private final PortAllocator portAllocator;
     private final EmulatorConfig config;
+    /** Whether the records are in memory. */
+    private final boolean inMemory;
     private final Map<String, RunningContainer> running = new ConcurrentHashMap<>();
 
     @Inject
@@ -73,12 +76,14 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
                                               ContainerLifecycleManager lifecycleManager,
                                               ContainerDetector containerDetector,
                                               PortAllocator portAllocator,
-                                              EmulatorConfig config) {
+                                              EmulatorConfig config,
+                                              ServiceConfigAccess serviceConfigAccess) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
         this.portAllocator = portAllocator;
         this.config = config;
+        this.inMemory = StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("timestreaminfluxdb"));
     }
 
     public boolean isDockerReachable() {
@@ -215,7 +220,7 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
         String workDir = "/tmp/floci-backup-" + backupId;
         execOrThrow(containerId, new String[]{"influx", "backup", workDir}, "influx backup");
         try {
-            Path directory = backupDirectory(inMemory());
+            Path directory = backupDirectory(inMemory);
             Files.createDirectories(directory);
             copyFromContainer(containerId, workDir, directory.resolve(backupId + ".tar"));
             copyFromContainer(containerId, CLI_CONFIG_FILE, directory.resolve(backupId + "-cli.tar"));
@@ -241,7 +246,7 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
     }
 
     public void deleteBackupArtifacts(String backupId) {
-        Path directory = MemoryRunDirectory.existing(Path.of(config.storage().persistentPath()), inMemory())
+        Path directory = MemoryRunDirectory.existing(Path.of(config.storage().persistentPath()), inMemory)
                 .map(TimestreamInfluxDbContainerManager::backups).orElse(null);
         if (directory == null) {
             return;
@@ -338,16 +343,12 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
 
     /** Where to read the backup from: in memory mode a seeded record names files that another run keeps. */
     private Path readDirectory(String backupId) {
-        return MemoryRunDirectory.readFrom(backupDirectory(inMemory()), backupDirectory(false),
+        return MemoryRunDirectory.readFrom(backupDirectory(inMemory), backupDirectory(false),
                 own -> Files.exists(own.resolve(backupId + ".tar")));
     }
 
     private static Path backups(Path directory) {
         return directory.resolve(SERVICE).resolve("backups");
-    }
-
-    private boolean inMemory() {
-        return MemoryRunDirectory.inMemory(config, Optional.empty());
     }
 
     private void copyFromContainer(String containerId, String containerPath, Path target) throws IOException {

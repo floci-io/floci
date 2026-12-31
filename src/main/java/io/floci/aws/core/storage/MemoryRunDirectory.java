@@ -1,7 +1,5 @@
 package io.floci.aws.core.storage;
 
-import io.floci.aws.config.EmulatorConfig;
-import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.ShutdownEvent;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -56,11 +54,6 @@ public class MemoryRunDirectory {
     /** As {@link #of}, but empty while no run in memory has put anything there: a look for files then creates none. */
     public static Optional<Path> existing(Path kept, boolean inMemory) {
         return !inMemory || Files.isDirectory(kept.resolve(NAME)) ? Optional.of(of(kept, inMemory)) : Optional.empty();
-    }
-
-    /** Whether a service keeps its records in memory, in {@code own} as its own storage mode if it has one. */
-    public static boolean inMemory(EmulatorConfig config, Optional<String> own) {
-        return StorageSettings.MEMORY.equals(own.orElseGet(() -> config.storage().mode()));
     }
 
     /**

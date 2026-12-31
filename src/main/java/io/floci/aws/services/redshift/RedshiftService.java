@@ -11,6 +11,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.MemoryRunDirectory;
@@ -47,6 +48,7 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.storage.StorageJson;
+import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -136,6 +138,8 @@ public class RedshiftService implements ManagedSecretRotator {
     private final S3Service s3Service;
     private final ServiceCallAuthorizer serviceCallAuthorizer;
     private final RedshiftS3AutoCopyConsumer autoCopyConsumer;
+    /** Whether the snapshots' records are in memory. */
+    private final boolean inMemory;
     // Proxy ports currently handed out, so allocateProxyPort never double-assigns within this JVM.
     private final Set<Integer> usedPorts = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<ResourceKey, ResourceLock> resourceLocks = new ConcurrentHashMap<>();
@@ -246,7 +250,24 @@ public class RedshiftService implements ManagedSecretRotator {
                             RedshiftEventService events, RedshiftIntegrationEventPublisher integrationEvents,
                             Ec2Service ec2Service, RedshiftZeroEtlEndpoints zeroEtlEndpoints,
                             S3Service s3Service, ServiceCallAuthorizer serviceCallAuthorizer,
-                            RedshiftS3AutoCopyConsumer autoCopyConsumer) {
+                            RedshiftS3AutoCopyConsumer autoCopyConsumer, ServiceConfigAccess serviceConfigAccess) {
+        this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
+                credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
+                integrationEvents, ec2Service, zeroEtlEndpoints, s3Service, serviceCallAuthorizer, autoCopyConsumer,
+                StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("redshift")));
+    }
+
+    /** Package-private constructor for testing. */
+    RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
+                    EmulatorConfig config, RegionResolver regionResolver,
+                    RedshiftProxyManager proxyManager, DockerHostResolver dockerHostResolver,
+                    RedshiftCredentialBroker credentialBroker,
+                    SecretsManagerService secretsManagerService, ObjectMapper objectMapper,
+                    DynamoDbStreamReader streamReader, RedshiftAuditLogPublisher auditLogPublisher,
+                    RedshiftEventService events, RedshiftIntegrationEventPublisher integrationEvents,
+                    Ec2Service ec2Service, RedshiftZeroEtlEndpoints zeroEtlEndpoints,
+                    S3Service s3Service, ServiceCallAuthorizer serviceCallAuthorizer,
+                    RedshiftS3AutoCopyConsumer autoCopyConsumer, boolean inMemory) {
         this.clusters = storageFactory.create("redshift", "redshift-clusters.json", new TypeReference<Map<String, Cluster>>() {});
         this.snapshots = storageFactory.create("redshift", "redshift-snapshots.json", new TypeReference<Map<String, Snapshot>>() {});
         this.snapshotCopies = storageFactory.create("redshift", "redshift-snapshot-copies.json", new TypeReference<Map<String, Snapshot>>() {});
@@ -274,6 +295,7 @@ public class RedshiftService implements ManagedSecretRotator {
         this.s3Service = s3Service;
         this.serviceCallAuthorizer = serviceCallAuthorizer;
         this.autoCopyConsumer = autoCopyConsumer;
+        this.inMemory = inMemory;
         if (this.auditLogPublisher != null) {
             this.auditLogPublisher.setDeliveryStatusListener(this::recordAuditDeliveryOutcome);
         }
@@ -290,7 +312,7 @@ public class RedshiftService implements ManagedSecretRotator {
                            S3Service s3Service, ServiceCallAuthorizer serviceCallAuthorizer) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
                 credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
-                integrationEvents, ec2Service, zeroEtlEndpoints, s3Service, serviceCallAuthorizer, null);
+                integrationEvents, ec2Service, zeroEtlEndpoints, s3Service, serviceCallAuthorizer, null, false);
     }
 
     RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
@@ -303,7 +325,7 @@ public class RedshiftService implements ManagedSecretRotator {
                     Ec2Service ec2Service, RedshiftZeroEtlEndpoints zeroEtlEndpoints) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
                 credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
-                integrationEvents, ec2Service, zeroEtlEndpoints, null, null, null);
+                integrationEvents, ec2Service, zeroEtlEndpoints, null, null, null, false);
     }
 
     // Hand-built test constructions need not supply EC2; a null ec2Service skips subnet resolution.
@@ -315,7 +337,7 @@ public class RedshiftService implements ManagedSecretRotator {
                     RedshiftEventService events, RedshiftIntegrationEventPublisher integrationEvents) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
                 credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
-                integrationEvents, null, null, null, null, null);
+                integrationEvents, null, null, null, null, null, false);
     }
 
     // Hand-built test constructions that create integrations in the AWS form need the endpoints.
@@ -340,7 +362,7 @@ public class RedshiftService implements ManagedSecretRotator {
                     RedshiftZeroEtlEndpoints zeroEtlEndpoints, RedshiftS3AutoCopyConsumer autoCopyConsumer) {
         this(storageFactory, containerManager, config, regionResolver, proxyManager, dockerHostResolver,
                 credentialBroker, secretsManagerService, objectMapper, streamReader, auditLogPublisher, events,
-                integrationEvents, null, zeroEtlEndpoints, null, null, autoCopyConsumer);
+                integrationEvents, null, zeroEtlEndpoints, null, null, autoCopyConsumer, false);
     }
 
     RedshiftService(StorageFactory storageFactory, RedshiftContainerManager containerManager,
@@ -2126,7 +2148,7 @@ public class RedshiftService implements ManagedSecretRotator {
 
     /** Absolute, normalised directory of the account for the dumps this run writes and deletes. */
     private Path accountDumpDir(String accountId) {
-        return accountDumpDir(inMemory(), accountId);
+        return accountDumpDir(inMemory, accountId);
     }
 
     /**
@@ -2137,10 +2159,6 @@ public class RedshiftService implements ManagedSecretRotator {
         Path stored = Paths.get(storedPath).toAbsolutePath().normalize();
         return MemoryRunDirectory.readFrom(accountDumpDir(accountId), accountDumpDir(false, accountId),
                 stored::startsWith);
-    }
-
-    private boolean inMemory() {
-        return MemoryRunDirectory.inMemory(config, config.storage().services().redshift().mode());
     }
 
     private Path accountDumpDir(boolean inMemory, String accountId) {

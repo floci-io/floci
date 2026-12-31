@@ -6,6 +6,7 @@ import com.github.dockerjava.api.command.RestartContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -63,7 +64,9 @@ class TimestreamInfluxDbContainerManagerTest {
     private ContainerBuilder.Builder builder;
     private PortAllocator portAllocator;
     private TimestreamInfluxDbContainerManager manager;
+    private EmulatorConfig config;
     private EmulatorConfig.StorageConfig storage;
+    private final ServiceConfigAccess serviceConfigAccess = mock(ServiceConfigAccess.class);
     private EmulatorConfig.TimestreamInfluxDbServiceConfig influx;
 
     @BeforeEach
@@ -76,7 +79,7 @@ class TimestreamInfluxDbContainerManagerTest {
         portAllocator = mock(PortAllocator.class);
         when(portAllocator.allocate(8086, 8185)).thenReturn(8090);
 
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         influx = mock(EmulatorConfig.TimestreamInfluxDbServiceConfig.class);
         storage = mock(EmulatorConfig.StorageConfig.class);
@@ -88,8 +91,12 @@ class TimestreamInfluxDbContainerManagerTest {
         when(influx.hostPortMax()).thenReturn(8185);
         when(influx.dockerNetwork()).thenReturn(Optional.empty());
 
-        manager = new TimestreamInfluxDbContainerManager(containerBuilder, lifecycleManager,
-                mock(ContainerDetector.class), portAllocator, config);
+        manager = start();
+    }
+
+    private TimestreamInfluxDbContainerManager start() {
+        return new TimestreamInfluxDbContainerManager(containerBuilder, lifecycleManager,
+                mock(ContainerDetector.class), portAllocator, config, serviceConfigAccess);
     }
 
     @ParameterizedTest
@@ -237,7 +244,8 @@ class TimestreamInfluxDbContainerManagerTest {
     @Test
     void aRunInMemoryReadsTheBackupAnotherRunKeptAndLeavesIt(@TempDir Path temporary) throws Exception {
         List<byte[]> archives = backupArchives(temporary);
-        when(storage.mode()).thenReturn("memory");
+        when(serviceConfigAccess.storageMode("timestreaminfluxdb")).thenReturn("memory");
+        manager = start();
         DockerClient docker = mock(DockerClient.class);
         when(lifecycleManager.getDockerClient()).thenReturn(docker);
         ContainerExecStubs.completeEveryExec(docker, "influx-id", 0, "", "");

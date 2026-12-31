@@ -3,9 +3,10 @@ package io.floci.aws.services.lambdaweb;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.FileTrees;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.MemoryRunDirectory;
-import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
+import io.floci.core.storage.StorageSettings;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -48,8 +49,9 @@ public class LambdaWebCode {
     private final boolean inMemory;
 
     @Inject
-    public LambdaWebCode(EmulatorConfig config) {
-        this(Path.of(config.services().lambda().codePath()), CodeStore.inMemory(config));
+    public LambdaWebCode(EmulatorConfig config, ServiceConfigAccess serviceConfigAccess) {
+        this(Path.of(config.services().lambda().codePath()),
+                StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("lambda")));
     }
 
     LambdaWebCode(Path codePath) {

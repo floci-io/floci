@@ -2,6 +2,7 @@ package io.floci.aws.services.redshift;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -185,7 +186,6 @@ class RedshiftFinalSnapshotStorageTest {
     private Fixture fixture(String mode) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(directory.toString());
-        when(config.storage().mode()).thenReturn(mode);
         when(config.storage().memory().loadOnStart()).thenReturn(true);
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         when(config.services().redshift().proxyBasePort()).thenReturn(7100);
@@ -208,7 +208,8 @@ class RedshiftFinalSnapshotStorageTest {
         DockerHostResolver dockerHost = mock(DockerHostResolver.class);
         when(dockerHost.resolve()).thenReturn("localhost");
         RedshiftService service = new RedshiftService(factory, manager, config,
-                new RegionResolver("us-east-1", ACCOUNT), proxy, dockerHost, new RedshiftCredentialBroker());
+                new RegionResolver("us-east-1", ACCOUNT), proxy, dockerHost, new RedshiftCredentialBroker(), null,
+                JacksonConfig.jsonMapper(), null, null, null, null, null, null, null, null, null, access);
         return new Fixture(service, manager, proxy, config, factory);
     }
 

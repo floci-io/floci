@@ -2,7 +2,9 @@ package io.floci.aws.services.lambda.zip;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.FileTrees;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.MemoryRunDirectory;
+import io.floci.core.storage.StorageSettings;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -19,10 +21,11 @@ import java.util.stream.Stream;
 /**
  * Manages on-disk locations of extracted Lambda function code.
  * Each function gets its own directory under
- * {@code <codePath>/<accountId>/@regions/<region>/}, mirroring the account- and
- * region-scoped Lambda namespace. The reserved namespace marker is intentional: it keeps
- * this layout disjoint from the preceding account/name layout, including when a legacy
- * function is named like a region.
+ * {@code <root>/<accountId>/@regions/<region>/}, mirroring the account- and
+ * region-scoped Lambda namespace. The root is the code path or, while the functions' records
+ * are in memory, this run's own directory in it ({@link MemoryRunDirectory}). The reserved
+ * namespace marker is intentional: it keeps this layout disjoint from the preceding
+ * account/name layout, including when a legacy function is named like a region.
  */
 @ApplicationScoped
 public class CodeStore {
@@ -43,13 +46,9 @@ public class CodeStore {
     private final boolean inMemory;
 
     @Inject
-    public CodeStore(EmulatorConfig config) {
-        this(Path.of(config.services().lambda().codePath()), inMemory(config));
-    }
-
-    /** Whether the records of functions and layers are in memory. */
-    public static boolean inMemory(EmulatorConfig config) {
-        return MemoryRunDirectory.inMemory(config, config.storage().services().lambda().mode());
+    public CodeStore(EmulatorConfig config, ServiceConfigAccess serviceConfigAccess) {
+        this(Path.of(config.services().lambda().codePath()),
+                StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("lambda")));
     }
 
     public CodeStore(Path codePath) {
