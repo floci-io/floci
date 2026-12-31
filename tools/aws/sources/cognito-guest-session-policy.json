@@ -1,0 +1,62 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/cognito/latest/developerguide/iam-roles.html",
+    "fetcher": "tools/aws/fetch_cognito_guest_session_policy.py",
+    "retrieved": "2026-12-30",
+    "note": "The session policies Amazon Cognito limits an identity pool's guests with, as the page gives them: the inline one of the Regions enabled by default, the actions every other Region's leaves out of it, and the AWS managed one applied beside it."
+  },
+  "inlinePolicy": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Action": [
+          "cloudwatch:*",
+          "logs:*",
+          "dynamodb:*",
+          "kinesis:*",
+          "mobileanalytics:*",
+          "s3:*",
+          "ses:*",
+          "sns:*",
+          "sqs:*",
+          "lambda:*",
+          "machinelearning:*",
+          "execute-api:*",
+          "iot:*",
+          "gamelift:*",
+          "cognito-identity:*",
+          "cognito-idp:*",
+          "lex:*",
+          "polly:*",
+          "comprehend:*",
+          "translate:*",
+          "transcribe:*",
+          "rekognition:*",
+          "mobiletargeting:*",
+          "firehose:*",
+          "appsync:*",
+          "personalize:*",
+          "sagemaker:InvokeEndpoint",
+          "cognito-sync:*",
+          "codewhisperer:*",
+          "textract:DetectDocumentText",
+          "textract:AnalyzeDocument",
+          "sdb:*"
+        ],
+        "Resource": [
+          "*"
+        ]
+      }
+    ]
+  },
+  "exceptInOtherRegions": [
+    "cognito-sync:*",
+    "sumerian:View*",
+    "codewhisperer:*",
+    "textract:DetectDocumentText",
+    "textract:AnalyzeDocument",
+    "sdb:*"
+  ],
+  "managedPolicy": "AmazonCognitoUnAuthedIdentitiesSessionPolicy"
+}

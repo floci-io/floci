@@ -10,7 +10,6 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.ResponseBytes;
 import software.amazon.awssdk.core.sync.RequestBody;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import software.amazon.awssdk.services.s3.model.DeletePublicAccessBlockRequest;
@@ -164,7 +163,7 @@ class S3AuthEnforcementCompatibilityTest {
     private static S3Client s3WithAnonymousCredentials() {
         return S3Client.builder()
                 .endpointOverride(TestFixtures.endpoint())
-                .region(Region.US_EAST_1)
+                .region(TestFixtures.region())
                 .credentialsProvider(AnonymousCredentialsProvider.create())
                 .forcePathStyle(true)
                 .build();
@@ -173,7 +172,7 @@ class S3AuthEnforcementCompatibilityTest {
     private static S3Client s3WithCredentials(String accessKeyId, String secretAccessKey) {
         return S3Client.builder()
                 .endpointOverride(TestFixtures.endpoint())
-                .region(Region.US_EAST_1)
+                .region(TestFixtures.region())
                 .credentialsProvider(StaticCredentialsProvider.create(
                         AwsBasicCredentials.create(accessKeyId, secretAccessKey)))
                 .forcePathStyle(true)
@@ -198,9 +197,9 @@ class S3AuthEnforcementCompatibilityTest {
                     "Effect": "Allow",
                     "Principal": {"AWS": ["*"]},
                     "Action": ["s3:GetObject", "s3:ListBucket"],
-                    "Resource": ["arn:aws:s3:::%s/*", "arn:aws:s3:::%s"]
+                    "Resource": ["arn:%1$s:s3:::%2$s/*", "arn:%1$s:s3:::%2$s"]
                   }
                 }
-                """.formatted(bucket, bucket);
+                """.formatted(TestFixtures.partition(), bucket);
     }
 }

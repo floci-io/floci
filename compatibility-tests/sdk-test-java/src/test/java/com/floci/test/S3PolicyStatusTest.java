@@ -21,8 +21,8 @@ class S3PolicyStatusTest {
         String bucket = TestFixtures.uniqueName("sdk-policy-status");
         String policy = """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                "Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*"}]}
-                """.formatted(bucket);
+                "Principal":"*","Action":"s3:GetObject","Resource":"arn:%s:s3:::%s/*"}]}
+                """.formatted(TestFixtures.partition(), bucket);
 
         try (S3Client s3 = TestFixtures.s3Client()) {
             s3.createBucket(CreateBucketRequest.builder().bucket(bucket).build());

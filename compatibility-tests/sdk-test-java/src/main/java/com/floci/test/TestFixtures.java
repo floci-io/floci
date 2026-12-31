@@ -222,6 +222,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -405,6 +406,26 @@ public final class TestFixtures {
             case "aws-iso-f" -> "us-isof-south-1";
             default -> throw new IllegalStateException("no global region known for partition " + partition());
         });
+    }
+
+    /**
+     * A second region in {@link #partition()}, for tests that need a peer of {@link #region()}: a global
+     * table replica, a resource named in another region. AWS refuses a region of another partition there,
+     * so a commercial literal fails as soon as the suite runs elsewhere. In the commercial partition it is
+     * {@code eu-west-1} ({@code us-west-2} from {@code eu-west-1}); elsewhere the first other region of the
+     * partition, and empty in a partition of one region (EUSC), where the test has nothing to run against.
+     */
+    public static Optional<Region> otherRegionInPartition() {
+        if ("aws".equals(partition())) {
+            return Optional.of(Region.EU_WEST_1.equals(REGION) ? Region.US_WEST_2 : Region.EU_WEST_1);
+        }
+        return Region.regions().stream()
+                .filter(region -> !region.isGlobalRegion() && !region.equals(REGION))
+                .filter(region -> {
+                    RegionMetadata metadata = region.metadata();
+                    return metadata != null && partition().equals(metadata.partition().id());
+                })
+                .min(Comparator.comparing(Region::id));
     }
 
     /** A regional ARN in the fixture partition and region. */

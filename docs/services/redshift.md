@@ -1193,7 +1193,7 @@ Temporary transfer objects and staging tables are cleaned up independently of ca
 Extended Query loads retain a connection-local fingerprint until its transaction completes;
 the fingerprint becomes shared only after confirmed commit and is discarded on rollback.
 Creating an external schema or table
-inside a transaction, including a Data API batch (which runs as one transaction), is rejected before changing the catalogs: AWS does not allow `CREATE EXTERNAL TABLE` inside a transaction block (SQLSTATE `25001`).
+inside a transaction, including a Data API batch that runs as one transaction (any but an `AUTO_COMMIT` one), is rejected before changing the catalogs: AWS does not allow `CREATE EXTERNAL TABLE` inside a transaction block (SQLSTATE `25001`).
 Cold loads and reloads require database privileges to maintain the materialized table and catalog;
 ordinary users with schema USAGE and table SELECT can read an existing committed cache entry.
 Role association and trust are checked before every read, cached or not, and S3 policy checks follow
@@ -1274,7 +1274,8 @@ If the Glue database was already deleted, the remaining local schema can still b
 `CASCADE` removes the local schema and its dependent objects. `DROP EXTERNAL DATABASE` and
 multi-object DROP statements are outside this implementation.
 
-Run these catalog changes outside explicit transactions and Data API batches. Floci rejects them
+Run these catalog changes outside explicit transactions and Data API batches that run as one
+transaction; a batch with `ExecutionMode` set to `AUTO_COMMIT` runs them. Floci rejects the others
 with SQLSTATE `25001` before changing Glue or PostgreSQL because it cannot roll back Glue changes
 with a PostgreSQL transaction. The schema transaction restriction is an emulator limitation.
 Glue and PostgreSQL updates do not form a distributed transaction: an infrastructure failure after
@@ -1679,7 +1680,10 @@ order) through its own S3 service and streams the rows into the backing PostgreS
   compatible with output from `UNLOAD ... MANIFEST`. Missing files marked `mandatory: true` abort the load.
   When `mandatory` is omitted, it defaults to `false`. All entries in the manifest must reside in the same S3
   bucket as the manifest file itself; cross-bucket manifest entries are rejected as an intentional deviation.
-- `IGNOREHEADER` and `HEADER` skip lines from the start of every resolved object, as AWS does for a parallel load of several files.
+- `IGNOREHEADER <n>` and `HEADER` skip headers from the start of every resolved object, as AWS does
+  for a parallel load of several files. For CSV, they count logical CSV records rather than physical
+  lines: a quoted header spanning several lines counts as one record. For non-CSV input, they
+  continue to skip physical lines.
 - `IGNOREBLANKLINES` skips empty physical records, including CRLF records. Whitespace-only fields,
   quoted empty strings and empty lines inside quoted CSV fields remain data. Without this option,
   an empty text or CSV record is a load error.
