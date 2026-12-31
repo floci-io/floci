@@ -27,6 +27,9 @@ import java.util.Set;
  *   <li>Host-path (legacy) — active when {@code FLOCI_STORAGE_HOST_PERSISTENT_PATH} is set;
  *       callers fall through to their existing bind-mount logic.</li>
  * </ul>
+ *
+ * <p>Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
  */
 public final class ContainerStorageHelper {
 

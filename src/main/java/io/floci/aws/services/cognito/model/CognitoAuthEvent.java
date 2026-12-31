@@ -1,6 +1,7 @@
 package io.floci.aws.services.cognito.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -57,6 +58,11 @@ public class CognitoAuthEvent {
     private long sequence;
     private List<Challenge> challengeResponses = new ArrayList<>();
     private Feedback feedback;
+    /** The address a sign-in refused for it came from, and AWS's {@code RiskDecision} on it. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String ipAddress;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String riskDecision;
 
     public String getEventId() { return eventId; }
     public void setEventId(String eventId) { this.eventId = eventId; }
@@ -83,6 +89,12 @@ public class CognitoAuthEvent {
     public void setChallengeResponses(List<Challenge> challengeResponses) {
         this.challengeResponses = challengeResponses;
     }
+
+    public String getIpAddress() { return ipAddress; }
+    public void setIpAddress(String ipAddress) { this.ipAddress = ipAddress; }
+
+    public String getRiskDecision() { return riskDecision; }
+    public void setRiskDecision(String riskDecision) { this.riskDecision = riskDecision; }
 
     public Feedback getFeedback() { return feedback; }
     public void setFeedback(Feedback feedback) { this.feedback = feedback; }

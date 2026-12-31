@@ -9,6 +9,7 @@ import software.amazon.awssdk.services.controlcatalog.model.ListControlsResponse
 import software.amazon.awssdk.services.controlcatalog.model.ResourceNotFoundException;
 
 import java.util.HashSet;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -26,7 +27,8 @@ class ControlCatalogTest {
             GetControlResponse control = client.getControl(request -> request.controlArn(CONTROL_ARN));
             assertEquals(CONTROL_ARN, control.arn());
             assertEquals(RCP, control.implementation().type());
-            assertEquals("CT.S3.PV.5", control.implementation().identifier());
+            assertNull(control.implementation().identifier());
+            assertEquals(List.of("CT.S3.PV.5"), control.aliases());
 
             ListControlsResponse page = client.listControls(request -> request
                     .maxResults(2)

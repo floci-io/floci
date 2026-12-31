@@ -245,7 +245,11 @@ public class CloudWatchMetricStreamsService {
     }
 
     private static void requireParameter(String value, String name) {
-        if (value == null || value.isBlank()) {
+        if (value == null) {
+            String member = Character.toLowerCase(name.charAt(0)) + name.substring(1);
+            throw SmithyValidationErrors.validationError(SmithyValidationErrors.notNull(member));
+        }
+        if (value.isBlank()) {
             throw new AwsException("MissingParameter", "The parameter " + name + " is required.", 400);
         }
     }

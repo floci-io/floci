@@ -181,4 +181,15 @@ class CopyJobSqlTest {
         assertThat(create("JOB CREATE \"" + "é".repeat(64) + "\""), containsString("reject_copy_job(E'42602'"));
         assertThat(create("JOB CREATE \"" + "a".repeat(8192) + "\""), containsString("reject_copy_job(E'42602'"));
     }
+
+    @Test
+    void createPreservesChainedIamRoleArns() {
+        String chain = "arn:aws:iam::123456789012:role/First,arn:aws:iam::210987654321:role/Second";
+        String sql = CopyJobSql.rewrite(
+                "COPY public.events FROM 's3://shared-bucket/in/' IAM_ROLE '" + chain + "' JOB CREATE chain_job",
+                false);
+
+        assertThat(sql, startsWith("CALL floci_internal.create_copy_job(E'chain_job', E'" + chain + "', "));
+        assertThat(sql, containsString("E'public.events', E'shared-bucket', E'in/')"));
+    }
 }

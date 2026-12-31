@@ -56,7 +56,8 @@ public class EventBridgeV2WebhookDataPlane {
 
     /** The host id of a webhook host, in lower case, or empty for any other host. */
     static Optional<String> hostId(String host) {
-        if (host == null) {
+        // The id ends at the first dot, which tells nearly every other host without the regex.
+        if (host == null || host.indexOf('.') != WebhookTokens.HOST_ID_LENGTH) {
             return Optional.empty();
         }
         Matcher matcher = WEBHOOK_HOST.matcher(host);

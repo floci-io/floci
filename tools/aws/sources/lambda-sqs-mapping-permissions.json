@@ -1,11 +1,13 @@
 {
   "_source": {
     "pages": [
-      "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html"
+      "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/kinesis-on-failure-destination.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-errors.html"
     ],
     "fetcher": "tools/aws/fetch_lambda_sqs_mapping_permissions.py",
-    "retrieved": "2026-12-20",
-    "note": "The sentence naming the AWS managed policy that holds what Lambda needs to read from an Amazon SQS queue, with the policy, the service and the resource it names, copied as the page gives it."
+    "retrieved": "2026-12-23",
+    "note": "The sentence naming the AWS managed policy that holds what Lambda needs to read from an Amazon SQS queue, with the policy, the service and the resource it names, and what the execution role needs on each OnFailure destination, with the actions each item gives, copied as the pages give them."
   },
   "executionRole": {
     "page": "https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html",
@@ -13,5 +15,36 @@
     "policy": "AWSLambdaSQSQueueExecutionRole",
     "service": "Amazon SQS",
     "resource": "queue"
-  }
+  },
+  "destinations": [
+    {
+      "text": "For an SQS destination: sqs:SendMessage",
+      "destination": "SQS",
+      "actions": [
+        "sqs:SendMessage"
+      ]
+    },
+    {
+      "text": "For an SNS destination: sns:Publish",
+      "destination": "SNS",
+      "actions": [
+        "sns:Publish"
+      ]
+    },
+    {
+      "text": "For an S3 destination: s3:PutObject and s3:ListBucket",
+      "destination": "S3",
+      "actions": [
+        "s3:PutObject",
+        "s3:ListBucket"
+      ]
+    },
+    {
+      "text": "For a Kafka destination: kafka-cluster:WriteData",
+      "destination": "Kafka",
+      "actions": [
+        "kafka-cluster:WriteData"
+      ]
+    }
+  ]
 }

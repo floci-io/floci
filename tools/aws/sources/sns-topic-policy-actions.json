@@ -1,0 +1,39 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-language-api-permissions-reference.md",
+      "https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.md"
+    ],
+    "repository": "https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-sns-amazonsimplenotificationservice",
+    "files": [
+      "https://raw.githubusercontent.com/aws/aws-emulator/main/services/service-com-amazonaws-sns-amazonsimplenotificationservice/src/state.rs"
+    ],
+    "fetcher": "tools/aws/fetch_sns_topic_policy_actions.py",
+    "botocore": "botocore 1.45.5 (installed package)",
+    "retrieved": "2026-12-27",
+    "license": "CC0-1.0 (the emulator)",
+    "note": "What the Amazon SNS Developer Guide says a topic policy grants: the sentence introducing its table of actions, the namespace of its actions and each action it lists, and the sentence saying what a grant gives another account; and each action AWS's emulator of SNS says a policy statement may name that is no operation of botocore's SNS model, with the sentence of its documentation giving what was recorded of it on AWS."
+  },
+  "namespace": "sns",
+  "quote": "Amazon SNS supports the actions shown in the following table.",
+  "actions": [
+    "AddPermission",
+    "DeleteTopic",
+    "GetDataProtectionPolicy",
+    "GetTopicAttributes",
+    "ListSubscriptionsByTopic",
+    "ListTagsForResource",
+    "Publish",
+    "PutDataProtectionPolicy",
+    "RemovePermission",
+    "SetTopicAttributes",
+    "Subscribe"
+  ],
+  "grants": "After this statement is added, the AWS account 1111-2222-3333 will have permission to publish messages to the topic.",
+  "policyOnly": [
+    {
+      "action": "Receive",
+      "evidence": "Recorded evidence: a topic access policy whose statement allows `SNS:Subscribe`, `SNS:Receive` and `SNS:GetTopicAttributes` is accepted and takes effect on the topic's authorization decisions."
+    }
+  ]
+}

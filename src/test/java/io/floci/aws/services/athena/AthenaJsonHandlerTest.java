@@ -33,7 +33,8 @@ class AthenaJsonHandlerTest {
     void setUp() {
         athenaService = mock(AthenaService.class);
         when(athenaService.startQueryExecution(anyString(), anyString(), any(), any(), anyList())).thenReturn("query-id");
-        handler = new AthenaJsonHandler(athenaService, mock(AthenaNamedQueryService.class), mapper);
+        handler = new AthenaJsonHandler(athenaService, mock(AthenaNamedQueryService.class),
+                mock(AthenaPreparedStatements.class), mapper);
     }
 
     @Test

@@ -1,32 +1,37 @@
 package io.floci.aws.services.ec2;
 
-import io.quarkus.runtime.StartupEvent;
-import jakarta.annotation.Priority;
-import jakarta.enterprise.inject.spi.ObserverMethod;
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.lifecycle.StartupOrder;
+import io.floci.aws.services.elbv2.ElbV2Service;
+import io.floci.aws.services.elbv2.ElbV2StartupHook;
 import org.junit.jupiter.api.Test;
-
-import java.lang.reflect.Method;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 class Ec2StartupServiceTest {
 
-    @Test
-    void startupObserverRunsAfterDefaultLifecycleObservers() throws ReflectiveOperationException {
-        Method observer = Ec2Startup.class.getDeclaredMethod("onStart", StartupEvent.class);
-        Priority priority = observer.getParameters()[0].getAnnotation(Priority.class);
+    private final Ec2Service service = mock(Ec2Service.class);
+    private final Ec2StartupHook hook = new Ec2StartupHook(service);
 
-        assertTrue(priority.value() > ObserverMethod.DEFAULT_PRIORITY,
-                "EC2 initialization must follow the lifecycle's boot hooks and path validation");
+    /**
+     * The first ELBv2 health check of an instance target calls the service under a deadline that interrupts it. The
+     * instances are restored by then, after the storage load, so that deadline cannot cancel their restore.
+     */
+    @Test
+    void theInstancesAreRestoredAfterTheStorageLoadAndBeforeTheLoadBalancersHealthChecks() {
+        ElbV2StartupHook loadBalancers = new ElbV2StartupHook(mock(EmulatorConfig.class), mock(ElbV2Service.class));
+
+        assertTrue(hook.startupOrder() > StartupOrder.STORAGE_LOAD, "the stored instances must be loaded");
+        assertTrue(hook.startupOrder() < loadBalancers.startupOrder(), "the health checks must find them restored");
+        verifyNoInteractions(service);
     }
 
     @Test
     void startupSeedsThroughTheSameEntryPointAsReset() {
-        Ec2Service service = mock(Ec2Service.class);
-
-        new Ec2Startup(service).onStart(new StartupEvent());
+        hook.onStartup();
 
         verify(service).seedDefaultRegionIfEnabled();
     }

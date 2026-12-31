@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.OrganizationsRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
@@ -12,10 +13,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Centralized root access end to end: the management account turns the feature on, a delegated
@@ -110,9 +114,15 @@ class StsAssumeRootIntegrationTest {
     @Test
     @Order(2)
     void aPrivilegedSessionIsRefusedBeforeRootSessionsIsEnabled() {
-        assumeRoot(managementKey, memberAccount, TASK_POLICY)
-                .when().post("/").then().statusCode(403)
-                .body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, memberAccount,
+                () -> assumeRoot(managementKey, memberAccount, TASK_POLICY)
+                        .when().post("/").then().statusCode(403)
+                        .body("ErrorResponse.Error.Code", equalTo("AccessDenied")));
+
+        assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + MANAGEMENT + ":user/root-session-caller"
+                + " action=sts:AssumeRoot target=" + memberAccount + ", User: " + MANAGEMENT + " is not authorized"
+                + " to perform: sts:AssumeRoot because centralized root access is not enabled for the organization."
+                + " Call EnableOrganizationsRootSessions first."), logged);
     }
 
     @Test
@@ -195,12 +205,22 @@ class StsAssumeRootIntegrationTest {
     @Test
     @Order(8)
     void theCallerTheTargetAndTheTaskPolicyAreAllChecked() {
-        assumeRoot(outsiderKey, memberAccount, TASK_POLICY)
-                .when().post("/").then().statusCode(403)
-                .body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
-        assumeRoot(managementKey, UNRELATED_ACCOUNT, TASK_POLICY)
-                .when().post("/").then().statusCode(403)
-                .body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
+        List<String> outsider = LogCapture.formattedContaining(StsQueryHandler.class, memberAccount,
+                () -> assumeRoot(outsiderKey, memberAccount, TASK_POLICY)
+                        .when().post("/").then().statusCode(403)
+                        .body("ErrorResponse.Error.Code", equalTo("AccessDenied")));
+        List<String> unrelated = LogCapture.formattedContaining(StsQueryHandler.class, UNRELATED_ACCOUNT,
+                () -> assumeRoot(managementKey, UNRELATED_ACCOUNT, TASK_POLICY)
+                        .when().post("/").then().statusCode(403)
+                        .body("ErrorResponse.Error.Code", equalTo("AccessDenied")));
+        assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + OUTSIDER + ":user/outsider-session-caller"
+                + " action=sts:AssumeRoot target=" + memberAccount + ", User: " + OUTSIDER + " is not authorized to"
+                + " perform: sts:AssumeRoot because it is not the management account or a delegated administrator"
+                + " account for centralized root access."), outsider);
+        assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + MANAGEMENT + ":user/root-session-caller"
+                + " action=sts:AssumeRoot target=" + UNRELATED_ACCOUNT + ", User: " + MANAGEMENT + " is not"
+                + " authorized to perform: sts:AssumeRoot on " + UNRELATED_ACCOUNT + " because it is not a member"
+                + " account of the organization."), unrelated);
         // Privileged tasks are what the management account performs on members, not on itself.
         assumeRoot(managementKey, MANAGEMENT, TASK_POLICY)
                 .when().post("/").then().statusCode(403)
@@ -307,9 +327,14 @@ class StsAssumeRootIntegrationTest {
     @Test
     @Order(13)
     void theAccountRootCannotOpenAPrivilegedSession() {
-        assumeRoot(MANAGEMENT, memberAccount, TASK_POLICY)
-                .when().post("/").then().statusCode(403)
-                .body("ErrorResponse.Error.Code", equalTo("AccessDenied"))
-                .body("ErrorResponse.Error.Message", startsWith("Root user credentials cannot call"));
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, memberAccount,
+                () -> assumeRoot(MANAGEMENT, memberAccount, TASK_POLICY)
+                        .when().post("/").then().statusCode(403)
+                        .body("ErrorResponse.Error.Code", equalTo("AccessDenied"))
+                        .body("ErrorResponse.Error.Message", startsWith("Root user credentials cannot call")));
+
+        assertEquals(List.of("STS DENY: caller=arn:aws:iam::" + MANAGEMENT + ":root action=sts:AssumeRoot target="
+                + memberAccount + ", Root user credentials cannot call sts:AssumeRoot. Call it as an IAM user or"
+                + " role with the sts:AssumeRoot permission."), logged);
     }
 }

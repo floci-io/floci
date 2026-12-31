@@ -1,5 +1,7 @@
 package io.floci.aws.services.s3;
 
+import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.AccessKeyUploads;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -28,6 +30,7 @@ import static io.floci.aws.testing.GatewayEndpointFixtures.routeThroughTheEndpoi
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
 
 /**
  * A request from a client whose route sends it through an S3 gateway endpoint carries what the IAM user guide says
@@ -242,6 +245,87 @@ class S3GatewayEndpointIntegrationTest {
         routeThroughTheEndpoint("""
                 {"Statement":[{"Effect":"Deny","Principal":"*","Action":"dynamodb:DescribeTable","Resource":"*"}]}""");
         dynamoDb(caller, "DescribeTable", describe).statusCode(400).body("__type", equalTo("AccessDeniedException"));
+    }
+
+    /**
+     * A batch delete through a VPC access point is served from the access point's VPC, through the gateway endpoint
+     * its client's route sends it through, as a read is, and refused from outside it.
+     */
+    @Test
+    void aBatchDeleteThroughAVpcAccessPointIsServedFromItsVpc() {
+        String bucket = bucketHoldingAnObject();
+        String alias = vpcAccessPoint(bucket);
+
+        deleteObjects(alias).statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+
+        routeThroughTheEndpoint(null);
+        given().header("Authorization", OWNER).when().get("/" + alias + "/object.txt").then().statusCode(200);
+        deleteObjects(alias).statusCode(200).body(containsString("<Key>object.txt</Key>"))
+                .body(not(containsString("<Error>")));
+        given().header("Authorization", OWNER).when().get("/" + bucket + "/object.txt").then().statusCode(404);
+    }
+
+    /**
+     * A browser POST upload through a VPC access point is served as the operation it is checked as, so it is taken
+     * from the access point's VPC, through the gateway endpoint its client's route sends it through, and refused from
+     * outside it.
+     */
+    @Test
+    void aBrowserUploadThroughAVpcAccessPointIsServedFromItsVpc() {
+        String bucket = bucketHoldingAnObject();
+        String alias = vpcAccessPoint(bucket);
+
+        AccessKeyUploads.postUpload(alias, "posted.txt", ACCOUNT, "secret").then().statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
+
+        routeThroughTheEndpoint(null);
+        AccessKeyUploads.postUpload(alias, "posted.txt", ACCOUNT, "secret").then().statusCode(204);
+        given().header("Authorization", OWNER).when().get("/" + bucket + "/posted.txt").then().statusCode(200)
+                .body(equalTo("uploaded through a POST form"));
+    }
+
+    /**
+     * A CORS preflight through a VPC access point runs no action, and is routed as a request to the access point's
+     * service: the bucket's CORS rules answer it from the access point's VPC, through the gateway endpoint its client's
+     * route sends it through, and it is refused from outside it.
+     */
+    @Test
+    void aCorsPreflightThroughAVpcAccessPointIsServedFromItsVpc() {
+        String bucket = bucketHoldingAnObject();
+        given().header("Authorization", OWNER).contentType("application/xml")
+                .body("<CORSConfiguration><CORSRule><AllowedOrigin>https://example.com</AllowedOrigin>"
+                        + "<AllowedMethod>GET</AllowedMethod></CORSRule></CORSConfiguration>")
+                .when().put("/" + bucket + "?cors").then().statusCode(200);
+        String alias = vpcAccessPoint(bucket);
+
+        preflight(alias).statusCode(403).body("Error.Code", equalTo("AccessDenied"));
+
+        routeThroughTheEndpoint(null);
+        preflight(alias).statusCode(200).header("Access-Control-Allow-Origin", "https://example.com");
+    }
+
+    private static ValidatableResponse preflight(String bucket) {
+        return given().header("Origin", "https://example.com").header("Access-Control-Request-Method", "GET")
+                .when().options("/" + bucket + "/object.txt").then();
+    }
+
+    private static ValidatableResponse deleteObjects(String bucket) {
+        return given().header("Authorization", OWNER).contentType("application/xml")
+                .body("<Delete><Object><Key>object.txt</Key></Object></Delete>")
+                .when().post("/" + bucket + "?delete").then();
+    }
+
+    /** An access point on {@code bucket} confined to the test client's VPC. */
+    private String vpcAccessPoint(String bucket) {
+        String name = "vpc-" + UUID.randomUUID().toString().substring(0, 8);
+        String created = given().header("Authorization", OWNER).header("x-amz-account-id", ACCOUNT)
+                .contentType("application/xml")
+                .body("<CreateAccessPointRequest><Bucket>" + bucket + "</Bucket><VpcConfiguration><VpcId>" + VPC
+                        + "</VpcId></VpcConfiguration></CreateAccessPointRequest>")
+                .when().put("/v20180820/accesspoint/" + name).then().statusCode(200).extract().asString();
+        cleanup.register(() -> given().header("Authorization", OWNER).header("x-amz-account-id", ACCOUNT)
+                .delete("/v20180820/accesspoint/" + name));
+        return XmlParser.extractFirst(created, "Alias", null);
     }
 
     private ValidatableResponse read(String bucket, UserCredentials keys) {

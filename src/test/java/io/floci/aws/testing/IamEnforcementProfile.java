@@ -22,8 +22,9 @@ import java.util.Map;
  *   <li>{@code floci.services.organizations.scp-enforcement-enabled=true} caps a member account's
  *   permissions with the SCPs its organization attaches.
  *   {@code ScpEnforcementLeaveOrganizationIntegrationTest},
- *   {@code ScpEnforcementOrganizationContextIntegrationTest} and
- *   {@code DynamoDbTransactionPolicyBoundaryIntegrationTest} rely on it: each creates an
+ *   {@code ScpEnforcementOrganizationContextIntegrationTest},
+ *   {@code DynamoDbTransactionPolicyBoundaryIntegrationTest} and
+ *   {@code ResourceGroupsTaggingEnforcementIntegrationTest} rely on it: each creates an
  *   organization, enables SCPs on its root and attaches a deny that reaches a member account.</li>
  *   <li>{@code floci.partitions.allow-unknown-regions=true} gives a region label no partition
  *   publishes a namespace of its own, where it is otherwise refused.
@@ -39,11 +40,15 @@ import java.util.Map;
  *   boundary for the delegation partner account {@code 000000000001}.
  *   {@code DelegationRoleBoundaryEnforcementIntegrationTest} relies on it, to see the condition key a
  *   delegated role write publishes.</li>
+ *   <li>{@code floci.services.kms.attestation} trusts the root certificate {@link NitroAttestation} signs
+ *   attestation documents under, and maps one value of PCR8 to Amazon ECS.
+ *   {@code KmsAttestationEnforcementIntegrationTest} relies on it, to see the condition keys such a document
+ *   gives. No other class here sends one.</li>
  * </ul>
  *
  * <p>SCP enforcement is inert for every other class. An SCP only applies to a member account of an
  * organization whose root has SCPs enabled, and the management account is exempt, as in AWS. The
- * three classes above are the only ones here that create an organization, each under a management
+ * four classes above are the only ones here that create an organization, each under a management
  * account of its own and removing it as it ends, so the SCP lookup finds no ceiling for any account
  * the others use and their decisions are the ones IAM enforcement alone makes.
  *
@@ -69,6 +74,10 @@ public class IamEnforcementProfile implements QuarkusTestProfile {
         overrides.put("floci.services.docdb.mock", "true");
         overrides.put("floci.services.iam.partner-permission-boundaries-path",
                 "src/test/resources/partner-permission-boundaries.json");
+        overrides.put("floci.services.kms.attestation.trusted-root-certificates-path",
+                NitroAttestation.create().save());
+        overrides.put("floci.services.kms.attestation.pcr8-service-names.\"" + "08".repeat(48) + "\"",
+                "ecs.amazonaws.com");
         return overrides;
     }
 

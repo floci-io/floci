@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerLogSink;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -25,11 +26,15 @@ public class CloudWatchLogsContainerLogSink implements ContainerLogSink {
     }
 
     @Override
-    public void ensureGroup(String accountId, String logGroup, String region) {
+    public void ensureGroup(String accountId, String logGroup, String kmsKeyArn, String region) {
         try {
-            cloudWatchLogsService.createLogGroupForAccount(accountId, logGroup, null, null, region);
-        } catch (AwsException ignored) {
-            // Already exists
+            cloudWatchLogsService.createLogGroupForAccount(accountId, logGroup, null, null, false, kmsKeyArn,
+                    region);
+        } catch (AwsException e) {
+            if (kmsKeyArn != null && "ResourceAlreadyExistsException".equals(e.getErrorCode())) {
+                RequestScopes.runAs(accountId, region,
+                        () -> cloudWatchLogsService.associateKmsKey(logGroup, kmsKeyArn, region));
+            }
         }
     }
 

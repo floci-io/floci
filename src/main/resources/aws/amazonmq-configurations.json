@@ -1,0 +1,390 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/activemq-version-management.md",
+      "https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/rabbitmq-version-management.md",
+      "https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/permitted-elements.md",
+      "https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/permitted-attributes.md",
+      "https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/permitted-collections.md",
+      "https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/child-element-details.md",
+      "https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/network-of-brokers.md",
+      "https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/configure-resource-limits.md"
+    ],
+    "fetcher": "tools/aws/fetch_amazonmq_configurations.py",
+    "retrieved": "2026-12-28",
+    "note": "The engine versions Amazon MQ offers, newest first, the elements an ActiveMQ configuration can hold with their attributes, null where the guide lists none, and the keys a section of a RabbitMQ configuration can set."
+  },
+  "engineVersions": {
+    "ACTIVEMQ": [
+      "5.19",
+      "5.18"
+    ],
+    "RABBITMQ": [
+      "4.3",
+      "4.2",
+      "3.13"
+    ]
+  },
+  "elements": {
+    "abortSlowAckConsumerStrategy": [
+      "abortConnection",
+      "checkPeriod",
+      "ignoreIdleConsumers",
+      "ignoreNetworkConsumers",
+      "maxSlowCount",
+      "maxSlowDuration",
+      "maxTimeSinceLastAck",
+      "name"
+    ],
+    "abortSlowConsumerStrategy": [
+      "abortConnection",
+      "checkPeriod",
+      "ignoreNetworkConsumers",
+      "maxSlowCount",
+      "maxSlowDuration",
+      "name"
+    ],
+    "authorizationEntries": null,
+    "authorizationEntry": [
+      "admin",
+      "queue",
+      "read",
+      "tempQueue",
+      "tempTopic",
+      "topic",
+      "write"
+    ],
+    "authorizationMap": null,
+    "authorizationPlugin": null,
+    "broker": [
+      "advisorySupport",
+      "allowTempAutoCreationOnSend",
+      "cacheTempDestinations",
+      "consumerSystemUsagePortion",
+      "dedicatedTaskRunner",
+      "deleteAllMessagesOnStartup",
+      "enableMessageExpirationOnActiveDurableSubs",
+      "keepDurableSubsActive",
+      "maxInflatedDataSize",
+      "maxPurgedDestinationsPerSweep",
+      "maxSchedulerRepeatAllowed",
+      "monitorConnectionSplits",
+      "offlineDurableSubscriberTaskSchedule",
+      "offlineDurableSubscriberTimeout",
+      "persistenceThreadPriority",
+      "persistent",
+      "populateJMSXUserID",
+      "producerSystemUsagePortion",
+      "rejectDurableConsumers",
+      "rollbackOnlyOnAsyncException",
+      "schedulePeriodForDestinationPurge",
+      "schedulerSupport",
+      "splitSystemUsageForProducersConsumers",
+      "taskRunnerPriority",
+      "timeBeforePurgeTempDestinations",
+      "useAuthenticatedPrincipalForJMSXUserID",
+      "useMirroredQueues",
+      "useTempMirroredQueues",
+      "useVirtualDestSubs",
+      "useVirtualDestSubsOnCreation",
+      "useVirtualTopics"
+    ],
+    "cachedMessageGroupMapFactory": [
+      "cacheSize"
+    ],
+    "clientIdFilterDispatchPolicy": null,
+    "compositeQueue": [
+      "concurrentSend",
+      "copyMessage",
+      "forwardOnly",
+      "name",
+      "sendWhenNotMatched"
+    ],
+    "compositeTopic": [
+      "concurrentSend",
+      "copyMessage",
+      "forwardOnly",
+      "name",
+      "sendWhenNotMatched"
+    ],
+    "conditionalNetworkBridgeFilterFactory": [
+      "rateDuration",
+      "rateLimit",
+      "replayDelay",
+      "replayWhenNoConsumers",
+      "selectorAware"
+    ],
+    "constantPendingMessageLimitStrategy": [
+      "limit"
+    ],
+    "deadLetterQueue": null,
+    "deadLetterStrategy": null,
+    "defaultEntry": null,
+    "destination": null,
+    "destinationInterceptors": null,
+    "destinationPolicy": null,
+    "destinations": null,
+    "discarding": [
+      "deadLetterQueue",
+      "enableAudit",
+      "expiration",
+      "maxAuditDepth",
+      "maxProducersToAudit",
+      "processExpired",
+      "processNonPersistent"
+    ],
+    "discardingDLQBrokerPlugin": [
+      "dropAll",
+      "dropOnly",
+      "dropTemporaryQueues",
+      "dropTemporaryTopics",
+      "reportInterval"
+    ],
+    "dispatchPolicy": null,
+    "fileCursor": null,
+    "fileDurableSubscriberCursor": null,
+    "fileQueueCursor": null,
+    "filteredDestination": [
+      "queue",
+      "selector",
+      "topic"
+    ],
+    "fixedCountSubscriptionRecoveryPolicy": [
+      "maximumSize"
+    ],
+    "fixedSizedSubscriptionRecoveryPolicy": [
+      "maximumSize",
+      "useSharedBuffer"
+    ],
+    "forcePersistencyModeBrokerPlugin": [
+      "persistenceFlag"
+    ],
+    "forwardTo": null,
+    "individualDeadLetterStrategy": [
+      "destinationPerDurableSubscriber",
+      "enableAudit",
+      "expiration",
+      "maxAuditDepth",
+      "maxProducersToAudit",
+      "processExpired",
+      "processNonPersistent",
+      "queuePrefix",
+      "queueSuffix",
+      "topicPrefix",
+      "topicSuffix",
+      "useQueueForQueueMessages",
+      "useQueueForTopicMessages"
+    ],
+    "kahaDB": null,
+    "lastImageSubscriptionRecoveryPolicy": null,
+    "map": null,
+    "memoryUsage": null,
+    "messageEvictionStrategy": null,
+    "messageGroupHashBucketFactory": [
+      "bucketCount",
+      "cacheSize"
+    ],
+    "messageGroupMapFactory": null,
+    "mirroredQueue": [
+      "copyMessage",
+      "postfix",
+      "prefix"
+    ],
+    "networkConnector": null,
+    "networkConnectors": null,
+    "noSubscriptionRecoveryPolicy": null,
+    "oldestMessageEvictionStrategy": [
+      "evictExpiredMessagesHighWatermark"
+    ],
+    "oldestMessageWithLowestPriorityEvictionStrategy": [
+      "evictExpiredMessagesHighWatermark"
+    ],
+    "pendingDurableSubscriberPolicy": null,
+    "pendingMessageLimitStrategy": null,
+    "pendingQueuePolicy": null,
+    "pendingSubscriberPolicy": null,
+    "persistenceAdapter": null,
+    "plugins": null,
+    "policyEntries": null,
+    "policyEntry": [
+      "advisoryForConsumed",
+      "advisoryForDelivery",
+      "advisoryForDiscardingMessages",
+      "advisoryForFastProducers",
+      "advisoryForSlowConsumers",
+      "advisoryWhenFull",
+      "allConsumersExclusiveByDefault",
+      "alwaysRetroactive",
+      "blockedProducerWarningInterval",
+      "consumersBeforeDispatchStarts",
+      "cursorMemoryHighWaterMark",
+      "doOptimzeMessageStorage",
+      "durableTopicPrefetch",
+      "enableAudit",
+      "expireMessagesPeriod",
+      "gcInactiveDestinations",
+      "gcWithNetworkConsumers",
+      "inactiveTimeoutBeforeGC",
+      "inactiveTimoutBeforeGC",
+      "includeBodyForAdvisory",
+      "lazyDispatch",
+      "maxAuditDepth",
+      "maxBrowsePageSize",
+      "maxDestinations",
+      "maxExpirePageSize",
+      "maxPageSize",
+      "maxProducersToAudit",
+      "maxQueueAuditDepth",
+      "memoryLimit",
+      "messageGroupMapFactoryType",
+      "minimumMessageSize",
+      "optimizeMessageStoreInFlightLimit",
+      "optimizedDispatch",
+      "persistJMSRedelivered",
+      "prioritizedMessages",
+      "producerFlowControl",
+      "queue",
+      "queueBrowserPrefetch",
+      "queuePrefetch",
+      "reduceMemoryFootprint",
+      "sendAdvisoryIfNoConsumers",
+      "sendDuplicateFromStoreToDLQ",
+      "sendFailIfNoSpace",
+      "sendFailIfNoSpaceAfterTimeout",
+      "storeUsageHighWaterMark",
+      "strictOrderDispatch",
+      "tempQueue",
+      "tempTopic",
+      "timeBeforeDispatchStarts",
+      "topic",
+      "topicPrefetch",
+      "useCache",
+      "useConsumerPriority",
+      "usePrefetchExtension"
+    ],
+    "policyMap": null,
+    "prefetchRatePendingMessageLimitStrategy": [
+      "multiplier"
+    ],
+    "priorityDispatchPolicy": null,
+    "priorityNetworkDispatchPolicy": null,
+    "queryBasedSubscriptionRecoveryPolicy": [
+      "query"
+    ],
+    "queue": [
+      "DLQ",
+      "physicalName"
+    ],
+    "redeliveryPlugin": [
+      "fallbackToDeadLetter",
+      "sendToDlqIfMaxRetriesExceeded"
+    ],
+    "redeliveryPolicy": [
+      "backOffMultiplier",
+      "collisionAvoidancePercent",
+      "initialRedeliveryDelay",
+      "maximumRedeliveries",
+      "maximumRedeliveryDelay",
+      "preDispatchCheck",
+      "queue",
+      "redeliveryDelay",
+      "tempQueue",
+      "tempTopic",
+      "topic",
+      "useCollisionAvoidance",
+      "useExponentialBackOff"
+    ],
+    "redeliveryPolicyEntries": null,
+    "redeliveryPolicyMap": null,
+    "retainedMessageSubscriptionRecoveryPolicy": null,
+    "roundRobinDispatchPolicy": null,
+    "sharedDeadLetterStrategy": [
+      "enableAudit",
+      "expiration",
+      "maxAuditDepth",
+      "maxProducersToAudit",
+      "processExpired",
+      "processNonPersistent"
+    ],
+    "simpleDispatchPolicy": null,
+    "simpleMessageGroupMapFactory": null,
+    "slowConsumerStrategy": null,
+    "statisticsBrokerPlugin": null,
+    "storeCursor": null,
+    "storeDurableSubscriberCursor": [
+      "immediatePriorityDispatch",
+      "useCache"
+    ],
+    "strictOrderDispatchPolicy": null,
+    "subscriptionRecoveryPolicy": null,
+    "systemUsage": null,
+    "tempDestinationAuthorizationEntry": [
+      "admin",
+      "queue",
+      "read",
+      "tempQueue",
+      "tempTopic",
+      "topic",
+      "write"
+    ],
+    "tempQueue": [
+      "DLQ",
+      "physicalName"
+    ],
+    "tempTopic": [
+      "DLQ",
+      "physicalName"
+    ],
+    "timeStampingBrokerPlugin": [
+      "futureOnly",
+      "processNetworkMessages",
+      "recoverDuration",
+      "ttlCeiling"
+    ],
+    "timedSubscriptionRecoveryPolicy": [
+      "zeroExpirationOverride"
+    ],
+    "topic": [
+      "DLQ",
+      "physicalName"
+    ],
+    "transportConnector": [
+      "name",
+      "rebalanceClusterClients",
+      "updateClusterClients",
+      "updateClusterClientsOnRemove"
+    ],
+    "transportConnectors": null,
+    "uniquePropertyMessageEvictionStrategy": [
+      "evictExpiredMessagesHighWatermark",
+      "propertyName"
+    ],
+    "virtualDestinationInterceptor": null,
+    "virtualDestinations": null,
+    "virtualTopic": [
+      "concurrentSend",
+      "dropOnResourceLimit",
+      "local",
+      "name",
+      "postfix",
+      "prefix",
+      "selectorAware",
+      "setOriginalDestination",
+      "transactedSend"
+    ],
+    "vmCursor": null,
+    "vmDurableCursor": null,
+    "vmQueueCursor": null,
+    "wrapped": null
+  },
+  "sectionKeys": [
+    "channel_max_per_node",
+    "cluster_exchange_limit",
+    "cluster_queue_limit",
+    "connection_max",
+    "consumer_max_per_channel",
+    "max_message_size",
+    "runtime_parameters.limits.shovel",
+    "vhost_max"
+  ]
+}

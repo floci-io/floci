@@ -785,6 +785,27 @@ class EventsCfnProvisionerTest {
         assertEquals("old-bus|original", previous.getPhysicalId());
     }
 
+    /** What the rule had before an earlier paused update changed it, unless the failed one could not be undone. */
+    @ParameterizedTest
+    @CsvSource(nullValues = "none", value = {"none, false, paused", "none, true, paused", "attempted, false, paused",
+            "attempted, true, attempted"})
+    void aFailedUpdateKeepsTheSnapshotOfAnEarlierPausedOne(String attempt, boolean undoFailed, String kept) {
+        StackResource previous = priorRule(true);
+        previous.getAttributes().put(CfnRollback.UPDATED_SINCE_PAUSE_ATTR, "true");
+        previous.getAttributes().put(RULE_TARGETS_SNAPSHOT_ATTR, "paused");
+        StackResource attempted = priorRule(true);
+        if (attempt != null) {
+            attempted.getAttributes().put(RULE_TARGETS_SNAPSHOT_ATTR, attempt);
+        }
+        if (undoFailed) {
+            attempted.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, "restore unavailable");
+        }
+
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+
+        assertEquals(kept, previous.getAttributes().get(RULE_TARGETS_SNAPSHOT_ATTR));
+    }
+
     @Test
     void aFailedRollbackWithoutAnAttemptSnapshotDoesNotReviveACommittedSnapshot() {
         StackResource previous = priorRule(true);
@@ -1178,6 +1199,26 @@ class EventsCfnProvisionerTest {
         assertEquals("arn:aws:events:us-east-1:000000000000:api-destination/orders-dest",
                 r.getAttributes().get("ArnForPolicy"));
         assertEquals("orders-dest", r.getAttributes().get("Name"));
+    }
+
+    @Test
+    void anInvocationRateLimitGivenAsAParameterReachesTheApiDestination() {
+        when(events.createApiDestination(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(priorApiDestination());
+        ObjectNode props = mapper.createObjectNode()
+                .put("Name", "orders-dest")
+                .put("ConnectionArn", "arn:aws:events:us-east-1:000000000000:connection/conn/111")
+                .put("InvocationEndpoint", "https://api.example.com/v1/orders")
+                .put("HttpMethod", "POST");
+        ObjectNode rateLimitRef = props.putObject("InvocationRateLimitPerSecond").put("Ref", "RateLimit");
+        ProvisionContext ctx = ctx(null);
+        when(ctx.engine().resolve(rateLimitRef)).thenReturn("10");
+
+        provisioner.provision(resource("AWS::Events::ApiDestination", "MyDestination"), props, ctx);
+
+        verify(events).createApiDestination("orders-dest", null,
+                "arn:aws:events:us-east-1:000000000000:connection/conn/111",
+                "https://api.example.com/v1/orders", "POST", 10, REGION);
     }
 
     @Test

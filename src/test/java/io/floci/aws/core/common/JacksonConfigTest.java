@@ -51,6 +51,12 @@ class JacksonConfigTest {
     }
 
     @Test
+    void theLargePayloadMapperHasNoStringLimitOfItsOwn() {
+        assertEquals(Integer.MAX_VALUE, JacksonConfig.largePayloadMapperBuilder().build().tokenStreamFactory()
+                .streamReadConstraints().getMaxStringLength());
+    }
+
+    @Test
     void jsonIsWrittenAsJackson2WroteIt() {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         // Declaration order, not alphabetical; enum names, not toString(); slashes unescaped; a surrogate pair

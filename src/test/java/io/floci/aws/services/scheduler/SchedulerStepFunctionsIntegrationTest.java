@@ -149,6 +149,25 @@ class SchedulerStepFunctionsIntegrationTest {
     }
 
     @Test
+    void aBlankInputGoesToTheDeadLetterQueueAndSeveralValuesStartAnExecution() {
+        String stateMachineArn = createPassStateMachine();
+        String dlqName = uniqueName("blank-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+
+        harness.fireOnce(stateMachineArn, " ", dlqName);
+
+        Message dead = harness.deadLetter(dlqUrl);
+        assertEquals("InvalidExecutionInput", attribute(dead, "ERROR_CODE"));
+        assertEquals("Invalid State Machine Execution Input: 'Invalid execution input.'",
+                attribute(dead, "ERROR_MESSAGE"));
+        assertEquals(0, harness.listExecutions(stateMachineArn).size());
+
+        harness.fireOnce(stateMachineArn, "{} {}", dlqName);
+
+        assertEquals(1, harness.listExecutions(stateMachineArn).size());
+    }
+
+    @Test
     void recurringScheduleStartsOneExecutionPerOccurrence() {
         String stateMachineArn = createPassStateMachine();
         String scheduleName = uniqueName("sfn-rate");

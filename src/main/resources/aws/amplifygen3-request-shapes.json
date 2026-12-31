@@ -1,0 +1,2366 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_amplifygen3_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "AcceptForkPullRequestDeployment": "AcceptForkPullRequestDeploymentRequest",
+    "CancelGradualRollout": "CancelGradualRolloutRequest",
+    "CreateApp": "CreateAppRequest",
+    "CreateDeployment": "CreateDeploymentRequest",
+    "CreateDomainAssociation": "CreateDomainAssociationRequest",
+    "CreateEnvironment": "CreateEnvironmentRequest",
+    "CreateIntegrationConfiguration": "CreateIntegrationConfigurationRequest",
+    "CreateIntegrationConnection": "CreateIntegrationConnectionRequest",
+    "CreateNetworkConnector": "CreateNetworkConnectorRequest",
+    "CreateSourceUpload": "CreateSourceUploadRequest",
+    "DeleteAlias": "DeleteAliasRequest",
+    "DeleteApp": "DeleteAppRequest",
+    "DeleteBackendFromApp": "DeleteBackendFromAppRequest",
+    "DeleteBranch": "DeleteBranchRequest",
+    "DeleteDeployment": "DeleteDeploymentRequest",
+    "DeleteDomainAssociation": "DeleteDomainAssociationRequest",
+    "DeleteEnvironment": "DeleteEnvironmentRequest",
+    "DeleteEnvironmentVariables": "DeleteEnvironmentVariablesRequest",
+    "DeleteGitConnection": "DeleteGitConnectionRequest",
+    "DeleteIdentityProviderConfig": "DeleteIdentityProviderConfigRequest",
+    "DeleteIntegrationConfiguration": "DeleteIntegrationConfigurationRequest",
+    "DeleteIntegrationConnection": "DeleteIntegrationConnectionRequest",
+    "DeleteNetworkConnector": "DeleteNetworkConnectorRequest",
+    "DeleteSourceUpload": "DeleteSourceUploadRequest",
+    "DisableAccessControl": "DisableAccessControlRequest",
+    "EnableAccessControl": "EnableAccessControlRequest",
+    "GetAccessControl": "GetAccessControlRequest",
+    "GetAlias": "GetAliasRequest",
+    "GetApiKey": "GetApiKeyRequest",
+    "GetApp": "GetAppRequest",
+    "GetBranch": "GetBranchRequest",
+    "GetDeployment": "GetDeploymentRequest",
+    "GetDomainAssociation": "GetDomainAssociationRequest",
+    "GetDomainConnectUrl": "GetDomainConnectUrlRequest",
+    "GetEnvironment": "GetEnvironmentRequest",
+    "GetEnvironmentsForNetworkConnector": "GetEnvironmentsForNetworkConnectorRequest",
+    "GetFile": "GetFileRequest",
+    "GetFolder": "GetFolderRequest",
+    "GetIdentityProviderConfig": "GetIdentityProviderConfigRequest",
+    "GetIntegrationConfiguration": "GetIntegrationConfigurationRequest",
+    "GetIntegrationConnection": "GetIntegrationConnectionRequest",
+    "GetNetworkConnector": "GetNetworkConnectorRequest",
+    "GetRestoreWindow": "GetRestoreWindowRequest",
+    "GetSourceUpload": "GetSourceUploadRequest",
+    "ListAccessControls": "ListAccessControlsRequest",
+    "ListAliases": "ListAliasesRequest",
+    "ListApiKeys": "ListApiKeysRequest",
+    "ListApps": "ListAppsRequest",
+    "ListBranches": "ListBranchesRequest",
+    "ListDeploymentsForApp": "ListDeploymentsForAppRequest",
+    "ListDeploymentsForEnvironment": "ListDeploymentsForEnvironmentRequest",
+    "ListDomainAssociationsForAccount": "ListDomainAssociationsForAccountRequest",
+    "ListDomainAssociationsForApp": "ListDomainAssociationsForAppRequest",
+    "ListEnvironmentVariables": "ListEnvironmentVariablesRequest",
+    "ListEnvironments": "ListEnvironmentsRequest",
+    "ListGitBranches": "ListGitBranchesRequest",
+    "ListGitConnections": "ListGitConnectionsRequest",
+    "ListIntegrationConfigurations": "ListIntegrationConfigurationsRequest",
+    "ListIntegrationConnections": "ListIntegrationConnectionsRequest",
+    "ListIntegrationTypes": "ListIntegrationTypesRequest",
+    "ListNetworkConnectors": "ListNetworkConnectorsRequest",
+    "ListPlanViolations": "ListPlanViolationsRequest",
+    "ListRepositories": "ListRepositoriesRequest",
+    "ListSourceUploads": "ListSourceUploadsRequest",
+    "ListTagsForResource": "ListTagsForResourceRequest",
+    "PutEnvironmentVariables": "PutEnvironmentVariablesRequest",
+    "PutIdentityProviderConfig": "PutIdentityProviderConfigRequest",
+    "ResetCache": "ResetCacheInput",
+    "RestoreBranch": "RestoreBranchRequest",
+    "ResumeBackend": "ResumeBackendRequest",
+    "RevokeApiKey": "RevokeApiKeyRequest",
+    "RotateIdentityProviderSecret": "RotateIdentityProviderSecretRequest",
+    "StartAuthorizationFlow": "StartAuthorizationFlowRequest",
+    "StartCacheRevalidation": "StartCacheRevalidationInput",
+    "TagResource": "TagResourceRequest",
+    "UntagResource": "UntagResourceRequest",
+    "UpdateAccessControl": "UpdateAccessControlRequest",
+    "UpdateAliasRouting": "UpdateAliasRoutingRequest",
+    "UpdateApp": "UpdateAppRequest",
+    "UpdateDomainAssociation": "UpdateDomainAssociationRequest",
+    "UpdateEnvironment": "UpdateEnvironmentRequest",
+    "UpdateIntegrationConfiguration": "UpdateIntegrationConfigurationRequest",
+    "UpdateNetworkConnector": "UpdateNetworkConnectorRequest"
+  },
+  "shapes": {
+    "AcceptForkPullRequestDeploymentRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName",
+        "CommitSha"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "CommitSha": "CommitSha",
+        "PullRequestNumber": "PullRequestNumber"
+      }
+    },
+    "AccessControlGrantType": {
+      "type": "string",
+      "enum": [
+        "CODE",
+        "CODE_WITH_PKCE"
+      ]
+    },
+    "AccessControlRule": {
+      "type": "structure",
+      "union": true,
+      "members": {
+        "AnyAuthenticatedUser": "Unit",
+        "UserClaims": "AccessRuleConditionList"
+      }
+    },
+    "AccessControlScope": {
+      "type": "string",
+      "enum": [
+        "ALL_DEPLOYMENTS",
+        "NON_ACTIVE_DEPLOYMENTS"
+      ]
+    },
+    "AccessControlTokenType": {
+      "type": "string",
+      "enum": [
+        "ID",
+        "ACCESS"
+      ]
+    },
+    "AccessLogConfigRequest": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogsConfig": "CloudWatchLogsDeliveryConfigRequest",
+        "S3Config": "S3DeliveryConfigRequest"
+      }
+    },
+    "AccessRuleCondition": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value"
+      ],
+      "members": {
+        "Key": "AccessRuleConditionKeyString",
+        "Operator": "AccessRuleOperator",
+        "Value": "AccessRuleConditionValueString"
+      }
+    },
+    "AccessRuleConditionKeyString": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "AccessRuleConditionList": {
+      "type": "list",
+      "min": 1,
+      "max": 25,
+      "member": "AccessRuleCondition"
+    },
+    "AccessRuleConditionValueString": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    },
+    "AccessRuleOperator": {
+      "type": "string",
+      "enum": [
+        "EQUALS",
+        "CONTAINS",
+        "BEGINS_WITH",
+        "ENDS_WITH"
+      ]
+    },
+    "AliasArn": {
+      "type": "string",
+      "min": 1,
+      "max": 512
+    },
+    "AliasName": {
+      "type": "string",
+      "min": 2,
+      "max": 128,
+      "pattern": "[a-z0-9][a-z0-9-]*[a-z0-9]"
+    },
+    "AliasRouting": {
+      "type": "structure",
+      "required": [
+        "AliasArn"
+      ],
+      "members": {
+        "AliasArn": "AliasArn"
+      }
+    },
+    "ApiKeyId": {
+      "type": "string",
+      "min": 1,
+      "max": 64
+    },
+    "ApiKeyStatus": {
+      "type": "string",
+      "enum": [
+        "ACTIVE",
+        "INACTIVE"
+      ]
+    },
+    "AppBackendRequest": {
+      "type": "structure",
+      "members": {
+        "MigrationsDirectory": "AppBackendRequestMigrationsDirectoryString"
+      }
+    },
+    "AppBackendRequestMigrationsDirectoryString": {
+      "type": "string",
+      "min": 0,
+      "max": 256
+    },
+    "AppBuildConfigRequest": {
+      "type": "structure",
+      "members": {
+        "InstallCommand": "AppBuildConfigRequestInstallCommandString",
+        "BuildCommand": "AppBuildConfigRequestBuildCommandString",
+        "RootDirectory": "AppBuildConfigRequestRootDirectoryString",
+        "OutputDirectory": "AppBuildConfigRequestOutputDirectoryString"
+      }
+    },
+    "AppBuildConfigRequestBuildCommandString": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    },
+    "AppBuildConfigRequestInstallCommandString": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    },
+    "AppBuildConfigRequestOutputDirectoryString": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "AppBuildConfigRequestRootDirectoryString": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "AppEnvironmentType": {
+      "type": "string",
+      "enum": [
+        "PRODUCTION",
+        "PREVIEW"
+      ]
+    },
+    "AppGitHubSourceRequest": {
+      "type": "structure",
+      "required": [
+        "RepositoryUrl",
+        "ProductionBranch"
+      ],
+      "members": {
+        "RepositoryUrl": "AppGitHubSourceRequestRepositoryUrlString",
+        "ProductionBranch": "AppGitHubSourceRequestProductionBranchString"
+      }
+    },
+    "AppGitHubSourceRequestProductionBranchString": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "AppGitHubSourceRequestRepositoryUrlString": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "AppGitLabSourceRequest": {
+      "type": "structure",
+      "required": [
+        "RepositoryUrl",
+        "Owner",
+        "ProductionBranch"
+      ],
+      "members": {
+        "RepositoryUrl": "AppGitLabSourceRequestRepositoryUrlString",
+        "Owner": "AppGitLabSourceRequestOwnerString",
+        "ProductionBranch": "AppGitLabSourceRequestProductionBranchString"
+      }
+    },
+    "AppGitLabSourceRequestOwnerString": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "[a-zA-Z0-9._-]+"
+    },
+    "AppGitLabSourceRequestProductionBranchString": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "AppGitLabSourceRequestRepositoryUrlString": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "AppName": {
+      "type": "string",
+      "min": 1,
+      "max": 40
+    },
+    "AppSourceConfigRequest": {
+      "type": "structure",
+      "union": true,
+      "members": {
+        "GitHubSource": "AppGitHubSourceRequest",
+        "GitLabSource": "AppGitLabSourceRequest"
+      }
+    },
+    "AppUpdateBuildConfigRequest": {
+      "type": "structure",
+      "members": {
+        "InstallCommand": "AppUpdateBuildConfigRequestInstallCommandString",
+        "BuildCommand": "AppUpdateBuildConfigRequestBuildCommandString",
+        "RootDirectory": "AppUpdateBuildConfigRequestRootDirectoryString",
+        "OutputDirectory": "AppUpdateBuildConfigRequestOutputDirectoryString"
+      }
+    },
+    "AppUpdateBuildConfigRequestBuildCommandString": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    },
+    "AppUpdateBuildConfigRequestInstallCommandString": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    },
+    "AppUpdateBuildConfigRequestOutputDirectoryString": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "AppUpdateBuildConfigRequestRootDirectoryString": {
+      "type": "string",
+      "min": 0,
+      "max": 256
+    },
+    "AppUpdateGitHubSourceRequest": {
+      "type": "structure",
+      "required": [
+        "RepositoryUrl"
+      ],
+      "members": {
+        "RepositoryUrl": "AppUpdateGitHubSourceRequestRepositoryUrlString"
+      }
+    },
+    "AppUpdateGitHubSourceRequestRepositoryUrlString": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "AppUpdateGitLabSourceRequest": {
+      "type": "structure",
+      "required": [
+        "RepositoryUrl",
+        "Owner"
+      ],
+      "members": {
+        "RepositoryUrl": "AppUpdateGitLabSourceRequestRepositoryUrlString",
+        "Owner": "AppUpdateGitLabSourceRequestOwnerString"
+      }
+    },
+    "AppUpdateGitLabSourceRequestOwnerString": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "[a-zA-Z0-9._-]+"
+    },
+    "AppUpdateGitLabSourceRequestRepositoryUrlString": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "AppUpdateSourceConfigRequest": {
+      "type": "structure",
+      "union": true,
+      "members": {
+        "GitHubSource": "AppUpdateGitHubSourceRequest",
+        "GitLabSource": "AppUpdateGitLabSourceRequest",
+        "NoSource": "NoSource"
+      }
+    },
+    "AppUpdateWebConfigRequest": {
+      "type": "structure",
+      "members": {
+        "BuildConfig": "AppUpdateBuildConfigRequest"
+      }
+    },
+    "AppWebConfigRequest": {
+      "type": "structure",
+      "members": {
+        "BuildConfig": "AppBuildConfigRequest"
+      }
+    },
+    "AuthConfigDocument": {
+      "type": "string",
+      "min": 2,
+      "max": 32768
+    },
+    "BedrockConfiguration": {
+      "type": "structure",
+      "required": [
+        "RegionName"
+      ],
+      "members": {
+        "RegionName": "BedrockConfigurationRegionNameString",
+        "ModelId": "BedrockConfigurationModelIdString"
+      }
+    },
+    "BedrockConfigurationModelIdString": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "BedrockConfigurationRegionNameString": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[a-z]{2}(-[a-z]+)+-\\d"
+    },
+    "BranchArn": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "arn:(aws|aws-cn|aws-us-gov):amplifygen3:[a-z0-9-]+:[0-9]{12}:app/[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?/environment/[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?/branch/[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+    },
+    "BranchMatchPatterns": {
+      "type": "list",
+      "min": 1,
+      "max": 50,
+      "member": "BranchMatchPatternsMemberString"
+    },
+    "BranchMatchPatternsMemberString": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "BranchName": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+    },
+    "CacheTag": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "CacheTagList": {
+      "type": "list",
+      "min": 1,
+      "max": 128,
+      "member": "CacheTag"
+    },
+    "CancelGradualRolloutRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName",
+        "AliasName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "AliasName": "AliasName"
+      }
+    },
+    "ClientToken": {
+      "type": "string",
+      "min": 1,
+      "max": 64
+    },
+    "CloudWatchLogsDeliveryConfigRequest": {
+      "type": "structure",
+      "required": [
+        "Status"
+      ],
+      "members": {
+        "Status": "CloudWatchLogsDeliveryStatus",
+        "SamplingRate": "SamplingPercentage"
+      }
+    },
+    "CloudWatchLogsDeliveryStatus": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "DISABLED"
+      ]
+    },
+    "CommitSha": {
+      "type": "string",
+      "min": 40,
+      "max": 40,
+      "pattern": "[0-9a-f]{40}"
+    },
+    "ConnectionId": {
+      "type": "string",
+      "min": 1,
+      "max": 64
+    },
+    "CookieMaxAgeSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 604800
+    },
+    "CreateAppRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "DefaultEnvironmentsConfiguration"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "SourceConfig": "AppSourceConfigRequest",
+        "Web": "AppWebConfigRequest",
+        "Backend": "AppBackendRequest",
+        "DefaultEnvironmentsConfiguration": "DefaultEnvironmentsConfiguration",
+        "Tags": "TagMap"
+      }
+    },
+    "CreateDeploymentRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "SourceConfig": "DeploymentSourceConfigRequest",
+        "Description": "Description",
+        "Tags": "TagMap",
+        "BranchArn": "BranchArn",
+        "PublishableKeyAction": "PublishableKeyAction"
+      }
+    },
+    "CreateDomainAssociationRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "DomainName",
+        "Routing",
+        "DnsManagementType"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "DomainName": "CustomDomainName",
+        "Routing": "Routing",
+        "DnsManagementType": "DnsManagementType",
+        "Tags": "TagMap"
+      }
+    },
+    "CreateEnvironmentRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName",
+        "EnvironmentRoleArn"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "EnvironmentRoleArn": "EnvironmentRoleArn",
+        "EnvironmentRolePermissionMode": "EnvironmentRolePermissionMode",
+        "SourceConfig": "EnvironmentSourceConfigRequest",
+        "GradualRolloutConfig": "GradualRolloutConfig",
+        "Tags": "TagMap",
+        "Web": "EnvironmentWebConfigRequest",
+        "NetworkConfig": "EnvironmentNetworkConfigRequest",
+        "Backend": "EnvironmentBackendConfigRequest"
+      }
+    },
+    "CreateIntegrationConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "IntegrationName",
+        "IntegrationTypeId"
+      ],
+      "members": {
+        "IntegrationName": "IntegrationName",
+        "IntegrationTypeId": "IntegrationTypeId",
+        "ResourceConfiguration": "ResourceConfiguration",
+        "Tags": "TagMap",
+        "EnvironmentVariables": "IntegrationEnvironmentVariableInputList"
+      }
+    },
+    "CreateIntegrationConnectionRequest": {
+      "type": "structure",
+      "required": [
+        "IntegrationArn",
+        "EnvironmentArn"
+      ],
+      "members": {
+        "IntegrationArn": "IntegrationArn",
+        "EnvironmentArn": "EnvironmentArn"
+      }
+    },
+    "CreateNetworkConnectorRequest": {
+      "type": "structure",
+      "required": [
+        "NetworkConnectorName",
+        "SubnetIds",
+        "SecurityGroupIds",
+        "NetworkConnectorRoleArn"
+      ],
+      "members": {
+        "NetworkConnectorName": "NetworkConnectorName",
+        "SubnetIds": "SubnetIdList",
+        "SecurityGroupIds": "SecurityGroupIdList",
+        "NetworkConnectorRoleArn": "NetworkConnectorRoleArn",
+        "Tags": "TagMap"
+      }
+    },
+    "CreateSourceUploadRequest": {
+      "type": "structure",
+      "required": [
+        "ZipUpload"
+      ],
+      "members": {
+        "ZipUpload": "ZipUploadRequest"
+      }
+    },
+    "CustomConfiguration": {
+      "type": "structure",
+      "members": {
+        "ResourceArn": "CustomConfigurationResourceArnString"
+      }
+    },
+    "CustomConfigurationResourceArnString": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "CustomDomainName": {
+      "type": "string",
+      "min": 4,
+      "max": 64,
+      "pattern": "([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.){1,31}[a-z]{2,}"
+    },
+    "DatabaseCloudWatchLogsDeliveryConfigRequest": {
+      "type": "structure",
+      "required": [
+        "Status"
+      ],
+      "members": {
+        "Status": "DatabaseCloudWatchLogsDeliveryStatus",
+        "SamplingRate": "SamplingPercentage"
+      }
+    },
+    "DatabaseCloudWatchLogsDeliveryStatus": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "DISABLED"
+      ]
+    },
+    "DatabaseConfigRequest": {
+      "type": "structure",
+      "members": {
+        "MaxBackendCapacityUnits": "DatabaseConfigRequestMaxBackendCapacityUnitsInteger",
+        "BackupRetentionDays": "DatabaseConfigRequestBackupRetentionDaysInteger"
+      }
+    },
+    "DatabaseConfigRequestBackupRetentionDaysInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 35
+    },
+    "DatabaseConfigRequestMaxBackendCapacityUnitsInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 256
+    },
+    "DatabaseLogConfigRequest": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogsConfig": "DatabaseCloudWatchLogsDeliveryConfigRequest",
+        "S3Config": "DatabaseS3DeliveryConfigRequest"
+      }
+    },
+    "DatabaseS3DeliveryConfigRequest": {
+      "type": "structure",
+      "required": [
+        "Status"
+      ],
+      "members": {
+        "Status": "DatabaseS3DeliveryStatus",
+        "SamplingRate": "SamplingPercentage",
+        "BucketArn": "DatabaseS3DeliveryConfigRequestBucketArnString"
+      }
+    },
+    "DatabaseS3DeliveryConfigRequestBucketArnString": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "arn:(aws|aws-cn|aws-us-gov):s3:::[a-z0-9][a-z0-9.-]*"
+    },
+    "DatabaseS3DeliveryStatus": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "DISABLED"
+      ]
+    },
+    "DefaultEnvironmentConfiguration": {
+      "type": "structure",
+      "required": [
+        "EnvironmentType",
+        "EnvironmentPermissionsConfig"
+      ],
+      "members": {
+        "EnvironmentType": "AppEnvironmentType",
+        "EnvironmentPermissionsConfig": "EnvironmentPermissionsConfigRequest",
+        "EnvironmentNetworkConfig": "EnvironmentNetworkConfigRequest",
+        "Backend": "EnvironmentBackendConfigRequest"
+      }
+    },
+    "DefaultEnvironmentsConfiguration": {
+      "type": "list",
+      "min": 2,
+      "max": 2,
+      "member": "DefaultEnvironmentConfiguration"
+    },
+    "DeleteAliasRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName",
+        "AliasName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "AliasName": "AliasName"
+      }
+    },
+    "DeleteAppRequest": {
+      "type": "structure",
+      "required": [
+        "AppName"
+      ],
+      "members": {
+        "AppName": "AppName"
+      }
+    },
+    "DeleteBackendFromAppRequest": {
+      "type": "structure",
+      "required": [
+        "AppName"
+      ],
+      "members": {
+        "AppName": "AppName"
+      }
+    },
+    "DeleteBranchRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName",
+        "BranchName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "BranchName": "BranchName"
+      }
+    },
+    "DeleteDeploymentRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName",
+        "DeploymentId"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "DeploymentId": "DeploymentId"
+      }
+    },
+    "DeleteDomainAssociationRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "DomainName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "DomainName": "CustomDomainName"
+      }
+    },
+    "DeleteEnvironmentRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName"
+      }
+    },
+    "DeleteEnvironmentVariablesRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName",
+        "Keys"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "Keys": "EnvironmentVariableKeyList"
+      }
+    },
+    "DeleteGitConnectionRequest": {
+      "type": "structure",
+      "required": [
+        "Provider",
+        "Owner"
+      ],
+      "members": {
+        "Provider": "GitProvider",
+        "Owner": "GitOwnerName"
+      }
+    },
+    "DeleteIdentityProviderConfigRequest": {
+      "type": "structure",
+      "required": [
+        "AppName"
+      ],
+      "members": {
+        "AppName": "AppName"
+      }
+    },
+    "DeleteIntegrationConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "IntegrationName"
+      ],
+      "members": {
+        "IntegrationName": "IntegrationName"
+      }
+    },
+    "DeleteIntegrationConnectionRequest": {
+      "type": "structure",
+      "required": [
+        "ConnectionId"
+      ],
+      "members": {
+        "ConnectionId": "ConnectionId"
+      }
+    },
+    "DeleteNetworkConnectorRequest": {
+      "type": "structure",
+      "required": [
+        "NetworkConnectorName"
+      ],
+      "members": {
+        "NetworkConnectorName": "NetworkConnectorName"
+      }
+    },
+    "DeleteSourceUploadRequest": {
+      "type": "structure",
+      "required": [
+        "SourceUploadId"
+      ],
+      "members": {
+        "SourceUploadId": "SourceUploadId"
+      }
+    },
+    "DeploymentGitSourceRequest": {
+      "type": "structure",
+      "required": [
+        "GitRef"
+      ],
+      "members": {
+        "GitRef": "DeploymentGitSourceRequestGitRefString"
+      }
+    },
+    "DeploymentGitSourceRequestGitRefString": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "DeploymentId": {
+      "type": "string",
+      "min": 10,
+      "max": 10,
+      "pattern": "[a-z0-9]{10}"
+    },
+    "DeploymentManualUploadSourceRequest": {
+      "type": "structure",
+      "required": [
+        "SourceUploadId",
+        "SourceType"
+      ],
+      "members": {
+        "SourceUploadId": "SourceUploadId",
+        "SourceType": "SourceType"
+      }
+    },
+    "DeploymentSourceConfigRequest": {
+      "type": "structure",
+      "union": true,
+      "members": {
+        "GitSource": "DeploymentGitSourceRequest",
+        "ManualUploadSource": "DeploymentManualUploadSourceRequest"
+      }
+    },
+    "DeploymentTriggerEvent": {
+      "type": "string",
+      "enum": [
+        "PUSH",
+        "PULL_REQUEST",
+        "FORK_PULL_REQUEST"
+      ]
+    },
+    "DeploymentTriggerEvents": {
+      "type": "list",
+      "member": "DeploymentTriggerEvent"
+    },
+    "Description": {
+      "type": "string",
+      "min": 0,
+      "max": 256
+    },
+    "Digest": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "DisableAccessControlRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName"
+      }
+    },
+    "DnsManagementType": {
+      "type": "string",
+      "enum": [
+        "ROUTE_53",
+        "MANUAL",
+        "NS_DELEGATION"
+      ]
+    },
+    "DomainConnectCallbackUrl": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "https://[^\\s\\p{C}]+"
+    },
+    "DsqlConfiguration": {
+      "type": "structure",
+      "required": [
+        "ClusterArn",
+        "DatabaseUser"
+      ],
+      "members": {
+        "ClusterArn": "DsqlConfigurationClusterArnString",
+        "DatabaseUser": "DsqlConfigurationDatabaseUserString"
+      }
+    },
+    "DsqlConfigurationClusterArnString": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "DsqlConfigurationDatabaseUserString": {
+      "type": "string",
+      "min": 1,
+      "max": 63
+    },
+    "EnableAccessControlRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "Scope": "AccessControlScope",
+        "Rule": "AccessControlRule",
+        "ClientToken": "ClientToken"
+      }
+    },
+    "EnvironmentAliasConfig": {
+      "type": "structure",
+      "members": {
+        "RoutingMode": "EnvironmentAliasRoutingMode"
+      }
+    },
+    "EnvironmentAliasRoutingMode": {
+      "type": "string",
+      "enum": [
+        "AUTO_ROUTE_TO_LATEST",
+        "MANUAL"
+      ]
+    },
+    "EnvironmentArn": {
+      "type": "string",
+      "min": 1,
+      "max": 512
+    },
+    "EnvironmentBackendConfigRequest": {
+      "type": "structure",
+      "members": {
+        "Auth": "AuthConfigDocument",
+        "Database": "DatabaseConfigRequest"
+      }
+    },
+    "EnvironmentGitSourceRequest": {
+      "type": "structure",
+      "required": [
+        "BranchMatchPatterns"
+      ],
+      "members": {
+        "BranchMatchPatterns": "BranchMatchPatterns",
+        "DeploymentTriggerEvents": "DeploymentTriggerEvents"
+      }
+    },
+    "EnvironmentName": {
+      "type": "string",
+      "min": 1,
+      "max": 40
+    },
+    "EnvironmentNetworkConfigRequest": {
+      "type": "structure",
+      "members": {
+        "BuildNetworkConnectorArn": "NetworkConnectorArn",
+        "ComputeNetworkConnectorArn": "NetworkConnectorArn"
+      }
+    },
+    "EnvironmentPermissionsConfigRequest": {
+      "type": "structure",
+      "required": [
+        "ExecutionRoleArn"
+      ],
+      "members": {
+        "ExecutionRoleArn": "EnvironmentRoleArn",
+        "PermissionMode": "EnvironmentRolePermissionMode"
+      }
+    },
+    "EnvironmentRoleArn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048
+    },
+    "EnvironmentRolePermissionMode": {
+      "type": "string",
+      "enum": [
+        "FULL",
+        "SCOPED"
+      ]
+    },
+    "EnvironmentSourceConfigRequest": {
+      "type": "structure",
+      "union": true,
+      "members": {
+        "GitSource": "EnvironmentGitSourceRequest"
+      }
+    },
+    "EnvironmentUpdateBackendRequest": {
+      "type": "structure",
+      "members": {
+        "Auth": "AuthConfigDocument",
+        "Database": "DatabaseConfigRequest",
+        "DatabaseLogConfig": "DatabaseLogConfigRequest"
+      }
+    },
+    "EnvironmentUpdateNetworkConfigRequest": {
+      "type": "structure",
+      "members": {
+        "BuildNetworkConnectorArn": "OptionalNetworkConnectorArn",
+        "ComputeNetworkConnectorArn": "OptionalNetworkConnectorArn"
+      }
+    },
+    "EnvironmentUpdateSourceConfigRequest": {
+      "type": "structure",
+      "union": true,
+      "members": {
+        "GitSource": "EnvironmentGitSourceRequest",
+        "NoSource": "NoSource"
+      }
+    },
+    "EnvironmentUpdateWebConfigRequest": {
+      "type": "structure",
+      "members": {
+        "AccessLogConfig": "AccessLogConfigRequest",
+        "EnvironmentAliasConfig": "EnvironmentAliasConfig",
+        "SkewProtectionConfig": "SkewProtectionConfig"
+      }
+    },
+    "EnvironmentVariableComment": {
+      "type": "string",
+      "min": 0,
+      "max": 1024
+    },
+    "EnvironmentVariableInput": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value",
+        "Type"
+      ],
+      "members": {
+        "Key": "EnvironmentVariableKey",
+        "Value": "EnvironmentVariableValue",
+        "Type": "EnvironmentVariableType",
+        "Comment": "EnvironmentVariableComment",
+        "Scope": "EnvironmentVariableScope"
+      }
+    },
+    "EnvironmentVariableInputList": {
+      "type": "list",
+      "min": 1,
+      "member": "EnvironmentVariableInput"
+    },
+    "EnvironmentVariableKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[a-zA-Z]([a-zA-Z0-9_])*"
+    },
+    "EnvironmentVariableKeyList": {
+      "type": "list",
+      "min": 1,
+      "member": "EnvironmentVariableKey"
+    },
+    "EnvironmentVariableScope": {
+      "type": "string",
+      "enum": [
+        "BUILD",
+        "RUNTIME",
+        "ALL",
+        "BACKEND"
+      ]
+    },
+    "EnvironmentVariableType": {
+      "type": "string",
+      "enum": [
+        "PLAINTEXT",
+        "SENSITIVE"
+      ]
+    },
+    "EnvironmentVariableValue": {
+      "type": "string",
+      "min": 1,
+      "max": 4096
+    },
+    "EnvironmentWebConfigRequest": {
+      "type": "structure",
+      "members": {
+        "EnvironmentAliasConfig": "EnvironmentAliasConfig",
+        "SkewProtectionConfig": "SkewProtectionConfig"
+      }
+    },
+    "ExpirationPeriodSeconds": {
+      "type": "integer",
+      "min": 0,
+      "max": 31536000
+    },
+    "GetAccessControlRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName"
+      }
+    },
+    "GetAliasRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName",
+        "AliasName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "AliasName": "AliasName"
+      }
+    },
+    "GetApiKeyRequest": {
+      "type": "structure",
+      "required": [
+        "BranchArn",
+        "ApiKeyId"
+      ],
+      "members": {
+        "BranchArn": "BranchArn",
+        "ApiKeyId": "ApiKeyId"
+      }
+    },
+    "GetAppRequest": {
+      "type": "structure",
+      "required": [
+        "AppName"
+      ],
+      "members": {
+        "AppName": "AppName"
+      }
+    },
+    "GetBranchRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName",
+        "BranchName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "BranchName": "BranchName"
+      }
+    },
+    "GetDeploymentRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName",
+        "DeploymentId"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "DeploymentId": "DeploymentId"
+      }
+    },
+    "GetDomainAssociationRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "DomainName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "DomainName": "CustomDomainName"
+      }
+    },
+    "GetDomainConnectUrlRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "DomainName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "DomainName": "CustomDomainName",
+        "CallbackUrl": "DomainConnectCallbackUrl"
+      }
+    },
+    "GetEnvironmentRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName"
+      }
+    },
+    "GetEnvironmentsForNetworkConnectorRequest": {
+      "type": "structure",
+      "required": [
+        "NetworkConnectorName"
+      ],
+      "members": {
+        "NetworkConnectorName": "NetworkConnectorName",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "GetFileRequest": {
+      "type": "structure",
+      "required": [
+        "Provider",
+        "Owner",
+        "RepositoryPath",
+        "FilePath",
+        "Branch"
+      ],
+      "members": {
+        "Provider": "GitProvider",
+        "Owner": "GitOwnerName",
+        "RepositoryName": "GitRepositoryName",
+        "RepositoryPath": "GitRepositoryPath",
+        "FilePath": "GitFilePath",
+        "Branch": "GitBranchName"
+      }
+    },
+    "GetFolderRequest": {
+      "type": "structure",
+      "required": [
+        "Provider",
+        "Owner",
+        "RepositoryPath",
+        "FolderPath",
+        "Branch"
+      ],
+      "members": {
+        "Provider": "GitProvider",
+        "Owner": "GitOwnerName",
+        "RepositoryName": "GitRepositoryName",
+        "RepositoryPath": "GitRepositoryPath",
+        "FolderPath": "GitFilePath",
+        "Branch": "GitBranchName"
+      }
+    },
+    "GetIdentityProviderConfigRequest": {
+      "type": "structure",
+      "required": [
+        "AppName"
+      ],
+      "members": {
+        "AppName": "AppName"
+      }
+    },
+    "GetIntegrationConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "IntegrationName"
+      ],
+      "members": {
+        "IntegrationName": "IntegrationName"
+      }
+    },
+    "GetIntegrationConnectionRequest": {
+      "type": "structure",
+      "required": [
+        "ConnectionId"
+      ],
+      "members": {
+        "ConnectionId": "ConnectionId"
+      }
+    },
+    "GetNetworkConnectorRequest": {
+      "type": "structure",
+      "required": [
+        "NetworkConnectorName"
+      ],
+      "members": {
+        "NetworkConnectorName": "NetworkConnectorName"
+      }
+    },
+    "GetRestoreWindowRequest": {
+      "type": "structure",
+      "required": [
+        "BranchArn"
+      ],
+      "members": {
+        "BranchArn": "BranchArn"
+      }
+    },
+    "GetSourceUploadRequest": {
+      "type": "structure",
+      "required": [
+        "SourceUploadId"
+      ],
+      "members": {
+        "SourceUploadId": "SourceUploadId"
+      }
+    },
+    "GitBranchName": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    },
+    "GitFilePath": {
+      "type": "string",
+      "min": 1,
+      "max": 4096
+    },
+    "GitOwnerName": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "GitProvider": {
+      "type": "string",
+      "enum": [
+        "GITHUB",
+        "GITLAB"
+      ]
+    },
+    "GitRepositoryName": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "GitRepositoryPath": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    },
+    "GradualRolloutConfig": {
+      "type": "structure",
+      "union": true,
+      "members": {
+        "PresetConfig": "PresetConfig"
+      }
+    },
+    "IamIdentityCenterConfig": {
+      "type": "structure",
+      "members": {
+        "InstanceArn": "String",
+        "GroupId": "String"
+      }
+    },
+    "IdentityProviderConfigRequest": {
+      "type": "structure",
+      "union": true,
+      "members": {
+        "Oidc": "OidcConfig",
+        "IamIdentityCenter": "IamIdentityCenterConfig"
+      }
+    },
+    "IdentityProviderName": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[a-zA-Z][a-zA-Z0-9_-]*"
+    },
+    "IntegrationArn": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "IntegrationEnvironmentVariableInput": {
+      "type": "structure",
+      "required": [
+        "Key"
+      ],
+      "members": {
+        "Key": "EnvironmentVariableKey",
+        "KeyOverride": "EnvironmentVariableKey",
+        "Value": "EnvironmentVariableValue",
+        "Type": "EnvironmentVariableType"
+      }
+    },
+    "IntegrationEnvironmentVariableInputList": {
+      "type": "list",
+      "min": 0,
+      "max": 50,
+      "member": "IntegrationEnvironmentVariableInput"
+    },
+    "IntegrationEnvironmentVariableKeyList": {
+      "type": "list",
+      "min": 0,
+      "max": 50,
+      "member": "EnvironmentVariableKey"
+    },
+    "IntegrationName": {
+      "type": "string",
+      "min": 1,
+      "max": 140,
+      "pattern": "[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?"
+    },
+    "IntegrationTypeId": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "ListAccessControlsRequest": {
+      "type": "structure",
+      "required": [
+        "AppName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListAliasesRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "ListApiKeysRequest": {
+      "type": "structure",
+      "required": [
+        "BranchArn"
+      ],
+      "members": {
+        "BranchArn": "BranchArn",
+        "Status": "ApiKeyStatus",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListAppsRequest": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListBranchesRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "ListDeploymentsForAppRequest": {
+      "type": "structure",
+      "required": [
+        "AppName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListDeploymentsForEnvironmentRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListDomainAssociationsForAccountRequest": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListDomainAssociationsForAppRequest": {
+      "type": "structure",
+      "required": [
+        "AppName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListEnvironmentVariablesRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListEnvironmentsRequest": {
+      "type": "structure",
+      "required": [
+        "AppName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "ListGitBranchesRequest": {
+      "type": "structure",
+      "required": [
+        "Provider",
+        "Owner",
+        "RepositoryPath"
+      ],
+      "members": {
+        "Provider": "GitProvider",
+        "Owner": "GitOwnerName",
+        "RepositoryName": "GitRepositoryName",
+        "RepositoryPath": "GitRepositoryPath",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListGitConnectionsRequest": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListIntegrationConfigurationsRequest": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListIntegrationConnectionsRequest": {
+      "type": "structure",
+      "members": {
+        "IntegrationArn": "IntegrationArn",
+        "EnvironmentArn": "EnvironmentArn",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListIntegrationTypesRequest": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListNetworkConnectorsRequest": {
+      "type": "structure",
+      "members": {
+        "StatusFilter": "NetworkConnectorStatus",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListPlanViolationsRequest": {
+      "type": "structure",
+      "required": [
+        "TargetPlan"
+      ],
+      "members": {
+        "TargetPlan": "PlanTier",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListRepositoriesRequest": {
+      "type": "structure",
+      "required": [
+        "Provider",
+        "Owner"
+      ],
+      "members": {
+        "Provider": "GitProvider",
+        "Owner": "GitOwnerName",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListSourceUploadsRequest": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "ListTagsForResourceRequest": {
+      "type": "structure",
+      "required": [
+        "resourceArn"
+      ],
+      "members": {
+        "resourceArn": "ResourceArn"
+      }
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 50
+    },
+    "NetworkConnectorArn": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "arn:(aws|aws-cn|aws-us-gov):amplifygen3:[a-z0-9-]+:[0-9]{12}:network-connector/[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?"
+    },
+    "NetworkConnectorName": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?"
+    },
+    "NetworkConnectorRoleArn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "arn:(aws[a-zA-Z-]*)?:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+"
+    },
+    "NetworkConnectorStatus": {
+      "type": "string",
+      "enum": [
+        "CREATING",
+        "ACTIVE",
+        "CREATE_FAILED",
+        "UPDATING",
+        "UPDATE_FAILED",
+        "DELETING",
+        "DELETE_FAILED"
+      ]
+    },
+    "NextToken": {
+      "type": "string",
+      "min": 1,
+      "max": 2000
+    },
+    "NoSource": {
+      "type": "structure",
+      "members": {}
+    },
+    "OidcClientSecret": {
+      "type": "string",
+      "min": 1,
+      "max": 4096
+    },
+    "OidcConfig": {
+      "type": "structure",
+      "required": [
+        "IssuerUrl",
+        "ClientId",
+        "ClientSecret"
+      ],
+      "members": {
+        "IssuerUrl": "OidcConfigIssuerUrlString",
+        "ClientId": "OidcConfigClientIdString",
+        "ClientSecret": "OidcClientSecret",
+        "TokenType": "AccessControlTokenType",
+        "TokenValidations": "TokenValidationList",
+        "AuthorizationEndpoint": "OidcConfigAuthorizationEndpointString",
+        "TokenEndpoint": "OidcConfigTokenEndpointString",
+        "GrantType": "AccessControlGrantType",
+        "RefreshTokenStrategy": "RefreshTokenStrategy",
+        "AuthorizeRequestParams": "RequestParamsMap",
+        "TokenRequestParams": "RequestParamsMap"
+      }
+    },
+    "OidcConfigAuthorizationEndpointString": {
+      "type": "string",
+      "pattern": "https://.*"
+    },
+    "OidcConfigClientIdString": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "OidcConfigIssuerUrlString": {
+      "type": "string",
+      "min": 8,
+      "max": 2048,
+      "pattern": "https://.*"
+    },
+    "OidcConfigTokenEndpointString": {
+      "type": "string",
+      "pattern": "https://.*"
+    },
+    "OptionalNetworkConnectorArn": {
+      "type": "string",
+      "min": 0,
+      "max": 512,
+      "pattern": "(arn:(aws|aws-cn|aws-us-gov):amplifygen3:[a-z0-9-]+:[0-9]{12}:network-connector/[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?)?"
+    },
+    "PlanTier": {
+      "type": "string",
+      "enum": [
+        "PRO",
+        "BASIC"
+      ]
+    },
+    "PresetConfig": {
+      "type": "structure",
+      "required": [
+        "Preset"
+      ],
+      "members": {
+        "Preset": "RolloutPreset"
+      }
+    },
+    "PublishableKeyAction": {
+      "type": "string",
+      "enum": [
+        "REUSE",
+        "CREATE_NEW"
+      ]
+    },
+    "PullRequestNumber": {
+      "type": "string",
+      "min": 1,
+      "max": 16,
+      "pattern": "[0-9]+"
+    },
+    "PutEnvironmentVariablesRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName",
+        "EnvironmentVariables"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "EnvironmentVariables": "EnvironmentVariableInputList"
+      }
+    },
+    "PutIdentityProviderConfigRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "IdentityProviderName",
+        "IdentityProviderConfig"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "IdentityProviderName": "IdentityProviderName",
+        "IdentityProviderConfig": "IdentityProviderConfigRequest",
+        "ClientToken": "ClientToken"
+      }
+    },
+    "RedirectRouting": {
+      "type": "structure",
+      "required": [
+        "TargetUrl",
+        "StatusCode"
+      ],
+      "members": {
+        "TargetUrl": "RedirectTargetUrl",
+        "StatusCode": "RedirectStatusCode"
+      }
+    },
+    "RedirectStatusCode": {
+      "type": "string",
+      "enum": [
+        "HTTP_301",
+        "HTTP_302",
+        "HTTP_307",
+        "HTTP_308"
+      ]
+    },
+    "RedirectTargetUrl": {
+      "type": "string",
+      "min": 8,
+      "max": 2048,
+      "pattern": "https://.*"
+    },
+    "RefreshTokenStrategy": {
+      "type": "string",
+      "enum": [
+        "OFFLINE_ACCESS_SCOPE",
+        "NO_SCOPE"
+      ]
+    },
+    "RequestParamsMap": {
+      "type": "map",
+      "min": 0,
+      "max": 20,
+      "key": "String",
+      "value": "String"
+    },
+    "ResetCacheInput": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName",
+        "DeploymentId",
+        "CacheTags"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "DeploymentId": "DeploymentId",
+        "CacheTags": "CacheTagList"
+      }
+    },
+    "ResourceArn": {
+      "type": "string",
+      "min": 20,
+      "max": 512
+    },
+    "ResourceConfiguration": {
+      "type": "structure",
+      "union": true,
+      "members": {
+        "S3": "S3Configuration",
+        "Dsql": "DsqlConfiguration",
+        "Bedrock": "BedrockConfiguration",
+        "Custom": "CustomConfiguration"
+      }
+    },
+    "RestoreBranchRequest": {
+      "type": "structure",
+      "required": [
+        "BranchArn",
+        "RestoreToTime"
+      ],
+      "members": {
+        "BranchArn": "BranchArn",
+        "RestoreToTime": "Timestamp"
+      }
+    },
+    "ResumeBackendRequest": {
+      "type": "structure",
+      "required": [
+        "AppName"
+      ],
+      "members": {
+        "AppName": "AppName"
+      }
+    },
+    "RevokeApiKeyRequest": {
+      "type": "structure",
+      "required": [
+        "BranchArn",
+        "ApiKeyId"
+      ],
+      "members": {
+        "BranchArn": "BranchArn",
+        "ApiKeyId": "ApiKeyId"
+      }
+    },
+    "RolloutPreset": {
+      "type": "string",
+      "enum": [
+        "ALL_AT_ONCE",
+        "CANARY_10_PERCENT_5_MINUTES",
+        "CANARY_10_PERCENT_15_MINUTES",
+        "CANARY_10_PERCENT_30_MINUTES",
+        "LINEAR_10_PERCENT_EVERY_1_MINUTE",
+        "LINEAR_10_PERCENT_EVERY_3_MINUTES",
+        "LINEAR_10_PERCENT_EVERY_10_MINUTES"
+      ]
+    },
+    "RotateIdentityProviderSecretRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "ClientSecret"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "ClientSecret": "OidcClientSecret"
+      }
+    },
+    "Routing": {
+      "type": "structure",
+      "union": true,
+      "members": {
+        "alias": "AliasRouting",
+        "redirect": "RedirectRouting"
+      }
+    },
+    "RoutingConfig": {
+      "type": "list",
+      "min": 1,
+      "max": 1,
+      "member": "RoutingConfigEntry"
+    },
+    "RoutingConfigEntry": {
+      "type": "structure",
+      "required": [
+        "DeploymentId",
+        "Weight"
+      ],
+      "members": {
+        "DeploymentId": "DeploymentId",
+        "Weight": "RoutingConfigEntryWeightInteger"
+      }
+    },
+    "RoutingConfigEntryWeightInteger": {
+      "type": "integer",
+      "min": 0,
+      "max": 100
+    },
+    "S3Configuration": {
+      "type": "structure",
+      "required": [
+        "BucketArn"
+      ],
+      "members": {
+        "BucketArn": "S3ConfigurationBucketArnString"
+      }
+    },
+    "S3ConfigurationBucketArnString": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "S3DeliveryConfigRequest": {
+      "type": "structure",
+      "required": [
+        "Status"
+      ],
+      "members": {
+        "Status": "S3DeliveryStatus",
+        "SamplingRate": "SamplingPercentage",
+        "BucketArn": "S3DeliveryConfigRequestBucketArnString"
+      }
+    },
+    "S3DeliveryConfigRequestBucketArnString": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "arn:(aws|aws-cn|aws-us-gov):s3:::[a-z0-9][a-z0-9.-]*"
+    },
+    "S3DeliveryStatus": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "DISABLED"
+      ]
+    },
+    "SamplingPercentage": {
+      "type": "integer",
+      "min": 0,
+      "max": 100
+    },
+    "SecurityGroupId": {
+      "type": "string",
+      "min": 11,
+      "max": 20,
+      "pattern": "sg-[a-z0-9]+"
+    },
+    "SecurityGroupIdList": {
+      "type": "list",
+      "min": 1,
+      "max": 5,
+      "member": "SecurityGroupId"
+    },
+    "SkewProtectionConfig": {
+      "type": "structure",
+      "members": {
+        "Status": "SkewProtectionStatus",
+        "CookieMaxAgeSeconds": "CookieMaxAgeSeconds"
+      }
+    },
+    "SkewProtectionStatus": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "DISABLED"
+      ]
+    },
+    "SourceType": {
+      "type": "string",
+      "enum": [
+        "SOURCE_CODE",
+        "PREBUILT_ARTIFACT"
+      ]
+    },
+    "SourceUploadId": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[a-zA-Z0-9-]+"
+    },
+    "StartAuthorizationFlowRequest": {
+      "type": "structure",
+      "required": [
+        "Provider",
+        "RedirectUrl"
+      ],
+      "members": {
+        "Provider": "GitProvider",
+        "RedirectUrl": "String"
+      }
+    },
+    "StartCacheRevalidationInput": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName",
+        "DeploymentId",
+        "CacheTags"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "DeploymentId": "DeploymentId",
+        "CacheTags": "CacheTagList",
+        "ExpirationPeriodSeconds": "ExpirationPeriodSeconds"
+      }
+    },
+    "String": {
+      "type": "string"
+    },
+    "SubnetId": {
+      "type": "string",
+      "min": 15,
+      "max": 24,
+      "pattern": "subnet-[a-z0-9]+"
+    },
+    "SubnetIdList": {
+      "type": "list",
+      "min": 1,
+      "max": 16,
+      "member": "SubnetId"
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*"
+    },
+    "TagKeyList": {
+      "type": "list",
+      "min": 1,
+      "max": 50,
+      "member": "TagKey"
+    },
+    "TagMap": {
+      "type": "map",
+      "key": "TagMapKeyString",
+      "value": "TagMapValueString"
+    },
+    "TagMapKeyString": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[a-zA-Z0-9 _\\.:\\/=+\\-@]+"
+    },
+    "TagMapValueString": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "[a-zA-Z0-9 _\\.:\\/=+\\-@]*"
+    },
+    "TagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "resourceArn",
+        "Tags"
+      ],
+      "members": {
+        "resourceArn": "ResourceArn",
+        "Tags": "TagMap"
+      }
+    },
+    "Timestamp": {
+      "type": "timestamp"
+    },
+    "TokenValidationList": {
+      "type": "list",
+      "min": 0,
+      "max": 10,
+      "member": "String"
+    },
+    "Unit": {
+      "type": "structure",
+      "members": {}
+    },
+    "UntagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "resourceArn",
+        "TagKeys"
+      ],
+      "members": {
+        "resourceArn": "ResourceArn",
+        "TagKeys": "TagKeyList"
+      }
+    },
+    "UpdateAccessControlRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "Scope": "AccessControlScope",
+        "Rule": "AccessControlRule",
+        "ClientToken": "ClientToken"
+      }
+    },
+    "UpdateAliasRoutingRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName",
+        "AliasName",
+        "RoutingConfig"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "AliasName": "AliasName",
+        "RoutingConfig": "RoutingConfig",
+        "GradualRolloutConfig": "GradualRolloutConfig"
+      }
+    },
+    "UpdateAppRequest": {
+      "type": "structure",
+      "required": [
+        "AppName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "SourceConfig": "AppUpdateSourceConfigRequest",
+        "Web": "AppUpdateWebConfigRequest",
+        "Backend": "AppBackendRequest"
+      }
+    },
+    "UpdateDomainAssociationRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "DomainName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "DomainName": "CustomDomainName",
+        "Routing": "Routing"
+      }
+    },
+    "UpdateEnvironmentRequest": {
+      "type": "structure",
+      "required": [
+        "AppName",
+        "EnvironmentName"
+      ],
+      "members": {
+        "AppName": "AppName",
+        "EnvironmentName": "EnvironmentName",
+        "EnvironmentRoleArn": "EnvironmentRoleArn",
+        "EnvironmentRolePermissionMode": "EnvironmentRolePermissionMode",
+        "SourceConfig": "EnvironmentUpdateSourceConfigRequest",
+        "WafLogConfigs": "WafLogConfigRequestList",
+        "GradualRolloutConfig": "GradualRolloutConfig",
+        "Web": "EnvironmentUpdateWebConfigRequest",
+        "Backend": "EnvironmentUpdateBackendRequest",
+        "NetworkConfig": "EnvironmentUpdateNetworkConfigRequest"
+      }
+    },
+    "UpdateIntegrationConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "IntegrationName"
+      ],
+      "members": {
+        "IntegrationName": "IntegrationName",
+        "IntegrationTypeId": "IntegrationTypeId",
+        "ResourceConfiguration": "ResourceConfiguration",
+        "EnvironmentVariables": "IntegrationEnvironmentVariableInputList",
+        "RemoveEnvironmentVariableKeys": "IntegrationEnvironmentVariableKeyList"
+      }
+    },
+    "UpdateNetworkConnectorRequest": {
+      "type": "structure",
+      "required": [
+        "NetworkConnectorName"
+      ],
+      "members": {
+        "NetworkConnectorName": "NetworkConnectorName",
+        "SubnetIds": "SubnetIdList",
+        "SecurityGroupIds": "SecurityGroupIdList",
+        "NetworkConnectorRoleArn": "NetworkConnectorRoleArn"
+      }
+    },
+    "WafCloudWatchLogsDeliveryConfigRequest": {
+      "type": "structure",
+      "required": [
+        "Status"
+      ],
+      "members": {
+        "Status": "WafCloudWatchLogsDeliveryStatus",
+        "SamplingRate": "SamplingPercentage",
+        "Scope": "WafLogScope"
+      }
+    },
+    "WafCloudWatchLogsDeliveryStatus": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "DISABLED"
+      ]
+    },
+    "WafLogConfigRequest": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogsConfig": "WafCloudWatchLogsDeliveryConfigRequest",
+        "S3Config": "WafS3DeliveryConfigRequest"
+      }
+    },
+    "WafLogConfigRequestList": {
+      "type": "list",
+      "min": 1,
+      "max": 1,
+      "member": "WafLogConfigRequest"
+    },
+    "WafLogScope": {
+      "type": "string",
+      "enum": [
+        "ALL_REQUESTS",
+        "BLOCKED_ONLY"
+      ]
+    },
+    "WafS3DeliveryConfigRequest": {
+      "type": "structure",
+      "required": [
+        "Status"
+      ],
+      "members": {
+        "Status": "WafS3DeliveryStatus",
+        "SamplingRate": "SamplingPercentage",
+        "Scope": "WafLogScope",
+        "BucketArn": "WafS3DeliveryConfigRequestBucketArnString"
+      }
+    },
+    "WafS3DeliveryConfigRequestBucketArnString": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "arn:(aws|aws-cn|aws-us-gov):s3:::[a-z0-9][a-z0-9.-]*"
+    },
+    "WafS3DeliveryStatus": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "DISABLED"
+      ]
+    },
+    "ZipUploadRequest": {
+      "type": "structure",
+      "required": [
+        "Digest"
+      ],
+      "members": {
+        "Digest": "Digest"
+      }
+    }
+  }
+}

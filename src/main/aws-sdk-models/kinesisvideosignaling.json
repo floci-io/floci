@@ -1,0 +1,11 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "kinesisvideo"},
+ "operations": {
+  "getIceServerConfig": {"method": "POST", "uri": "/v1/get-ice-server-config", "input": "GetIceServerConfigRequest"},
+  "sendAlexaOfferToMaster": {"method": "POST", "uri": "/v1/send-alexa-offer-to-master", "input": "SendAlexaOfferToMasterRequest"}
+ },
+ "shapes": {
+  "GetIceServerConfigRequest": {"type": "structure", "members": {"ChannelARN": {"shape": "string"}, "ClientId": {"shape": "string"}, "Service": {"shape": "string"}, "Username": {"shape": "string"}}},
+  "SendAlexaOfferToMasterRequest": {"type": "structure", "members": {"ChannelARN": {"shape": "string"}, "SenderClientId": {"shape": "string"}, "MessagePayload": {"shape": "string"}}}
+ }
+}

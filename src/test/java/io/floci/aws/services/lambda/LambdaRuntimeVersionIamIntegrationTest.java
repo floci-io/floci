@@ -5,14 +5,13 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.LambdaException;
@@ -83,9 +82,7 @@ class LambdaRuntimeVersionIamIntegrationTest {
 
     private void create(LambdaClient owner, String name) {
         String role = AwsArnUtils.Arn.global("aws", "iam", ACCOUNT, "role/runtimes").toString();
-        owner.createFunction(r -> r.functionName(name).runtime("nodejs22.x").handler("index.handler").role(role)
-                .code(code -> code.zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip(
-                        "exports.handler = async () => 'ok';")))));
+        LambdaFunctionFixtures.createNodeJsFunction(owner, name, role);
         // The cleanup runs after the test has closed `owner`, so it opens a client of its own.
         cleanup.register(() -> {
             try (LambdaClient client = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, REGION, endpoint)) {

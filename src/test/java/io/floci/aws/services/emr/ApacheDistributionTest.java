@@ -47,7 +47,7 @@ class ApacheDistributionTest {
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
     // A layout that keeps no top-level jar and writes two files of its own, as ZooKeeper's and HBase's will.
     private static final ApacheDistribution.Layout LAYOUT = new ApacheDistribution.Layout("/usr/lib", "zookeeper",
-            Set.of("bin", "lib"), Set.of("LICENSE.txt"), false, List.of("lib/skipped/"), written());
+            Set.of("bin", "lib"), Set.of("LICENSE.txt"), Set.of(), List.of("lib/skipped/"), written());
 
     @TempDir
     Path downloads;
@@ -105,7 +105,8 @@ class ApacheDistributionTest {
     @Test
     void anotherFileItsLayoutWritesMakesAnotherImage() {
         ApacheDistribution.Layout other = new ApacheDistribution.Layout(LAYOUT.folder(), LAYOUT.name(),
-                LAYOUT.folders(), LAYOUT.files(), false, LAYOUT.leftOut(), Map.of("conf/zoo.cfg", "tickTime=3000\n"));
+                LAYOUT.folders(), LAYOUT.files(), Set.of(), LAYOUT.leftOut(),
+                Map.of("conf/zoo.cfg", "tickTime=3000\n"));
 
         assertNotEquals(distribution("AB".repeat(64)).identity(), new ApacheDistribution("Apache ZooKeeper", other,
                 List.of(url()), "SHA-512", "AB".repeat(64), "example.sha512", TIMEOUT, TIMEOUT, downloads).identity());
@@ -125,6 +126,33 @@ class ApacheDistributionTest {
                 "zookeeper/conf/zoo.cfg", "zookeeper/conf/java.env"), List.copyOf(entries.keySet()));
         assertEquals("tickTime=2000\n", entries.get("zookeeper/conf/zoo.cfg"));
         assertEquals("/usr/lib/zookeeper", LAYOUT.home());
+    }
+
+    @Test
+    void aLayoutKeepsTheTopLevelFilesOfItsSuffixesAndNoAppleDoubleFileNorExtendedAttribute(@TempDir Path folder)
+            throws Exception {
+        // As Zeppelin's, made on a Mac: a ._ file beside each file, each entry with the Mac's extended attributes, its
+        // web archives named by its version.
+        Path download = folder.resolve("zeppelin.tgz");
+        Files.write(download, gzippedTar(Map.of("zeppelin-0.11.1/bin/zeppelin.sh", "#!/bin/bash",
+                "zeppelin-0.11.1/bin/._zeppelin.sh", "metadata", "zeppelin-0.11.1/lib/server.jar", "classes",
+                "zeppelin-0.11.1/lib/._server.jar", "metadata", "zeppelin-0.11.1/zeppelin-web-0.11.1.war", "web",
+                "zeppelin-0.11.1/._zeppelin-web-0.11.1.war", "metadata", "zeppelin-0.11.1/top.jar", "jar",
+                "zeppelin-0.11.1/._bin", "metadata"), Map.of("LIBARCHIVE.xattr.com.apple.provenance", "AQIA")));
+        ApacheDistribution.Layout wars = new ApacheDistribution.Layout("/usr/lib", "zeppelin", Set.of("bin", "lib"),
+                Set.of(), Set.of(".war"), List.of(), Map.of());
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        ApacheDistribution.write(wars, download, out);
+
+        assertEquals(List.of("zeppelin/bin/zeppelin.sh", "zeppelin/lib/server.jar", "zeppelin/zeppelin-web-0.11.1.war"),
+                List.copyOf(modes(out.toByteArray()).keySet()));
+        try (TarArchiveInputStream in = new TarArchiveInputStream(new ByteArrayInputStream(out.toByteArray()))) {
+            TarArchiveEntry entry;
+            while ((entry = in.getNextEntry()) != null) {
+                assertEquals(Map.of(), entry.getExtraPaxHeaders(), entry.getName());
+            }
+        }
     }
 
     @Test
@@ -159,7 +187,7 @@ class ApacheDistributionTest {
         Path download = folder.resolve("zookeeper.tar.gz");
         Files.write(download, distribution);
         ApacheDistribution.Layout edited = new ApacheDistribution.Layout(LAYOUT.folder(), LAYOUT.name(),
-                LAYOUT.folders(), LAYOUT.files(), false, List.of(), Map.of(),
+                LAYOUT.folders(), LAYOUT.files(), Set.of(), List.of(), Map.of(),
                 Map.of("bin/zkServer.sh",
                         new ApacheDistribution.Edit("(?m)^#!/bin/(\\w+)$", "#!/usr/bin/env $1\necho")));
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -176,10 +204,10 @@ class ApacheDistributionTest {
     @Test
     void theImageNamesTheEditsItsLayoutMakesSoAnotherEditMakesAnotherImage() {
         ApacheDistribution.Layout edited = new ApacheDistribution.Layout(LAYOUT.folder(), LAYOUT.name(),
-                LAYOUT.folders(), LAYOUT.files(), false, List.of(), Map.of(),
+                LAYOUT.folders(), LAYOUT.files(), Set.of(), List.of(), Map.of(),
                 Map.of("bin/zkServer.sh", new ApacheDistribution.Edit("sh", "bash")));
         ApacheDistribution.Layout other = new ApacheDistribution.Layout(LAYOUT.folder(), LAYOUT.name(),
-                LAYOUT.folders(), LAYOUT.files(), false, List.of(), Map.of(),
+                LAYOUT.folders(), LAYOUT.files(), Set.of(), List.of(), Map.of(),
                 Map.of("bin/zkServer.sh", new ApacheDistribution.Edit("sh", "dash")));
 
         String identity = new ApacheDistribution("Apache ZooKeeper", edited, List.of(url()), "SHA-512",
@@ -216,12 +244,18 @@ class ApacheDistributionTest {
 
     // A gzipped tar of files, by path, in a stable order.
     private static byte[] gzippedTar(Map<String, String> files) throws IOException {
+        return gzippedTar(files, Map.of());
+    }
+
+    // A gzipped tar of files, each entry with the PAX headers of paxHeaders.
+    private static byte[] gzippedTar(Map<String, String> files, Map<String, String> paxHeaders) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(new GZIPOutputStream(bytes))) {
             for (String path : files.keySet().stream().sorted().toList()) {
                 byte[] content = files.get(path).getBytes(StandardCharsets.UTF_8);
                 TarArchiveEntry entry = new TarArchiveEntry(path);
                 entry.setSize(content.length);
+                paxHeaders.forEach(entry::addPaxHeader);
                 tar.putArchiveEntry(entry);
                 tar.write(content);
                 tar.closeArchiveEntry();

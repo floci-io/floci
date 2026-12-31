@@ -1120,6 +1120,17 @@ class CloudFrontServiceTest {
     }
 
     @Test
+    void holdsAnOriginAccessIdentityUntilItIsDeleted() {
+        CloudFrontService service = serviceWithDomainSuffix("cloudfront.net");
+        CloudFrontOriginAccessIdentity oai = originAccessIdentity(service);
+
+        assertTrue(service.holdsCloudFrontOriginAccessIdentity(oai.getId()));
+        assertFalse(service.holdsCloudFrontOriginAccessIdentity("EUNKNOWN"));
+        service.deleteCloudFrontOriginAccessIdentity(oai.getId(), oai.getEtag());
+        assertFalse(service.holdsCloudFrontOriginAccessIdentity(oai.getId()));
+    }
+
+    @Test
     void rejectsDeletingOriginAccessIdentityUsedByDistribution() {
         CloudFrontService service = serviceWithDomainSuffix("cloudfront.net");
         CloudFrontOriginAccessIdentity oai = originAccessIdentity(service);

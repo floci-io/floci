@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
@@ -147,6 +148,106 @@ class StoredPolicyFormTest {
         assertThrows(IllegalStateException.class, () -> StoredPolicyForm.principalTypes(mapper.readTree("{}")));
         assertThrows(IllegalStateException.class, () -> StoredPolicyForm.principalTypes(
                 mapper.readTree("{\"principalTypes\":[\"AWS\",1]}")));
+    }
+
+    @Test
+    void aRoleOrUserArnIsResolvedWhenAPolicyIsSaved() {
+        assertThat(StoredPolicyForm.resolvedOnSave("arn:aws:iam::111122223333:role/app"), equalTo(true));
+        assertThat(StoredPolicyForm.resolvedOnSave("arn:aws:iam::111122223333:role/team/app"), equalTo(true));
+        assertThat(StoredPolicyForm.resolvedOnSave("arn:aws:iam::111122223333:user/alice"), equalTo(true));
+        assertThat(StoredPolicyForm.resolvedOnSave("arn:aws-cn:iam::111122223333:user/alice"), equalTo(true));
+    }
+
+    @Test
+    void aPrincipalNamingNoOneRoleOrUserIsNotResolved() {
+        assertThat(StoredPolicyForm.resolvedOnSave("arn:aws:iam::111122223333:root"), equalTo(false));
+        assertThat(StoredPolicyForm.resolvedOnSave("111122223333"), equalTo(false));
+        assertThat(StoredPolicyForm.resolvedOnSave("*"), equalTo(false));
+        assertThat(StoredPolicyForm.resolvedOnSave(null), equalTo(false));
+        assertThat(StoredPolicyForm.resolvedOnSave("arn:aws:iam::111122223333:role/app-*"), equalTo(false));
+        assertThat(StoredPolicyForm.resolvedOnSave("arn:aws:sts::111122223333:assumed-role/app/session"),
+                equalTo(false));
+        assertThat(StoredPolicyForm.resolvedOnSave(
+                "arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity E2EXAMPLE"), equalTo(false));
+    }
+
+    /**
+     * The id of an origin access identity is read from the principal the CloudFront Developer Guide gives one in, in
+     * any partition, and a principal that is not one, or names a pattern of them, names none.
+     */
+    @Test
+    void anOriginAccessIdentityIsReadFromThePrincipalTheCloudFrontGuideGivesOneIn() {
+        assertThat(StoredPolicyForm.originAccessIdentity(
+                "arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity E2EXAMPLE"),
+                equalTo(Optional.of("E2EXAMPLE")));
+        assertThat(StoredPolicyForm.originAccessIdentity(
+                "arn:aws-cn:iam::cloudfront:user/CloudFront Origin Access Identity E2EXAMPLE"),
+                equalTo(Optional.of("E2EXAMPLE")));
+        assertThat(StoredPolicyForm.originAccessIdentity(
+                "arn:aws:iam::111122223333:user/CloudFront Origin Access Identity E2EXAMPLE"),
+                equalTo(Optional.empty()));
+        assertThat(StoredPolicyForm.originAccessIdentity(
+                "arn:aws:iam::cloudfront:user/CloudFront Origin Access Identity *"), equalTo(Optional.empty()));
+        assertThat(StoredPolicyForm.originAccessIdentity("arn:aws:iam::111122223333:role/app"),
+                equalTo(Optional.empty()));
+        assertThat(StoredPolicyForm.originAccessIdentity("*"), equalTo(Optional.empty()));
+        assertThat(StoredPolicyForm.originAccessIdentity(null), equalTo(Optional.empty()));
+        assertThat(StoredPolicyForm.originAccessIdentityPrincipal("aws-us-gov", "E2EXAMPLE"),
+                equalTo("arn:aws-us-gov:iam::cloudfront:user/CloudFront Origin Access Identity E2EXAMPLE"));
+    }
+
+    /** An origin access identity read in a partition is one its principal names in that partition, and no other. */
+    @Test
+    void anOriginAccessIdentityReadInAPartitionIsOneNamedInThatPartition() {
+        String principal = "arn:%s:iam::cloudfront:user/CloudFront Origin Access Identity E2EXAMPLE";
+        assertThat(StoredPolicyForm.originAccessIdentity("aws", principal.formatted("aws")),
+                equalTo(Optional.of("E2EXAMPLE")));
+        assertThat(StoredPolicyForm.originAccessIdentity("aws-cn", principal.formatted("aws-cn")),
+                equalTo(Optional.of("E2EXAMPLE")));
+        assertThat(StoredPolicyForm.originAccessIdentity("aws", principal.formatted("aws-cn")),
+                equalTo(Optional.empty()));
+        assertThat(StoredPolicyForm.originAccessIdentity("aws", "arn:aws:iam::111122223333:role/app"),
+                equalTo(Optional.empty()));
+    }
+
+    @Test
+    void anOriginAccessIdentityFormNamesTheVariableOfItsId() {
+        assertThat(StoredPolicyForm.originAccessIdentityForm(mapper.readTree(
+                "{\"originAccessIdentity\":{\"principal\":\"arn:${Partition}:iam::x:user/${Id}\",\"id\":\"Id\"}}")),
+                equalTo(new StoredPolicyForm.OriginAccessIdentityForm("arn:${Partition}:iam::x:user/${Id}", "Id")));
+        assertThrows(IllegalStateException.class,
+                () -> StoredPolicyForm.originAccessIdentityForm(mapper.readTree("{}")));
+        assertThrows(IllegalStateException.class, () -> StoredPolicyForm.originAccessIdentityForm(mapper.readTree(
+                "{\"originAccessIdentity\":{\"principal\":\"arn:${Partition}:iam::x:user/${Id}\",\"id\":\"Name\"}}")));
+    }
+
+    @Test
+    void resolvedTypesAreIamResourceTypes() {
+        assertThat(StoredPolicyForm.resolvedTypes(mapper.readTree("{\"resolvedOnSave\":[\"role\",\"user\"]}")),
+                containsInAnyOrder("role", "user"));
+        assertThrows(IllegalStateException.class, () -> StoredPolicyForm.resolvedTypes(mapper.readTree("{}")));
+        assertThrows(IllegalStateException.class, () -> StoredPolicyForm.resolvedTypes(
+                mapper.readTree("{\"resolvedOnSave\":[\"rolle\"]}")));
+    }
+
+    @Test
+    void aGroupArnIsNeverAPrincipal() {
+        assertThat(StoredPolicyForm.neverPrincipal("arn:aws:iam::111122223333:group/readers"), equalTo(true));
+        assertThat(StoredPolicyForm.neverPrincipal("arn:aws:iam::111122223333:group/team/readers"), equalTo(true));
+        assertThat(StoredPolicyForm.neverPrincipal("arn:aws:iam::111122223333:user/alice"), equalTo(false));
+        assertThat(StoredPolicyForm.neverPrincipal("arn:aws:iam::111122223333:role/app"), equalTo(false));
+        assertThat(StoredPolicyForm.neverPrincipal("arn:aws:iam::111122223333:root"), equalTo(false));
+        assertThat(StoredPolicyForm.neverPrincipal("111122223333"), equalTo(false));
+        assertThat(StoredPolicyForm.neverPrincipal("*"), equalTo(false));
+    }
+
+    @Test
+    void neverTypesAreIamResourceTypes() {
+        assertThat(StoredPolicyForm.neverTypes(mapper.readTree("{\"neverPrincipals\":[\"group\"]}")),
+                containsInAnyOrder("group"));
+        assertThrows(IllegalStateException.class, () -> StoredPolicyForm.neverTypes(mapper.readTree("{}")));
+        assertThrows(IllegalStateException.class, () -> StoredPolicyForm.neverTypes(
+                mapper.readTree("{\"neverPrincipals\":[\"gruop\"]}")));
     }
 
     private static List<String> names(ObjectNode node) {

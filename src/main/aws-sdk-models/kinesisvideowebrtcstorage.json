@@ -1,0 +1,11 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "kinesisvideo", "signingName": "kinesisvideo"},
+ "operations": {
+  "joinStorageSession": {"method": "POST", "uri": "/joinStorageSession", "input": "JoinStorageSessionInput"},
+  "joinStorageSessionAsViewer": {"method": "POST", "uri": "/joinStorageSessionAsViewer", "input": "JoinStorageSessionAsViewerInput"}
+ },
+ "shapes": {
+  "JoinStorageSessionAsViewerInput": {"type": "structure", "members": {"channelArn": {"shape": "string", "sdkName": "ChannelArn"}, "clientId": {"shape": "string", "sdkName": "ClientId"}}},
+  "JoinStorageSessionInput": {"type": "structure", "members": {"channelArn": {"shape": "string", "sdkName": "ChannelArn"}}}
+ }
+}

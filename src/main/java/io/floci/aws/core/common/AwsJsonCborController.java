@@ -63,7 +63,6 @@ public class AwsJsonCborController {
     private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     private static final RpcV2CborCodec RPC_CODEC = RpcV2CborCodec.load();
     private static final String GENERIC_CBOR_MEDIA_TYPE = "application/cbor";
-    private static final String EVENT_STREAM_MEDIA_TYPE = "application/vnd.amazon.eventstream";
     private static final String AWS_CBOR_1_1_MEDIA_TYPE = "application/x-amz-cbor-1.1";
 
     /** The RPC v2 path parameters {@link IamEnforcementFilter} authorizes, as this endpoint dispatches them. */
@@ -334,7 +333,7 @@ public class AwsJsonCborController {
     @POST
     @Path("service/{serviceId}/operation/{operation}")
     @Consumes({GENERIC_CBOR_MEDIA_TYPE, AWS_CBOR_1_1_MEDIA_TYPE})
-    @Produces({GENERIC_CBOR_MEDIA_TYPE, AWS_CBOR_1_1_MEDIA_TYPE, EVENT_STREAM_MEDIA_TYPE})
+    @Produces({GENERIC_CBOR_MEDIA_TYPE, AWS_CBOR_1_1_MEDIA_TYPE, AwsEventStreamWriter.MEDIA_TYPE})
     @RunOnVirtualThread
     public Response handleSmithyRpcV2Cbor(
             @PathParam(RPC_V2_SERVICE_PARAMETER) String serviceId,
@@ -367,9 +366,9 @@ public class AwsJsonCborController {
                     .header("X-Amz-Crc32", null)
                     .header("smithy-protocol", "rpc-v2-cbor");
             if (delegated.getMediaType() != null
-                    && MediaType.valueOf(EVENT_STREAM_MEDIA_TYPE).isCompatible(delegated.getMediaType())
+                    && MediaType.valueOf(AwsEventStreamWriter.MEDIA_TYPE).isCompatible(delegated.getMediaType())
                     && delegated.getEntity() instanceof byte[] frames) {
-                return response.type(EVENT_STREAM_MEDIA_TYPE)
+                return response.type(AwsEventStreamWriter.MEDIA_TYPE)
                         .entity(RPC_CODEC.encodeEventStream(serviceId, operation, frames)).build();
             }
             if (modeled && successful && !RPC_CODEC.hasOutput(serviceId, operation)) {
@@ -415,8 +414,8 @@ public class AwsJsonCborController {
         return request;
     }
 
-    // Shared: PassedRoles reads the same body before this controller runs, and AthenaRestController reads a
-    // REST-JSON body as PassedRoles did.
+    // Shared: RequestBodyReader reads the same body before this controller runs, and AthenaRestController reads a
+    // REST-JSON body itself.
     public static boolean isGZipped(List<String> contentEncodingHeaders) {
         if (contentEncodingHeaders == null) {
             return false;
@@ -478,7 +477,7 @@ public class AwsJsonCborController {
                         yield dynamoDbStreamsJsonHandler.handle(action, request, region);
                     }
                     DynamoDbRequestShapes.check(action, request);
-                    yield dynamoDbJsonHandler.handle(action, request, region);
+                    yield dynamoDbJsonHandler.handleCallerRequest(action, request, region);
                 }
                 case "sqs" -> sqsJsonHandler.handle(action, request, region);
                 case "sns" -> snsJsonHandler.handle(action, request, region);
@@ -553,7 +552,7 @@ public class AwsJsonCborController {
                     yield dynamoDbStreamsJsonHandler.handle(operation, request, region);
                 }
                 DynamoDbRequestShapes.check(operation, request);
-                yield dynamoDbJsonHandler.handle(operation, request, region);
+                yield dynamoDbJsonHandler.handleCallerRequest(operation, request, region);
             }
             case "sqs" -> sqsJsonHandler.handle(operation, request, region);
             case "sns" -> snsJsonHandler.handle(operation, request, region);

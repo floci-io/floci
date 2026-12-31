@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
@@ -13,6 +14,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DynamoDbRegionPartitionTest {
@@ -108,5 +111,41 @@ class DynamoDbRegionPartitionTest {
         assertEquals(streamArn, entity(streams.handle("DescribeStream",
                 mapper.readValue("{\"StreamArn\":\"" + streamArn + "\"}", ObjectNode.class), REGION))
                 .get("StreamDescription").get("StreamArn").asString());
+    }
+
+    @Test
+    void anUnlistedRegionTakesReplicas() throws Exception {
+        createTable();
+
+        assertEquals("local-2", call("UpdateTable", replicaUpdate("Create", "\"RegionName\":\"local-2\""))
+                .get("TableDescription").get("Replicas").get(0).get("RegionName").asString());
+        call("UpdateTable", replicaUpdate("Update", "\"RegionName\":\"local-2\",\"TableClassOverride\":\"STANDARD\""));
+        assertFalse(call("UpdateTable", replicaUpdate("Delete", "\"RegionName\":\"local-2\""))
+                .get("TableDescription").has("Replicas"));
+        AwsException blank = assertThrows(AwsException.class,
+                () -> call("UpdateTable", replicaUpdate("Create", "\"RegionName\":\"\"")));
+        assertTrue(blank.getMessage().startsWith("Region  is not supported."), blank.getMessage());
+    }
+
+    @Test
+    void anUnlistedRegionTakesStrongReplicasButAPublishedOneMustSupportThem() throws Exception {
+        createTable();
+
+        AwsException unsupported = assertThrows(AwsException.class,
+                () -> call("UpdateTable", strongReplicas("local-2", "sa-east-1")));
+        assertEquals("Unsupported Region(s) specified for global tables with MultiRegionConsistency set to STRONG: "
+                + "[sa-east-1].", unsupported.getMessage());
+        assertEquals("STRONG", call("UpdateTable", strongReplicas("local-2", "local-3"))
+                .get("TableDescription").get("MultiRegionConsistency").asString());
+    }
+
+    private static String strongReplicas(String first, String second) {
+        return """
+                {"TableName":"Users","MultiRegionConsistency":"STRONG","ReplicaUpdates":[
+                    {"Create":{"RegionName":"%s"}},{"Create":{"RegionName":"%s"}}]}""".formatted(first, second);
+    }
+
+    private static String replicaUpdate(String action, String members) {
+        return "{\"TableName\":\"Users\",\"ReplicaUpdates\":[{\"" + action + "\":{" + members + "}}]}";
     }
 }

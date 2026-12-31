@@ -18,12 +18,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 /** The checks DynamoDB runs on the RequestItems map of BatchGetItem and BatchWriteItem. */
 public final class DynamoDbBatchRequestItems {
 
     private static final List<String> TABLE_NAME_RULES =
-            SmithyValidationErrors.constraintSet(3, 255, "[a-zA-Z0-9_.-]+", null);
+            SmithyValidationErrors.constraintSet(DynamoDbTableNames.MIN_NAME_LENGTH, DynamoDbTableNames.MAX_NAME_LENGTH,
+                    "[a-zA-Z0-9_.-]+", null);
     private static final List<String> TABLE_ARN_RULES = List.of("Valid resource name or resource arn must be given. "
             + "Valid resource arn format is " + DynamoDbTableNames.ARN_FORMAT);
     private static final List<String> KEYS_AND_ATTRIBUTES_MEMBERS = List.of("AttributesToGet", "ConsistentRead",
@@ -58,6 +60,14 @@ public final class DynamoDbBatchRequestItems {
             throw SmithyValidationErrors.validationException(violations);
         }
         requireKeyLists(requestItems);
+    }
+
+    /** Refuses more keys or writes than one call takes, counted over all its tables. */
+    static void requireCount(int count, int max, String operation) {
+        if (count > max) {
+            throw new AwsException("ValidationException",
+                    "Too many items requested for the " + operation + " call", 400);
+        }
     }
 
     private static void requireValidWrite(JsonNode request, JsonNode requestItems, String region, String partition) {
@@ -115,8 +125,17 @@ public final class DynamoDbBatchRequestItems {
         return node == null || node.isNull();
     }
 
+    static Stream<JsonNode> keyValues(JsonNode requestItems) {
+        return requestItems.valueStream().flatMap(table -> table.path("Keys").valueStream())
+                .flatMap(JsonNode::valueStream);
+    }
+
+    static boolean readsByOlderValidator(JsonNode requestItems) {
+        return keyValues(requestItems).anyMatch(DynamoDbAttributeValueValidator::needsOlderValidator);
+    }
+
     private static void requireKeys(JsonNode request, JsonNode requestItems) {
-        boolean nullKeys = false;
+        boolean older = readsByOlderValidator(requestItems);
         List<String> violations = new ArrayList<>();
         for (Map.Entry<String, JsonNode> table : NativeDynamoDbJsonHandler.inReadOrder(requestItems).entrySet()) {
             JsonNode value = table.getValue();
@@ -126,7 +145,7 @@ public final class DynamoDbBatchRequestItems {
             String path = "requestItems." + table.getKey() + ".member.";
             JsonNode keys = value.get("Keys");
             if (isAbsent(keys)) {
-                nullKeys = true;
+                older = true;
                 violations.add(SmithyValidationErrors.notNull(path + "keys"));
             } else if (keys.isArray() && (keys.isEmpty() || keys.size() > 100)) {
                 String echo = keys.isEmpty() ? "[]" : ECHO_WRITER.writeValueAsString(keys);
@@ -139,10 +158,26 @@ public final class DynamoDbBatchRequestItems {
                         path + "attributesToGet", "[]", 0, 1, Integer.MAX_VALUE));
             }
         }
-        if (nullKeys) {
+        if (older) {
             addIfPresent(violations, NativeDynamoDbJsonHandler.returnConsumedCapacityError(request));
-            throw SmithyValidationErrors.validationException(violations);
+            if (!violations.isEmpty()) {
+                throw SmithyValidationErrors.validationException(violations);
+            }
         }
+    }
+
+    static boolean holdsNullWrites(JsonNode requestItems) {
+        for (Map.Entry<String, JsonNode> table : requestItems.properties()) {
+            if (table.getValue().isNull()) {
+                return true;
+            }
+            for (JsonNode writeRequest : table.getValue()) {
+                if (writeRequest.isNull()) {
+                    return true;
+                }
+            }
+        }
+        return !nullMemberViolations(requestItems).isEmpty();
     }
 
     private static List<String> nullMemberViolations(JsonNode requestItems) {

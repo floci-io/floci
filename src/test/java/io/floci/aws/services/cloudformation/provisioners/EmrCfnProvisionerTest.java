@@ -111,7 +111,7 @@ class EmrCfnProvisionerTest {
         String changed = ENCRYPTION.replace("\"EnableAtRestEncryption\": false", "\"EnableAtRestEncryption\": true");
         StackResource unnamed = resource("my-stack-Security-OLD");
 
-        provisioner.provision(unnamed, json(props(null, changed)),
+        unnamed = ProvisionContexts.provisionUpdate(provisioner, unnamed, json(props(null, changed)),
                 ctx("my-stack-Security-OLD", props(null, ENCRYPTION)));
         AwsException named = assertThrows(AwsException.class,
                 () -> provisioner.provision(resource("tls"), json(props("tls", changed)),

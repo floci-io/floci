@@ -33,6 +33,8 @@ import software.amazon.awssdk.services.secretsmanager.model.GetResourcePolicyRes
 import software.amazon.awssdk.services.secretsmanager.model.GetSecretValueRequest;
 import software.amazon.awssdk.services.secretsmanager.model.GetSecretValueResponse;
 import software.amazon.awssdk.services.secretsmanager.model.InvalidParameterException;
+import software.amazon.awssdk.services.secretsmanager.model.ListResourcePoliciesRequest;
+import software.amazon.awssdk.services.secretsmanager.model.ListResourcePoliciesResponse;
 import software.amazon.awssdk.services.secretsmanager.model.ListSecretVersionIdsRequest;
 import software.amazon.awssdk.services.secretsmanager.model.ListSecretVersionIdsResponse;
 import software.amazon.awssdk.services.secretsmanager.model.ListSecretsRequest;
@@ -41,6 +43,7 @@ import software.amazon.awssdk.services.secretsmanager.model.PutResourcePolicyReq
 import software.amazon.awssdk.services.secretsmanager.model.PutResourcePolicyResponse;
 import software.amazon.awssdk.services.secretsmanager.model.PutSecretValueRequest;
 import software.amazon.awssdk.services.secretsmanager.model.PutSecretValueResponse;
+import software.amazon.awssdk.services.secretsmanager.model.ResourcePolicySummary;
 import software.amazon.awssdk.services.secretsmanager.model.RotateSecretRequest;
 import software.amazon.awssdk.services.secretsmanager.model.RotateSecretResponse;
 import software.amazon.awssdk.services.secretsmanager.model.RotationRulesType;
@@ -510,6 +513,11 @@ class SecretsManagerTest {
         String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                 + "\"Principal\":{\"AWS\":\"*\"},\"Action\":\"secretsmanager:GetSecretValue\",\"Resource\":\"*\"}]}";
 
+        ListResourcePoliciesRequest list = ListResourcePoliciesRequest.builder().secretId(secretArn).build();
+        ListResourcePoliciesResponse none = sm.listResourcePolicies(list);
+        assertThat(none.hasResourcePolicies()).isTrue();
+        assertThat(none.resourcePolicies()).isEmpty();
+
         PutResourcePolicyResponse put = sm.putResourcePolicy(PutResourcePolicyRequest.builder()
                 .secretId(secretArn)
                 .resourcePolicy(policy)
@@ -517,6 +525,10 @@ class SecretsManagerTest {
         // The terraform provider uses this ARN as the aws_secretsmanager_secret_policy id.
         assertThat(put.arn()).isEqualTo(secretArn);
         assertThat(put.name()).isEqualTo(secretName);
+        assertThat(put.policyName()).isEqualTo("default");
+
+        assertThat(sm.listResourcePolicies(list).resourcePolicies())
+                .extracting(ResourcePolicySummary::policyName).containsExactly("default");
 
         GetResourcePolicyResponse got = sm.getResourcePolicy(GetResourcePolicyRequest.builder()
                 .secretId(secretArn)

@@ -29,14 +29,18 @@ public class CostExplorerJsonHandler {
 
     private final CostExplorerService service;
     private final CostAnomalyService anomalies;
-
+    private final CostCategoryService categories;
+    private final CostAllocationTagService allocationTags;
     private final RegionResolver regionResolver;
 
     @Inject
     public CostExplorerJsonHandler(CostExplorerService service, CostAnomalyService anomalies,
+                                   CostCategoryService categories, CostAllocationTagService allocationTags,
                                    RegionResolver regionResolver) {
         this.service = service;
         this.anomalies = anomalies;
+        this.categories = categories;
+        this.allocationTags = allocationTags;
         this.regionResolver = regionResolver;
     }
 
@@ -54,7 +58,7 @@ public class CostExplorerJsonHandler {
             case "GetReservationUtilization" -> Response.ok(service.getReservationUtilization()).build();
             case "GetSavingsPlansCoverage" -> Response.ok(service.getSavingsPlansCoverage()).build();
             case "GetSavingsPlansUtilization" -> Response.ok(service.getSavingsPlansUtilization()).build();
-            case "GetCostCategories" -> Response.ok(service.getCostCategories(request)).build();
+            case "GetCostCategories" -> Response.ok(service.getCostCategories(request, region)).build();
             case "CreateAnomalyMonitor" -> Response.ok(anomalies.createMonitor(request)).build();
             case "GetAnomalyMonitors" -> Response.ok(anomalies.getMonitors(request)).build();
             case "UpdateAnomalyMonitor" -> Response.ok(anomalies.updateMonitor(request)).build();
@@ -69,6 +73,15 @@ public class CostExplorerJsonHandler {
                 anomalies.deleteSubscription(request);
                 yield Response.ok("{}").build();
             }
+            case "CreateCostCategoryDefinition" -> Response.ok(categories.create(request)).build();
+            case "DescribeCostCategoryDefinition" -> Response.ok(categories.describe(request)).build();
+            case "UpdateCostCategoryDefinition" -> Response.ok(categories.update(request)).build();
+            case "DeleteCostCategoryDefinition" -> Response.ok(categories.delete(request)).build();
+            case "ListCostCategoryDefinitions" -> Response.ok(categories.list(request)).build();
+            case "ListCostCategoryResourceAssociations" ->
+                    Response.ok(categories.listResourceAssociations(request)).build();
+            case "ListCostAllocationTags" -> Response.ok(allocationTags.list(request)).build();
+            case "UpdateCostAllocationTagsStatus" -> Response.ok(allocationTags.updateStatus(request)).build();
             case "ListTagsForResource" -> Response.ok(anomalies.listTags(request)).build();
             case "TagResource" -> {
                 anomalies.tagResource(request);

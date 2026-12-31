@@ -30,6 +30,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.executeApiInvokePolicy;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -110,7 +111,7 @@ class WebSocketConnectIamIntegrationTest {
 
     @Test
     void aCallerWhosePoliciesAllowTheConnectRouteConnects() throws Exception {
-        String role = role("connect-allowed", invoking(connectArn(apiId)));
+        String role = role("connect-allowed", executeApiInvokePolicy(connectArn(apiId)));
 
         socket = connect(signed(session(role), apiId));
 
@@ -121,8 +122,8 @@ class WebSocketConnectIamIntegrationTest {
     @Test
     void aPresignedUpgradeReachesAnApiOfTheRegionItsCredentialNames() throws Exception {
         String otherApiId = api(OTHER_REGION);
-        String role = role("connect-other-region", invoking(
-                "arn:aws:execute-api:" + OTHER_REGION + ":" + ACCOUNT + ":" + otherApiId + "/" + STAGE + "/$connect"));
+        String role = role("connect-other-region", executeApiInvokePolicy(
+                EnforcementFixtures.executeApiArn(OTHER_REGION, ACCOUNT, otherApiId, STAGE + "/$connect")));
 
         socket = WebSocketTestSupport.connectWebSocketWithQuery(baseUri, otherApiId, STAGE,
                 signed(session(role), otherApiId, OTHER_REGION), capture);
@@ -140,8 +141,8 @@ class WebSocketConnectIamIntegrationTest {
     /** The route is named as the guide names a WebSocket route: a grant for another route does not cover it. */
     @Test
     void aCallerAllowedAnotherRouteIsRefusedTheConnectRoute() {
-        String role = role("connect-other-route", invoking(
-                "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/" + STAGE + "/$default"));
+        String role = role("connect-other-route", executeApiInvokePolicy(
+                EnforcementFixtures.executeApiArn(REGION, ACCOUNT, apiId, STAGE + "/$default")));
 
         assertRefused(() -> connect(signed(session(role), apiId)));
     }
@@ -154,7 +155,7 @@ class WebSocketConnectIamIntegrationTest {
     /** A signature binds the API it was made for: one made for another API's path does not open this one. */
     @Test
     void aSignatureForAnotherApiIsRefused() {
-        String role = role("connect-other-api", invoking(connectArn(apiId)));
+        String role = role("connect-other-api", executeApiInvokePolicy(connectArn(apiId)));
 
         assertRefused(() -> connect(signed(session(role), "otherapi")));
     }
@@ -225,14 +226,7 @@ class WebSocketConnectIamIntegrationTest {
 
     /** The ARN of the stage's {@code $connect} route, as the developer guide writes a WebSocket route's. */
     private static String connectArn(String apiId) {
-        return "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/" + STAGE + "/$connect";
-    }
-
-    /** A policy allowing {@code execute-api:Invoke} on {@code resource} alone. */
-    private static String invoking(String resource) {
-        return """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"execute-api:Invoke","Resource":"%s"}]}""".formatted(resource);
+        return EnforcementFixtures.executeApiArn(REGION, ACCOUNT, apiId, STAGE + "/$connect");
     }
 
     /** A role of the API's account that the account's root may assume, named apart for each test. */

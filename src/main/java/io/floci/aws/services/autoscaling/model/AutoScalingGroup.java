@@ -1,6 +1,7 @@
 package io.floci.aws.services.autoscaling.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -26,6 +27,10 @@ public class AutoScalingGroup {
     private int maxSize;
     private int desiredCapacity;
     private int defaultCooldown = 300;
+    // When a scaling policy last changed the capacity, or an instance was last launched or terminated.
+    private volatile Instant cooldownStartedAt;
+    // The cooldown of the policy whose execution last resized the group. Null after any other activity.
+    private volatile Integer policyCooldown;
     private List<String> availabilityZones = new ArrayList<>();
     private List<String> subnetIds = new ArrayList<>();
     private List<String> loadBalancerNames = new ArrayList<>();
@@ -59,6 +64,9 @@ public class AutoScalingGroup {
     // Set only by EnableMetricsCollection/DisableMetricsCollection. 1Minute is the only granularity
     // the model allows, so the metric names are all that needs storing.
     private List<String> enabledMetrics = new ArrayList<>();
+    // SNS topic ARN -> the notification types it is told of. Replaced whole, so a reader needs no lock.
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private volatile Map<String, List<String>> notificationTypesByTopic = Map.of();
     // The group EKS keeps for a managed node group. EKS owns its capacity: Auto Scaling never launches,
     // terminates or replaces its instances, which are the cluster's node.
     private boolean eksManaged;
@@ -94,6 +102,12 @@ public class AutoScalingGroup {
 
     public int getDesiredCapacity() { return desiredCapacity; }
     public void setDesiredCapacity(int v) { this.desiredCapacity = v; }
+
+    public Instant getCooldownStartedAt() { return cooldownStartedAt; }
+    public void setCooldownStartedAt(Instant v) { this.cooldownStartedAt = v; }
+
+    public Integer getPolicyCooldown() { return policyCooldown; }
+    public void setPolicyCooldown(Integer v) { this.policyCooldown = v; }
 
     public int getDefaultCooldown() { return defaultCooldown; }
     public void setDefaultCooldown(int v) { this.defaultCooldown = v; }
@@ -189,6 +203,11 @@ public class AutoScalingGroup {
 
     public List<String> getEnabledMetrics() { return enabledMetrics; }
     public void setEnabledMetrics(List<String> v) { this.enabledMetrics = v != null ? new ArrayList<>(v) : new ArrayList<>(); }
+
+    public Map<String, List<String>> getNotificationTypesByTopic() { return notificationTypesByTopic; }
+    public void setNotificationTypesByTopic(Map<String, List<String>> v) {
+        this.notificationTypesByTopic = v == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(v));
+    }
 
     public boolean isEksManaged() { return eksManaged; }
     public void setEksManaged(boolean v) { this.eksManaged = v; }

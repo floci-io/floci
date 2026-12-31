@@ -3,11 +3,15 @@ package io.floci.aws.services.ses;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ses.model.ConfigurationSet;
+import io.floci.aws.services.ses.model.ConfigurationSetListManagementOptions;
+import io.floci.aws.services.ses.model.ContactListOptions;
 import io.floci.aws.services.ses.model.DeliveryOptions;
 import io.floci.aws.services.ses.model.MessageSecurityOptions;
+import io.floci.aws.services.ses.model.MessageThreading;
 import io.floci.aws.services.ses.model.SigningScheme;
 import io.floci.aws.services.ses.model.Tag;
 import io.floci.aws.services.ses.model.TrackingOptions;
+import io.floci.aws.testing.ThreadStates;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,6 +20,7 @@ import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -239,13 +244,149 @@ class SesConfigurationSetServiceTest {
         service.requireVerifiedRedirectDomain("example.com", domain -> true);
     }
 
+    private static void updateMessageSecurity(SesConfigurationSetService target, String name,
+                                              MessageSecurityOptions options) {
+        target.update(name, options, null, null, REGION, domain -> false, unused -> { });
+    }
+
+    @Test
+    void contactListOptions_surviveAPersistentStorageReload(@TempDir Path dir) {
+        Path file = dir.resolve("ses-config-sets.json");
+        SesConfigurationSetService writer = new SesConfigurationSetService(
+                new PersistentStorage<>(file, new TypeReference<Map<String, ConfigurationSet>>() {}),
+                mock(SesEventPublisher.class), new RegionResolver(REGION, "000000000000"));
+        writer.create(cs("list-cs"), REGION);
+        writer.create(cs("none-cs"), REGION);
+        writer.create(cs("unset-cs"), REGION);
+        writer.update("list-cs", null, new ContactListOptions(false,
+                new ConfigurationSetListManagementOptions("news", "sports")), null, REGION, domain -> false, unused -> { });
+        writer.update("none-cs", null, new ContactListOptions(true, null), null, REGION, domain -> false,
+                unused -> { });
+
+        PersistentStorage<String, ConfigurationSet> reloaded =
+                new PersistentStorage<>(file, new TypeReference<Map<String, ConfigurationSet>>() {});
+        reloaded.load();
+        SesConfigurationSetService reader = new SesConfigurationSetService(reloaded, mock(SesEventPublisher.class),
+                new RegionResolver(REGION, "000000000000"));
+
+        ContactListOptions list = reader.get("list-cs", REGION).getContactListOptions();
+        assertEquals("news", list.getListManagementOptions().getContactListName());
+        assertEquals("sports", list.getListManagementOptions().getTopicName());
+        assertNull(list.getNoContactListOptions());
+        assertEquals(Map.of(), reader.get("none-cs", REGION).getContactListOptions().getNoContactListOptions());
+        assertNull(reader.get("unset-cs", REGION).getContactListOptions());
+    }
+
+    @Test
+    void messageThreading_survivesAPersistentStorageReload(@TempDir Path dir) {
+        Path file = dir.resolve("ses-config-sets.json");
+        MessageThreading threading = new MessageThreading("DISABLED", "support", "", null);
+        TrackingOptions options = new TrackingOptions();
+        options.setMessageThreading(threading);
+        SesConfigurationSetService writer = new SesConfigurationSetService(
+                new PersistentStorage<>(file, new TypeReference<Map<String, ConfigurationSet>>() {}),
+                mock(SesEventPublisher.class), new RegionResolver(REGION, "000000000000"));
+        writer.create(cs("threading-cs"), REGION);
+        writer.update("threading-cs", null, null, options, REGION, domain -> false, unused -> { });
+
+        PersistentStorage<String, ConfigurationSet> reloaded =
+                new PersistentStorage<>(file, new TypeReference<Map<String, ConfigurationSet>>() {});
+        reloaded.load();
+        SesConfigurationSetService reader = new SesConfigurationSetService(reloaded, mock(SesEventPublisher.class),
+                new RegionResolver(REGION, "000000000000"));
+
+        assertEquals(threading, reader.get("threading-cs", REGION).getTrackingOptions().getMessageThreading());
+    }
+
+    @Test
+    void messageThreading_expectsThePartitionOfTheRegion() {
+        TrackingOptions options = new TrackingOptions();
+        options.setMessageThreading(new MessageThreading("ENABLED", null, null,
+                "arn:aws:ses:us-gov-west-1:000000000000:mailmanager-rule-set/rs-abcdefghijklmnopqrstuvwx"));
+
+        assertEquals("Invalid MessageThreading ReplyRuleSetArn, expected aws partition <aws-us-gov>.",
+                assertThrows(AwsException.class, () -> service.update("my-cs", null, null, options, "us-gov-west-1",
+                        domain -> false, unused -> { })).getMessage());
+    }
+
+    @Test
+    void messageThreading_expectsTheDeploymentPartitionInAnUnknownRegion() {
+        SesConfigurationSetService govCloud = new SesConfigurationSetService(new InMemoryStorage<>(),
+                mock(SesEventPublisher.class), new RegionResolver("us-gov-west-1", "000000000000"));
+        govCloud.create(cs("my-cs"), "qa-east-1");
+        TrackingOptions options = new TrackingOptions();
+        options.setMessageThreading(new MessageThreading("ENABLED", null, null,
+                "arn:aws-us-gov:ses:qa-east-1:000000000000:mailmanager-rule-set/rs-abcdefghijklmnopqrstuvwx"));
+
+        govCloud.update("my-cs", null, null, options, "qa-east-1", domain -> false, unused -> { });
+
+        assertEquals(options, govCloud.get("my-cs", "qa-east-1").getTrackingOptions());
+    }
+
+    @Test
+    void replaceTrackingOptions_keepsMessageThreading() {
+        MessageThreading threading = new MessageThreading("DISABLED", null, null, null);
+        service.create(threadingSet(threading, null, null), REGION);
+
+        service.replaceTrackingOptions("my-cs", null, REGION);
+
+        assertEquals(threading, service.get("my-cs", REGION).getTrackingOptions().getMessageThreading());
+    }
+
+    @Test
+    void v1TrackingOptions_treatAnEmptyDomainAsNoneAndKeepTheHttpsPolicy() {
+        service.create(threadingSet(new MessageThreading("DISABLED", null, null, null), "", "REQUIRE"), REGION);
+
+        assertEquals("TrackingOptionsDoesNotExistException", assertThrows(AwsException.class,
+                () -> service.deleteTrackingOptions("my-cs", REGION)).getErrorCode());
+        assertEquals("TrackingOptionsDoesNotExistException", assertThrows(AwsException.class,
+                () -> service.updateTrackingOptions("my-cs", "t.example.com", REGION, domain -> true)).getErrorCode());
+        service.createTrackingOptions("my-cs", "t.example.com", REGION, domain -> true);
+
+        TrackingOptions stored = service.get("my-cs", REGION).getTrackingOptions();
+        assertEquals("t.example.com", stored.getCustomRedirectDomain());
+        assertEquals("REQUIRE", stored.getHttpsPolicy());
+        assertEquals("DISABLED", stored.getMessageThreading().status());
+    }
+
+    @Test
+    void update_holdsBackAConcurrentTrackingWriteSoNeitherIsLost() throws InterruptedException {
+        service.create(cs("my-cs"), REGION);
+        TrackingOptions redirect = new TrackingOptions();
+        redirect.setCustomRedirectDomain("t.example.com");
+        Thread put = new Thread(() -> service.setTrackingOptions("my-cs", redirect, REGION, domain -> true));
+        TrackingOptions options = new TrackingOptions();
+        options.setMessageThreading(new MessageThreading("DISABLED", null, null, null));
+
+        service.update("my-cs", null, new ContactListOptions(true, null), options, REGION, domain -> false,
+                unused -> {
+                    put.start();
+                    ThreadStates.awaitBlockedOrTerminated(put, Duration.ofSeconds(10), "the tracking options PUT");
+                });
+        put.join(10_000);
+
+        TrackingOptions stored = service.get("my-cs", REGION).getTrackingOptions();
+        assertEquals("t.example.com", stored.getCustomRedirectDomain());
+        assertEquals("DISABLED", stored.getMessageThreading().status());
+    }
+
+    private static ConfigurationSet threadingSet(MessageThreading threading, String domain, String httpsPolicy) {
+        TrackingOptions options = new TrackingOptions();
+        options.setCustomRedirectDomain(domain);
+        options.setHttpsPolicy(httpsPolicy);
+        options.setMessageThreading(threading);
+        ConfigurationSet set = cs("my-cs");
+        set.setTrackingOptions(options);
+        return set;
+    }
+
     @Test
     void updateMessageSecurityOptions_nullKeepsTheStoredValue() {
         service.create(cs("my-cs"), REGION);
-        service.updateMessageSecurityOptions("my-cs",
-                new MessageSecurityOptions(SigningScheme.smime("DETACHED")), REGION);
+        updateMessageSecurity(service, "my-cs",
+                new MessageSecurityOptions(SigningScheme.smime("DETACHED")));
 
-        service.updateMessageSecurityOptions("my-cs", null, REGION);
+        updateMessageSecurity(service, "my-cs", null);
 
         assertEquals("DETACHED", service.get("my-cs", REGION).getMessageSecurityOptions()
                 .getSigningScheme().getSmimeScheme().getSignatureFormat());
@@ -259,10 +400,10 @@ class SesConfigurationSetServiceTest {
                 mock(SesEventPublisher.class), new RegionResolver(REGION, "000000000000"));
         writer.create(cs("smime-cs"), REGION);
         writer.create(cs("default-cs"), REGION);
-        writer.updateMessageSecurityOptions("smime-cs",
-                new MessageSecurityOptions(SigningScheme.smime("DETACHED")), REGION);
-        writer.updateMessageSecurityOptions("default-cs",
-                new MessageSecurityOptions(SigningScheme.defaultScheme()), REGION);
+        updateMessageSecurity(writer, "smime-cs",
+                new MessageSecurityOptions(SigningScheme.smime("DETACHED")));
+        updateMessageSecurity(writer, "default-cs",
+                new MessageSecurityOptions(SigningScheme.defaultScheme()));
 
         PersistentStorage<String, ConfigurationSet> reloaded =
                 new PersistentStorage<>(file, new TypeReference<Map<String, ConfigurationSet>>() {});
@@ -281,7 +422,7 @@ class SesConfigurationSetServiceTest {
     @Test
     void updateMessageSecurityOptions_missingSetThrowsEvenWithoutOptions() {
         AwsException e = assertThrows(AwsException.class,
-                () -> service.updateMessageSecurityOptions("ghost", null, REGION));
+                () -> updateMessageSecurity(service, "ghost", null));
         assertEquals("ConfigurationSetDoesNotExist", e.getErrorCode());
     }
 }

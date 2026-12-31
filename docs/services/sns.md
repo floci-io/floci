@@ -22,6 +22,7 @@
 | `DeleteSMSSandboxPhoneNumber` | Remove a sandbox number |
 | `ListSMSSandboxPhoneNumbers` | List sandbox numbers and their verification status |
 | `CheckIfPhoneNumberIsOptedOut` | Check whether a number has opted out of SMS (never, in Floci) |
+| `ListOriginationNumbers` | List the account's dedicated origination numbers (always empty) |
 | `ListPhoneNumbersOptedOut` | List numbers opted out of SMS (always empty) |
 | `OptInPhoneNumber` | Opt a number back in to SMS |
 | `Subscribe` | Subscribe an endpoint (SQS, HTTP, Lambda, email) |
@@ -67,8 +68,22 @@ holds the policy, generated from those pages (`make sns-default-topic-policy-syn
 A policy may only grant SNS's own actions: `AddPermission`, and a `Policy` set through
 `SetTopicAttributes` or `CreateTopic`, answer `InvalidParameter` ("Policy statement action out of
 service scope!") for an `sns:` action SNS does not have, such as `sns:PublishBatch`, which AWS
-covers with `sns:Publish`. `Receive` is accepted, and action names in a policy are matched
-ignoring case. Wildcards, `NotAction` and other services' actions are not checked.
+covers with `sns:Publish`. The actions are SNS's in the AWS Service Reference and `Receive`, which no
+operation has and which AWS's emulator of SNS records a topic policy granting
+(`sns-topic-policy-actions.json`, `tools/aws/fetch_sns_topic_policy_actions.py`). Action names in a
+policy are matched ignoring case, and `AddPermission`'s as written. Wildcards, `NotAction` and other
+services' actions are not checked.
+A request naming another account's topic by its ARN acts on that topic, in the account that owns it:
+`Publish`, `Subscribe`, `DeleteTopic`, `GetTopicAttributes`, `SetTopicAttributes`, `AddPermission`,
+`RemovePermission`, `ListSubscriptionsByTopic` and `ListTagsForResource`, the actions the
+[developer guide's table](https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-language-api-permissions-reference.html)
+says a topic policy grants that Floci serves. `TagResource` and `UntagResource` change the topic their
+ARN names too ("The ARN of the topic to which to add tags"); the table lists neither, so IAM still
+checks them on the caller's topic of that name as well. Under IAM enforcement a request of one of the
+table's actions is checked on that topic alone, never also on a topic of that name in the caller's
+account, and a tag condition reads the owner's topic's tags: the generated request resources mark
+each of those actions' topics as read in its own account (`inItsAccount`), from the same vendored
+table.
 Under IAM enforcement the topic policy decides what AWS services may publish to the topic, such as
 [SES's event destinations and notifications](ses.md#iam-enforcement), and takes part in an IAM
 caller's request the way any [resource-based policy](iam.md#resource-based-policies) does, over the
@@ -103,6 +118,9 @@ and the developer guide reads a number left `Pending` as an unsuccessful verific
 AWS opts a number out when its owner replies STOP. Nothing reaches Floci that way, so no number is
 ever opted out: `CheckIfPhoneNumberIsOptedOut` answers `false`, `ListPhoneNumbersOptedOut` is
 empty, and `OptInPhoneNumber` only checks that the number is in E.164 format.
+
+Origination numbers are bought or registered through services Floci does not have, so
+`ListOriginationNumbers` checks its request and returns an empty list.
 
 ## Configuration
 
@@ -252,8 +270,9 @@ messages, Lambda records, and the JSON envelope SQS subscriptions receive withou
   for `Message`, `MessageId`, `Subject` (only when present), `Timestamp`, `TopicArn` and `Type` on a
   notification, and `Message`, `MessageId`, `SubscribeURL`, `Timestamp`, `Token`, `TopicArn` and
   `Type` on a confirmation.
-- `SignatureVersion` follows the topic attribute of the same name: `1` (default) is SHA1withRSA,
-  `2` is SHA256withRSA.
+- `SignatureVersion` follows the topic attribute of the same name, which `AWS::SNS::Topic` sets too:
+  `1` (default) is SHA1withRSA, `2` is SHA256withRSA. Any other value is refused with
+  `InvalidParameter`, and so is a `TracingConfig` other than `PassThrough` or `Active`.
 - `SigningCertURL` (`SigningCertUrl` in Lambda records) points at a self-signed RSA 2048
   certificate Floci serves itself:
   `{base-url}/_aws/sns/SimpleNotificationService-<fingerprint>.pem`.
@@ -314,6 +333,25 @@ A topic whose name ends in `.fifo` is a FIFO topic. `Publish` and `PublishBatch`
 minutes. Set `ContentBasedDeduplication` on the topic to derive that id from the message body.
 `PublishBatch` refuses the whole request for a bad message attribute. For another error in an entry, such as a
 bad `Subject`, it refuses the whole request on a FIFO topic and only that entry on a standard topic.
+
+A FIFO topic can deliver to both FIFO and standard SQS queues. SNS passes the deduplication ID to a FIFO queue.
+For a standard queue, SNS omits it from both raw and wrapped deliveries. A standard subscription dead-letter
+queue also receives the message without a `MessageDeduplicationId`. Topic deduplication still applies.
+
+`CreateTopic` needs `FifoTopic=true` for a name ending in `.fifo`, and refuses it for any other name. A name and
+`FifoTopic` that do not match fail with `InvalidParameter` (`Invalid parameter: Topic Name`), also when a topic of
+that name exists. A `FifoTopic` other than `true` or `false` fails with `InvalidParameter` (`Invalid parameter:
+Attributes Reason: FifoTopic: Invalid value [yes]. Must be true or false.`). An `AWS::SNS::Topic` whose `TopicName`
+and `FifoTopic` do not match fails its stack the same way. Earlier Floci versions made a FIFO topic from the name
+alone. Those topics keep working, and a stack that has one still updates in place.
+
+`SetTopicAttributes` cannot change a topic's type. On a FIFO topic, any `FifoTopic` value other than
+`true` fails with `InvalidParameter` (`Invalid parameter: FifoTopic: Modifying topic type is not
+supported`), and `FifoTopic=true` is accepted. On a standard topic, `FifoTopic` fails with
+`InvalidParameter` (`Invalid parameter: AttributeName`) whatever its value. Earlier Floci versions
+stored the value: a `.fifo` topic saved with `FifoTopic=false` reports `false` and takes a publish
+without a `MessageGroupId` until you set `FifoTopic=true` on it. A standard topic saved with
+`FifoTopic=true` keeps demanding a `MessageGroupId`; delete it and create it again without `FifoTopic`.
 
 The `FifoThroughputScope` attribute decides how wide that deduplication reaches:
 

@@ -1,19 +1,17 @@
 package io.floci.aws.services.elbv2;
 
+import io.floci.aws.core.common.HttpMessageSize;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.tls.SniHostNames;
 import io.floci.aws.core.common.tls.TlsCipherSuiteNames;
-import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.HttpVersion;
 import io.vertx.core.net.SocketAddress;
 
 import javax.net.ssl.SSLSession;
-import java.nio.charset.StandardCharsets;
 import java.security.cert.Certificate;
 import java.time.Instant;
-import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -28,7 +26,7 @@ final class ElbV2AccessLogEntry {
 
     private static final int MAX_USER_AGENT_LENGTH = 8 * 1024;
     private static final long NOT_YET = -1;
-    private static final int LINE_BREAK = 2;
+    private static final int CLIENT_CLOSED_CONNECTION = 460;
 
     private final HttpServerRequest request;
     private final String client;
@@ -56,6 +54,7 @@ final class ElbV2AccessLogEntry {
     private long tunnelReceivedBytes;
     private long tunnelSentBytes;
     private boolean finished;
+    private boolean cancelled;
 
     /**
      * @param request         the request, before the load balancer changed any of its headers
@@ -82,7 +81,7 @@ final class ElbV2AccessLogEntry {
         this.startNanos = System.nanoTime();
         // Counted before the load balancer adds its own headers, such as X-Amzn-Trace-Id.
         this.requestHeaderBytes = sink == null ? 0
-                : requestLineBytes(request) + headerBytes(request.headers()) + LINE_BREAK;
+                : HttpMessageSize.headOf(request);
     }
 
     /** The rule that matched: {@code 0} for the default rule, else its priority. */
@@ -135,6 +134,22 @@ final class ElbV2AccessLogEntry {
         errorReason = reason;
     }
 
+    /**
+     * The client's HTTP/2 stream closed. Unless the response had ended, the client cancelled its request, which is
+     * recorded with the 460 the guide gives a client that closes its connection early, or with the status of the
+     * response if that had started, and with no target if none had been sent the request.
+     */
+    void clientCancelled() {
+        if (finished) {
+            return;
+        }
+        cancelled = true;
+        if (dispatchedNanos == NOT_YET) {
+            target = null;
+        }
+        finish();
+    }
+
     /** {@code bytes} more crossed an upgraded connection, from the client when {@code fromClient}. */
     void tunnelled(boolean fromClient, int bytes) {
         if (fromClient) {
@@ -168,11 +183,14 @@ final class ElbV2AccessLogEntry {
         boolean secure = request.isSSL();
         SSLSession session = secure ? request.sslSession() : null;
         String location = "redirect".equals(action) ? response.headers().get("Location") : null;
+        boolean unanswered = cancelled && !response.headWritten();
+        int status = unanswered ? CLIENT_CLOSED_CONNECTION : response.getStatusCode();
+        long responseHeadBytes = unanswered ? 0 : HttpMessageSize.headOf(response);
         return new ElbV2AccessLogRecord(type(secure), Instant.now(), loadBalancerId, client, target,
                 seconds(startNanos, dispatchedNanos), seconds(dispatchedNanos, targetRespondedNanos),
-                seconds(targetRespondedNanos, responseStartedNanos), response.getStatusCode(), targetStatus,
+                seconds(targetRespondedNanos, responseStartedNanos), status, targetStatus,
                 requestHeaderBytes + request.bytesRead() + tunnelReceivedBytes,
-                responseHeaderBytes(response) + response.bytesWritten() + tunnelSentBytes, requestLine(secure),
+                responseHeadBytes + response.bytesWritten() + tunnelSentBytes, requestLine(secure),
                 userAgent(), session == null ? null : TlsCipherSuiteNames.openSsl(session.getCipherSuite()),
                 session == null ? null : session.getProtocol(), targetGroupArn,
                 request.getHeader(ElbV2TraceHeader.NAME), SniHostNames.requested(session),
@@ -206,7 +224,7 @@ final class ElbV2AccessLogEntry {
         String uri = request.uri().startsWith("/") ? request.uri() : request.path()
                 + (request.query() == null ? "" : "?" + request.query());
         return request.method().name() + " " + (secure ? "https" : "http") + "://" + host + ":" + listenerPort + uri
-                + " " + version(request.version());
+                + " " + HttpMessageSize.protocol(request.version());
     }
 
     private String userAgent() {
@@ -224,36 +242,5 @@ final class ElbV2AccessLogEntry {
     private static double seconds(long fromNanos, long toNanos) {
         return fromNanos == NOT_YET || toNanos == NOT_YET
                 ? ElbV2AccessLogRecord.NOT_MEASURED : (toNanos - fromNanos) / 1_000_000_000.0;
-    }
-
-    private static long requestLineBytes(HttpServerRequest request) {
-        return utf8Length(request.method().name() + " " + request.uri() + " " + version(request.version()))
-                + LINE_BREAK;
-    }
-
-    private static long responseHeaderBytes(HttpServerResponse response) {
-        long statusLine = utf8Length("HTTP/1.1 " + response.getStatusCode() + " " + response.getStatusMessage())
-                + LINE_BREAK;
-        return statusLine + headerBytes(response.headers()) + LINE_BREAK;
-    }
-
-    private static long headerBytes(MultiMap headers) {
-        long bytes = 0;
-        for (Map.Entry<String, String> header : headers) {
-            bytes += utf8Length(header.getKey()) + 2 + utf8Length(header.getValue()) + LINE_BREAK;
-        }
-        return bytes;
-    }
-
-    private static long utf8Length(String value) {
-        return value.getBytes(StandardCharsets.UTF_8).length;
-    }
-
-    private static String version(HttpVersion version) {
-        return switch (version) {
-            case HTTP_1_0 -> "HTTP/1.0";
-            case HTTP_2 -> "HTTP/2.0";
-            default -> "HTTP/1.1";
-        };
     }
 }

@@ -2,30 +2,36 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.s3.model.Bucket;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /** Internal S3 transfers retain separate object and prefix permissions. */
 public enum S3ScratchSpace {
     SPECTRUM(S3Service.REDSHIFT_SPECTRUM_SCRATCH_BUCKET, S3Service.REDSHIFT_SPECTRUM_SCRATCH_TAG_VALUE,
-            "spectrum-%s\\.csv", Set.of("s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload")),
+            "spectrum-%s\\.csv", "PutObject", "DeleteObject", "AbortMultipartUpload"),
     UNLOAD(S3Service.REDSHIFT_UNLOAD_STAGING_BUCKET, S3Service.REDSHIFT_UNLOAD_STAGING_TAG_VALUE,
-            "unload/%s/", Set.of("s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListBucket"));
+            "unload/%s/", "GetObject", "PutObject", "DeleteObject", "AbortMultipartUpload", "ListObjectsV2");
+
+    private static final String LIST = IamAuthorizedActions.actionFor("s3", "ListObjectsV2");
 
     private final String bucketName;
     private final String tagValue;
     private final Pattern resourcePattern;
     private final Set<String> actions;
 
-    S3ScratchSpace(String bucketName, String tagValue, String keyPattern, Set<String> actions) {
+    S3ScratchSpace(String bucketName, String tagValue, String keyPattern, String... operations) {
         this.bucketName = bucketName;
         this.tagValue = tagValue;
-        this.actions = actions;
+        actions = Arrays.stream(operations).map(operation -> IamAuthorizedActions.actionFor("s3", operation))
+                .collect(Collectors.toUnmodifiableSet());
         resourcePattern = Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":s3:::" + Pattern.quote(bucketName)
                 + "/" + keyPattern.formatted("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"));
     }
@@ -55,15 +61,19 @@ public enum S3ScratchSpace {
         s3.putBucketTagging(bucketName, Map.of(S3Service.INTERNAL_BUCKET_TAG_KEY, tagValue));
     }
 
-    public boolean permits(String action, String registeredArn, List<String> resources, String listPrefix) {
+    /**
+     * Whether {@code action} is that of a transfer this space takes, on the registered resource alone. A listing has to
+     * name {@code prefix}, the request's own, under it.
+     */
+    public boolean permits(String action, String registeredArn, List<String> resources, String prefix) {
         if (!actions.contains(action) || resources.isEmpty() || !resourcePattern.matcher(registeredArn).matches()) {
             return false;
         }
-        if ("s3:ListBucket".equals(action)) {
+        if (LIST.equals(action)) {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(registeredArn);
             String bucketArn = AwsArnUtils.Arn.global(arn.partition(), "s3", "", bucketName).toString();
             String allowedPrefix = arn.resource().substring(bucketName.length() + 1);
-            return listPrefix != null && listPrefix.startsWith(allowedPrefix)
+            return prefix != null && prefix.startsWith(allowedPrefix)
                     && resources.stream().allMatch(bucketArn::equals);
         }
         return resources.stream().allMatch(resource -> this == UNLOAD

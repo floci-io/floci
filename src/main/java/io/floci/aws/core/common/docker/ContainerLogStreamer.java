@@ -230,7 +230,7 @@ public class ContainerLogStreamer {
             return null;
         } catch (RuntimeException e) {
             LOG.warnv("Could not read the log tag of container {0}; reading its log on a timer instead, which "
-                    + "needs the daemon's local copy of a pushed log: {1}", containerId, e.getMessage());
+                    + "needs the daemon''s local copy of a pushed log: {1}", containerId, e.getMessage());
             return null;
         }
         Map<String, String> labels = inspect.getConfig() == null ? null : inspect.getConfig().getLabels();
@@ -243,7 +243,7 @@ public class ContainerLogStreamer {
                 ? null : logConfig.getConfig().get("gelf-address");
         if (!listener.listensAt(gelfAddress)) {
             LOG.warnv("Container {0} sends its log to {1}, where this Floci does not listen; reading its log on a "
-                    + "timer instead, from the daemon's local copy", containerId, gelfAddress);
+                    + "timer instead, from the daemon''s local copy", containerId, gelfAddress);
             return null;
         }
         listener.register(token, sink);
@@ -310,12 +310,21 @@ public class ContainerLogStreamer {
      * and its removal.
      */
     public Closeable observePolled(String containerId, Consumer<String> observer) {
+        return observePolled(containerId, observer, null);
+    }
+
+    /** Like {@link #observePolled}, but only the lines the container emitted from {@code since} on. */
+    public Closeable observePolledSince(String containerId, Consumer<String> observer, Instant since) {
+        return observePolled(containerId, observer, since);
+    }
+
+    private Closeable observePolled(String containerId, Consumer<String> observer, Instant since) {
         BiConsumer<StreamType, String> sink = (stream, line) -> observer.accept(line);
         Closeable pushed = attachPushed(containerId, sink);
         if (pushed != null) {
             return pushed;
         }
-        return new PolledLogHandle(pollingDockerClient, containerId, null, sink).start(pollInterval);
+        return new PolledLogHandle(pollingDockerClient, containerId, since, sink).start(pollInterval);
     }
 
     /**
@@ -721,7 +730,7 @@ public class ContainerLogStreamer {
                 try {
                     drained.run();
                 } catch (RuntimeException e) {
-                    LOG.debugv("Could not send on a container's log lines: {0}", e.getMessage());
+                    LOG.debugv("Could not send on a container''s log lines: {0}", e.getMessage());
                 }
                 synchronized (emissionLock) {
                     synchronized (buffers) {

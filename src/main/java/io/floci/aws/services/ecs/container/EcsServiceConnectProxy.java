@@ -1,14 +1,15 @@
 package io.floci.aws.services.ecs.container;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.StripedLocks;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ecs.model.ServiceConnectAlias;
+import io.floci.core.docker.ContainerExec;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -132,7 +133,7 @@ public class EcsServiceConnectProxy {
                 exec(helperId, new String[]{"sh", "-c",
                         startScript(aliases, aliasPorts, redirect == Redirect.ABSENT)}, List.of());
             }
-            writeTargets(helperId, aliases);
+            writeTargets(taskArn, helperId, aliases);
             started.add(taskArn);
         }
     }
@@ -152,7 +153,7 @@ public class EcsServiceConnectProxy {
             List<String> listenAddresses = aliases.stream().map(alias -> listenAddress).toList();
             exec(helperId, new String[]{"sh", "-c",
                     startScript(aliases, listenAddresses, listenerPorts, false, true)}, List.of());
-            writeTargets(helperId, aliases);
+            writeTargets(taskArn, helperId, aliases);
             started.add(taskArn);
             return listenerPorts;
         }
@@ -177,7 +178,7 @@ public class EcsServiceConnectProxy {
         if (containerAddress == null || !IPV4.matcher(containerAddress).matches()
                 || containerAddress.startsWith("127.")) {
             LOG.warnv("Could not send the Service Connect aliases of {0} to its proxy from container {1}, which has "
-                    + "no IPv4 address on the task's network; that container's aliases go nowhere", taskArn,
+                    + "no IPv4 address on the task''s network; that container''s aliases go nowhere", taskArn,
                     containerId);
             return false;
         }
@@ -197,7 +198,7 @@ public class EcsServiceConnectProxy {
             failure = e.getMessage();
         }
         LOG.warnv(cause, "Could not send the Service Connect aliases of {0} to its proxy from container {1} ({2}); "
-                + "that container's aliases go nowhere", taskArn, containerId, failure);
+                + "that container''s aliases go nowhere", taskArn, containerId, failure);
         return false;
     }
 
@@ -245,7 +246,7 @@ public class EcsServiceConnectProxy {
         }
         LOG.warnv("Could not send the Service Connect alias ports of {0} to its proxy ({1}); its proxy listens on "
                 + "the alias ports themselves, so an application of the task listening on every address on one of "
-                + "them can't start", taskArn, failure);
+                + "them can''t start", taskArn, failure);
         return outcome;
     }
 
@@ -286,7 +287,7 @@ public class EcsServiceConnectProxy {
             if (!started.contains(taskArn)) {
                 return;
             }
-            writeTargets(helper, aliases);
+            writeTargets(taskArn, helper, aliases);
         }
     }
 
@@ -379,12 +380,13 @@ public class EcsServiceConnectProxy {
     }
 
     /** Writes the target files of {@code aliases}. */
-    private void writeTargets(String helper, List<ServiceConnectAlias> aliases) {
+    private void writeTargets(String taskArn, String helper, List<ServiceConnectAlias> aliases) {
+        String region = AwsArnUtils.regionIfArn(taskArn).orElseThrow();
         StringBuilder indices = new StringBuilder();
         StringBuilder lines = new StringBuilder();
         for (int i = 0; i < aliases.size(); i++) {
             indices.append(i).append(' ');
-            for (String target : targets(aliases.get(i).cloudMapServiceId())) {
+            for (String target : targets(aliases.get(i).cloudMapServiceId(), region)) {
                 lines.append(i).append(' ').append(target).append('\n');
             }
         }
@@ -422,10 +424,10 @@ public class EcsServiceConnectProxy {
      * Floci runs on the host, is left out: a task reaches no port published on the host's loopback. A service that
      * is gone has none.
      */
-    List<String> targets(String cloudMapServiceId) {
+    List<String> targets(String cloudMapServiceId, String region) {
         List<Instance> instances;
         try {
-            instances = cloudMapService.listInstances(cloudMapServiceId);
+            instances = cloudMapService.listInstances(cloudMapServiceId, region);
         } catch (AwsException e) {
             if ("ServiceNotFound".equals(e.getErrorCode())) {
                 // Its endpoint was deleted, as DeleteService does: nothing to route to, as expected.

@@ -240,7 +240,7 @@ public class GelfLogListener {
             LOG.debugv("Could not resolve log-driver-host {0}: {1}", configuredHost, e.getMessage());
         }
         LOG.warnv("log-driver-host {0} is not an address of this host, so the log-driver listener stays on "
-                + "loopback; the daemon reaches it only if {0} forwards to this host's loopback", configuredHost);
+                + "loopback; the daemon reaches it only if {0} forwards to this host''s loopback", configuredHost);
         return loopback;
     }
 

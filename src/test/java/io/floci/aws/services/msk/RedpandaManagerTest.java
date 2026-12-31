@@ -777,6 +777,21 @@ class RedpandaManagerTest {
         verify(portAllocator).release(54321);
     }
 
+    @Test
+    void aMonitoredClusterAlsoWaitsForItsNodeExporterImage() {
+        EmulatorConfig.MskServiceConfig msk = config.services().msk();
+        when(msk.nodeExporterImage()).thenReturn("prom/node-exporter:v1.13.1");
+        lenient().when(lifecycleManager.needsImagePull("prom/node-exporter:v1.13.1")).thenReturn(true);
+        MskCluster cluster = newCluster();
+        assertFalse(manager.needsImagePull(cluster));
+
+        cluster.setOpenMonitoring(MskBrokerAddressesTest.nodeExporterInBroker());
+
+        assertTrue(manager.needsImagePull(cluster));
+        manager.pullImages(cluster);
+        verify(lifecycleManager).pullImage("prom/node-exporter:v1.13.1");
+    }
+
     // Catches: a node exporter on its own network, where the broker's address does not reach it, on another port than
     // MSK's open monitoring serves it on, or labelled so it is taken for the broker.
     @Test
@@ -815,5 +830,22 @@ class RedpandaManagerTest {
         order.verify(lifecycleManager).stopAndRemove("exporter-1", null);
         order.verify(lifecycleManager).stopAndRemove("broker-1", null);
         assertNull(cluster.getNodeExporterContainerId());
+    }
+
+    // Catches: a listing taken from another field than the one rpk prints the name in, or output that is no JSON list,
+    // or a list with an entry naming nothing, read as a broker with nothing (or less) in it, which would leave what the
+    // missing entry names undecided by the policy.
+    @Test
+    void whatRpkListsIsReadByTheFieldNamingEachEntry() {
+        assertEquals(Optional.of(List.of("__consumer_offsets", "orders")), RedpandaManager.names(
+                JacksonConfig.jsonMapper(), "[{\"name\":\"__consumer_offsets\",\"partitions\":3,\"replicas\":1},"
+                        + "{\"name\":\"orders\",\"partitions\":1,\"replicas\":1}]", "name"));
+        assertEquals(Optional.of(List.of("payments-g1")), RedpandaManager.names(JacksonConfig.jsonMapper(),
+                "[{\"broker\":0,\"group\":\"payments-g1\",\"state\":\"Empty\",\"type\":\"classic\"}]", "group"));
+        assertEquals(Optional.of(List.of()), RedpandaManager.names(JacksonConfig.jsonMapper(), "[]", "group"));
+        for (String output : List.of("", "unable to connect", "{\"name\":\"orders\"}", "null",
+                "[{\"name\":\"orders\"},{\"partitions\":1}]", "[{\"name\":\"orders\"},{\"name\":7}]", "[\"orders\"]")) {
+            assertEquals(Optional.empty(), RedpandaManager.names(JacksonConfig.jsonMapper(), output, "name"), output);
+        }
     }
 }

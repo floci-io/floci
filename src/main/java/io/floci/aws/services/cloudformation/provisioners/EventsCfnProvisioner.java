@@ -419,11 +419,11 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         ReplacementCleanup.mergeDisplaced(previous, attempted);
-        String snapshot = attempted.getAttributes().get(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR);
-        previous.getAttributes().remove(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR);
-        if (snapshot != null && attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)) {
-            previous.getAttributes().put(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR, snapshot);
+        if (!previous.getAttributes().containsKey(CfnRollback.UPDATED_SINCE_PAUSE_ATTR)) {
+            // Only what an earlier paused update changed still has to be undone from its snapshot.
+            previous.getAttributes().remove(CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR);
         }
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, CfnRollback.RULE_TARGETS_SNAPSHOT_ATTR);
     }
 
     /**
@@ -1075,10 +1075,7 @@ public class EventsCfnProvisioner implements CfnResourceProvisioner {
         String invocationEndpoint = ctx.resolveOptional(props, "InvocationEndpoint");
         String httpMethod = ctx.resolveOptional(props, "HttpMethod");
         String description = ctx.resolveOptional(props, "Description");
-        Integer rateLimit = null;
-        if (props != null && props.has("InvocationRateLimitPerSecond") && !props.get("InvocationRateLimitPerSecond").isNull()) {
-            rateLimit = JsonNodes.asInt(props.get("InvocationRateLimitPerSecond"), 0);
-        }
+        Integer rateLimit = ctx.resolveOptionalInt(props, "InvocationRateLimitPerSecond");
 
         // A snapshot describes the update in flight; one an earlier update left behind is stale
         r.getAttributes().remove(CfnRollback.API_DESTINATION_UPDATE_SNAPSHOT_ATTR);

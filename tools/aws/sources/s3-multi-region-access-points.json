@@ -1,0 +1,243 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointPermissions.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointRequests.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html"
+    ],
+    "fetcher": "tools/aws/fetch_s3_multi_region_access_points.py",
+    "retrieved": "2026-12-24",
+    "note": "What the S3 user guide's pages on Multi-Region Access Points say a request made through one is checked on: the policies that must permit it, cross-account and in the same account, whose bucket policy is evaluated, the Block Public Access settings evaluated, the ARN formats, the condition keys their example policies compare, the operations accepting a Multi-Region Access Point ARN, the control plane operations and what a request managing one needs granted, copied as they stand."
+  },
+  "permit": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointPermissions.html",
+      "sentence": "For a cross-account request to succeed, the following policies must permit the operation:",
+      "policies": [
+        "The Multi-Region Access Point policy",
+        "The underlying AWS Identity and Access Management (IAM) policy",
+        "The underlying bucket policy (where the request is routed to)"
+      ]
+    }
+  ],
+  "sameAccount": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointPermissions.html",
+      "sentence": "For same account requests, only the underlying IAM policy, which grants the appropriate access, is required."
+    }
+  ],
+  "routed": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointPermissions.html",
+      "sentence": "Amazon S3 evaluates only the bucket policy of the bucket that the Multi-Region Access Point routes the request to."
+    }
+  ],
+  "blockPublicAccess": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointPermissions.html",
+      "sentence": "For any request that is made through a Multi-Region Access Point, Amazon S3 evaluates the Block Public Access settings for:",
+      "settings": [
+        "The Multi-Region Access Point",
+        "The underlying buckets (including external buckets)",
+        "The account that owns the Multi-Region Access Point",
+        "The account that owns the underlying buckets (including external accounts)"
+      ]
+    }
+  ],
+  "formats": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointRequests.html",
+      "sentence": "Multi-Region Access Point ARNs use the following format:",
+      "things": "Multi-Region Access Point ARNs",
+      "format": "arn:aws:s3::{account-id}:accesspoint/{MultiRegionAccessPoint_alias}"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointRequests.html",
+      "sentence": "ARNs for objects that are accessed through a Multi-Region Access Point use the following format:",
+      "things": "ARNs for objects that are accessed through a Multi-Region Access Point",
+      "format": "arn:aws:s3::{account_id}:accesspoint/{MultiRegionAccessPoint_alias}/object/{key}"
+    }
+  ],
+  "conditions": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointPermissions.html",
+      "operator": "StringEquals",
+      "key": "s3:DataAccessPointArn",
+      "value": "arn:aws:s3::{111122223333}:accesspoint/{example-multi-region-access-point}"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "operator": "StringEquals",
+      "key": "s3:DataAccessPointAccount",
+      "value": "{444455556666}"
+    }
+  ],
+  "operations": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "AbortMultipartUpload"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "CompleteMultipartUpload"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "CreateMultipartUpload"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "DeleteObject"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "DeleteObjectTagging"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "GetObject"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "GetObjectAcl"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "GetObjectLegalHold"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "GetObjectRetention"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "GetObjectTagging"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "HeadObject"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "ListMultipartUploads"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "ListObjectsV2"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "ListParts"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "PutObject"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "PutObjectAcl"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "PutObjectLegalHold"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "PutObjectRetention"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "PutObjectTagging"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "RestoreObject"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "The following S3 operations can accept Multi-Region Access Point ARNs:",
+      "operation": "UploadPart"
+    }
+  ],
+  "copy": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "Multi-Region Access Points supports copy operations using Multi-Region Access Points only as a destination when using the Multi-Region Access Point ARN."
+    }
+  ],
+  "control": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "You can use the following Amazon S3 control plane operations to create and manage your Multi-Region Access Points:",
+      "operation": "CreateMultiRegionAccessPoint"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "You can use the following Amazon S3 control plane operations to create and manage your Multi-Region Access Points:",
+      "operation": "DescribeMultiRegionAccessPointOperation"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "You can use the following Amazon S3 control plane operations to create and manage your Multi-Region Access Points:",
+      "operation": "GetMultiRegionAccessPoint"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "You can use the following Amazon S3 control plane operations to create and manage your Multi-Region Access Points:",
+      "operation": "GetMultiRegionAccessPointPolicy"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "You can use the following Amazon S3 control plane operations to create and manage your Multi-Region Access Points:",
+      "operation": "GetMultiRegionAccessPointPolicyStatus"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "You can use the following Amazon S3 control plane operations to create and manage your Multi-Region Access Points:",
+      "operation": "GetMultiRegionAccessPointRoutes"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "You can use the following Amazon S3 control plane operations to create and manage your Multi-Region Access Points:",
+      "operation": "ListMultiRegionAccessPoints"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "You can use the following Amazon S3 control plane operations to create and manage your Multi-Region Access Points:",
+      "operation": "PutMultiRegionAccessPointPolicy"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "You can use the following Amazon S3 control plane operations to create and manage your Multi-Region Access Points:",
+      "operation": "SubmitMultiRegionAccessPointRoutes"
+    }
+  ],
+  "needs": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/MrapOperations.html",
+      "sentence": "In addition, you must grant the s3:ListAllMyBuckets permission to the user, role, or other AWS Identity and Access Management (IAM) entity that makes a request to manage a Multi-Region Access Point.",
+      "action": "s3:ListAllMyBuckets",
+      "what": "manage a Multi-Region Access Point"
+    }
+  ]
+}

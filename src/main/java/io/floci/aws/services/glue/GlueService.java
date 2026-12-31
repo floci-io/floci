@@ -66,6 +66,7 @@ import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -397,6 +398,7 @@ public class GlueService {
             throw GlueErrors.databaseAlreadyExists();
         }
         database.setName(databaseName);
+        database.setCreateTime(Instant.now());
         database.setCatalogId(regionResolver.getAccountId());
         databaseStore.put(databaseName, database);
         if (tags != null && !tags.isEmpty()) {
@@ -498,8 +500,11 @@ public class GlueService {
         return getTableOrElse(databaseName, tableName, () -> GlueErrors.tableNotFound(tableName));
     }
 
-    /** As {@link #getTable}, but a miss is GetTable's constant "Entity Not Found", which the table-version and statistics operations share. */
-    Table getTableEntity(String databaseName, String tableName) {
+    /**
+     * As {@link #getTable}, but a miss is GetTable's constant "Entity Not Found", which the table-version and
+     * statistics operations and Athena's GetTableMetadata share.
+     */
+    public Table getTableEntity(String databaseName, String tableName) {
         return getTableOrElse(databaseName, tableName, GlueErrors::tableEntityNotFound);
     }
 
@@ -508,14 +513,37 @@ public class GlueService {
         return withResolvedSchemaReference(table);
     }
 
+    /** Refuses an AttributesToGet without {@code NAME}, for Glue and for Athena, which relays GetTables' refusal. */
+    public static void requireNameAttribute(Collection<String> attributesToGet) {
+        if (!attributesToGet.contains(GlueAttributesToGet.NAME)) {
+            throw GlueErrors.attributesToGetWithoutName();
+        }
+    }
+
     public List<Table> getTables(String databaseName) {
-        String prefix = normalizeName(databaseName) + ":";
-        List<Table> tables = tableStore.scan(k -> k.startsWith(prefix));
+        return getTables(databaseName, null);
+    }
+
+    /** Every table of the database whose name the GetTables {@code expression} finds, all of them without one. */
+    public List<Table> getTables(String databaseName, String expression) {
+        List<Table> tables = scanTables(tablePrefix(databaseName), GlueTableExpression.compile(expression));
         List<Table> resolved = new ArrayList<>(tables.size());
         for (Table table : tables) {
             resolved.add(withResolvedSchemaReference(table));
         }
         return resolved;
+    }
+
+    private static String tablePrefix(String databaseName) {
+        return normalizeName(databaseName) + ":";
+    }
+
+    private List<Table> scanTables(String prefix, GlueTableExpression filter) {
+        List<Table> tables = tableStore.scan(key -> key.startsWith(prefix));
+        if (filter == null) {
+            return tables;
+        }
+        return tables.stream().filter(table -> filter.matches(table.getName())).toList();
     }
 
     public Page<Table> getTables(String databaseName, Integer maxResults, String nextToken) {
@@ -525,17 +553,12 @@ public class GlueService {
     public Page<Table> getTables(String databaseName, String expression, Integer maxResults, String nextToken) {
         getDatabase(databaseName);
         GlueTableExpression filter = GlueTableExpression.compile(expression);
-        String prefix = normalizeName(databaseName) + ":";
+        String prefix = tablePrefix(databaseName);
         String namespace = filter == null
                 ? "glue-tables:" + prefix
                 : "glue-tables-expr:" + prefix + filter.tokenScope();
-        Page<Table> page = paginate(() -> {
-            List<Table> tables = tableStore.scan(key -> key.startsWith(prefix));
-            if (filter == null) {
-                return tables;
-            }
-            return tables.stream().filter(table -> filter.matches(table.getName())).toList();
-        }, maxResults, nextToken, 100, Table::getName, namespace);
+        Page<Table> page = paginate(() -> scanTables(prefix, filter), maxResults, nextToken, 100, Table::getName,
+                namespace);
         return new Page<>(page.items().stream().map(this::withResolvedSchemaReference).toList(), page.nextToken());
     }
 
@@ -873,6 +896,16 @@ public class GlueService {
                 .filter(indexKey -> indexKey.startsWith(key + ":"))
                 .forEach(partitionIndexStore::delete);
         LOG.infov("Deleted Glue Table: {0}.{1}", databaseName, tableName);
+    }
+
+    /**
+     * Deletes {@code created}, a table its creator has to take back, unless another caller has dropped it since: a
+     * table of the same name created after it stays.
+     */
+    public synchronized void deleteCreatedTable(String databaseName, Table created) {
+        tableStore.get(tableKey(databaseName, created.getName()))
+                .filter(held -> Objects.equals(held.getCreateTime(), created.getCreateTime()))
+                .ifPresent(held -> deleteTable(databaseName, held.getName()));
     }
 
     public List<BatchDeleteTableError> batchDeleteTables(String databaseName, List<String> tableNames) {
@@ -1386,9 +1419,8 @@ public class GlueService {
         String databaseNameFilter = databaseName == null ? null : getDatabase(databaseName).getName();
         Pattern compiledPattern = compileFunctionPattern(pattern);
         int offset = decodeFunctionNextToken(nextToken);
-        if (maxResults != null && (maxResults < 1 || maxResults > MAX_FUNCTION_RESULTS)) {
-            throw new AwsException("InvalidInputException", "MaxResults must be between 1 and 100", 400);
-        }
+        Pagination.validatePageSize(maxResults, MAX_FUNCTION_RESULTS, MAX_FUNCTION_RESULTS,
+                "InvalidInputException", "MaxResults must be between 1 and 100");
         List<UserDefinedFunction> functions = functionStore.scan(k -> true).stream()
                 .filter(function -> databaseNameFilter == null || databaseNameFilter.equals(function.getDatabaseName()))
                 .filter(function -> functionType == null || functionType.equals(function.getFunctionType()))
@@ -1399,10 +1431,10 @@ public class GlueService {
                                 Comparator.nullsFirst(String::compareTo))
                         .thenComparing(UserDefinedFunction::getFunctionName, Comparator.nullsFirst(String::compareTo)))
                 .toList();
+        int limit = maxResults == null ? functions.size() : maxResults;
         if (offset > functions.size()) {
             throw new AwsException("InvalidInputException", "Invalid NextToken", 400);
         }
-        int limit = maxResults == null ? functions.size() : maxResults;
         int end = Math.min(functions.size(), offset + limit);
         String newNextToken = end < functions.size() ? Integer.toString(end) : null;
         return new UserDefinedFunctionPage(functions.subList(offset, end), newNextToken);

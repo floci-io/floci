@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.iam.ResourcePolicyProvider;
+import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.organizations.model.CreateAccountStatus;
 import io.floci.aws.services.organizations.model.Handshake;
 import io.floci.aws.services.organizations.model.Organization;
@@ -353,16 +355,16 @@ class OrganizationsServiceTest {
         assertTrue(service.findAccount(OUTSIDER_ACCOUNT).isEmpty());
     }
 
-    /** {@code storagePurge} and {@code purgedAccounts} stand in for the storage factory's purge and its record. */
-    private OrganizationsService serviceWithPostClosurePeriod(Duration period, Consumer<String> storagePurge,
+    /** {@code accountPurge} and {@code purgedAccounts} stand in for the purge and the storage factory's record of it. */
+    private OrganizationsService serviceWithPostClosurePeriod(Duration period, Consumer<String> accountPurge,
                                                               Predicate<String> purgedAccounts) {
         return serviceWithPostClosurePeriod(AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT), period,
-                storagePurge, purgedAccounts);
+                accountPurge, purgedAccounts);
     }
 
     private OrganizationsService serviceWithPostClosurePeriod(
             AccountAwareStorageBackend<OrganizationAccount> accounts, Duration period,
-            Consumer<String> storagePurge, Predicate<String> purgedAccounts) {
+            Consumer<String> accountPurge, Predicate<String> purgedAccounts) {
         return new OrganizationsService(
                 JacksonConfig.jsonMapper(),
                 REGION_RESOLVER,
@@ -375,7 +377,7 @@ class OrganizationsServiceTest {
                 true,
                 null,
                 AccountAccessRoleProvisioner.NOOP,
-                storagePurge,
+                accountPurge,
                 purgedAccounts,
                 period);
     }
@@ -529,6 +531,69 @@ class OrganizationsServiceTest {
                 + "/" + organization.getRoot().getId(), organization.getRoot().getArn());
     }
 
+    /** botocore's example of ListPolicies answers the policy AWS manages, its ARN of no organization. */
+    @Test
+    void fullAwsAccessIsThePolicyAwsManages() {
+        service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+
+        OrganizationPolicy policy = service.describePolicy(MANAGEMENT_ACCOUNT, "p-FullAWSAccess");
+
+        assertEquals(ManagedPolicyArns.FULL_AWS_ACCESS, policy.getArn());
+        assertEquals("FullAWSAccess", policy.getName());
+        assertEquals("Allows access to every operation", policy.getDescription());
+        assertEquals("SERVICE_CONTROL_POLICY", policy.getType());
+        assertTrue(policy.isAwsManaged());
+        assertEquals("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\","
+                + "\"Resource\":\"*\"}]}", policy.getContent());
+    }
+
+    /**
+     * The ARN of a policy AWS manages names no organization, so the caller's governs a request on it: with its
+     * delegation policy, or with none, which still names the management account.
+     */
+    @Test
+    void theCallersOrganizationGovernsThePolicyAwsManages() {
+        service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "dev@example.com", "Dev", Map.of(), false)
+                .getAccountId();
+        ResourcePolicyProvider ofMember = policiesAskedBy(member);
+
+        assertEquals(List.of(new ResourcePolicy(null, MANAGEMENT_ACCOUNT)),
+                ofMember.getResourcePolicies("organizations", ManagedPolicyArns.FULL_AWS_ACCESS));
+
+        String delegation = "{\"Version\":\"2012-10-17\"}";
+        service.putResourcePolicy(MANAGEMENT_ACCOUNT, delegation, null);
+        assertEquals(List.of(new ResourcePolicy(delegation, MANAGEMENT_ACCOUNT)),
+                ofMember.getResourcePolicies("organizations", ManagedPolicyArns.FULL_AWS_ACCESS));
+        assertEquals(List.of(), ofMember.getResourcePolicies("organizations", ManagedPolicyArns.FULL_AWS_ACCESS + "2"));
+        assertEquals(List.of(), ofMember.getResourcePolicies("s3", "arn:aws:s3:::bucket"));
+        assertEquals(List.of(),
+                policiesAskedBy(OUTSIDER_ACCOUNT).getResourcePolicies("organizations", ManagedPolicyArns.FULL_AWS_ACCESS));
+    }
+
+    /** TagResource takes a policy of any type; the tags of one AWS manages are those the caller's organization gave. */
+    @Test
+    void thePolicyAwsManagesHasTheTagsOfTheCallersOrganization() {
+        service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
+        String member = service.createAccount(MANAGEMENT_ACCOUNT, "dev@example.com", "Dev", Map.of(), false)
+                .getAccountId();
+        service.createOrganization(OUTSIDER_ACCOUNT, "ALL");
+        service.tagResource(MANAGEMENT_ACCOUNT, "p-FullAWSAccess", Map.of("team", "sec"));
+
+        assertEquals(Map.of("team", "sec"), tagsAskedBy(MANAGEMENT_ACCOUNT, ManagedPolicyArns.FULL_AWS_ACCESS));
+        assertEquals(Map.of("team", "sec"), tagsAskedBy(member, ManagedPolicyArns.FULL_AWS_ACCESS));
+        assertEquals(Map.of(), tagsAskedBy(OUTSIDER_ACCOUNT, ManagedPolicyArns.FULL_AWS_ACCESS));
+        assertEquals(Map.of(), tagsAskedBy(MANAGEMENT_ACCOUNT, ManagedPolicyArns.FULL_AWS_ACCESS + "2"));
+    }
+
+    private Map<String, String> tagsAskedBy(String account, String arn) {
+        return new OrganizationsStoredResourceArns(service, new RegionResolver("us-east-1", account)).storedTags(arn);
+    }
+
+    private ResourcePolicyProvider policiesAskedBy(String account) {
+        return new OrganizationsResourcePolicyProvider(service, new RegionResolver("us-east-1", account));
+    }
+
     @Test
     void fullAwsAccessIsAttachedToEveryNewTargetAndCannotBeDetachedAlone() {
         Organization organization = service.createOrganization(MANAGEMENT_ACCOUNT, "ALL");
@@ -538,10 +603,10 @@ class OrganizationsServiceTest {
         List<OrganizationPolicy> attached = service.listPoliciesForTarget(
                 MANAGEMENT_ACCOUNT, unit.getId(), "SERVICE_CONTROL_POLICY");
         assertEquals(1, attached.size());
-        assertEquals(OrganizationsService.FULL_AWS_ACCESS_POLICY_ID, attached.get(0).getId());
+        assertEquals("p-FullAWSAccess", attached.get(0).getId());
 
         AwsException error = assertThrows(AwsException.class, () -> service.detachPolicy(
-                MANAGEMENT_ACCOUNT, OrganizationsService.FULL_AWS_ACCESS_POLICY_ID, unit.getId()));
+                MANAGEMENT_ACCOUNT, "p-FullAWSAccess", unit.getId()));
         assertEquals("ConstraintViolationException", error.getErrorCode());
     }
 
@@ -570,9 +635,30 @@ class OrganizationsServiceTest {
                 service.describeEffectivePolicy(MANAGEMENT_ACCOUNT, "TAG_POLICY", accountId);
 
         assertEquals(accountId, effective.targetId());
-        assertTrue(effective.policyContent().contains("from-ou"), effective.policyContent());
-        assertFalse(effective.policyContent().contains("from-root"), effective.policyContent());
-        assertTrue(effective.policyContent().contains("platform"), effective.policyContent());
+        assertEquals("{\"tags\":{\"cost\":{\"tag_key\":\"from-ou\"},\"owner\":{\"tag_key\":\"platform\"}}}",
+                effective.policyContent());
+    }
+
+    @Test
+    void thePolicyAttachedFirstAssignsUntilItIsAttachedAgain() {
+        String rootId = service.createOrganization(MANAGEMENT_ACCOUNT, "ALL").getRoot().getId();
+        service.enablePolicyType(MANAGEMENT_ACCOUNT, rootId, "TAG_POLICY");
+        List<String> ids = new ArrayList<>();
+        for (String name : List.of("one", "two", "three")) {
+            String id = service.createPolicy(MANAGEMENT_ACCOUNT, "{\"tags\":{\"cost\":{\"tag_key\":{\"@@assign\":\""
+                    + name + "\"}}}}", null, name, "TAG_POLICY", null).getId();
+            service.attachPolicy(MANAGEMENT_ACCOUNT, id, rootId);
+            ids.add(id);
+        }
+
+        for (String first : List.of("one", "two", "three", "one")) {
+            assertEquals("{\"tags\":{\"cost\":{\"tag_key\":\"" + first + "\"}}}", service.describeEffectivePolicy(
+                    MANAGEMENT_ACCOUNT, "TAG_POLICY", rootId).policyContent());
+            String id = ids.removeFirst();
+            service.detachPolicy(MANAGEMENT_ACCOUNT, id, rootId);
+            service.attachPolicy(MANAGEMENT_ACCOUNT, id, rootId);
+            ids.add(id);
+        }
     }
 
     @Test
@@ -974,23 +1060,23 @@ class OrganizationsServiceTest {
         assertEquals(Optional.of(byEmail.getArn()), service.findHandshakeArn(OUTSIDER_ACCOUNT, byEmail.getId()));
         assertTrue(service.handshakeSentTo(byEmail.getArn(), OUTSIDER_ACCOUNT));
 
-        assertEquals(Map.of("team", "data"), service.storedTags(unit.getArn()));
-        assertEquals(Map.of("team", "ops"), service.storedTags(policy.getArn()));
-        assertEquals(Map.of("team", "dev"), service.storedTags(accountArn));
-        assertEquals(Map.of(), service.storedTags(rootArn));
+        assertEquals(Map.of("team", "data"), service.storedTags(MANAGEMENT_ACCOUNT, unit.getArn()));
+        assertEquals(Map.of("team", "ops"), service.storedTags(MANAGEMENT_ACCOUNT, policy.getArn()));
+        assertEquals(Map.of("team", "dev"), service.storedTags(MANAGEMENT_ACCOUNT, accountArn));
+        assertEquals(Map.of(), service.storedTags(MANAGEMENT_ACCOUNT, rootArn));
         String resourcePolicy = service.putResourcePolicy(MANAGEMENT_ACCOUNT, "{\"Version\":\"2012-10-17\","
                 + "\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"" + member + "\"},"
                 + "\"Action\":\"organizations:DescribeOrganization\",\"Resource\":\"*\"}]}",
                 Map.of("team", "sec")).arn();
-        assertEquals(Map.of("team", "sec"), service.storedTags(resourcePolicy));
-        assertEquals(Map.of(), service.storedTags(resourcePolicy.replace("/rp-", "/rp-0")));
+        assertEquals(Map.of("team", "sec"), service.storedTags(MANAGEMENT_ACCOUNT, resourcePolicy));
+        assertEquals(Map.of(), service.storedTags(MANAGEMENT_ACCOUNT, resourcePolicy.replace("/rp-", "/rp-0")));
         service.tagResource(MANAGEMENT_ACCOUNT, rootId, Map.of("level", "top"));
-        assertEquals(Map.of("level", "top"), service.storedTags(rootArn));
+        assertEquals(Map.of("level", "top"), service.storedTags(MANAGEMENT_ACCOUNT, rootArn));
         // Another management account, organization, kind or service names none.
-        assertEquals(Map.of(), service.storedTags(accountArn.replace(":" + MANAGEMENT_ACCOUNT + ":",
+        assertEquals(Map.of(), service.storedTags(MANAGEMENT_ACCOUNT, accountArn.replace(":" + MANAGEMENT_ACCOUNT + ":",
                 ":" + OUTSIDER_ACCOUNT + ":")));
-        assertEquals(Map.of(), service.storedTags(accountArn.replace(organization.getId(), "o-zzzzzzzzzz")));
-        assertEquals(Map.of(), service.storedTags(accountArn.replace(":account/", ":ou/")));
-        assertEquals(Map.of(), service.storedTags("arn:aws:iam::" + MANAGEMENT_ACCOUNT + ":user/dev"));
+        assertEquals(Map.of(), service.storedTags(MANAGEMENT_ACCOUNT, accountArn.replace(organization.getId(), "o-zzzzzzzzzz")));
+        assertEquals(Map.of(), service.storedTags(MANAGEMENT_ACCOUNT, accountArn.replace(":account/", ":ou/")));
+        assertEquals(Map.of(), service.storedTags(MANAGEMENT_ACCOUNT, "arn:aws:iam::" + MANAGEMENT_ACCOUNT + ":user/dev"));
     }
 }

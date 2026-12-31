@@ -142,7 +142,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         request.setAccessConfig(createSetting(props, "AccessConfig", ctx, new TypeReference<>() { }));
         request.setLogging(logging(props, ctx));
         request.setUpgradePolicy(createSetting(props, "UpgradePolicy", ctx, new TypeReference<>() { }));
-        Cluster created = eksService.createCluster(request);
+        // CloudFormation creates the cluster for the stack operation's caller, its creator.
+        Cluster created = eksService.createClusterFor(request, ctx.callerPrincipalArn());
         // The cluster this resource named before is gone or replaced; publish writes only what the
         // new one has, so its endpoint and certificate must not outlive it.
         CLUSTER_ATTRIBUTES.forEach(r.getAttributes()::remove);
@@ -600,9 +601,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restore(StackResource r, JsonNode snapshot, String keysAttr) {
-        List<String> touched = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
-        converge(CfnRollback.snapshotText(snapshot, "arn"), CfnRollback.snapshotTags(snapshot), touched);
+        converge(CfnRollback.snapshotText(snapshot, "arn"), CfnRollback.snapshotTags(snapshot),
+                Ec2Tags.touchedKeys(snapshot));
         String name = CfnRollback.snapshotText(snapshot, "name");
         if (name != null && (snapshot.has("endpoint") || snapshot.has("logging") || snapshot.has("authenticationMode")
                 || snapshot.has("upgradePolicy"))) {

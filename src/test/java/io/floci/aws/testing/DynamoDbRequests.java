@@ -24,8 +24,16 @@ public final class DynamoDbRequests {
     private DynamoDbRequests() {}
 
     public static ValidatableResponse ddb(String action, String body) {
+        return post("DynamoDB_20120810." + action, body);
+    }
+
+    public static ValidatableResponse ddbStreams(String action, String body) {
+        return post("DynamoDBStreams_20120810." + action, body);
+    }
+
+    private static ValidatableResponse post(String target, String body) {
         return given()
-                .header("X-Amz-Target", "DynamoDB_20120810." + action)
+                .header("X-Amz-Target", target)
                 .contentType(CONTENT_TYPE)
                 .body(body)
                 .when().post("/")

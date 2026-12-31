@@ -410,14 +410,14 @@ class CodeBuildIntegrationTest {
 
     /**
      * An operation CodeBuild's model has and Floci does not serve is answered as unsupported whatever its body holds,
-     * before the body is checked against the model: BatchDeleteBuilds with a structure where its list of ids goes.
+     * before the body is checked against the model: BatchGetBuildBatches with a structure where its list of ids goes.
      */
     @Test
     void anOperationNotServedIsUnsupportedWhateverItsBodyHolds() {
-        given().header("X-Amz-Target", "CodeBuild_20161006.BatchDeleteBuilds").contentType(CONTENT_TYPE)
+        given().header("X-Amz-Target", "CodeBuild_20161006.BatchGetBuildBatches").contentType(CONTENT_TYPE)
                 .body("{\"ids\": {}}")
                 .post("/").then().statusCode(400)
                 .body("__type", containsString("InvalidAction"))
-                .body("message", equalTo("Action BatchDeleteBuilds is not supported"));
+                .body("message", equalTo("Action BatchGetBuildBatches is not supported"));
     }
 }

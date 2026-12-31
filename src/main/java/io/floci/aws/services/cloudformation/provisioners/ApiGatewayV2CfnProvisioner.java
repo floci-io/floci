@@ -41,7 +41,7 @@ import java.util.Set;
  * materializes routes, integrations and authorizers of its own. {@code Ref} returns the api id for
  * an Api and the id component for each child type. Deleting the Api cascades to its children, so the
  * child types own no separate delete, except the Authorizer whose delete needs the api id (kept as a
- * create-time attribute).
+ * create-time attribute), and a Stage an update replaced.
  */
 @ApplicationScoped
 public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
@@ -60,6 +60,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String BODY_ROUTE_IDS_ATTR = "__FlociApiGatewayV2BodyRouteIds";
     private static final String BODY_INTEGRATION_IDS_ATTR = "__FlociApiGatewayV2BodyIntegrationIds";
     private static final String BODY_AUTHORIZER_IDS_ATTR = "__FlociApiGatewayV2BodyAuthorizerIds";
+    /** The api id of each stage a Stage resource has had, by stage name: the name alone does not find a stage. */
+    private static final String STAGE_APIS_ATTR = "__FlociApiGatewayV2StageApis";
 
     private final ApiGatewayV2Service apiGatewayV2Service;
     private final S3Service s3Service;
@@ -133,6 +135,22 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 "NotFoundException");
     }
 
+    /** Deletes what a replacement left over: the old entity after the update, or the new one after its rollback. */
+    private void deleteReplaced(StackResource resource, String resourceType, String physicalId, String region) {
+        if (!STAGE.equals(resourceType)) {
+            delete(resourceType, physicalId, region);
+            return;
+        }
+        String apiId = textOrNull(stageApis(resource), physicalId);
+        if (apiId == null) {
+            LOG.warnv("No API is recorded for stage {0} of {1}, so it is not deleted",
+                    physicalId, resource.getLogicalId());
+            return;
+        }
+        CfnDeletes.safeDelete("API Gateway V2 stage", physicalId,
+                () -> apiGatewayV2Service.deleteStage(region, apiId, physicalId), "NotFoundException");
+    }
+
     @Override
     public boolean hasReplacementUpdate(StackResource resource) {
         return ReplacementCleanup.hasReplacement(resource);
@@ -145,7 +163,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        return ReplacementCleanup.complete(resource, this::delete);
+        return ReplacementCleanup.complete(resource,
+                (type, physicalId, region) -> deleteReplaced(resource, type, physicalId, region));
     }
 
     @Override
@@ -158,7 +177,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (ReplacementCleanup.rollback(resource, this::delete)) {
+        if (ReplacementCleanup.rollback(resource,
+                (type, physicalId, region) -> deleteReplaced(resource, type, physicalId, region))) {
             return true;
         }
         if (AUTHORIZER.equals(resource.getResourceType())) {
@@ -941,12 +961,22 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         // AuthorizationScopes from the template clears the route's scopes instead of keeping them.
         req.put("authorizationScopes", resolveStringListOrEmpty(props, "AuthorizationScopes", ctx.engine()));
         req.put("target", ctx.resolveOptional(props, "Target"));
+        Map<String, Object> requestParameters = routeParameters(props, ctx.engine());
+        req.put("requestParameters", requestParameters);
 
         Route route;
         if (r.getPhysicalId() == null) {
             route = apiGatewayV2Service.createRoute(region, apiId, req);
         } else {
             route = apiGatewayV2Service.updateRoute(region, apiId, r.getPhysicalId(), req);
+            // UpdateRoute only adds to and changes the parameters, so each one the template dropped is deleted.
+            for (String key : routeParameters(ctx.priorProperties(), ctx.priorEngine()).keySet()) {
+                if (!requestParameters.containsKey(key) && route.getRequestParameters() != null
+                        && route.getRequestParameters().containsKey(key)) {
+                    apiGatewayV2Service.deleteRouteRequestParameter(region, apiId, r.getPhysicalId(), key);
+                    route = apiGatewayV2Service.getRoute(region, apiId, r.getPhysicalId());
+                }
+            }
             Set<String> dropped = ctx.changes(ROUTE, props).dropped();
             if (dropped.contains("AuthorizerId") || dropped.contains("Target")) {
                 // UpdateRoute keeps a field it is not given, so a dropped one is cleared here and the
@@ -1175,6 +1205,35 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
     // ── Stage ────────────────────────────────────────────────────────────────
 
+    /** A route's {@code RequestParameters} as CreateRoute takes them, empty when the template declares none. */
+    private static Map<String, Object> routeParameters(JsonNode props, CloudFormationTemplateEngine engine) {
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        if (props == null || !props.hasNonNull("RequestParameters")) {
+            return parameters;
+        }
+        JsonNode declared = engine.resolveNodeOmittingNoValue(props.get("RequestParameters"));
+        if (declared == null) {
+            return parameters;
+        }
+        for (Map.Entry<String, JsonNode> parameter : declared.properties()) {
+            Map<String, Object> constraints = new HashMap<>();
+            JsonNode required = parameter.getValue().path("Required");
+            if (!required.isMissingNode() && !required.isNull()) {
+                String text = JsonNodes.asText(required);
+                // CloudFormation takes a boolean written as a string, and API Gateway refuses anything else.
+                constraints.put("required", "true".equals(text) || "false".equals(text) ? Boolean.valueOf(text) : text);
+            }
+            parameters.put(parameter.getKey(), constraints);
+        }
+        return parameters;
+    }
+
+    /**
+     * StageName is create-only, so a new name creates a stage. The {@code engine} row in
+     * {@code replacement-policy.tsv} has the old one deleted once the stack update commits. The name is compared with
+     * the deployed stage's, not the previous template's, so a stage deployed under another name than its template
+     * declares is replaced too.
+     */
     private void provisionStage(StackResource r, JsonNode props, ProvisionContext ctx) {
         CloudFormationTemplateEngine engine = ctx.engine();
         String region = ctx.region();
@@ -1193,12 +1252,49 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             req.put("stageVariables", stageVariables);
         }
 
-        if (r.getPhysicalId() == null) {
+        if (ctx.isUpdate()) {
+            ReplacementCleanup.endRollbackRetry(r);
+        }
+        boolean replaces = ctx.isUpdate() && stageName != null && !stageName.equals(ctx.priorPhysicalId());
+        if (ctx.isUpdate() && !replaces) {
+            apiGatewayV2Service.updateStage(region, apiId, r.getPhysicalId(), req);
+        } else {
+            CfnPropertyTypes.requireText("StageName", stageName);
+            if (replaces) {
+                ApiGatewayRestApiCfnProvisioner.requireStageNameFree("API Gateway V2 stage", stageName,
+                        () -> apiGatewayV2Service.getStage(region, apiId, stageName));
+            }
             apiGatewayV2Service.createStage(region, apiId, req);
             r.setPhysicalId(stageName);
-        } else {
-            apiGatewayV2Service.updateStage(region, apiId, r.getPhysicalId(), req);
         }
+        recordStageApi(r, ctx, apiId, replaces);
+    }
+
+    private void recordStageApi(StackResource r, ProvisionContext ctx, String apiId, boolean replaces) {
+        if (r.getPhysicalId() == null) {
+            return;
+        }
+        ObjectNode apis = stageApis(r);
+        // A stage deployed before its API was recorded is on the one the previous template names.
+        if (replaces && !apis.has(ctx.priorPhysicalId()) && ctx.previouslyDeclared("ApiId")) {
+            apis.put(ctx.priorPhysicalId(), ctx.priorEngine().resolve(ctx.priorProperties().get("ApiId")));
+        }
+        apis.put(r.getPhysicalId(), apiId);
+        r.getAttributes().put(STAGE_APIS_ATTR, apis.toString());
+    }
+
+    private ObjectNode stageApis(StackResource r) {
+        String recorded = r.getAttributes().get(STAGE_APIS_ATTR);
+        if (recorded != null) {
+            try {
+                if (objectMapper.readTree(recorded) instanceof ObjectNode apis) {
+                    return apis;
+                }
+            } catch (JacksonException e) {
+                LOG.warnv("Unreadable stage APIs on {0}, ignoring them: {1}", r.getLogicalId(), e.getMessage());
+            }
+        }
+        return objectMapper.createObjectNode();
     }
 
     // ── Deployment ───────────────────────────────────────────────────────────

@@ -174,6 +174,19 @@ public class SignerController {
         return Response.ok(response).build();
     }
 
+    @POST
+    @Path("/signing-jobs/with-payload")
+    public Response signPayload(@Context HttpHeaders headers, String body) {
+        String region = regionResolver.resolveRegion(headers);
+        SignerService.SignedPayload signed = signerService.signPayload(readTree(body), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("jobId", signed.job().getJobId());
+        response.put("jobOwner", signed.job().getJobOwner());
+        response.set("metadata", objectMapper.valueToTree(signed.metadata()));
+        response.put("signature", signed.signature());
+        return Response.ok(response).build();
+    }
+
     @GET
     @Path("/signing-jobs")
     public Response listSigningJobs(@Context HttpHeaders headers,
@@ -210,15 +223,20 @@ public class SignerController {
                                     @Context HttpHeaders headers, String body) {
         String region = regionResolver.resolveRegion(headers);
         signerService.revokeSignature(jobId, readTree(body), region);
-        return Response.ok().build();
+        return Response.noContent().build();
     }
 
     @GET
     @Path("/revocations")
-    public Response getRevocationStatus(@Context HttpHeaders headers) {
+    public Response getRevocationStatus(@QueryParam("signatureTimestamp") String signatureTimestamp,
+                                        @QueryParam("platformId") String platformId,
+                                        @QueryParam("profileVersionArn") String profileVersionArn,
+                                        @QueryParam("jobArn") String jobArn,
+                                        @QueryParam("certificateHashes") List<String> certificateHashes) {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode revokedEntities = response.putArray("revokedEntities");
-        for (String entity : signerService.getRevocationStatus()) {
+        for (String entity : signerService.getRevocationStatus(signatureTimestamp, platformId, profileVersionArn,
+                jobArn, certificateHashes)) {
             revokedEntities.add(entity);
         }
         return Response.ok(response).build();
@@ -293,10 +311,13 @@ public class SignerController {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("jobId", job.getJobId());
         node.put("jobArn", job.getJobArn());
-        ObjectNode sourceS3 = node.putObject("source").putObject("s3");
-        sourceS3.put("bucketName", job.getSourceBucketName());
-        sourceS3.put("key", job.getSourceKey());
-        sourceS3.put("version", job.getSourceVersion());
+        // A payload comes with its request, not from S3.
+        if (job.getSourceBucketName() != null) {
+            ObjectNode sourceS3 = node.putObject("source").putObject("s3");
+            sourceS3.put("bucketName", job.getSourceBucketName());
+            sourceS3.put("key", job.getSourceKey());
+            sourceS3.put("version", job.getSourceVersion());
+        }
         if (job.getSignedObjectBucketName() != null) {
             ObjectNode signed = node.putObject("signedObject").putObject("s3");
             signed.put("bucketName", job.getSignedObjectBucketName());

@@ -10,10 +10,10 @@ import java.util.Map;
  * tenant. A workspace's own configuration then overrides its retention, out-of-order window, rule query offset and
  * label set limits through Cortex's runtime configuration.
  *
- * <p>Quotas Cortex has no limit for are not applied: the API rates, the out-of-order ingestion rate, the minimum rule
- * evaluation interval, the inhibition rules and routing tree nodes of an alert manager definition, and the workspaces
- * per Region. AMP counts its query limits per 24 hours of a range query and Cortex per query, so a query is held to
- * the limit of one instant query.
+ * <p>Quotas Cortex has no limit for are applied by {@link ApsService} as it takes a request: the workspaces per Region,
+ * the minimum rule evaluation interval, and the inhibition rules and routing tree nodes of an alert manager
+ * definition. The API rates and the out-of-order ingestion rate are not applied. AMP counts its query limits per 24
+ * hours of a range query and Cortex per query, so a query is held to the limit of one instant query.
  */
 final class CortexLimits {
 
@@ -32,12 +32,17 @@ final class CortexLimits {
     static final String LABEL_SET_LIMITS = "LabelSet limits per workspace";
     static final String RULES_PER_WORKSPACE = "Rules per workspace";
     static final String RULES_FILE_SIZE = "Rule group namespace definition file size";
+    static final String WORKSPACES = "Workspaces per region per account";
+    static final String RULE_EVALUATION_INTERVAL = "Rule evaluation interval";
+    static final String INHIBITION_RULES = "Inhibition rules in alert manager definition file";
+    static final String ROUTE_NODES = "Nodes in alert manager routing tree";
     /** The page's own sentence, whose hour is the age Cortex refuses samples past. */
     static final String OLD_SAMPLES = "Metric samples older than 1 hour are refused from being ingested.";
 
     /** The units a quota's description gives its size in, and their bytes. */
     private static final Map<String, Long> SIZE_UNITS = Map.of("in bytes", 1L, "in kilobytes", 1L << 10,
             "in megabytes", 1L << 20, "in gigabytes", 1L << 30);
+    private static final Map<String, Long> TIME_UNITS = Map.of("in seconds", 1L);
 
     private CortexLimits() {
     }
@@ -62,7 +67,10 @@ final class CortexLimits {
         flags.add("-validation.max-metadata-length=" + bytes(quotas, "Metadata length"));
         flags.add("-validation.max-native-histogram-buckets=" + quotas.value("Max Native Histogram bucket count"));
         flags.add("-distributor.ha-tracker.max-clusters=" + quotas.value("HA tracker clusters"));
+        // "The maximum request size for ingestion or query": a remote write's, and the form body of every query API,
+        // which Cortex's query-frontend reads in front of the querier in a single binary.
         flags.add("-distributor.max-recv-msg-size=" + bytes(quotas, "Request size"));
+        flags.add("-frontend.max-body-size=" + bytes(quotas, "Request size"));
         flags.add("-querier.max-samples=" + quotas.value("Query samples"));
         flags.add("-querier.max-fetched-series-per-query=" + quotas.value("Query series fetched"));
         flags.add("-querier.max-fetched-data-bytes-per-query=" + bytes(quotas, "Query bytes for instant queries"));
@@ -85,17 +93,30 @@ final class CortexLimits {
         return flags;
     }
 
+    /** A quota of time in seconds, which its description gives it in. */
+    static long seconds(ApsQuotas quotas, String name) {
+        return inUnits(quotas, name, TIME_UNITS, "time");
+    }
+
     /** A size quota in bytes, in the unit its description gives it in. */
     static long bytes(ApsQuotas quotas, String name) {
+        return inUnits(quotas, name, SIZE_UNITS, "size");
+    }
+
+    /**
+     * The quota's value in the smallest of {@code units}, read in the one of them its description names; a description
+     * naming none of them, or several, fails to load, as the page no longer gives the quota as Floci reads it.
+     */
+    private static long inUnits(ApsQuotas quotas, String name, Map<String, Long> units, String kind) {
         String description = quotas.quota(name).description();
-        List<Long> units = SIZE_UNITS.entrySet().stream()
+        List<Long> named = units.entrySet().stream()
                 .filter(unit -> description.contains(unit.getKey()))
                 .map(Map.Entry::getValue)
                 .toList();
-        if (units.size() != 1) {
-            throw new IllegalStateException(ApsQuotas.RESOURCE_NAME + " gives " + name + " in no one unit of size: "
-                    + description);
+        if (named.size() != 1) {
+            throw new IllegalStateException(ApsQuotas.RESOURCE_NAME + " gives " + name + " in no one unit of " + kind
+                    + ": " + description);
         }
-        return quotas.value(name) * units.get(0);
+        return quotas.value(name) * named.get(0);
     }
 }

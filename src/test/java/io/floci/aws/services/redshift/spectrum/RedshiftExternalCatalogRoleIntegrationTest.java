@@ -1,0 +1,149 @@
+package io.floci.aws.services.redshift.spectrum;
+
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.glue.model.Database;
+import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleChainFixture;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleChainFixture.RoleChain;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.S3IamEnforcementProfile;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import java.net.URI;
+import java.util.List;
+import java.util.function.Supplier;
+
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+/**
+ * The Glue Data Catalog of an external schema is the one of the account its {@code CATALOG_ROLE} chain ends in, reached
+ * only while Redshift can assume that chain.
+ */
+@QuarkusTest
+@TestProfile(S3IamEnforcementProfile.class)
+class RedshiftExternalCatalogRoleIntegrationTest {
+
+    private static final String CLUSTER_ACCOUNT = "000000000000";
+    private static final String CATALOG_ACCOUNT = "000000000974";
+
+    @TestHTTPResource("/")
+    URI endpoint;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @Inject
+    GlueService glue;
+
+    @Inject
+    ExternalGlueCatalog catalog;
+
+    @Test
+    void aCatalogRoleChainReadsTheOtherAccountsCatalog() {
+        String database = databaseWithTable();
+        ExternalSchemaBinding binding = schema(database, catalogChain());
+        SpectrumSession session = session(binding);
+
+        assertThat(asCluster(() -> catalog.getTable(binding, session.roleCaller(), "orders")).getName(),
+                equalTo("orders"));
+        assertThat(asCluster(() -> catalog.getDatabase(binding, session.roleCaller())).getName(), equalTo(database));
+        List<Table> listed = asCluster(() -> catalog.listing(binding, session.roleCaller())).tables();
+        assertThat(listed.stream().map(Table::getName).toList(), equalTo(List.of("orders")));
+
+        AwsException ownCatalog = assertThrows(AwsException.class,
+                () -> asCluster(() -> glue.getDatabase(database)));
+        assertThat(ownCatalog.getErrorCode(), equalTo("EntityNotFoundException"));
+    }
+
+    @Test
+    void revokingTheLastRolesTrustStopsTheNextRequest() {
+        String database = databaseWithTable();
+        RoleChain chain = catalogChain();
+        ExternalSchemaBinding binding = schema(database, chain);
+        SpectrumSession session = session(binding);
+        asCluster(() -> catalog.getTable(binding, session.roleCaller(), "orders"));
+
+        EnforcementFixtures.query(endpoint.getPort(), EnforcementFixtures.auth(CATALOG_ACCOUNT, "iam"),
+                "UpdateAssumeRolePolicy", "RoleName", AwsArnUtils.parse(chain.lastArn()).resource().substring("role/".length()),
+                "PolicyDocument",
+                EnforcementFixtures.serviceTrust("lambda.amazonaws.com"))
+                .statusCode(200);
+
+        SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
+                () -> asCluster(() -> catalog.getTable(binding, session.roleCaller(), "orders")));
+        assertThat(refused.getMessage(), refused.sqlState(), equalTo("42501"));
+        assertThat(asCluster(() -> catalog.listing(binding, session.roleCaller())).tables(), equalTo(List.of()));
+    }
+
+    @Test
+    void writesLandInTheOtherAccountsCatalog() {
+        String database = EnforcementFixtures.uniqueName("catalog").replace('-', '_');
+        ExternalSchemaBinding binding = schema(database, catalogChain());
+        SpectrumSession session = session(binding);
+
+        cleanup.register(() -> RequestScopes.runAs(CATALOG_ACCOUNT, () -> glue.deleteDatabase(database)));
+        asCluster(() -> {
+            catalog.createDatabase(binding, session.roleCaller());
+            catalog.createTable(binding, session.roleCaller(), table("orders"));
+            return null;
+        });
+
+        assertThat(asCluster(() -> catalog.getPartitions(binding, session.roleCaller(), "orders")),
+                equalTo(List.of()));
+        assertThat(RequestScopes.callAs(CATALOG_ACCOUNT, () -> glue.getTable(database, "orders")).getName(),
+                equalTo("orders"));
+        AwsException ownCatalog = assertThrows(AwsException.class,
+                () -> asCluster(() -> glue.getDatabase(database)));
+        assertThat(ownCatalog.getErrorCode(), equalTo("EntityNotFoundException"));
+    }
+
+    private static Table table(String name) {
+        Table table = new Table();
+        table.setName(name);
+        return table;
+    }
+
+    private String databaseWithTable() {
+        String name = EnforcementFixtures.uniqueName("catalog").replace('-', '_');
+        RequestScopes.runAs(CATALOG_ACCOUNT, () -> {
+            Database database = new Database();
+            database.setName(name);
+            glue.createDatabase(database);
+            glue.createTable(name, table("orders"));
+        });
+        cleanup.register(() -> RequestScopes.runAs(CATALOG_ACCOUNT, () -> glue.deleteDatabase(name)));
+        return name;
+    }
+
+    /** A role of the cluster's account and then one of the catalog's, which may do anything in Glue. */
+    private RoleChain catalogChain() {
+        return RedshiftRoleChainFixture.createChain(cleanup, endpoint.getPort(), CATALOG_ACCOUNT, "catalog",
+                EnforcementFixtures.uniqueName("chain"), List.of("glue:*"));
+    }
+
+    /** A schema whose data is read as the first role of {@code chain}, and whose catalog through all of it. */
+    private static ExternalSchemaBinding schema(String database, RoleChain chain) {
+        return new ExternalSchemaBinding(CLUSTER_ACCOUNT, CLUSTER_ACCOUNT + ":cluster-1", "dev", "lake", database,
+                chain.firstArn(), chain.value());
+    }
+
+    private static SpectrumSession session(ExternalSchemaBinding binding) {
+        return new SpectrumSession(CLUSTER_ACCOUNT, binding.clusterKey(), "dev", List.of(binding.iamRoleArn()),
+                false);
+    }
+
+    private static <T> T asCluster(Supplier<T> body) {
+        return RequestScopes.callAs(CLUSTER_ACCOUNT, body);
+    }
+}

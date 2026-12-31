@@ -8,13 +8,16 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.ses.model.ArchivingOptions;
 import io.floci.aws.services.ses.model.CloudWatchDimensionConfiguration;
 import io.floci.aws.services.ses.model.ConfigurationSet;
+import io.floci.aws.services.ses.model.ContactListOptions;
 import io.floci.aws.services.ses.model.DeliveryOptions;
 import io.floci.aws.services.ses.model.EventBridgeDestination;
 import io.floci.aws.services.ses.model.EventDestination;
 import io.floci.aws.services.ses.model.MessageSecurityOptions;
+import io.floci.aws.services.ses.model.MessageThreading;
 import io.floci.aws.services.ses.model.SuppressionOptions;
 import io.floci.aws.services.ses.model.Tag;
 import io.floci.aws.services.ses.model.TrackingOptions;
@@ -35,6 +38,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -59,6 +63,7 @@ public class SesConfigurationSetService implements SesTaggable {
     private static final Set<String> VDM_FEATURE_STATES = Set.of("ENABLED", "DISABLED");
 
     private static final String INVALID_SNS_DESTINATION = "InvalidSNSDestination";
+    private static final String INVALID_FIREHOSE_DESTINATION = "InvalidFirehoseDestination";
     private static final String EVENT_BUS_RESOURCE_PREFIX = "event-bus/";
     private static final String DEFAULT_EVENT_BUS_RESOURCE = EVENT_BUS_RESOURCE_PREFIX + "default";
     private static final Pattern SNS_TOPIC_NAME = Pattern.compile("[A-Za-z0-9_-]{1,256}(\\.fifo)?");
@@ -74,6 +79,9 @@ public class SesConfigurationSetService implements SesTaggable {
     private final SesEventPublisher eventPublisher;
 
     private final RegionResolver regionResolver;
+
+    /** Held from reading the tracking options to storing them, as each write keeps part of the stored ones. */
+    private final Object trackingOptionsLock = new Object();
 
     @Inject
     public SesConfigurationSetService(StorageFactory storageFactory, SesEventPublisher eventPublisher,
@@ -91,18 +99,19 @@ public class SesConfigurationSetService implements SesTaggable {
 
     /**
      * v1 CreateConfigurationSet / v2 CreateConfigurationSet: the full probe-confirmed validation
-     * sequence (name, tags, suppression reasons, tracking, delivery, VDM) followed by the write.
-     * The two cross-domain probes arrive as predicates from the facade.
+     * sequence (name, suppression reasons, tracking, delivery, VDM, message threading, a duplicate
+     * name, the contact list, then the tags) followed by the write. The cross-domain checks arrive
+     * from the facade.
      */
     public ConfigurationSet createConfigurationSet(ConfigurationSet configSet, String region,
                                                    Predicate<String> verifiedDomainIdentity,
-                                                   Predicate<String> dedicatedIpPoolExists) {
+                                                   Predicate<String> dedicatedIpPoolExists,
+                                                   Consumer<ContactListOptions> contactListCheck) {
         if (configSet == null) {
             throw new AwsException("InvalidParameterValue",
                     "ConfigurationSetName is required.", 400);
         }
         validateName(configSet.getName());
-        SesTags.validate(configSet.getTags());
         if (configSet.getSuppressionOptions() != null
                 && configSet.getSuppressionOptions().getSuppressedReasons() != null) {
             for (String reason : configSet.getSuppressionOptions().getSuppressedReasons()) {
@@ -122,22 +131,38 @@ public class SesConfigurationSetService implements SesTaggable {
         validateTrackingOptions(configSet.getTrackingOptions(), verifiedDomainIdentity);
         validateDeliveryOptions(configSet.getDeliveryOptions(), dedicatedIpPoolExists);
         validateVdmOptions(configSet.getVdmOptions());
+        if (configSet.getTrackingOptions() != null && configSet.getTrackingOptions().getMessageThreading() != null) {
+            MessageThreading threading = configSet.getTrackingOptions().getMessageThreading();
+            SesMessageThreadingRules.requireStatus(threading);
+            SesMessageThreadingRules.requireRuleSetWhenEnabled(threading);
+            SesMessageThreadingRules.requireLocalRuleSet(threading, regionResolver.partitionForRegion(region), region,
+                    regionResolver.getAccountId());
+        }
+        requireAbsent(configSet.getName(), region);
+        if (configSet.getContactListOptions() != null) {
+            contactListCheck.accept(configSet.getContactListOptions());
+        }
+        SesTags.validate(configSet.getTags());
         return create(configSet, region);
     }
 
     /** The raw duplicate check, timestamp, and write behind the validated create above. */
     public ConfigurationSet create(ConfigurationSet configSet, String region) {
         String key = configSetKey(region, configSet.getName());
-        if (configSetStore.get(key).isPresent()) {
-            throw new AwsException("ConfigurationSetAlreadyExists",
-                    "Configuration set " + configSet.getName() + " already exists.", 400);
-        }
+        requireAbsent(configSet.getName(), region);
         if (configSet.getCreatedTimestamp() == null) {
             configSet.setCreatedTimestamp(Instant.now());
         }
         configSetStore.put(key, configSet);
         LOG.infov("Created SES configuration set: {0} in region {1}", configSet.getName(), region);
         return configSet;
+    }
+
+    private void requireAbsent(String name, String region) {
+        if (configSetStore.get(configSetKey(region, name)).isPresent()) {
+            throw new AwsException("ConfigurationSetAlreadyExists",
+                    "Configuration set " + name + " already exists.", 400);
+        }
     }
 
     public ConfigurationSet get(String name, String region) {
@@ -210,17 +235,20 @@ public class SesConfigurationSetService implements SesTaggable {
         requireSendingNotPaused(configurationSetName, region);
     }
 
-    /** The existence gate of {@link #validateForSending} alone, for a send that pauses later. */
+    /**
+     * The existence gate of {@link #validateForSending} alone, for a send that pauses later. Only an absent or empty
+     * name names no set; one of whitespace alone is looked up like any other, as the send names it.
+     */
     public void requireExistsForSending(String configurationSetName, String region) {
-        if (configurationSetName == null || configurationSetName.isBlank()) {
+        if (configurationSetName == null || configurationSetName.isEmpty()) {
             return;
         }
         get(configurationSetName, region);
     }
 
-    /** The sending-paused gate of {@link #validateForSending} alone. */
+    /** The sending-paused gate of {@link #validateForSending} alone, reading a name as the existence gate does. */
     public void requireSendingNotPaused(String configurationSetName, String region) {
-        if (configurationSetName == null || configurationSetName.isBlank()) {
+        if (configurationSetName == null || configurationSetName.isEmpty()) {
             return;
         }
         ConfigurationSet cs = get(configurationSetName, region);
@@ -246,15 +274,16 @@ public class SesConfigurationSetService implements SesTaggable {
         }
         String domain = options.getCustomRedirectDomain();
         String httpsPolicy = options.getHttpsPolicy();
-        // AWS validation order (verified against real AWS 2026-06-17): a present
-        // CustomRedirectDomain must be non-blank, and it is required whenever
-        // HttpsPolicy is set; then the domain must be a verified domain identity
-        // (checked even without HttpsPolicy); then HttpsPolicy must be a valid enum.
-        if ((domain != null && domain.isBlank()) || (httpsPolicy != null && domain == null)) {
+        boolean domainGiven = options.hasRedirectDomain();
+        // AWS validation order (verified against real AWS 2026-06-17): the options
+        // need a non-blank CustomRedirectDomain, unless they hold MessageThreading
+        // (2026-12-25); then the domain must be a verified domain identity (checked
+        // even without HttpsPolicy); then HttpsPolicy must be a valid enum.
+        if (!domainGiven && options.getMessageThreading() == null) {
             throw new AwsException("BadRequestException",
                     "CustomRedirectDomain must be specified.", 400);
         }
-        if (domain != null && !verifiedDomainIdentity.test(domain)) {
+        if (domainGiven && !verifiedDomainIdentity.test(domain)) {
             throw new AwsException("BadRequestException",
                     "Domain <" + domain + "> is not verified under this account.", 400);
         }
@@ -328,14 +357,34 @@ public class SesConfigurationSetService implements SesTaggable {
         }
     }
 
-    /** v2 PutConfigurationSetTrackingOptions: validated replace of the tracking options. */
+    /**
+     * v2 PutConfigurationSetTrackingOptions: validated replace of the redirect domain and HTTPS
+     * policy. The operation has no MessageThreading member and leaves the stored one alone.
+     */
     public void setTrackingOptions(String configSetName, TrackingOptions options, String region,
                                    Predicate<String> verifiedDomainIdentity) {
-        ConfigurationSet cs = get(configSetName, region);
+        get(configSetName, region);
         validateTrackingOptions(options, verifiedDomainIdentity);
-        cs.setTrackingOptions(options);
-        save(cs, region);
+        replaceTrackingOptions(configSetName, options, region);
         LOG.infov("Updated TrackingOptions on configuration set {0} in region {1}", configSetName, region);
+    }
+
+    /** The unvalidated replace behind the PUT, which a CloudFormation rollback uses to put prior options back. */
+    public void replaceTrackingOptions(String configSetName, TrackingOptions options, String region) {
+        synchronized (trackingOptionsLock) {
+            ConfigurationSet cs = get(configSetName, region);
+            cs.setTrackingOptions(keepMessageThreading(options, cs.getTrackingOptions()));
+            save(cs, region);
+        }
+    }
+
+    private static TrackingOptions keepMessageThreading(TrackingOptions options, TrackingOptions stored) {
+        if (stored == null || stored.getMessageThreading() == null) {
+            return options;
+        }
+        TrackingOptions merged = options != null ? options : new TrackingOptions();
+        merged.setMessageThreading(stored.getMessageThreading());
+        return merged;
     }
 
     /**
@@ -366,15 +415,20 @@ public class SesConfigurationSetService implements SesTaggable {
     public void createTrackingOptions(String configSetName, String customRedirectDomain, String region,
                                       Predicate<String> verifiedDomainIdentity) {
         requireVerifiedRedirectDomain(customRedirectDomain, verifiedDomainIdentity);
-        ConfigurationSet cs = get(configSetName, region);
-        if (cs.getTrackingOptions() != null && cs.getTrackingOptions().getCustomRedirectDomain() != null) {
-            throw new AwsException("TrackingOptionsAlreadyExistsException",
-                    "Configuration set <" + configSetName + "> already has tracking options.", 400);
+        synchronized (trackingOptionsLock) {
+            ConfigurationSet cs = get(configSetName, region);
+            if (cs.getTrackingOptions() != null && cs.getTrackingOptions().hasRedirectDomain()) {
+                throw new AwsException("TrackingOptionsAlreadyExistsException",
+                        "Configuration set <" + configSetName + "> already has tracking options.", 400);
+            }
+            TrackingOptions options = new TrackingOptions();
+            options.setCustomRedirectDomain(customRedirectDomain);
+            if (cs.getTrackingOptions() != null) {
+                options.setHttpsPolicy(cs.getTrackingOptions().getHttpsPolicy());
+            }
+            cs.setTrackingOptions(keepMessageThreading(options, cs.getTrackingOptions()));
+            save(cs, region);
         }
-        TrackingOptions options = new TrackingOptions();
-        options.setCustomRedirectDomain(customRedirectDomain);
-        cs.setTrackingOptions(options);
-        save(cs, region);
         LOG.infov("Created TrackingOptions on configuration set {0} in region {1}", configSetName, region);
     }
 
@@ -382,13 +436,15 @@ public class SesConfigurationSetService implements SesTaggable {
     public void updateTrackingOptions(String configSetName, String customRedirectDomain, String region,
                                       Predicate<String> verifiedDomainIdentity) {
         requireVerifiedRedirectDomain(customRedirectDomain, verifiedDomainIdentity);
-        ConfigurationSet cs = get(configSetName, region);
-        if (cs.getTrackingOptions() == null || cs.getTrackingOptions().getCustomRedirectDomain() == null) {
-            throw new AwsException("TrackingOptionsDoesNotExistException",
-                    "There are no tracking options for configuration set <" + configSetName + ">", 400);
+        synchronized (trackingOptionsLock) {
+            ConfigurationSet cs = get(configSetName, region);
+            if (cs.getTrackingOptions() == null || !cs.getTrackingOptions().hasRedirectDomain()) {
+                throw new AwsException("TrackingOptionsDoesNotExistException",
+                        "There are no tracking options for configuration set <" + configSetName + ">", 400);
+            }
+            cs.getTrackingOptions().setCustomRedirectDomain(customRedirectDomain);
+            save(cs, region);
         }
-        cs.getTrackingOptions().setCustomRedirectDomain(customRedirectDomain);
-        save(cs, region);
         LOG.infov("Updated TrackingOptions on configuration set {0} in region {1}", configSetName, region);
     }
 
@@ -467,13 +523,15 @@ public class SesConfigurationSetService implements SesTaggable {
     }
 
     public void deleteTrackingOptions(String configSetName, String region) {
-        ConfigurationSet cs = get(configSetName, region);
-        if (cs.getTrackingOptions() == null || cs.getTrackingOptions().getCustomRedirectDomain() == null) {
-            throw new AwsException("TrackingOptionsDoesNotExistException",
-                    "There are no tracking options for configuration set <" + configSetName + ">", 400);
+        synchronized (trackingOptionsLock) {
+            ConfigurationSet cs = get(configSetName, region);
+            if (cs.getTrackingOptions() == null || !cs.getTrackingOptions().hasRedirectDomain()) {
+                throw new AwsException("TrackingOptionsDoesNotExistException",
+                        "There are no tracking options for configuration set <" + configSetName + ">", 400);
+            }
+            cs.setTrackingOptions(keepMessageThreading(null, cs.getTrackingOptions()));
+            configSetStore.put(configSetKey(region, configSetName), cs);
         }
-        cs.setTrackingOptions(null);
-        configSetStore.put(configSetKey(region, configSetName), cs);
         LOG.infov("Deleted TrackingOptions on configuration set {0} in region {1}", configSetName, region);
     }
 
@@ -485,19 +543,64 @@ public class SesConfigurationSetService implements SesTaggable {
     }
 
     /**
-     * UpdateConfigurationSet: a partial update, so a null {@code options} keeps the stored value
-     * while the set must still exist.
+     * UpdateConfigurationSet: a partial update, so null options keep the stored value while the set
+     * must still exist. Nothing is stored when any part is refused. SES checks the tracking options
+     * a request holds before the set, and a rule set the request does not name is not checked again.
      */
-    public void updateMessageSecurityOptions(String configSetName, MessageSecurityOptions options,
-                                             String region) {
-        ConfigurationSet cs = get(configSetName, region);
-        if (options == null) {
-            return;
+    public void update(String configSetName, MessageSecurityOptions messageSecurityOptions,
+                       ContactListOptions contactListOptions, TrackingOptions trackingOptions, String region,
+                       Predicate<String> verifiedDomainIdentity, Consumer<ContactListOptions> contactListCheck) {
+        if (trackingOptions != null) {
+            if (trackingOptions.getMessageThreading() == null && !trackingOptions.hasRedirectDomain()) {
+                throw new AwsException("BadRequestException",
+                        "Either CustomRedirectDomain or MessageThreading must be specified.", 400);
+            }
+            validateTrackingOptions(trackingOptions, verifiedDomainIdentity);
+            if (trackingOptions.getMessageThreading() != null) {
+                SesMessageThreadingRules.requireLocalRuleSet(trackingOptions.getMessageThreading(),
+                        regionResolver.partitionForRegion(region), region, regionResolver.getAccountId());
+            }
         }
-        cs.setMessageSecurityOptions(options);
-        configSetStore.put(configSetKey(region, configSetName), cs);
-        LOG.infov("Updated MessageSecurityOptions on configuration set {0} in region {1}",
-                configSetName, region);
+        synchronized (trackingOptionsLock) {
+            ConfigurationSet cs = get(configSetName, region);
+            if (messageSecurityOptions == null && contactListOptions == null && trackingOptions == null) {
+                return;
+            }
+            TrackingOptions mergedTracking = mergeTrackingOptions(cs.getTrackingOptions(), trackingOptions);
+            if (trackingOptions != null && mergedTracking.getMessageThreading() != null) {
+                SesMessageThreadingRules.requireRuleSetWhenEnabled(mergedTracking.getMessageThreading());
+            }
+            if (contactListOptions != null) {
+                contactListCheck.accept(contactListOptions);
+                cs.setContactListOptions(contactListOptions);
+            }
+            if (messageSecurityOptions != null) {
+                cs.setMessageSecurityOptions(messageSecurityOptions);
+            }
+            cs.setTrackingOptions(mergedTracking);
+            configSetStore.put(configSetKey(region, configSetName), cs);
+        }
+        LOG.infov("Updated configuration set {0} in region {1}", configSetName, region);
+    }
+
+    /** A new object, so a request refused later leaves the stored one as it was. */
+    private static TrackingOptions mergeTrackingOptions(TrackingOptions stored, TrackingOptions change) {
+        if (change == null) {
+            return stored;
+        }
+        if (stored == null) {
+            return change;
+        }
+        TrackingOptions merged = new TrackingOptions();
+        merged.setCustomRedirectDomain(change.getCustomRedirectDomain() != null
+                ? change.getCustomRedirectDomain() : stored.getCustomRedirectDomain());
+        merged.setHttpsPolicy(change.getHttpsPolicy() != null ? change.getHttpsPolicy() : stored.getHttpsPolicy());
+        merged.setMessageThreading(stored.getMessageThreading());
+        if (change.getMessageThreading() != null) {
+            merged.setMessageThreading(stored.getMessageThreading() == null ? change.getMessageThreading()
+                    : stored.getMessageThreading().mergedWith(change.getMessageThreading()));
+        }
+        return merged;
     }
 
     public void setVdmOptions(String configSetName, VdmOptions options, String region) {
@@ -592,7 +695,7 @@ public class SesConfigurationSetService implements SesTaggable {
         validateEventDestinationName(eventDestinationName);
         validateEventDestination(dest, accountId, region);
         if (v2) {
-            validateSnsTopic(dest, configSetName, accountId, region, true);
+            validateTargets(dest, configSetName, accountId, region, true);
         }
         ConfigurationSet cs = get(configSetName, region);
         if (indexOfEventDestination(cs.getEventDestinations(), eventDestinationName) >= 0) {
@@ -601,7 +704,7 @@ public class SesConfigurationSetService implements SesTaggable {
                             + "> already exists for configuration set <" + configSetName + ">.", 400);
         }
         if (!v2) {
-            validateSnsTopic(dest, configSetName, accountId, region, false);
+            validateTargets(dest, configSetName, accountId, region, false);
         }
         dest.setName(eventDestinationName);
         cs.getEventDestinations().add(dest);
@@ -625,7 +728,7 @@ public class SesConfigurationSetService implements SesTaggable {
                     "An event destination with name <" + eventDestinationName
                             + "> does not exist for configuration set <" + configSetName + ">.", 404);
         }
-        validateSnsTopic(dest, configSetName, accountId, region, v2);
+        validateTargets(dest, configSetName, accountId, region, v2);
         dest.setName(eventDestinationName);
         cs.getEventDestinations().set(index, dest);
         configSetStore.put(configSetKey(region, configSetName), cs);
@@ -730,6 +833,45 @@ public class SesConfigurationSetService implements SesTaggable {
         }
     }
 
+    private void validateTargets(EventDestination dest, String configSetName, String accountId, String region,
+                                 boolean v2) {
+        validateSnsTopic(dest, configSetName, accountId, region, v2);
+        validateFirehoseStream(dest, configSetName, accountId, region);
+    }
+
+    /**
+     * Refuses a Firehose destination whose role SES cannot use for the configuration set, or whose stream does not
+     * exist, each with its own message, in the order SES checks them (probed): a role that does not trust SES for the
+     * set, then one whose policies do not let it put records to the stream, then a stream that does not exist.
+     */
+    private void validateFirehoseStream(EventDestination dest, String configSetName, String accountId,
+                                        String region) {
+        if (dest.getKinesisFirehoseDestination() == null) {
+            return;
+        }
+        String roleArn = dest.getKinesisFirehoseDestination().getIamRoleArn();
+        String streamArn = dest.getKinesisFirehoseDestination().getDeliveryStreamArn();
+        switch (eventPublisher.eventDestinationStreamAccess(roleArn, streamArn, configSetName, accountId, region)) {
+            case CANNOT_ASSUME -> throw new AwsException(INVALID_FIREHOSE_DESTINATION,
+                    "Could not assume IAM role <" + roleArn + ">.", 400);
+            case CANNOT_ACCESS -> throw new AwsException(INVALID_FIREHOSE_DESTINATION,
+                    "Could not access Kinesis Firehose Stream <" + streamArn + "> using IAM role <" + roleArn + ">",
+                    400);
+            case NOT_FOUND -> throw new AwsException(INVALID_FIREHOSE_DESTINATION,
+                    "Kinesis Firehose Stream <" + streamArn + "> not found.", 400);
+            case USABLE -> {
+            }
+        }
+    }
+
+    /**
+     * The permissions a refusal tells the caller to grant SES, as SES words them: "the sns:Publish permission", "the
+     * kms:GenerateDataKey and kms:Decrypt permissions".
+     */
+    private static String permissions(List<String> actions) {
+        return String.join(" and ", actions) + (actions.size() == 1 ? " permission" : " permissions");
+    }
+
     // Probed against SES: each way a topic can be unusable has its own message, the same on
     // v1 and v2 except for a missing or empty value, and a disabled destination is checked too.
     // AWS answers a topic of an unknown account with "No account can be found for SNS topic";
@@ -757,14 +899,20 @@ public class SesConfigurationSetService implements SesTaggable {
             throw new AwsException(INVALID_SNS_DESTINATION,
                     "SNS topic must be located in same region as SES <" + region + ">", 400);
         }
-        SesEventPublisher.TopicAccess access =
+        SesServiceAccess.TopicAccess access =
                 eventPublisher.eventDestinationTopicAccess(topicArn, configSetName, accountId, region);
-        if (access == SesEventPublisher.TopicAccess.NOT_FOUND) {
+        if (access == SesServiceAccess.TopicAccess.NOT_FOUND) {
             throw new AwsException(INVALID_SNS_DESTINATION, "SNS topic <" + topicArn + "> not found.", 400);
         }
-        if (access == SesEventPublisher.TopicAccess.DENIED) {
+        if (access == SesServiceAccess.TopicAccess.DENIED) {
             throw new AwsException(INVALID_SNS_DESTINATION, "Access denied to SNS topic <" + topicArn
-                    + ">. Verify the SNS topic policy grants Amazon SES the sns:Publish permission.", 400);
+                    + ">. Verify the SNS topic policy grants Amazon SES the "
+                    + permissions(IamAuthorizedActions.grantedTo("ses", "sns")) + ".", 400);
+        }
+        if (access == SesServiceAccess.TopicAccess.KEY_DENIED) {
+            throw new AwsException(INVALID_SNS_DESTINATION, "Access denied to KMS key for SNS topic <" + topicArn
+                    + ">. Verify the KMS key policy grants Amazon SES the "
+                    + permissions(IamAuthorizedActions.topicKeyGrantedTo("ses")) + ".", 400);
         }
         if (!STORED_SNS_TOPIC_ARN.matcher(given).matches()) {
             throw v2

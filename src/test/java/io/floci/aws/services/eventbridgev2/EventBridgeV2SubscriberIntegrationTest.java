@@ -1,6 +1,7 @@
 package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.pipes.FilterPatternCheck;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
@@ -572,7 +573,7 @@ class EventBridgeV2SubscriberIntegrationTest {
                                     .targetArn("arn:aws:sqs:us-east-1:000000000000:any"))
                             .filterConfiguration(filters -> filters.filters(filter -> filter.scope(FilterScope.DATA)
                                     .pattern("{\"source\":[{\"wildcard\":\"com.*\"}]}")))));
-            assertEquals(SubscriberFilters.WILDCARD_MESSAGE, e.awsErrorDetails().errorMessage());
+            assertEquals(FilterPatternCheck.WILDCARD_MESSAGE, e.awsErrorDetails().errorMessage());
             events.deleteEventBus(request -> request.eventBusArn(bus));
         }
     }

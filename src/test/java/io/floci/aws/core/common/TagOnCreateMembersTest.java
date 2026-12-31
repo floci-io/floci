@@ -246,6 +246,25 @@ class TagOnCreateMembersTest {
         }
     }
 
+    /**
+     * The Service Reference gives {@code sts:TagSession} an AssumeRole's {@code sts:TransitiveTagKeys}, so the table
+     * names that key of the request for it, and a malformed list fails to load.
+     */
+    @Test
+    void theKeysOfTheRequestATaggingActionTakesAreRead() throws Exception {
+        assertEquals(Map.of("sts:TagSession", List.of("sts:RequestContextProviders", "sts:TransitiveTagKeys")),
+                TagOnCreateMembers.of("sts:AssumeRole").sharedKeys());
+        assertEquals(Map.of(), TagOnCreateMembers.of("sqs:CreateQueue").sharedKeys());
+        Entry parsed = parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],\"sharedKeys\":{\"a:T\":[\"a:K\"]},"
+                + "\"tags\":[{\"member\":\"Tags{}\"}]}}}").entries().get("a:B");
+        assertEquals(Map.of("a:T", List.of("a:K")), parsed.sharedKeys());
+        for (String shared : List.of("{}", "[\"a:K\"]", "{\"a:T\":[]}", "{\"a:T\":\"a:K\"}", "{\"a:T\":[\"K\"]}",
+                "{\"a:T\":[\"a:K/${TagKey}\"]}", "{\"a:T\":[\"a:K/<key>\"]}")) {
+            assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],"
+                    + "\"sharedKeys\":" + shared + ",\"tags\":[{\"member\":\"Tags{}\"}]}}}"), shared);
+        }
+    }
+
     @Test
     void aMalformedListOfTagKeysFailsToLoad() {
         // The keys of the tags removed are read for an operation whose own action takes them.
@@ -281,6 +300,12 @@ class TagOnCreateMembersTest {
                 "\"requestTags\":true,\"requestTagKeys\":\"a:ThingTag/\"")) {
             assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],"
                     + keys + ",\"tags\":[{\"member\":\"Tags{}\"}]}}}"), keys);
+        }
+        // A key of a namespace for a request's tags is a prefix with the actions of that namespace taking it.
+        for (String keyed : List.of("{\"a:req-tag\":[\"a:B\"]}", "{\"a:req-tag/\":[]}", "{\"a:req-tag/\":\"a:B\"}",
+                "{\"a:req-tag/\":[\"b:B\"]}", "{\"a:req-tag/\":[1]}")) {
+            assertThrows(IllegalStateException.class, () -> parse("{\"requestTagActions\":" + keyed
+                    + ",\"operations\":{\"a:B\":{\"tagging\":[\"a:T\"],\"tags\":[{\"member\":\"Tags{}\"}]}}}"), keyed);
         }
         // A resource type belongs to a list of tag specifications, and its namespace's types need ARNs.
         assertThrows(IllegalStateException.class, () -> member("{\"member\":\"Tags[]\",\"key\":\"K\",\"value\":\"V\","
@@ -344,7 +369,7 @@ class TagOnCreateMembersTest {
                             Entry entry = operation.getValue();
                             Optional<TagOnCreate.Tagging> expected = Optional.of(new TagOnCreate.Tagging(
                                     actions(entry), List.of(), List.of(), entry.createAction(), entry.requestTags(),
-                                    entry.requestTagKeys(), entry.anyResource(), entry.anyTagging(),
+                                    entry.requestTagKeys(), entry.ownTagKeys(), entry.anyResource(), entry.anyTagging(),
                                     List.of(List.of("team", "env")), List.of(), entry.requestTagNames(),
                                     entry.onOperation(), through(entry)));
                             if (operation.getKey().startsWith("cloudfront:")) {
@@ -419,8 +444,9 @@ class TagOnCreateMembersTest {
         List<TagOnCreate.Scoped> scoped = member.tagging().stream().map(action -> new TagOnCreate.Scoped(action, set))
                 .toList();
         return Optional.of(new TagOnCreate.Tagging(actions(entry), scoped.isEmpty() ? set : List.of(), List.of(),
-                entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
-                entry.anyTagging(), List.of(), scoped, entry.requestTagNames(), entry.onOperation(), through(entry)));
+                entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.ownTagKeys(),
+                entry.anyResource(), entry.anyTagging(), List.of(), scoped, entry.requestTagNames(),
+                entry.onOperation(), through(entry)));
     }
 
     /**

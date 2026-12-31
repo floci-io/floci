@@ -6,22 +6,31 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
-import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 
@@ -43,6 +52,12 @@ import java.util.zip.CRC32;
 public class ServiceQuotasService {
 
     private static final double GENERIC_QUOTA_VALUE = 5000.0;
+    private static final int MAX_TAGS = 50;
+    private static final String CASE_OPENED = "CASE_OPENED";
+    /** The key that orders requests from the newest on, those of one second by their ID. */
+    private static final Function<ObjectNode, String> NEWEST_FIRST = requested -> "%019d/%s".formatted(
+            Long.MAX_VALUE - requested.path("Created").longValue(), text(requested, "Id"));
+    private static final Set<String> OPEN_STATUSES = Set.of("PENDING", CASE_OPENED);
     private static final Pattern SERVICE_CODE_PATTERN =
             Pattern.compile("[a-zA-Z][a-zA-Z0-9-]{1,63}");
 
@@ -88,7 +103,8 @@ public class ServiceQuotasService {
     private final ObjectMapper objectMapper;
     private final int standardOnDemandVcpus;
     private final int rulesPerSecurityGroup;
-    private final StorageBackend<String, ObjectNode> requestedQuotaStore;
+    private final AccountAwareStorageBackend<ObjectNode> requestedQuotaStore;
+    private final AccountAwareStorageBackend<Map<String, String>> tagStore;
     private final Object openRequestLock = new Object();
 
     @Inject
@@ -101,6 +117,8 @@ public class ServiceQuotasService {
         this.requestedQuotaStore = storageFactory.create("servicequotas",
                 "servicequotas-requested-changes.json",
                 new TypeReference<Map<String, ObjectNode>>() {});
+        this.tagStore = storageFactory.create("servicequotas", "servicequotas-tags.json",
+                new TypeReference<Map<String, Map<String, String>>>() {});
     }
 
     public ObjectNode listServiceQuotas(String serviceCode, String quotaCodeFilter, String appliedAtLevel,
@@ -116,7 +134,7 @@ public class ServiceQuotasService {
     public ObjectNode listServices(String nextToken, Integer maxResults) {
         List<String> serviceCodes = new ArrayList<>(SERVICE_NAMES.keySet());
         serviceCodes.sort(String::compareToIgnoreCase);
-        Page<String> page = paginate(serviceCodes, nextToken, maxResults);
+        Page<String> page = paginate(serviceCodes, "ListServices", nextToken, maxResults);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("Services");
@@ -151,7 +169,9 @@ public class ServiceQuotasService {
                         .toList();
             }
         }
-        Page<QuotaDefinition> page = paginate(quotas, nextToken, maxResults);
+        String listing = String.join("/", applied ? "ListServiceQuotas" : "ListAWSDefaultServiceQuotas", accountId,
+                region, serviceCode, quotaCodeFilter, appliedAtLevel);
+        Page<QuotaDefinition> page = paginate(quotas, listing, nextToken, maxResults);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("Quotas");
@@ -178,14 +198,36 @@ public class ServiceQuotasService {
             throw new AwsException("IllegalArgumentException",
                     "Invalid input: QuotaCode must not be empty.", 400);
         }
-        QuotaDefinition quota = quotasFor(serviceCode).stream()
-                .filter(q -> q.quotaCode().equals(quotaCode))
-                .findFirst()
-                .orElseThrow(() -> new AwsException("NoSuchResourceException",
-                        "The request failed because the specified service quota does not exist.", 400));
+        QuotaDefinition quota = requireQuota(serviceCode, quotaCode);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Quota", quotaNode(serviceCode, quota, region, accountId, applied));
         return response;
+    }
+
+    Optional<QuotaDefinition> findQuota(String serviceCode, String quotaCode) {
+        return quotasFor(serviceCode).stream().filter(quota -> quota.quotaCode().equals(quotaCode)).findFirst();
+    }
+
+    private QuotaDefinition requireQuota(String serviceCode, String quotaCode) {
+        return findQuota(serviceCode, quotaCode).orElseThrow(() -> new AwsException("NoSuchResourceException",
+                "The request failed because the specified service quota does not exist.", 400));
+    }
+
+    /** What a request in a quota template says of its quota. */
+    ObjectNode requireQuotaNode(String serviceCode, String quotaCode) {
+        return identityNode(serviceCode, requireQuota(serviceCode, quotaCode));
+    }
+
+    /** What every answer about a quota says of it: its service, code, name and unit. */
+    private ObjectNode identityNode(String serviceCode, QuotaDefinition quota) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("ServiceCode", serviceCode);
+        node.put("ServiceName", SERVICE_NAMES.getOrDefault(serviceCode, serviceCode));
+        node.put("QuotaCode", quota.quotaCode());
+        node.put("QuotaName", quota.quotaName());
+        node.put("Unit", "None");
+        node.put("GlobalQuota", quota.globalQuota());
+        return node;
     }
 
     List<QuotaDefinition> quotasFor(String serviceCode) {
@@ -210,22 +252,15 @@ public class ServiceQuotasService {
 
     private ObjectNode quotaNode(String serviceCode, QuotaDefinition quota, String region, String accountId,
                                   boolean applied) {
-        ObjectNode node = objectMapper.createObjectNode();
-        node.put("ServiceCode", serviceCode);
-        node.put("ServiceName", SERVICE_NAMES.getOrDefault(serviceCode, serviceCode));
-        node.put("QuotaArn", AwsArnUtils.Arn.of("servicequotas", region, accountId,
-                serviceCode + "/" + quota.quotaCode()).toString());
-        node.put("QuotaCode", quota.quotaCode());
-        node.put("QuotaName", quota.quotaName());
+        ObjectNode node = identityNode(serviceCode, quota);
+        node.put("QuotaArn", quotaArn(serviceCode, quota.quotaCode(), region, accountId));
         double value = applied && "ec2".equals(serviceCode) && "L-1216C47A".equals(quota.quotaCode())
                 ? standardOnDemandVcpus : quota.value();
         if (applied && "vpc".equals(serviceCode) && "L-0EA8095F".equals(quota.quotaCode())) {
             value = rulesPerSecurityGroup;
         }
         node.put("Value", value);
-        node.put("Unit", "None");
         node.put("Adjustable", true);
-        node.put("GlobalQuota", quota.globalQuota());
         node.put("QuotaAppliedAtLevel", quota.appliedAtLevel());
         return node;
     }
@@ -249,25 +284,72 @@ public class ServiceQuotasService {
         }
     }
 
-    private static <T> Page<T> paginate(List<T> items, String nextToken, Integer maxResults) {
+    /** The page a request asks for; {@code listing} names what is listed, and a token of another one is refused. */
+    private static <T> Page<T> paginate(List<T> items, String listing, String nextToken, Integer maxResults) {
+        requireMaxResults(maxResults);
+        int start = decodeToken(listing, nextToken);
+        if (start < 0 || start > items.size()) {
+            throw invalidToken();
+        }
+        int end = (maxResults == null) ? items.size() : Math.min(items.size(), start + maxResults);
+        String next = (end < items.size()) ? encodeToken(listing, end) : null;
+        return new Page(items.subList(start, end), next);
+    }
+
+    /**
+     * Hands {@code each} the page of {@code items}, in the order of their {@code key}s, that the request asks for and
+     * puts the next page's token, if any. The token names the last item returned, so the next page goes on after it
+     * whatever was added or deleted in between; as with {@link #paginate}, one of another {@code listing} is refused.
+     */
+    static <T> void addPage(ObjectNode response, List<T> items, Function<T, String> key, String listing,
+                            JsonNode request, Consumer<T> each) {
+        JsonNode maxResults = request.path("MaxResults");
+        addPage(response, items, key, listing, JsonNodes.asText(request.path("NextToken"), null),
+                maxResults.isNumber() ? JsonNodes.intValue(maxResults) : null, each);
+    }
+
+    private static <T> void addPage(ObjectNode response, List<T> items, Function<T, String> key, String listing,
+                                    String nextToken, Integer maxResults, Consumer<T> each) {
+        requireMaxResults(maxResults);
+        String after = nextToken == null ? "" : keyAfter(listing, nextToken);
+        List<T> rest = items.stream().filter(item -> key.apply(item).compareTo(after) > 0)
+                .sorted(Comparator.comparing(key)).toList();
+        List<T> page = maxResults == null || rest.size() <= maxResults ? rest : rest.subList(0, maxResults);
+        page.forEach(each);
+        if (page.size() < rest.size()) {
+            response.put("NextToken", Base64Url.encode(listing + ":" + key.apply(page.getLast())));
+        }
+    }
+
+    /** The key of the item a token of {@code listing} was given after. */
+    private static String keyAfter(String listing, String token) {
+        try {
+            String decoded = Base64Url.decode(token);
+            if (decoded.startsWith(listing + ":")) {
+                return decoded.substring(listing.length() + 1);
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Not a token Floci gave, as one of another listing is not.
+        }
+        throw invalidToken();
+    }
+
+    private static void requireMaxResults(Integer maxResults) {
         if (maxResults != null && (maxResults < 1 || maxResults > 100)) {
             throw new AwsException("IllegalArgumentException",
                     "Invalid input: MaxResults must be between 1 and 100.", 400);
         }
-        int start = decodeToken(nextToken);
-        if (start < 0 || start > items.size()) {
-            throw new AwsException("InvalidPaginationTokenException", "Invalid NextToken.", 400);
-        }
-        int end = (maxResults == null) ? items.size() : Math.min(items.size(), start + maxResults);
-        String next = (end < items.size()) ? encodeToken(end) : null;
-        return new Page(items.subList(start, end), next);
     }
 
-    private static String encodeToken(int offset) {
-        return Base64Url.encode(Integer.toString(offset));
+    private static AwsException invalidToken() {
+        return new AwsException("InvalidPaginationTokenException", "Invalid NextToken.", 400);
     }
 
-    private static int decodeToken(String token) {
+    private static String encodeToken(String listing, int offset) {
+        return Base64Url.encode(listing + ":" + offset);
+    }
+
+    private static int decodeToken(String listing, String token) {
         if (token == null) {
             return 0;
         }
@@ -275,7 +357,10 @@ public class ServiceQuotasService {
             return -1;
         }
         try {
-            return Integer.parseInt(Base64Url.decode(token));
+            String decoded = Base64Url.decode(token);
+            int offset = decoded.lastIndexOf(':');
+            return offset >= 0 && decoded.substring(0, offset).equals(listing)
+                    ? Integer.parseInt(decoded.substring(offset + 1)) : -1;
         } catch (IllegalArgumentException e) {
             return -1;
         }
@@ -283,33 +368,134 @@ public class ServiceQuotasService {
 
     public ObjectNode listRequestedServiceQuotaChangeHistoryByQuota(String serviceCode, String quotaCode,
                                                                     String nextToken, Integer maxResults,
-                                                                    String region) {
+                                                                    String region, String accountId) {
         requireServiceCode(serviceCode);
         if (quotaCode == null || quotaCode.isBlank()) {
             throw new AwsException("IllegalArgumentException", "Invalid input: QuotaCode must not be empty.", 400);
         }
-        boolean exists = quotasFor(serviceCode).stream().anyMatch(quota -> quota.quotaCode().equals(quotaCode));
-        if (!exists) {
-            throw new AwsException("NoSuchResourceException",
-                    "The request failed because the specified service quota does not exist.", 400);
-        }
-        List<ObjectNode> matching = new ArrayList<>();
-        for (ObjectNode requested : requestedQuotaStore.scan(key -> key.startsWith(region + "/"))) {
-            if (serviceCode.equals(JsonNodes.asText(requested.path("ServiceCode")))
-                    && quotaCode.equals(JsonNodes.asText(requested.path("QuotaCode")))) {
-                matching.add(requested);
-            }
-        }
-        Page<ObjectNode> page = paginate(matching, nextToken, maxResults);
+        requireQuota(serviceCode, quotaCode);
+        String listing = String.join("/", "ListRequestedServiceQuotaChangeHistoryByQuota", accountId, region,
+                serviceCode, quotaCode);
+        return history(accountId, region, requested -> serviceCode.equals(text(requested, "ServiceCode"))
+                && quotaCode.equals(text(requested, "QuotaCode")), listing, nextToken, maxResults);
+    }
+
+    /** The stored requests that match the request's filters, newest first. */
+    public ObjectNode listRequestedServiceQuotaChangeHistory(JsonNode request, String region, String accountId) {
+        ServiceQuotasRequestShapes.check("ListRequestedServiceQuotaChangeHistory", request);
+        String serviceCode = JsonNodes.asText(request.path("ServiceCode"), null);
+        String status = JsonNodes.asText(request.path("Status"), null);
+        String level = JsonNodes.asText(request.path("QuotaRequestedAtLevel"), "ACCOUNT");
+        String listing = String.join("/", "ListRequestedServiceQuotaChangeHistory", accountId, region, serviceCode,
+                status, level);
+        JsonNode maxResults = request.path("MaxResults");
+        return history(accountId, region, requested ->
+                        (serviceCode == null || serviceCode.equals(text(requested, "ServiceCode")))
+                                && (status == null || status.equals(text(requested, "Status")))
+                                && ("ALL".equals(level) || level.equals(text(requested, "QuotaRequestedAtLevel"))),
+                listing, JsonNodes.asText(request.path("NextToken"), null),
+                maxResults.isNumber() ? JsonNodes.intValue(maxResults) : null);
+    }
+
+    /** The page of the account's requests in {@code region} that {@code filter} accepts, newest first. */
+    private ObjectNode history(String accountId, String region, Predicate<ObjectNode> filter, String listing,
+                               String nextToken, Integer maxResults) {
+        List<ObjectNode> matching = requestedQuotaStore.scanForAccount(accountId, key -> key.startsWith(region + "/"))
+                .stream().filter(filter).toList();
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("RequestedQuotas");
-        for (ObjectNode requested : page.items()) {
-            array.add(requested.deepCopy());
-        }
-        if (page.nextToken() != null) {
-            response.put("NextToken", page.nextToken());
-        }
+        addPage(response, matching, NEWEST_FIRST, listing, nextToken, maxResults,
+                requested -> array.add(requested.deepCopy()));
         return response;
+    }
+
+    /** Marks a pending request as having a support case. Floci has no Support service to read the case from. */
+    public ObjectNode createSupportCase(JsonNode request, String region, String accountId) {
+        ServiceQuotasRequestShapes.check("CreateSupportCase", request);
+        String key = region + "/" + text(request, "RequestId");
+        synchronized (openRequestLock) {
+            ObjectNode requested = requestedQuotaStore.getForAccount(accountId, key)
+                    .orElseThrow(ServiceQuotasService::noSuchRequest).deepCopy();
+            if (CASE_OPENED.equals(text(requested, "Status"))) {
+                throw new AwsException("ResourceAlreadyExistsException",
+                        "The quota increase request already has a support case.", 400);
+            }
+            Instant now = Instant.now();
+            requested.put("Status", CASE_OPENED);
+            requested.put("CaseId", "case-" + accountId + "-" + now.atZone(ZoneOffset.UTC).getYear() + "-"
+                    + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
+            requested.put("LastUpdated", now.getEpochSecond());
+            requestedQuotaStore.putForAccount(accountId, key, requested);
+        }
+        return objectMapper.createObjectNode();
+    }
+
+    public ObjectNode listTagsForResource(JsonNode request, String region, String accountId) {
+        ServiceQuotasRequestShapes.check("ListTagsForResource", request);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode array = response.putArray("Tags");
+        tagStore.getForAccount(accountId, taggedQuota(request, region, accountId)).orElse(Map.of())
+                .forEach((key, value) -> array.addObject().put("Key", key).put("Value", value));
+        return response;
+    }
+
+    public ObjectNode tagResource(JsonNode request, String region, String accountId) {
+        ServiceQuotasRequestShapes.check("TagResource", request);
+        String quota = taggedQuota(request, region, accountId);
+        synchronized (tagStore) {
+            Map<String, String> tags = new LinkedHashMap<>(tagStore.getForAccount(accountId, quota).orElse(Map.of()));
+            for (JsonNode tag : request.path("Tags")) {
+                String key = text(tag, "Key");
+                if (key.toLowerCase(Locale.ROOT).startsWith("aws:")) {
+                    throw new AwsException("IllegalArgumentException",
+                            "Invalid input: tag keys beginning with aws: are reserved.", 400);
+                }
+                tags.put(key, text(tag, "Value"));
+            }
+            if (tags.size() > MAX_TAGS) {
+                throw new AwsException("TooManyTagsException",
+                        "You've exceeded the number of tags allowed for a resource.", 400);
+            }
+            tagStore.putForAccount(accountId, quota, tags);
+        }
+        return objectMapper.createObjectNode();
+    }
+
+    public ObjectNode untagResource(JsonNode request, String region, String accountId) {
+        ServiceQuotasRequestShapes.check("UntagResource", request);
+        String quota = taggedQuota(request, region, accountId);
+        synchronized (tagStore) {
+            Map<String, String> tags = new LinkedHashMap<>(tagStore.getForAccount(accountId, quota).orElse(Map.of()));
+            request.path("TagKeys").forEach(key -> tags.remove(JsonNodes.asText(key)));
+            tagStore.putForAccount(accountId, quota, tags);
+        }
+        return objectMapper.createObjectNode();
+    }
+
+    /** The ARN of the quota a tag request names, which must be one of the caller's in this Region. */
+    private String taggedQuota(JsonNode request, String region, String accountId) {
+        String arn = text(request, "ResourceARN");
+        if (AwsArnUtils.isArnFor(arn, "servicequotas")) {
+            AwsArnUtils.Arn quota = AwsArnUtils.parse(arn);
+            if (findQuota(quota.resourceType(), quota.resourceId()).isPresent()
+                    && arn.equals(quotaArn(quota.resourceType(), quota.resourceId(), region, accountId))) {
+                return arn;
+            }
+        }
+        throw new AwsException("NoSuchResourceException", "The specified resource does not exist.", 400);
+    }
+
+    private static String quotaArn(String serviceCode, String quotaCode, String region, String accountId) {
+        return AwsArnUtils.Arn.of("servicequotas", region, accountId, serviceCode + "/" + quotaCode).toString();
+    }
+
+    private static String text(JsonNode node, String field) {
+        return JsonNodes.asText(node.path(field));
+    }
+
+    private static AwsException noSuchRequest() {
+        return new AwsException("NoSuchResourceException",
+                "The request failed because the specified request ID does not exist.", 400);
     }
 
     record QuotaDefinition(String quotaCode, String quotaName, double value, boolean globalQuota, String appliedAtLevel) {
@@ -336,30 +522,19 @@ public class ServiceQuotasService {
             throw new AwsException("IllegalArgumentException",
                     "Invalid input: DesiredValue must be between 0 and 10000000000.", 400);
         }
-        QuotaDefinition quota = quotasFor(serviceCode).stream()
-                .filter(q -> q.quotaCode().equals(quotaCode))
-                .findFirst()
-                .orElseThrow(() -> new AwsException("NoSuchResourceException",
-                        "The request failed because the specified service quota does not exist.", 400));
+        QuotaDefinition quota = requireQuota(serviceCode, quotaCode);
 
         String id = UUID.randomUUID().toString();
 
         long now = Instant.now().getEpochSecond();
 
-        ObjectNode requestedQuota = objectMapper.createObjectNode();
+        ObjectNode requestedQuota = identityNode(serviceCode, quota);
         requestedQuota.put("Id", id);
-        requestedQuota.put("ServiceCode", serviceCode);
-        requestedQuota.put("ServiceName", SERVICE_NAMES.getOrDefault(serviceCode, serviceCode));
-        requestedQuota.put("QuotaCode", quotaCode);
-        requestedQuota.put("QuotaName", quota.quotaName());
-        requestedQuota.put("QuotaArn", AwsArnUtils.Arn.of("servicequotas", region, accountId,
-                serviceCode + "/" + quotaCode).toString());
+        requestedQuota.put("QuotaArn", quotaArn(serviceCode, quotaCode, region, accountId));
         requestedQuota.put("DesiredValue", desiredValue);
         requestedQuota.put("Status", "PENDING");
         requestedQuota.put("Requester", "floci-emulator");
-        requestedQuota.put("Unit", "None");
-        requestedQuota.put("GlobalQuota", quota.globalQuota());
-        requestedQuota.put("QuotaRequestedAtLevel", "ACCOUNT");
+        requestedQuota.put("QuotaRequestedAtLevel", contextId == null ? "ACCOUNT" : "RESOURCE");
         requestedQuota.put("Created", now);
         requestedQuota.put("LastUpdated", now);
         if (contextId != null) {
@@ -369,7 +544,7 @@ public class ServiceQuotasService {
             requestedQuota.set("QuotaContext", context);
         }
 
-        storeOpenRequest(region, serviceCode, quotaCode, id, requestedQuota);
+        storeOpenRequest(accountId, region, serviceCode, quotaCode, id, requestedQuota);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("RequestedQuota", requestedQuota);
@@ -381,29 +556,28 @@ public class ServiceQuotasService {
      * write must stand or fall as a unit: concurrent callers for the same quota must not
      * both pass the check.
      */
-    private void storeOpenRequest(String region, String serviceCode, String quotaCode, String id,
-                                  ObjectNode requestedQuota) {
+    private void storeOpenRequest(String accountId, String region, String serviceCode, String quotaCode,
+                                  String id, ObjectNode requestedQuota) {
         synchronized (openRequestLock) {
-            boolean hasOpen = requestedQuotaStore.scan(key -> key.startsWith(region + "/")).stream()
-                    .anyMatch(r -> serviceCode.equals(JsonNodes.asText(r.path("ServiceCode")))
+            boolean hasOpen = requestedQuotaStore.scanForAccount(accountId, key -> key.startsWith(region + "/"))
+                    .stream().anyMatch(r -> serviceCode.equals(JsonNodes.asText(r.path("ServiceCode")))
                             && quotaCode.equals(JsonNodes.asText(r.path("QuotaCode")))
-                            && "PENDING".equals(JsonNodes.asText(r.path("Status"))));
+                            && OPEN_STATUSES.contains(text(r, "Status")));
             if (hasOpen) {
                 throw new AwsException("ResourceAlreadyExistsException",
                         "Only one open service quota increase request is allowed per quota.", 400);
             }
-            requestedQuotaStore.put(region + "/" + id, requestedQuota.deepCopy());
+            requestedQuotaStore.putForAccount(accountId, region + "/" + id, requestedQuota.deepCopy());
         }
     }
 
-    public ObjectNode getRequestedServiceQuotaChange(String requestId, String region) {
+    public ObjectNode getRequestedServiceQuotaChange(String requestId, String region, String accountId) {
         if (requestId == null || requestId.isEmpty()) {
             throw new AwsException("IllegalArgumentException",
                     "Invalid input: RequestId must not be empty.", 400);
         }
-        ObjectNode requestedQuota = requestedQuotaStore.get(region + "/" + requestId)
-                .orElseThrow(() -> new AwsException("NoSuchResourceException",
-                        "The request failed because the specified request ID does not exist.", 400));
+        ObjectNode requestedQuota = requestedQuotaStore.getForAccount(accountId, region + "/" + requestId)
+                .orElseThrow(ServiceQuotasService::noSuchRequest);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("RequestedQuota", requestedQuota.deepCopy());
         return response;

@@ -4,6 +4,7 @@ import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.iot.IotController;
 import io.floci.aws.services.s3.S3Controller;
 import io.floci.aws.services.securityadmin.SecurityAdminController;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -130,5 +132,18 @@ class ServiceCatalogRoutingIntegrationTest {
     @Test
     void unknownTargetsRemainUnresolved() {
         assertTrue(catalog.matchTarget("UnknownService.DoThing").isEmpty());
+    }
+
+    @Test
+    void theSignedServiceIsNotComparedWithTheReceiverWhileValidationIsOff() {
+        given()
+            .filter(AwsRequestSigner.signedAs("test", "test", "sqs"))
+            .contentType("application/x-amz-json-1.0")
+            .header("X-Amz-Target", "DynamoDB_20120810.ListTables")
+            .body("{}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
     }
 }

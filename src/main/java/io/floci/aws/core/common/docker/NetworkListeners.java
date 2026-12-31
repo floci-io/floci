@@ -3,6 +3,7 @@ package io.floci.aws.core.common.docker;
 import io.floci.aws.core.common.HttpServerListener;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
+import io.vertx.core.http.HttpServerOptions;
 import io.vertx.ext.web.Router;
 import org.jboss.logging.Logger;
 
@@ -254,7 +255,9 @@ public final class NetworkListeners {
     private CompletableFuture<Void> listen(String address) {
         int boundPort = port;
         Router handler = router;
-        HttpServerListener listener = new HttpServerListener(vertx, vertx::createHttpServer,
+        // HTTP/1.1 only, as AWS's endpoints speak it: over an upgraded connection a client can miss the end of a body.
+        HttpServerListener listener = new HttpServerListener(vertx,
+                () -> vertx.createHttpServer(new HttpServerOptions().setHttp2ClearTextEnabled(false)),
                 server -> server.requestHandler(handler).listen(boundPort, address));
         listeners.put(address, listener);
         boolean rebind = closedSinceListening.contains(address);

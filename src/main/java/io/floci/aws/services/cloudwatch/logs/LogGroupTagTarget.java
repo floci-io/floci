@@ -6,11 +6,6 @@ import io.floci.aws.core.common.AwsException;
 /** The same locally owned group identity for direct tag authorization and execution. */
 public record LogGroupTagTarget(String name, String arn) {
 
-    public static boolean supports(String action) {
-        return "logs:TagResource".equals(action) || "logs:UntagResource".equals(action)
-                || "logs:ListTagsForResource".equals(action);
-    }
-
     public static LogGroupTagTarget resolve(String input, String region, String account, String partition) {
         String prefix = new AwsArnUtils.Arn(partition, "logs", region, account, "log-group:").toString();
         if (AwsArnUtils.isArn(input) && !input.startsWith(prefix)) {

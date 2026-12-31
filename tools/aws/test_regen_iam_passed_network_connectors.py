@@ -199,7 +199,7 @@ def test_a_measured_entry_naming_an_operation_the_reference_does_not_list_fails(
 
 
 def good_document() -> dict:
-    return {"namespaces": {"lambda": ["lambda-web"]}, "operations": {
+    return {"action": "lambda:PassNetworkConnector", "namespaces": {"lambda": ["lambda-web"]}, "operations": {
         "lambda:A": {"connectors": [{"member": "egress[]", "whenAbsent": "aws-network-connector:INTERNET_EGRESS"},
                                     {"member": "serviceConfig.egressNetworkConnectorArn"}]},
         "lambda:B": {"notRead": "no member names a connector"}}}
@@ -216,6 +216,7 @@ def test_a_well_formed_document_validates():
     (lambda d: d["operations"]["lambda:A"]["connectors"][0].update(whenAbsent="my-connector"), "Lambda-managed"),
     (lambda d: d["operations"]["lambda:A"]["connectors"][0].update(passedTo="lambda"), "unknown field"),
     (lambda d: d["operations"].update({"other:C": {"notRead": "x"}}), "namespace the file reads"),
+    (lambda d: d.update(action="lambda:GetFunction"), "action is not lambda:PassNetworkConnector"),
 ])
 def test_a_malformed_document_is_rejected(change, problem):
     document = good_document()

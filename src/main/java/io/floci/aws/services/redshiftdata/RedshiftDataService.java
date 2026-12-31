@@ -705,13 +705,16 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         ParsedSql parsed = RedshiftDataSqlParameters.parse(RedshiftSqlInterceptor.rewrite(rewritten));
         boolean udfPrepared = false;
         if (preparation != null && context != null) {
-            SpectrumSession session = new SpectrumSession(context.accountId(), context.clusterKey(), context.databaseName(),
-                    context.iamRoleArns(), !connection.getAutoCommit());
+            SpectrumSession session = context.withTransaction(!connection.getAutoCommit());
             try {
                 RedshiftDataBackendSql backend = new RedshiftDataBackendSql(connection, execution);
-                boolean ddl = preparation.needsBackendForDdl(sql, session)
+                Optional<String> showModel = preparation.rewriteShowModel(sql, session, backend);
+                if (showModel.isPresent()) {
+                    parsed = new ParsedSql(showModel.get(), List.of());
+                }
+                boolean ddl = showModel.isEmpty() && (preparation.needsBackendForDdl(sql, session)
                         ? preparation.handlesDdl(sql, session, backend)
-                        : preparation.handlesDdl(sql, session);
+                        : preparation.handlesDdl(sql, session));
                 boolean usesUdf = !ddl && preparation.referencesExternalFunction(parsed.sql(), session);
                 List<String> positional = positionalParameters(parsed.parameterOrder(), parameters);
                 boolean handled;
@@ -725,9 +728,8 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                         if (!autoCommit) {
                             connection.setAutoCommit(false);
                         }
-                        preparation.prepareExternalFunctions(parsed.sql(), new SpectrumSession(context.accountId(),
-                                context.clusterKey(), context.databaseName(), context.iamRoleArns(),
-                                !connection.getAutoCommit()), backend, positional, null);
+                        preparation.prepareExternalFunctions(parsed.sql(),
+                                context.withTransaction(!connection.getAutoCommit()), backend, positional, null);
                     }
                 } else if (parsed.parameterOrder().isEmpty()) {
                     handled = preparation.prepare(parsed.sql(), session, backend);

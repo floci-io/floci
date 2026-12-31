@@ -58,6 +58,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 @ApplicationScoped
 public class RedshiftServerlessService implements Resettable, StoredResourceArns, ManagedSecretRotator {
     private static final Logger LOG = Logger.getLogger(RedshiftServerlessService.class);
@@ -212,7 +214,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                 ? workgroup.getMasterUsername() : adminUserOf(namespace);
         RedshiftServerlessRuntime.Backend backend = runtime.start(accountId, region, workgroup.getWorkgroupName(),
                 masterUsername, namespace.getAdminUserPassword(), namespace.getDbName(), workgroup.getEndpoint(),
-                adopt, adminSupplier(accountId, region, namespace.getNamespaceName()));
+                adopt, adminSupplier(accountId, region, namespace.getNamespaceName()), workgroup.getWorkgroupArn());
         workgroup.setMasterUsername(masterUsername);
         workgroup.setRuntimeHost(backend.host());
         workgroup.setRuntimePort(backend.port());
@@ -1690,10 +1692,6 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                 .findFirst()
                 .orElseThrow(() -> new AwsException("InvalidRequestException",
                         "The namespace must have an available workgroup to rotate its admin password.", 400));
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private RedshiftServerlessAdminSecrets requireAdminSecrets() {

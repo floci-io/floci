@@ -53,7 +53,7 @@ public final class SignerPlatforms {
 
     public static final Platform NOTATION_OCI = new Platform(
             "Notation-OCI-SHA384-ECDSA",
-            "Notation OCI",
+            "Notation for container registries",
             "AWS",
             "OCI",
             "Notation-OCI",

@@ -30,6 +30,8 @@
 | `StopExecution` | Stop a running execution |
 | `GetExecutionHistory` | Get the full event history of an execution |
 | `DescribeMapRun` | Get the item and execution counters of a distributed Map run |
+| `ListMapRuns` | List the Map runs an execution started, oldest first, paginated |
+| `UpdateMapRun` | Change the concurrency and the tolerated failures of a Map run in progress |
 | `SendTaskSuccess` | Report task success (for `.waitForTaskToken` tasks) |
 | `SendTaskFailure` | Report task failure |
 | `SendTaskHeartbeat` | Send a heartbeat for long-running tasks |
@@ -47,7 +49,7 @@
 definition, role, logging, tracing, encryption, and tags without replacing the state machine;
 changes to `StateMachineName` or `StateMachineType` use replacement semantics.
 
-`ListExecutions` honors `statusFilter` when listing a state machine's executions. A state machine that does not exist is refused with `StateMachineDoesNotExist`, and a value that is not a state machine ARN with `InvalidArn`, rather than answered with an empty list.
+`ListExecutions` honors `statusFilter` when listing a state machine's executions. If the request includes `redriveFilter` with an existing `STANDARD` or `EXPRESS` state machine ARN, it returns `ValidationException`. Without `redriveFilter`, an `EXPRESS` state machine ARN returns `StateMachineTypeNotSupported`. A state machine that does not exist is refused with `StateMachineDoesNotExist`, and a value that is not a state machine ARN with `InvalidArn`, rather than answered with an empty list.
 Omitting the filter returns all statuses. Invalid filter values or types return
 `ValidationException`. Map Run execution listing and `PENDING_REDRIVE` filtering are not
 supported; `PENDING_REDRIVE` returns `ValidationException` even when a `mapRunArn` is supplied.
@@ -320,9 +322,21 @@ spent, the state fails with `States.ExceedToleratedFailureThreshold` and the run
 Under IAM enforcement a `ResultWriter` export needs `s3:PutObject` on each of these files: see
 [Distributed Map S3 calls](#distributed-map-s3-calls-under-iam-enforcement).
 
-`DescribeMapRun` reports the declared values under `toleratedFailureCount` and
+`DescribeMapRun` reports the values in force under `toleratedFailureCount` and
 `toleratedFailurePercentage`. A `Map` that declares neither keeps the earlier behaviour: the first
 failed item fails the state, carrying that item's own error.
+
+## Map runs
+
+A Map run is listed and described from the moment it starts. While it is in progress it is `RUNNING`, has no
+`stopDate`, and counts its items as `pending` and `running`. It ends `SUCCEEDED` or `FAILED`, or `ABORTED` when its
+execution is stopped, times out or is cut short by a restart, or when a sibling `Parallel` branch fails.
+
+`UpdateMapRun` takes effect at once. A higher `maxConcurrency` starts more items without waiting for one to end, and a
+lower one lets the running items finish and starts no other until fewer than that many run. A tolerance the failed items
+already exceed fails the run. A run that has ended is refused with `ValidationException`.
+
+`ListMapRuns` answers in `stateMachineArn` the state machine the items run as, `<state machine>/<label>`.
 
 ## Retry policies
 
@@ -671,7 +685,8 @@ key that does not exist the same way, as a configuration KMS cannot encrypt with
 permissions in the execution role if the caller provides a null value for both error and cause fields because no data
 needs to be encrypted"; a task's output goes into the execution's history, which "will be encrypted with the key
 applied to the State Machine". Each refusal carries KMS's message, and `KmsInvalidStateException` the key's state as
-`kmsKeyState` (`DISABLED`, `PENDING_DELETION` or `PENDING_IMPORT`), none for a key KMS holds nothing under.
+`kmsKeyState` (`DISABLED`, `PENDING_DELETION` or `PENDING_IMPORT`), none for a key KMS holds nothing under. A
+multi-Region primary key in `PendingReplicaDeletion`, which the model lacks, is `PENDING_DELETION` too.
 
 A running execution asks KMS for a data key again once the one it has has been used for the key's
 `kmsDataKeyReusePeriodSeconds`, 300 unless the configuration names another: "Maximum duration that Step Functions will
@@ -884,13 +899,25 @@ The `aws-sdk:dynamodb` form is checked as a direct DynamoDB request under enforc
 Every permission is evaluated before the call, so one refused table in a batch or a transaction writes
 nothing.
 
+A call on the items of a table encrypted under a customer managed key, or of its index, also needs what DynamoDB asks
+AWS KMS for as the role, as a [direct request](dynamodb.md#iam-enforcement) does: `kms:Decrypt` on that key through
+DynamoDB, with the table's encryption context. It is the role the task's `Credentials` name that needs it, or else the
+execution role. A table under the AWS managed key needs nothing of the role's own. A key KMS no longer uses refuses the
+task whatever its role may do. Either refusal fails the task with the integration's `AccessDeniedException`, after its
+own permissions are allowed.
+
+An `aws-sdk:dynamodb` task starting an import, an export or a bulk put items operation calls DynamoDB as the same
+role, which is then the operation's caller: its reads and writes in Amazon S3, and what S3 asks AWS KMS for them, are
+decided against that role's policies, as for a [direct request](dynamodb.md#iam-enforcement).
+
 The `aws-sdk:redshiftdata` form's statement operations (`describeStatement`, `cancelStatement`,
 `getStatementResult`, `getStatementResultV2`, `listStatements`, `listSessions`) act on no resource in
 the service reference, so they are checked on `*`. The others are checked on the cluster
 `ClusterIdentifier` names, the workgroup `WorkgroupName` names, or the target of the session
 `SessionId` names, with what an [EventBridge target](eventbridge.md) needs to authenticate:
 `secretsmanager:GetSecretValue` on `SecretArn`, `redshift-serverless:GetCredentials` on the workgroup,
-or `redshift:GetClusterCredentials` on the `dbuser` and `dbname` of a `DbUser`. A workgroup Floci does
+`redshift:GetClusterCredentials` on the `dbuser` and `dbname` of a `DbUser`, or
+`redshift:GetClusterCredentialsWithIAM` on the `dbname` for a cluster named with neither. A workgroup Floci does
 not hold is evaluated on `workgroup/*`.
 
 `secretsmanager:GetSecretValue` on an RDS Data `SecretArn` is what the Aurora user guide says the Data API needs of its
@@ -1467,6 +1494,10 @@ Floci keeps it from reaching addresses that only make sense on the machine Floci
   certificate check still use the endpoint's name. The lookup counts against the task's
   `TimeoutSeconds`; one that outlasts it fails the task with `States.Http.Socket`.
 
+An endpoint whose certificate is issued by a private or corporate CA fails the task with
+`States.TaskFailed` until that CA is in the `FLOCI_TLS_EXTRA_CA_PATH` file. See
+[Trusting Your Own CAs for Outbound Calls](../configuration/tls.md#trusting-your-own-cas-for-outbound-calls).
+
 ## Executions abandoned by a restart
 
 An execution runs in the Floci process. When Floci restarts while an execution is `RUNNING`,
@@ -1671,6 +1702,7 @@ unsupported resource.
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_STEPFUNCTIONS_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_STEPFUNCTIONS_ALLOW_PLAINTEXT_HTTP` | `false` | Let HTTP Tasks call plain `http://` endpoints; AWS allows only HTTPS |
 | `FLOCI_SERVICES_STEPFUNCTIONS_MAX_WAIT_SECONDS` | `30` | Ceiling in seconds on a `Wait` state pause and a `Retry` backoff |
 | `SFN_MOCK_CONFIG` | unset | Path to a Step Functions Local compatible mock configuration file (alias: `FLOCI_SERVICES_STEPFUNCTIONS_MOCK_CONFIG_FILE`) |
 

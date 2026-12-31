@@ -1,0 +1,40 @@
+{
+  "_source": {
+    "namespace": "appflow",
+    "pages": [
+      "https://docs.aws.amazon.com/appflow/1.0/APIReference/API_RedshiftConnectorProfileProperties.html",
+      "https://docs.aws.amazon.com/appflow/latest/userguide/security_iam_service-role-policies.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-27",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "type": "RedshiftConnectorProfileProperties",
+      "member": "dataApiRoleArn",
+      "page": "https://docs.aws.amazon.com/appflow/1.0/APIReference/API_RedshiftConnectorProfileProperties.html",
+      "description": "The Amazon Resource Name (ARN) of an IAM role that permits Amazon AppFlow to access your Amazon Redshift database through the Data API. For more information, and for the polices that you attach to this role, see Allow Amazon AppFlow to access Amazon Redshift databases with the Data API .",
+      "sentence": "see Allow Amazon AppFlow to access Amazon Redshift databases with the Data API .",
+      "rolePage": "https://docs.aws.amazon.com/appflow/latest/userguide/security_iam_service-role-policies.html",
+      "title": "Service role policies for Amazon AppFlow - Amazon AppFlow",
+      "roleSection": "access-redshift",
+      "trustedBy": [
+        "appflow.amazonaws.com"
+      ]
+    },
+    {
+      "type": "RedshiftConnectorProfileProperties",
+      "member": "roleArn",
+      "page": "https://docs.aws.amazon.com/appflow/1.0/APIReference/API_RedshiftConnectorProfileProperties.html",
+      "description": "The Amazon Resource Name (ARN) of IAM role that grants Amazon Redshift read-only access to Amazon S3. For more information, and for the polices that you attach to this role, see Allow Amazon Redshift to access your Amazon AppFlow data in Amazon S3 .",
+      "sentence": "see Allow Amazon Redshift to access your Amazon AppFlow data in Amazon S3 .",
+      "rolePage": "https://docs.aws.amazon.com/appflow/latest/userguide/security_iam_service-role-policies.html",
+      "title": "Service role policies for Amazon AppFlow - Amazon AppFlow",
+      "roleSection": "redshift-access-s3",
+      "trustedBy": [
+        "redshift.amazonaws.com"
+      ]
+    }
+  ]
+}

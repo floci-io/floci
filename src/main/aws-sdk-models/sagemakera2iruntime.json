@@ -1,0 +1,21 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "a2i-runtime.sagemaker", "signingName": "sagemaker"},
+ "operations": {
+  "deleteHumanLoop": {"method": "DELETE", "uri": "/human-loops/{HumanLoopName}", "input": "DeleteHumanLoopRequest"},
+  "describeHumanLoop": {"method": "GET", "uri": "/human-loops/{HumanLoopName}", "input": "DescribeHumanLoopRequest"},
+  "listHumanLoops": {"method": "GET", "uri": "/human-loops", "input": "ListHumanLoopsRequest"},
+  "startHumanLoop": {"method": "POST", "uri": "/human-loops", "input": "StartHumanLoopRequest"},
+  "stopHumanLoop": {"method": "POST", "uri": "/human-loops/stop", "input": "StopHumanLoopRequest"}
+ },
+ "shapes": {
+  "ContentClassifiers": {"type": "list", "member": "string"},
+  "DeleteHumanLoopRequest": {"type": "structure", "members": {"HumanLoopName": {"shape": "string", "location": "uri", "locationName": "HumanLoopName"}}},
+  "DescribeHumanLoopRequest": {"type": "structure", "members": {"HumanLoopName": {"shape": "string", "location": "uri", "locationName": "HumanLoopName"}}},
+  "HumanLoopDataAttributes": {"type": "structure", "members": {"ContentClassifiers": {"shape": "ContentClassifiers"}}},
+  "HumanLoopInput": {"type": "structure", "members": {"InputContent": {"shape": "string"}}},
+  "ListHumanLoopsRequest": {"type": "structure", "members": {"CreationTimeAfter": {"shape": "Timestamp", "location": "querystring", "locationName": "CreationTimeAfter"}, "CreationTimeBefore": {"shape": "Timestamp", "location": "querystring", "locationName": "CreationTimeBefore"}, "FlowDefinitionArn": {"shape": "string", "location": "querystring", "locationName": "FlowDefinitionArn"}, "SortOrder": {"shape": "string", "location": "querystring", "locationName": "SortOrder"}, "NextToken": {"shape": "string", "location": "querystring", "locationName": "NextToken"}, "MaxResults": {"shape": "integer", "location": "querystring", "locationName": "MaxResults"}}},
+  "StartHumanLoopRequest": {"type": "structure", "members": {"HumanLoopName": {"shape": "string"}, "FlowDefinitionArn": {"shape": "string"}, "HumanLoopInput": {"shape": "HumanLoopInput"}, "DataAttributes": {"shape": "HumanLoopDataAttributes"}}},
+  "StopHumanLoopRequest": {"type": "structure", "members": {"HumanLoopName": {"shape": "string"}}},
+  "Timestamp": {"type": "timestamp", "timestampFormat": "iso8601"}
+ }
+}

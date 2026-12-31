@@ -39,6 +39,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class S3MultipartDiskAssemblyTest {
 
+    private static final String OBJECT_WRITER = "<OwnershipControls><Rule>"
+            + "<ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>";
+
     @TempDir
     Path tempDir;
 
@@ -150,26 +153,50 @@ class S3MultipartDiskAssemblyTest {
     @Test
     void failedStoreRemovesTheAssembledFileAndKeepsThePartsForARetry() throws Exception {
         byte[] firstPart = new byte[5 * 1024 * 1024];
-        s3Service.putBucketOwnershipControls("test-bucket", "<OwnershipControls><Rule>"
-                + "<ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>");
+        s3Service.putBucketOwnershipControls("test-bucket", OBJECT_WRITER);
+        s3Service.deletePublicAccessBlock("test-bucket");
         MultipartUpload upload = s3Service.initiateMultipartUpload("test-bucket", "public.bin", null,
                 null, null, null, null, "public-read");
         s3Service.uploadPart("test-bucket", "public.bin", upload.getUploadId(), 1, firstPart);
         s3Service.uploadPart("test-bucket", "public.bin", upload.getUploadId(), 2, "part2".getBytes(StandardCharsets.UTF_8));
-        // The public ACL is only rejected once the parts are assembled, when the object is stored.
-        s3Service.putPublicAccessBlock("test-bucket",
-                "<PublicAccessBlockConfiguration><BlockPublicAcls>true</BlockPublicAcls></PublicAccessBlockConfiguration>");
+        // The upload's ACL is only refused once the parts are assembled, when the object is stored: ACLs are disabled.
+        s3Service.putBucketOwnershipControls("test-bucket", "<OwnershipControls><Rule>"
+                + "<ObjectOwnership>BucketOwnerEnforced</ObjectOwnership></Rule></OwnershipControls>");
 
         assertThrows(AwsException.class, () -> s3Service.completeMultipartUpload(
                 "test-bucket", "public.bin", upload.getUploadId(), List.of(1, 2), null, null));
 
         assertEquals(List.of(), assembledFiles(upload), "the unstored assembly should be removed");
-        s3Service.putPublicAccessBlock("test-bucket",
-                "<PublicAccessBlockConfiguration><BlockPublicAcls>false</BlockPublicAcls></PublicAccessBlockConfiguration>");
+        s3Service.putBucketOwnershipControls("test-bucket", OBJECT_WRITER);
         s3Service.completeMultipartUpload("test-bucket", "public.bin", upload.getUploadId(), List.of(1, 2), null, null);
         assertArrayEquals(concat(firstPart, "part2".getBytes(StandardCharsets.UTF_8)),
                 s3Service.getObject("test-bucket", "public.bin").getData());
         assertFalse(Files.exists(partsDir(upload)), "a completed upload should leave no files behind");
+    }
+
+    /**
+     * BlockPublicAcls refuses the initiation of an upload carrying a public ACL, as AWS's emulator does in its
+     * CreateMultipartUpload handler, not its completion: an upload initiated before the setting goes on completes.
+     */
+    @Test
+    void aPublicAclIsRefusedAtTheInitiationOfAnUploadNotAtItsCompletion() {
+        s3Service.putBucketOwnershipControls("test-bucket", OBJECT_WRITER);
+
+        AwsException refused = assertThrows(AwsException.class, () -> s3Service.initiateMultipartUpload(
+                "test-bucket", "refused.bin", null, null, null, null, null, "public-read"));
+        assertEquals("AccessDenied", refused.getErrorCode());
+
+        s3Service.deletePublicAccessBlock("test-bucket");
+        MultipartUpload upload = s3Service.initiateMultipartUpload("test-bucket", "public.bin", null,
+                null, null, null, null, "public-read");
+        s3Service.uploadPart("test-bucket", "public.bin", upload.getUploadId(), 1,
+                "only part".getBytes(StandardCharsets.UTF_8));
+        s3Service.putPublicAccessBlock("test-bucket", "<PublicAccessBlockConfiguration><BlockPublicAcls>true"
+                + "</BlockPublicAcls></PublicAccessBlockConfiguration>");
+
+        s3Service.completeMultipartUpload("test-bucket", "public.bin", upload.getUploadId(), List.of(1), null, null);
+        assertArrayEquals("only part".getBytes(StandardCharsets.UTF_8),
+                s3Service.getObject("test-bucket", "public.bin").getData());
     }
 
     @Test

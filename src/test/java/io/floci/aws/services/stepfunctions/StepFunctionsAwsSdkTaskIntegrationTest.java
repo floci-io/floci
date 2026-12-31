@@ -15,6 +15,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
+import java.util.Map;
+
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -493,6 +496,52 @@ class StepFunctionsAwsSdkTaskIntegrationTest {
             assertEquals("Scheduler.SerializationException", result.path("caughtError").asString(),
                     shape[0] + " must reach Catch as an SDK exception, not States.Runtime");
         }
+    }
+
+    @Test
+    @Order(15)
+    void createScheduleStoresPascalCaseEcsParametersUnderTheApiNames() {
+        succeedingOutputOf(createStateMachine("aws-sdk-create-ecs-schedule", """
+                {
+                  "QueryLanguage": "JSONata",
+                  "StartAt": "Schedule",
+                  "States": {
+                    "Schedule": {
+                      "Type": "Task",
+                      "Resource": "arn:aws:states:::aws-sdk:scheduler:createSchedule",
+                      "Arguments": {
+                        "Name": "payout-ecs",
+                        "State": "DISABLED",
+                        "ScheduleExpression": "rate(1 day)",
+                        "FlexibleTimeWindow": {"Mode": "OFF"},
+                        "Target": {
+                          "Arn": "arn:aws:ecs:us-east-1:000000000000:cluster/payouts",
+                          "RoleArn": "ROLE",
+                          "EcsParameters": {
+                            "TaskDefinitionArn": "arn:aws:ecs:us-east-1:000000000000:task-definition/p:1",
+                            "CapacityProviderStrategy": [{"CapacityProvider": "FARGATE_SPOT", "Weight": 1}],
+                            "PlacementConstraints": [{"Type": "distinctInstance"}],
+                            "PlacementStrategy": [{"Type": "spread", "Field": "instanceId"}],
+                            "NetworkConfiguration": {"AwsvpcConfiguration": {"Subnets": ["subnet-a"]}}
+                          }
+                        }
+                      },
+                      "End": true
+                    }
+                  }
+                }
+                """.replace("ROLE", ROLE_ARN)), "{}");
+
+        String ecs = "Target.EcsParameters.";
+        given().when().get("/schedules/payout-ecs")
+                .then().statusCode(200)
+                .body(ecs + "CapacityProviderStrategy",
+                        Matchers.equalTo(List.of(Map.of("capacityProvider", "FARGATE_SPOT", "weight", 1))))
+                .body(ecs + "PlacementConstraints", Matchers.equalTo(List.of(Map.of("type", "distinctInstance"))))
+                .body(ecs + "PlacementStrategy",
+                        Matchers.equalTo(List.of(Map.of("type", "spread", "field", "instanceId"))))
+                .body(ecs + "NetworkConfiguration.awsvpcConfiguration.Subnets", Matchers.contains("subnet-a"));
+        given().when().delete("/schedules/payout-ecs").then().statusCode(200);
     }
 
     @Test

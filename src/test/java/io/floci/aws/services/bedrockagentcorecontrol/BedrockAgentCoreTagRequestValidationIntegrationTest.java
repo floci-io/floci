@@ -13,7 +13,7 @@ import java.util.UUID;
 
 import static io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreTagFixtures.invalidTagMaps;
 import static io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreTagFixtures.malformedTagBodies;
-import static io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreTagFixtures.numberedTags;
+import static io.floci.aws.testing.TagFixtures.numberedTags;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -53,7 +53,7 @@ class BedrockAgentCoreTagRequestValidationIntegrationTest {
                         .body("tags", equalTo(Map.of("existing", "kept")));
             }
 
-            Map<String, String> boundary = numberedTags(47);
+            Map<String, String> boundary = numberedTags(0, 47);
             boundary.put("existing", "changed");
             boundary.put("k".repeat(128), "v".repeat(256));
             boundary.put("empty", "");

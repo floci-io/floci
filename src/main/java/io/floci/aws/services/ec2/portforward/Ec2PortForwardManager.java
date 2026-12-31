@@ -8,7 +8,6 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
@@ -20,6 +19,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.PublishedPortFamily;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.core.docker.ContainerExec;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -420,7 +420,8 @@ public class Ec2PortForwardManager {
                 } catch (RuntimeException e) {
                     // An idle auto-removing relay may exit before Docker reports the exec result.
                     if (Boolean.TRUE.equals(dockerClient.inspectContainerCmd(id).exec().getState().getRunning())) {
-                        LOG.warnv(e, "Could not close EC2 relay {0}'s listener, removing the relay to revoke host access", id);
+                        LOG.warnv(e, "Could not close EC2 relay {0}''s listener, removing the relay to revoke "
+                                + "host access", id);
                         lifecycleManager.removeIfExistsStrict(id);
                     }
                     forget(instance, appPort);

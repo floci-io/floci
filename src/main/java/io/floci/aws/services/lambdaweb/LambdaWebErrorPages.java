@@ -1,5 +1,7 @@
 package io.floci.aws.services.lambdaweb;
 
+import io.floci.aws.core.common.HttpDates;
+
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -56,9 +58,6 @@ final class LambdaWebErrorPages {
     /** The edge writes a two-digit year in its Date header. */
     private static final DateTimeFormatter EDGE_DATE =
             DateTimeFormatter.ofPattern("EEE, dd MMM yy HH:mm:ss 'GMT'", Locale.ROOT).withZone(ZoneOffset.UTC);
-    /** The platform writes a two-digit day, which RFC_1123_DATE_TIME leaves out. */
-    private static final DateTimeFormatter PLATFORM_DATE =
-            DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.ROOT).withZone(ZoneOffset.UTC);
 
     private LambdaWebErrorPages() {
     }
@@ -75,6 +74,6 @@ final class LambdaWebErrorPages {
     }
 
     static String platformDate(Instant now) {
-        return PLATFORM_DATE.format(now);
+        return HttpDates.FORMAT.format(now);
     }
 }

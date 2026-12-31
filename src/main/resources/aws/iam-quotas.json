@@ -1,0 +1,304 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html",
+      "https://docs.aws.amazon.com/general/latest/gr/iam-service.html"
+    ],
+    "fetcher": "tools/aws/fetch_iam_quotas.py",
+    "retrieved": "2026-12-24",
+    "note": "Every row of the General Reference's table of IAM quotas (`accountQuotas`), its default as a number, and of the IAM user guide's tables of the quotas raised on request (`automaticIncreases`), STS's request quotas (`stsRequestQuotas`) and IAM's character limits (`characterLimits`), as they stand. `inlinePolicySizes` gives, by the entity the character limits name, lower-cased, the size its inline policies can reach together, with the sentences giving them and the note saying whether white space counts in a size."
+  },
+  "accountQuotas": [
+    {
+      "name": "Access keys per user",
+      "default": 2,
+      "adjustable": false,
+      "description": "The maximum number of access keys that you can create for an IAM user."
+    },
+    {
+      "name": "Customer managed policies per account",
+      "default": 1500,
+      "adjustable": true,
+      "description": "The maximum number of customer managed policies that you can create in this account."
+    },
+    {
+      "name": "Groups per account",
+      "default": 300,
+      "adjustable": true,
+      "description": "The maximum number of IAM groups that you can create in this account."
+    },
+    {
+      "name": "IAM groups per user",
+      "default": 10,
+      "adjustable": false,
+      "description": "The maximum number of IAM groups to which you can add an IAM user."
+    },
+    {
+      "name": "Identity providers per IAM SAML provider object",
+      "default": 10,
+      "adjustable": false,
+      "description": "The maximum number of identity providers (IdPs) that you can add to an IAM SAML provider object."
+    },
+    {
+      "name": "Instance profiles per account",
+      "default": 1000,
+      "adjustable": true,
+      "description": "The maximum number of instance profiles that you can create in this account."
+    },
+    {
+      "name": "Keys per SAML provider",
+      "default": 10,
+      "adjustable": false,
+      "description": "The maximum number of keys that you can assign to a SAML provider."
+    },
+    {
+      "name": "MFA devices per user",
+      "default": 8,
+      "adjustable": false,
+      "description": "The maximum number of MFA devices that you can configure for an IAM user."
+    },
+    {
+      "name": "Managed policies per group",
+      "default": 10,
+      "adjustable": false,
+      "description": "The maximum number of IAM managed policies that you can attach to an IAM group."
+    },
+    {
+      "name": "Managed policies per role",
+      "default": 20,
+      "adjustable": true,
+      "description": "The maximum number of IAM managed policies that you can attach to an IAM role."
+    },
+    {
+      "name": "Managed policies per user",
+      "default": 10,
+      "adjustable": true,
+      "description": "The maximum number of IAM managed policies that you can attach to an IAM user."
+    },
+    {
+      "name": "Managed policy length",
+      "default": 6144,
+      "adjustable": false,
+      "description": "The maximum number of characters in an IAM managed policy."
+    },
+    {
+      "name": "OpenId connect providers per account",
+      "default": 100,
+      "adjustable": true,
+      "description": "Maximum number of OpenID connectors allowed for an AWS account."
+    },
+    {
+      "name": "Role trust policy length",
+      "default": 2048,
+      "adjustable": true,
+      "description": "The maximum number of characters in an IAM role trust policy."
+    },
+    {
+      "name": "Roles per account",
+      "default": 1000,
+      "adjustable": true,
+      "description": "The maximum number of IAM roles that you can create in this account."
+    },
+    {
+      "name": "SAML providers per account",
+      "default": 100,
+      "adjustable": false,
+      "description": "The maximum number of SAML providers that you can create in this account."
+    },
+    {
+      "name": "SSH Public keys per user",
+      "default": 5,
+      "adjustable": false,
+      "description": "The maximum number of SSH public keys that you can assign to an IAM user."
+    },
+    {
+      "name": "Server certificates per account",
+      "default": 20,
+      "adjustable": true,
+      "description": "The maximum number of server certificates that you can store in this account."
+    },
+    {
+      "name": "Signing certificates per user",
+      "default": 2,
+      "adjustable": false,
+      "description": "The maximum number of signing certificates that you can upload for an IAM user."
+    },
+    {
+      "name": "Tags per role",
+      "default": 50,
+      "adjustable": false,
+      "description": "The maximum number of tags that you can assign to an IAM role."
+    },
+    {
+      "name": "Tags per user",
+      "default": 50,
+      "adjustable": false,
+      "description": "The maximum number of tags that you can assign to an IAM user."
+    },
+    {
+      "name": "Users per account",
+      "default": 5000,
+      "adjustable": false,
+      "description": "The maximum number of IAM users you can create for your AWS account."
+    },
+    {
+      "name": "Versions per managed policy",
+      "default": 5,
+      "adjustable": false,
+      "description": "The maximum number of versions that you can save to an IAM managed policy in this account before you must overwrite an existing version."
+    }
+  ],
+  "automaticIncreases": [
+    {
+      "resource": "Customer managed policies per account",
+      "default": "1500",
+      "maximum": "10000"
+    },
+    {
+      "resource": "Groups per account",
+      "default": "300",
+      "maximum": "500"
+    },
+    {
+      "resource": "Instance profiles per account",
+      "default": "1000",
+      "maximum": "10000"
+    },
+    {
+      "resource": "Managed policies per role",
+      "default": "20",
+      "maximum": "25"
+    },
+    {
+      "resource": "Managed policies per user",
+      "default": "10",
+      "maximum": "20"
+    },
+    {
+      "resource": "Managed policies per group",
+      "default": "10",
+      "maximum": "10"
+    },
+    {
+      "resource": "Role trust policy length",
+      "default": "2048 characters",
+      "maximum": "8192 characters"
+    },
+    {
+      "resource": "Roles per account",
+      "default": "1000",
+      "maximum": "10000"
+    },
+    {
+      "resource": "Server certificates per account",
+      "default": "20",
+      "maximum": "20"
+    },
+    {
+      "resource": "OpenId connect providers per account",
+      "default": "100",
+      "maximum": "700"
+    }
+  ],
+  "stsRequestQuotas": [
+    {
+      "operation": "GetScopedCredentials",
+      "quota": "200 requests per second"
+    },
+    {
+      "operation": "GetWebIdentityToken",
+      "quota": "200 requests per second"
+    }
+  ],
+  "characterLimits": [
+    {
+      "description": "Alias for an AWS account ID",
+      "limit": "3\u201363 characters"
+    },
+    {
+      "description": "For inline policies",
+      "limit": "You can add as many inline policies as you want to an IAM user, role, or group. But the total aggregate policy size (the sum size of all inline policies) per entity can't exceed the following limits: User policy size can't exceed 2,048 characters. Role policy size can't exceed 10,240 characters. Group policy size can't exceed 5,120 characters. Note IAM doesn't count white space when calculating the size of a policy against these limits."
+    },
+    {
+      "description": "For customer managed policies",
+      "limit": "The size of each managed policy can't exceed 6,144 characters. Note IAM doesn't count white space when calculating the size of a policy against this limit."
+    },
+    {
+      "description": "Group name",
+      "limit": "128 characters"
+    },
+    {
+      "description": "Instance profile name",
+      "limit": "128 characters"
+    },
+    {
+      "description": "Password for a login profile",
+      "limit": "1\u2013128 characters"
+    },
+    {
+      "description": "Path",
+      "limit": "512 characters"
+    },
+    {
+      "description": "Policy name",
+      "limit": "128 characters"
+    },
+    {
+      "description": "Role name",
+      "limit": "64 characters Important If you intend to use a role with the Switch Role feature in the AWS Management Console, then the combined Path and RoleName can't exceed 64 characters."
+    },
+    {
+      "description": "Role session duration",
+      "limit": "12 hours When you assume a role from the AWS CLI or API, you can use the duration-seconds CLI parameter or the DurationSeconds API parameter to request a longer role session. You can specify a value from 900 seconds (15 minutes) up to the maximum session duration setting for the role, which can range 1\u201312 hours. If you don't specify a value for the DurationSeconds parameter, your security credentials are valid for one hour. IAM users who switch roles in the console are granted the maximum session duration, or the remaining time in the user's session, whichever is less. The maximum session duration setting doesn't limit sessions assumed by AWS services. To learn how to view the maximum value for your role, see Update the maximum session duration for a role ."
+    },
+    {
+      "description": "Role session name",
+      "limit": "64 characters"
+    },
+    {
+      "description": "Role session policies",
+      "limit": "The size of the passed JSON policy document and all passed managed policy ARN characters combined can't exceed 2,048 characters. You can pass a maximum of 10 managed policy ARNs when you create a session. You can pass only one JSON policy document when you programmatically create a temporary session for a role or AWS STS federated user principal. Additionally, session policies and session tags add to the session token size, which has a separate limit . The SessionTokenUtilization response element shows what percentage of the size limit the token uses. The PackedPolicySize response element is deprecated. Use SessionTokenUtilization instead. We recommend that you pass session policies using the AWS CLI or AWS API. The AWS Management Console might increase the session token size by adding session information."
+    },
+    {
+      "description": "Role session tags",
+      "limit": "Session tags must meet the tag key limit of 128 characters and the tag value limit of 256 characters. You can pass up to 50 session tags. Session policies and session tags add to the session token size, which has a separate limit. You can pass session tags using the AWS CLI or AWS API. The SessionTokenUtilization response element shows what percentage of the size limit the token uses. The PackedPolicySize response element is deprecated. Use SessionTokenUtilization instead."
+    },
+    {
+      "description": "SAML authentication response base64 encoded",
+      "limit": "100,000 characters This character limit applies to assume-role-with-saml CLI or AssumeRoleWithSAML API operation."
+    },
+    {
+      "description": "Tag key",
+      "limit": "128 characters This character limit applies to tags on IAM resources and session tags ."
+    },
+    {
+      "description": "Tag value",
+      "limit": "256 characters This character limit applies to tags on IAM resources and session tags . Tag values can be empty which means tag values can have a length of 0 characters."
+    },
+    {
+      "description": "Unique IDs created by IAM",
+      "limit": "128 characters. For example: User IDs that begin with AIDA Group IDs that begin with AGPA Role IDs that begin with AROA Managed policy IDs that begin with ANPA Server certificate IDs that begin with ASCA Note This isn't intended to be an exhaustive list, nor is it a guarantee that IDs of a certain type begin only with the specified letter combination."
+    },
+    {
+      "description": "User name",
+      "limit": "64 characters"
+    }
+  ],
+  "inlinePolicySizes": {
+    "limit": "For inline policies",
+    "sentences": [
+      "User policy size can't exceed 2,048 characters.",
+      "Role policy size can't exceed 10,240 characters.",
+      "Group policy size can't exceed 5,120 characters."
+    ],
+    "sizes": {
+      "user": 2048,
+      "role": 10240,
+      "group": 5120
+    },
+    "whiteSpace": {
+      "sentence": "IAM doesn't count white space when calculating the size of a policy against these limits.",
+      "counted": false
+    }
+  }
+}

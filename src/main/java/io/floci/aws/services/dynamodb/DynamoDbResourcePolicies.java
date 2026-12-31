@@ -116,7 +116,7 @@ final class DynamoDbResourcePolicies {
         }
         String streamLabel = stream ? parts[2] : null;
         String name = parts[0];
-        if (name.length() < 3 || 255 < name.length() || !DynamoDbTableNames.TABLE_NAME_CHARS.matcher(name).matches()) {
+        if (!DynamoDbTableNames.isValidName(name)) {
             throw invalid("Invalid TableArn: Invalid TableName provided: " + name);
         }
         return new Target(name, streamLabel);

@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -35,9 +36,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -148,6 +151,30 @@ class LeafCfnProvisionerTest {
         }
 
         @Test
+        void theRotationPeriodReachesTheService() {
+            KmsKey key = new KmsKey();
+            key.setKeyId("k-1");
+            when(kms.createKey(eq(null), eq(null), eq(null), eq(null), any(), eq(REGION))).thenReturn(key);
+
+            provisioner.provision(resource("Key", "AWS::KMS::Key"),
+                    props("{\"EnableKeyRotation\": true, \"RotationPeriodInDays\": 180}"), ctx);
+
+            verify(kms).enableKeyRotation("k-1", 180, REGION);
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {89, 2561})
+        void aRotationPeriodOutsideTheRangeIsRefusedEvenWithRotationOff(int period) {
+            JsonNode props = props("{\"RotationPeriodInDays\": %d}".formatted(period));
+
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> provisioner.provision(resource("Key", "AWS::KMS::Key"), props, ctx));
+
+            assertEquals("ValidationException", refused.getErrorCode());
+            verifyNoInteractions(kms);
+        }
+
+        @Test
         void explicitBlankKeySpecReachesTheService() {
             KmsKey key = new KmsKey();
             key.setKeyId("k-blank-spec");
@@ -249,9 +276,25 @@ class LeafCfnProvisionerTest {
         }
 
         @Test
-        void deletingAKeyIsANoOpBecauseKmsOnlySchedulesDeletion() {
-            provisioner.delete("AWS::KMS::Key", "k-123", REGION);
-            verify(kms, never()).deleteAlias(anyString(), anyString());
+        void deletingAKeyAlreadyPendingDeletionIsTolerated() {
+            doThrow(new AwsException("KMSInvalidStateException", "k-123 is pending deletion.", 400))
+                    .when(kms).scheduleKeyDeletion("k-123", 30, REGION);
+
+            assertDoesNotThrow(() -> provisioner.delete("AWS::KMS::Key", "k-123", REGION));
+
+            verify(kms).scheduleKeyDeletion("k-123", 30, REGION);
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {6, 31})
+        void aPendingWindowOutsideTheRangeIsRefusedBeforeTheKeyIsCreated(int days) {
+            JsonNode props = props("{\"PendingWindowInDays\": %d}".formatted(days));
+
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> provisioner.provision(resource("Key", "AWS::KMS::Key"), props, ctx));
+
+            assertEquals("PendingWindowInDays must be between 7 and 30", refused.getMessage());
+            verifyNoInteractions(kms);
         }
 
         @Test
@@ -275,7 +318,8 @@ class LeafCfnProvisionerTest {
                     """), ctx);
 
             // A create never overwrites: a parameter already under that name is not the stack's.
-            verify(ssm).putParameter("/app/db", "secret", "String", null, false, Map.of(), REGION);
+            verify(ssm).putParameter("/app/db", "secret", "String", null, false, Map.of(), null, null, null, null, null,
+                    null, REGION);
             assertEquals("/app/db", r.getPhysicalId());
             assertEquals(Map.of("Name", "/app/db", "Type", "String", "Value", "secret",
                     "Arn", "arn:aws:ssm:us-east-1:000000000000:parameter/app/db"), r.getAttributes());
@@ -301,8 +345,8 @@ class LeafCfnProvisionerTest {
             assertTrue(r.getPhysicalId().startsWith("my-stack-Param-"),
                     "generated names stay stack-scoped: " + r.getPhysicalId());
             // Absent Value and Type fall back rather than reaching the service as null.
-            verify(ssm).putParameter(anyString(), eq(""), eq("String"), eq(null), eq(false), eq(Map.of()),
-                    eq(REGION));
+            verify(ssm).putParameter(anyString(), eq(""), eq("String"), eq(null), eq(false), eq(Map.of()), eq(null),
+                    eq(null), eq(null), eq(null), eq(null), eq(null), eq(REGION));
         }
 
         @Test

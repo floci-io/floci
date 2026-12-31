@@ -1,0 +1,837 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/singlesignon/latest/userguide/toc-contents.json"
+    ],
+    "reference": "https://servicereference.us-east-1.amazonaws.com/",
+    "fetcher": "tools/aws/fetch_identity_center_guide.py",
+    "suite": "src/main/resources/iam/service-linked-role-refusals.json",
+    "managedPolicies": "src/main/resources/iam/managed-policy-documents.json",
+    "botocore": "botocore 1.45.9 (installed package)",
+    "retrieved": "2026-12-29",
+    "note": "What the IAM Identity Center User Guide says of IAM, from every page its table of contents lists: every paragraph naming an action in code (one the Service Reference lists or an AWS managed policy names), copied as it stands with its page, section and actions; the path and name prefix of the roles Identity Center makes, with the actions its service-linked role is allowed on them; and the error the guide says a change to such a role is answered with, its role written as the request member naming it (roleMember), with the code AWS's evaluation suite records that message under, the code's HTTP status and the operations answering it in botocore's IAM model."
+  },
+  "statements": [
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/troubleshooting.html",
+      "section": "issue-account-instance-applications",
+      "title": "You receive an error when you attempt to view the list of cloud applications that are preconfigured to work with IAM Identity Center",
+      "text": "This following error occurs when you have a policy that allows sso:ListApplications but not other IAM Identity Center APIs. Update your policy to address this error.",
+      "actions": [
+        "sso:ListApplications"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/troubleshooting.html",
+      "section": "issue9",
+      "title": "Error 'Attributes for access control failed to enable'",
+      "text": "This error may occur if the user enabling ABAC does not have the iam:UpdateAssumeRolePolicy permissions required to enable Attributes for access control .",
+      "actions": [
+        "iam:UpdateAssumeRolePolicy"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/troubleshooting.html",
+      "section": "multi-region-create-key-failed",
+      "title": "Key creation failed",
+      "text": "If this is a permission error, verify that your role has the kms:CreateKey and kms:TagResource permissions, then choose Enable to try again.",
+      "actions": [
+        "kms:CreateKey",
+        "kms:TagResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/troubleshooting.html",
+      "section": "multi-region-create-key-replication-failed",
+      "title": "Key replication failed",
+      "text": "If this is a permission error, verify that your role has the kms:ReplicateKey permission.",
+      "actions": [
+        "kms:ReplicateKey"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/trustedidentitypropagation-overview.html",
+      "section": "tip-get-started",
+      "title": "Getting started",
+      "text": "As of November 23, 2026, you can turn on the simplified experience for trusted identity propagation. The simplified experience reduces the configuration setup for identity propagation. You no longer need to configure OAuth scopes or add the sts:SetContext permission to role trust policies. The same identity context, including the username sourced from your identity provider, is carried on every IAM Identity Center federation access path. You can use the username in IAM policy conditions and in AWS CloudTrail searches. For details, see Simplified experience for trusted identity propagation .",
+      "actions": [
+        "sts:SetContext"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/referencingpermissionsets.html",
+      "section": "custom-trust-policy-example",
+      "title": "Custom trust policy example",
+      "text": "The Principal element of this trust policy specifies an AWS account principal. In this policy, principals in the AWS account 111122223333 with sts:AssumeRole permissions can assume the role that is created in IAM.",
+      "actions": [
+        "sts:AssumeRole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/vpc-interface-endpoints.html",
+      "section": "vpc-endpoint-policy-signin",
+      "title": "Sign-in endpoint ( signin )",
+      "text": "The following example allows both IAM Identity Center sign-in and IAM sign-in (Console Private Access) for identities in the same AWS Organizations. IAM sign-in is split into a pre-authentication statement ( signin:Authenticate ), scoped by aws:ResourceOrgID , and a post-authentication statement ( signin:AuthorizeOAuth2Access , signin:CreateOAuth2Token ), scoped by aws:PrincipalOrgId .",
+      "actions": [
+        "signin:Authenticate",
+        "signin:AuthorizeOAuth2Access",
+        "signin:CreateOAuth2Token"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/vpc-interface-endpoints.html",
+      "section": "vpc-network-controls-scp",
+      "title": "Enforcing network controls with service control policies",
+      "text": "To prevent member accounts from disabling VPC endpoint access requirements, use a service control policy (SCP) with the sso:VpceAccessRequired condition key. This key is available on sso:UpdateInstance and reflects the network configuration that results from the request.",
+      "actions": [
+        "sso:UpdateInstance"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/vpc-interface-endpoints.html",
+      "section": "vpc-network-controls-scim",
+      "title": "Network controls for SCIM provisioning",
+      "text": "To prevent member accounts from disabling VPC endpoint access for the identity store, use a service control policy (SCP) with the identitystore:VpceAccessRequired condition key. This key is available on identitystore:UpdateIdentityStore and reflects the network configuration that results from the request.",
+      "actions": [
+        "identitystore:UpdateIdentityStore"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/cmk-related-errors.html",
+      "section": "cmk-issue-1",
+      "title": "Access Denied: KMS Decrypt Permission Issue",
+      "text": "The user or IAM principal lacks the required kms:Decrypt permission in either their IAM policy or KMS key policy.",
+      "actions": [
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/cmk-related-errors.html",
+      "section": "cmk-issue-1",
+      "title": "Access Denied: KMS Decrypt Permission Issue",
+      "text": "To resolve this issue, grant the user or IAM principal kms:Decrypt access permissions in their IAM policy and KMS key policy. For more information, see Implementing customer managed KMS keys in AWS IAM Identity Center .",
+      "actions": [
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/cmk-related-errors.html",
+      "section": "cmk-issue-3",
+      "title": "AWS managed application installation and/or user assignment failures with a customer managed key enabled in IAM Identity Center",
+      "text": "The user or IAM principal lacks the required kms:Decrypt permission in either their IAM policy or KMS key policy.",
+      "actions": [
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/cmk-related-errors.html",
+      "section": "cmk-issue-3",
+      "title": "AWS managed application installation and/or user assignment failures with a customer managed key enabled in IAM Identity Center",
+      "text": "To resolve this issue, grant the user or IAM principal kms:Decrypt access permissions in their IAM policy and KMS key policy. For more information, see Implementing customer managed KMS keys in AWS IAM Identity Center .",
+      "actions": [
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/cmk-related-errors.html",
+      "section": "cmk-issue-4",
+      "title": "KMS Permissions Issue: Configuring Customer Managed Key with AWS IAM Identity Center",
+      "text": "The user or IAM principal lacks one or more required KMS permissions ( kms:Decrypt , kms:Encrypt , kms:GenerateDataKey , kms:DescribeKey ) when enabling customer managed key.",
+      "actions": [
+        "kms:Decrypt",
+        "kms:Encrypt",
+        "kms:GenerateDataKey",
+        "kms:DescribeKey"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/organization-instances-identity-center.html",
+      "section": "instance-configuration-options",
+      "title": "Instance configuration options",
+      "text": "The Multi-Region instance and Custom instance (create new key) options create a customer managed KMS key tagged with CreatedBy: IAM Identity Center and replicate it to the additional Region on your behalf. Verify that your IAM principal has kms:CreateKey , kms:TagResource , and kms:ReplicateKey permissions in addition to the permissions needed to enable IAM Identity Center .",
+      "actions": [
+        "kms:CreateKey",
+        "kms:TagResource",
+        "kms:ReplicateKey"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/identity-enhanced-sessions.html",
+      "section": "prereqs-and-considerations",
+      "title": "Prerequisites and considerations",
+      "text": "sso:CreateApplication",
+      "actions": [
+        "sso:CreateApplication"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/identity-enhanced-sessions.html",
+      "section": "prereqs-and-considerations",
+      "title": "Prerequisites and considerations",
+      "text": "sso:GetSharedSsoConfiguration",
+      "actions": [
+        "sso:GetSharedSsoConfiguration"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/identity-enhanced-sessions.html",
+      "section": "prereqs-and-considerations",
+      "title": "Prerequisites and considerations",
+      "text": "sso:ListApplications",
+      "actions": [
+        "sso:ListApplications"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/identity-enhanced-sessions.html",
+      "section": "prereqs-and-considerations",
+      "title": "Prerequisites and considerations",
+      "text": "sso:PutApplicationAssignmentConfiguration",
+      "actions": [
+        "sso:PutApplicationAssignmentConfiguration"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/identity-enhanced-sessions.html",
+      "section": "prereqs-and-considerations",
+      "title": "Prerequisites and considerations",
+      "text": "sso:PutApplicationAuthenticationMethod",
+      "actions": [
+        "sso:PutApplicationAuthenticationMethod"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/identity-enhanced-sessions.html",
+      "section": "prereqs-and-considerations",
+      "title": "Prerequisites and considerations",
+      "text": "sso:PutApplicationGrant",
+      "actions": [
+        "sso:PutApplicationGrant"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/identity-enhanced-sessions.html",
+      "section": "prereqs-and-considerations",
+      "title": "Prerequisites and considerations",
+      "text": "sso:PutApplicationAccessScope",
+      "actions": [
+        "sso:PutApplicationAccessScope"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/identity-enhanced-sessions.html",
+      "section": "prereqs-and-considerations",
+      "title": "Prerequisites and considerations",
+      "text": "signin:CreateTrustedIdentityPropagationApplicationForConsole",
+      "actions": [
+        "signin:CreateTrustedIdentityPropagationApplicationForConsole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/identity-enhanced-sessions.html",
+      "section": "prereqs-and-considerations",
+      "title": "Prerequisites and considerations",
+      "text": "signin:ListTrustedIdentityPropagationApplicationsForConsole",
+      "actions": [
+        "signin:ListTrustedIdentityPropagationApplicationsForConsole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/simplified-tip-overview.html",
+      "section": "simplified-tip-benefit-roles",
+      "title": "Simpler setup",
+      "text": "When you create or update IAM roles used for trusted identity propagation, you no longer need to add the sts:SetContext permission to the role trust policy. For requests signed with Signature Version 4 (SigV4), the user's identity context propagates through these roles automatically.",
+      "actions": [
+        "sts:SetContext"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/tip-legacy-experience.html",
+      "section": "tip-legacy-experience",
+      "title": "Legacy experience of trusted identity propagation",
+      "text": "The sts:SetContext permission in the trust policy of each role that forwards identity.",
+      "actions": [
+        "sts:SetContext"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/tip-legacy-experience.html",
+      "section": "tip-legacy-experience",
+      "title": "Legacy experience of trusted identity propagation",
+      "text": "For instructions on moving to the simplified experience, see Moving from the legacy experience to the simplified experience . When you move, you can leave existing IAM Identity Center application registrations and sts:SetContext permissions in place.",
+      "actions": [
+        "sts:SetContext"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/iam-auth-access-using-id-policies.html",
+      "section": "policyexamplemanageconnecteddirectory",
+      "title": "Example 2: Allow a user to manage permissions to AWS accounts in IAM Identity Center",
+      "text": "The additional permissions listed under the \"Sid\": \"IAMListPermissions\" , and \"Sid\": \"AccessToSSOProvisionedRoles\" sections are required only to enable the user to create assignments in the AWS Organizations management account. In certain cases, you may also need to add iam:UpdateSAMLProvider to these sections.",
+      "actions": [
+        "iam:UpdateSAMLProvider"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/iam-auth-access-using-id-policies.html",
+      "section": "policyexamplemanageapplication",
+      "title": "Example 3: Allow a user to manage applications in IAM Identity Center",
+      "text": "The sso:AssociateProfile operation used in the following policy example is required for management of user and group assignments to applications. It also allows a user to assign users and groups to AWS accounts by using existing permission sets. If a user must manage AWS account access within IAM Identity Center, and requires permissions necessary to manage permission sets, see Example 2: Allow a user to manage permissions to AWS accounts in IAM Identity Center .",
+      "actions": [
+        "sso:AssociateProfile"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/iam-auth-access-using-resource-based-policies.html",
+      "section": "oauth-application-policy-elements",
+      "title": "Policy elements",
+      "text": "sso-oauth:CreateTokenWithIAM : This action, which corresponds to the CreateTokenWithIAM API operation, grants permission to create and return access and refresh tokens for authorized client applications that are authenticated using any IAM entity, such as an AWS service role or user. These tokens might contain defined scopes that specify permissions such as read:profile or write:data .",
+      "actions": [
+        "sso-oauth:CreateTokenWithIAM"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/iam-auth-access-using-resource-based-policies.html",
+      "section": "oauth-application-policy-elements",
+      "title": "Policy elements",
+      "text": "sso-oauth:IntrospectTokenWithIAM [permission only]: Grants permission to validate and retrieve information about active OAuth 2.0 access tokens and refresh tokens, including their associated scopes and permissions. This permission is used only by AWS managed applications and is not documented in the IAM Identity Center OIDC API Reference .",
+      "actions": [
+        "sso-oauth:IntrospectTokenWithIAM"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-additional-info",
+      "title": "Additional information about this policy",
+      "text": "When IAM Identity Center is enabled for the first time, the IAM Identity Center service creates a service linked role in the AWS Organizations management account (formerly master account) so that IAM Identity Center can manage the resources in your account. The actions required are iam:CreateServiceLinkedRole and iam:PassRole .",
+      "actions": [
+        "iam:CreateServiceLinkedRole",
+        "iam:PassRole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "IAM Identity Center updates to AWS managed policies",
+      "text": "This policy now includes permissions to call identity-sync:DeleteSyncProfile .",
+      "actions": [
+        "identity-sync:DeleteSyncProfile"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "IAM Identity Center updates to AWS managed policies",
+      "text": "This policy now includes the qapps:ListQAppSessionData and qapps:ExportQAppSessionData actions to support identity-enhanced console sessions for AWS managed applications that support these sessions.",
+      "actions": [
+        "qapps:ListQAppSessionData",
+        "qapps:ExportQAppSessionData"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "IAM Identity Center updates to AWS managed policies",
+      "text": "This policy now includes the s3:ListCallerAccessGrants action to support identity-enhanced console sessions for AWS managed applications that support these sessions.",
+      "actions": [
+        "s3:ListCallerAccessGrants"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "IAM Identity Center updates to AWS managed policies",
+      "text": "This policy now includes the aoss:APIAccessAll , es:ESHttpHead , es:ESHttpPost , es:ESHttpGet , es:ESHttpPatch , es:ESHttpDelete , and es:ESHttpPut actions to support identity-enhanced console sessions for AWS managed applications that support these sessions.",
+      "actions": [
+        "aoss:APIAccessAll",
+        "es:ESHttpHead",
+        "es:ESHttpPost",
+        "es:ESHttpGet",
+        "es:ESHttpPatch",
+        "es:ESHttpDelete",
+        "es:ESHttpPut"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "IAM Identity Center updates to AWS managed policies",
+      "text": "This policy now includes the qapps:PredictQApp , qapps:ImportDocument , qapps:AssociateLibraryItemReview , qapps:DisassociateLibraryItemReview , qapps:GetQAppSession , qapps:UpdateQAppSession , qapps:GetQAppSessionMetadata , qapps:UpdateQAppSessionMetadata , and qapps:TagResource actions to support identity-enhanced console sessions for AWS managed applications that support these sessions.",
+      "actions": [
+        "qapps:PredictQApp",
+        "qapps:ImportDocument",
+        "qapps:AssociateLibraryItemReview",
+        "qapps:DisassociateLibraryItemReview",
+        "qapps:GetQAppSession",
+        "qapps:UpdateQAppSession",
+        "qapps:GetQAppSessionMetadata",
+        "qapps:UpdateQAppSessionMetadata",
+        "qapps:TagResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "IAM Identity Center updates to AWS managed policies",
+      "text": "This policy now includes the elasticmapreduce:AddJobFlowSteps , elasticmapreduce:DescribeCluster , elasticmapreduce:CancelSteps , elasticmapreduce:DescribeStep , and elasticmapreduce:ListSteps actions to support trusted identity propagation in Amazon EMR.",
+      "actions": [
+        "elasticmapreduce:AddJobFlowSteps",
+        "elasticmapreduce:DescribeCluster",
+        "elasticmapreduce:CancelSteps",
+        "elasticmapreduce:DescribeStep",
+        "elasticmapreduce:ListSteps"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "IAM Identity Center updates to AWS managed policies",
+      "text": "This policy now includes the qapps:CreateQApp , qapps:PredictProblemStatementFromConversation , qapps:PredictQAppFromProblemStatement , qapps:CopyQApp , qapps:GetQApp , qapps:ListQApps , qapps:UpdateQApp , qapps:DeleteQApp , qapps:AssociateQAppWithUser , qapps:DisassociateQAppFromUser , qapps:ImportDocumentToQApp , qapps:ImportDocumentToQAppSession , qapps:CreateLibraryItem , qapps:GetLibraryItem , qapps:UpdateLibraryItem , qapps:CreateLibraryItemReview , qapps:ListLibraryItems , qapps:CreateSubscriptionToken , qapps:StartQAppSession , and qapps:StopQAppSession actions to support identity-enhanced console sessions for AWS managed applications that support these sessions.",
+      "actions": [
+        "qapps:CreateQApp",
+        "qapps:PredictProblemStatementFromConversation",
+        "qapps:PredictQAppFromProblemStatement",
+        "qapps:CopyQApp",
+        "qapps:GetQApp",
+        "qapps:ListQApps",
+        "qapps:UpdateQApp",
+        "qapps:DeleteQApp",
+        "qapps:AssociateQAppWithUser",
+        "qapps:DisassociateQAppFromUser",
+        "qapps:ImportDocumentToQApp",
+        "qapps:ImportDocumentToQAppSession",
+        "qapps:CreateLibraryItem",
+        "qapps:GetLibraryItem",
+        "qapps:UpdateLibraryItem",
+        "qapps:CreateLibraryItemReview",
+        "qapps:ListLibraryItems",
+        "qapps:CreateSubscriptionToken",
+        "qapps:StartQAppSession",
+        "qapps:StopQAppSession"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "IAM Identity Center updates to AWS managed policies",
+      "text": "This policy now includes the signin:CreateTrustedIdentityPropagationApplicationForConsole and signin:ListTrustedIdentityPropagationApplicationsForConsole actions to support identity-enhanced console sessions for AWS managed applications that support these sessions.",
+      "actions": [
+        "signin:CreateTrustedIdentityPropagationApplicationForConsole",
+        "signin:ListTrustedIdentityPropagationApplicationsForConsole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "IAM Identity Center updates to AWS managed policies",
+      "text": "This policy now includes the signin:CreateTrustedIdentityPropagationApplicationForConsole and signin:ListTrustedIdentityPropagationApplicationsForConsole actions to support identity-enhanced console sessions for AWS managed applications that support these sessions.",
+      "actions": [
+        "signin:CreateTrustedIdentityPropagationApplicationForConsole",
+        "signin:ListTrustedIdentityPropagationApplicationsForConsole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "IAM Identity Center updates to AWS managed policies",
+      "text": "This policy now includes the signin:ListTrustedIdentityPropagationApplicationsForConsole action to support identity-enhanced console sessions for AWS managed applications that support these sessions.",
+      "actions": [
+        "signin:ListTrustedIdentityPropagationApplicationsForConsole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "IAM Identity Center updates to AWS managed policies",
+      "text": "This policy now includes the qbusiness:PutFeedback action to support identity-enhanced console sessions for AWS managed applications that support these sessions.",
+      "actions": [
+        "qbusiness:PutFeedback"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "IAM Identity Center updates to AWS managed policies",
+      "text": "This policy now includes the q:StartConversation , q:SendMessage , q:ListConversations , q:GetConversation , q:StartTroubleshootingAnalysis , q:GetTroubleshootingResults , q:StartTroubleshootingResolutionExplanation , and q:UpdateTroubleshootingCommandResult actions to support identity-enhanced console sessions for AWS managed applications that support these sessions.",
+      "actions": [
+        "q:StartConversation",
+        "q:SendMessage",
+        "q:ListConversations",
+        "q:GetConversation",
+        "q:StartTroubleshootingAnalysis",
+        "q:GetTroubleshootingResults",
+        "q:StartTroubleshootingResolutionExplanation",
+        "q:UpdateTroubleshootingCommandResult"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "IAM Identity Center updates to AWS managed policies",
+      "text": "This policy now includes the sts:SetContext action to support identity-enhanced console sessions for AWS managed applications that support these sessions.",
+      "actions": [
+        "sts:SetContext"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "IAM Identity Center updates to AWS managed policies",
+      "text": "This policy now includes the qbusiness:Chat , qbusiness:ChatSync , qbusiness:ListConversations , qbusiness:ListMessages , and qbusiness:DeleteConversation actions to support identity-enhanced console sessions for AWS managed applications that support these sessions.",
+      "actions": [
+        "qbusiness:Chat",
+        "qbusiness:ChatSync",
+        "qbusiness:ListConversations",
+        "qbusiness:ListMessages",
+        "qbusiness:DeleteConversation"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/security-iam-awsmanpol.html",
+      "section": "security-iam-awsmanpol-updates",
+      "title": "IAM Identity Center updates to AWS managed policies",
+      "text": "This policy now includes the s3:GetAccessGrantsInstanceForPrefix and s3:GetDataAccess actions.",
+      "actions": [
+        "s3:GetAccessGrantsInstanceForPrefix",
+        "s3:GetDataAccess"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:AttachRolePolicy",
+      "actions": [
+        "iam:AttachRolePolicy"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:CreateRole",
+      "actions": [
+        "iam:CreateRole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:DeleteRole",
+      "actions": [
+        "iam:DeleteRole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:DeleteRolePermissionsBoundary",
+      "actions": [
+        "iam:DeleteRolePermissionsBoundary"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:DeleteRolePolicy",
+      "actions": [
+        "iam:DeleteRolePolicy"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:DetachRolePolicy",
+      "actions": [
+        "iam:DetachRolePolicy"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:GetRole",
+      "actions": [
+        "iam:GetRole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:ListRolePolicies",
+      "actions": [
+        "iam:ListRolePolicies"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:PutRolePolicy",
+      "actions": [
+        "iam:PutRolePolicy"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:PutRolePermissionsBoundary",
+      "actions": [
+        "iam:PutRolePermissionsBoundary"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:ListAttachedRolePolicies",
+      "actions": [
+        "iam:ListAttachedRolePolicies"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:CreateSAMLProvider",
+      "actions": [
+        "iam:CreateSAMLProvider"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:GetSAMLProvider",
+      "actions": [
+        "iam:GetSAMLProvider"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:UpdateSAMLProvider",
+      "actions": [
+        "iam:UpdateSAMLProvider"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:DeleteSAMLProvider",
+      "actions": [
+        "iam:DeleteSAMLProvider"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "organizations:DescribeAccount",
+      "actions": [
+        "organizations:DescribeAccount"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "organizations:DescribeOrganization",
+      "actions": [
+        "organizations:DescribeOrganization"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "organizations:ListAccounts",
+      "actions": [
+        "organizations:ListAccounts"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "organizations:ListAWSServiceAccessForOrganization",
+      "actions": [
+        "organizations:ListAWSServiceAccessForOrganization"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "organizations:ListDelegatedAdministrators",
+      "actions": [
+        "organizations:ListDelegatedAdministrators"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:GetServiceLinkedRoleDeletionStatus",
+      "actions": [
+        "iam:GetServiceLinkedRoleDeletionStatus"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "iam:DeleteServiceLinkedRole",
+      "actions": [
+        "iam:DeleteServiceLinkedRole"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "section": "slr-permissions",
+      "title": "Service-linked role permissions for IAM Identity Center",
+      "text": "identity-sync:DeleteSyncProfile",
+      "actions": [
+        "identity-sync:DeleteSyncProfile"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/setup-event-notifications.html",
+      "section": "setup-event-notifications-prerequisites",
+      "title": "Prerequisites",
+      "text": "Permissions to create EventBridge rules and targets in that account, such as events:PutRule and events:PutTargets .",
+      "actions": [
+        "events:PutRule",
+        "events:PutTargets"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/baseline-KMS-key-policy.html",
+      "section": "baseline-KMS-key-policy",
+      "title": "Baseline KMS key policy",
+      "text": "For cross-account use cases other than IAM Identity Center administration, such as SSO to Amazon EC2 instances or administration of AWS managed applications, scope AllowCrossAccountKMSKeyUse down to kms:Decrypt only and remove the AllowListKMSKeyAliases statement.",
+      "actions": [
+        "kms:Decrypt"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/simplified-tip-prerequisites.html",
+      "section": "simplified-tip-prereq-what-remains",
+      "title": "What remains configured (no action needed)",
+      "text": "sts:SetContext on roles is no longer required and is safe to leave in place.",
+      "actions": [
+        "sts:SetContext"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/simplified-tip-enabling.html",
+      "section": "simplified-tip-returning-to-legacy",
+      "title": "Returning to the legacy experience",
+      "text": "You can switch back by choosing Return to legacy mode in the same settings section. The simpler setup and the username identifier changes in CloudTrail no longer apply. In the legacy experience, IAM roles used for trusted identity propagation again require the sts:SetContext permission in their trust policies.",
+      "actions": [
+        "sts:SetContext"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/simplified-tip-enabling.html",
+      "section": "simplified-tip-returning-to-legacy",
+      "title": "Returning to the legacy experience",
+      "text": "Also add the sts:SetContext permission to the trust policy of any IAM role used for trusted identity propagation that you created or updated without it while the simplified experience was on.",
+      "actions": [
+        "sts:SetContext"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/tip-tutorial-lf.html",
+      "section": "tip-tutorial-lf-step1",
+      "title": "Steps to set up trusted identity propagation",
+      "text": "The IAM role created by the wizard is a service-linked role and does not include sts:SetContext .",
+      "actions": [
+        "sts:SetContext"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/setting-up-trusted-identity-propagation-sagemaker-studio.html",
+      "section": "setting-up-trusted-identity-propagation-sagemaker-studio-domain-execution-role",
+      "title": "Step 2: Configure the default domain execution role and role trust policy",
+      "text": "Update the trust policy that is attached to the domain execution role so that it includes the following two actions: sts:AssumeRole and sts:SetContext . For information about how to find the execution role for your SageMaker Studio domain, see Get domain execution role .",
+      "actions": [
+        "sts:AssumeRole",
+        "sts:SetContext"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/enable-abac.html",
+      "section": "enable-abac",
+      "title": "Enable attributes for access control",
+      "text": "If you have existing permission sets and you plan to enable ABAC in your IAM Identity Center instance, additional security restrictions require you to first have the iam:UpdateAssumeRolePolicy policy. These additional security restrictions are not required if you do not have any permission sets created in your account.",
+      "actions": [
+        "iam:UpdateAssumeRolePolicy"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/enable-abac.html",
+      "section": "enable-abac",
+      "title": "Enable attributes for access control",
+      "text": "If your IAM Identity Center instance was created before December 2020 and you plan to enable ABAC in it, you must have the iam:UpdateAssumeRolePolicy policy associated with the IAM Identity Center administrative role, regardless of whether you have permission sets created in your account.",
+      "actions": [
+        "iam:UpdateAssumeRolePolicy"
+      ]
+    }
+  ],
+  "reservedRoles": [
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/using-service-linked-roles.html",
+      "text": "The AWSSSOServiceRolePolicy service-linked role permissions policy allows IAM Identity Center to complete the following on roles on the path \u201c/aws-reserved/sso.amazonaws.com/\u201d and with the name prefix \u201cAWSReservedSSO_\u201d:",
+      "path": "/aws-reserved/sso.amazonaws.com/",
+      "namePrefix": "AWSReservedSSO_",
+      "actions": [
+        "iam:AttachRolePolicy",
+        "iam:CreateRole",
+        "iam:DeleteRole",
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:DeleteRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:GetRole",
+        "iam:ListRolePolicies",
+        "iam:PutRolePolicy",
+        "iam:PutRolePermissionsBoundary",
+        "iam:ListAttachedRolePolicies"
+      ]
+    }
+  ],
+  "protectedRoles": [
+    {
+      "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/troubleshooting.html",
+      "section": "issue4",
+      "text": "When reviewing IAM Roles in an account, you may notice role names beginning with \u2018AWSReservedSSO_\u2019. These are the roles which the IAM Identity Center service has created in the account, and they came from assigning a permission set to the account. Attempting to modify these roles from within the IAM console will result in the following error:",
+      "namePrefix": "AWSReservedSSO_",
+      "message": "Cannot perform the operation on the protected role '{RoleName}' - this role is only modifiable by AWS",
+      "roleMember": "RoleName",
+      "code": "UnmodifiableEntity",
+      "status": 400,
+      "operations": [
+        "AddRoleToInstanceProfile",
+        "AttachRolePolicy",
+        "DeleteRole",
+        "DeleteRolePermissionsBoundary",
+        "DeleteRolePolicy",
+        "DetachRolePolicy",
+        "PutRolePermissionsBoundary",
+        "PutRolePolicy",
+        "RemoveRoleFromInstanceProfile",
+        "UpdateAssumeRolePolicy",
+        "UpdateRole",
+        "UpdateRoleDescription"
+      ]
+    }
+  ]
+}

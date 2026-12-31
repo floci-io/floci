@@ -1,0 +1,67 @@
+{
+  "_source": {
+    "source": "tools/aws/sources/role-trust-policies.json",
+    "pages": [
+      "https://docs.aws.amazon.com/cli/latest/reference/iam/create-service-linked-role.html",
+      "https://docs.aws.amazon.com/organizations/latest/APIReference/API_CreateAccount.html",
+      "https://docs.aws.amazon.com/controltower/latest/userguide/enroll-manually.html",
+      "https://docs.aws.amazon.com/singlesignon/latest/userguide/iam-auth-access-using-id-policies.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_saml.html",
+      "https://docs.amazonaws.cn/en_us/IAM/latest/UserGuide/id_roles_create_for-idp_saml.html",
+      "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithSAML.html"
+    ],
+    "generator": "tools/aws/regen_role_trust_policies.py",
+    "note": "The trust policy of each role AWS creates itself, as AWS's documentation prints it for an example, the example's own values named in braces for a role's own to be written there. `audiences` gives the `{audience}` of a SAML provider's role in each partition whose guide prints one, `identityCenterProvider` the name of IAM Identity Center's provider, `{id}` where the guide has a wildcard, and `identityCenterRolePrefix` how the names of its roles start."
+  },
+  "policies": {
+    "serviceLinked": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": [
+            "sts:AssumeRole"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+            "Service": [
+              "{service}"
+            ]
+          }
+        }
+      ]
+    },
+    "managementAccount": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Principal": {
+            "AWS": "{account}"
+          },
+          "Action": "sts:AssumeRole"
+        }
+      ]
+    },
+    "samlProvider": {
+      "Version": "2012-10-17",
+      "Statement": {
+        "Effect": "Allow",
+        "Action": "sts:AssumeRoleWithSAML",
+        "Principal": {
+          "Federated": "{provider}"
+        },
+        "Condition": {
+          "StringEquals": {
+            "SAML:aud": "{audience}"
+          }
+        }
+      }
+    }
+  },
+  "audiences": {
+    "aws": "https://{region}.signin.aws.amazon.com/saml",
+    "aws-cn": "https://{region}.signin.amazonaws.cn/saml"
+  },
+  "identityCenterProvider": "AWSSSO_{id}_DO_NOT_DELETE",
+  "identityCenterRolePrefix": "AWSReservedSSO_"
+}

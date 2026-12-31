@@ -15,15 +15,15 @@ import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.LabelAliases;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -172,19 +172,28 @@ public class SecurityGroupFirewallManager {
      * table, before any workload of its namespace runs: a restarted container gets a new network namespace, without
      * the table {@link #createNamespace} applied. {@link #register} then loads its policy, as at launch.
      *
-     * @return the helper's addresses
+     * <p>Under the lock policies are applied with, so none is applied to a helper that has no table yet. A helper
+     * another caller started meanwhile keeps the table it has, and one that gets no table is stopped again, so the
+     * next attempt starts it afresh.
      */
-    public Namespace restartNamespace(String helperId) {
+    public synchronized void restartNamespace(String helperId) {
         if (!enabled()) {
             throw new IllegalStateException("Security-group enforcement is disabled");
         }
+        if (Boolean.TRUE.equals(dockerClient.inspectContainerCmd(helperId).exec().getState().getRunning())) {
+            return;
+        }
         dockerClient.startContainerCmd(helperId).exec();
-        Map<String, ContainerNetwork> networks = dockerClient.inspectContainerCmd(helperId).exec()
-                .getNetworkSettings().getNetworks();
-        String ip = firstAddress(networks, ContainerNetwork::getIpAddress)
-                .orElseThrow(() -> new IllegalStateException("Namespace helper has no Docker IP"));
-        apply(helperId, SecurityGroupNftCompiler.initialRuleset());
-        return new Namespace(helperId, ip, firstAddress(networks, ContainerNetwork::getGlobalIPv6Address).orElse(null));
+        try {
+            apply(helperId, SecurityGroupNftCompiler.initialRuleset());
+        } catch (RuntimeException e) {
+            try {
+                dockerClient.stopContainerCmd(helperId).withTimeout(0).exec();
+            } catch (RuntimeException stopFailure) {
+                e.addSuppressed(stopFailure);
+            }
+            throw e;
+        }
     }
 
     /**

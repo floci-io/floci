@@ -4,6 +4,7 @@ import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 
 /**
  * Builds SES v2 REST JSON requests for the integration tests: a JSON body with an Authorization
@@ -39,5 +40,14 @@ final class SesV2Requests {
 
     static ValidatableResponse post(String authorization, String path, String body) {
         return v2(authorization).body(body).when().post(path).then();
+    }
+
+    static ValidatableResponse getConfigurationSet(String name) {
+        return v2().when().get("/v2/email/configuration-sets/" + name).then().statusCode(200);
+    }
+
+    static void assertRefused(ValidatableResponse response, String message) {
+        response.statusCode(400).header("x-amzn-ErrorType", equalTo("BadRequestException"))
+                .body("message", equalTo(message));
     }
 }

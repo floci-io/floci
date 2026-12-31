@@ -3,6 +3,7 @@ from botocore's documentation, the integer ranges and string patterns its model 
 reference gives."""
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 
 import pytest
@@ -285,6 +286,36 @@ def managed_key_policy(vendored: dict = MANAGED) -> dict:
     return document["managedKeyPolicy"]
 
 
+EXAMPLE_POLICY = {"Version": "2012-10-17", "Id": "key-default-1", "Statement": [{
+    "Sid": "Enable IAM User Permissions", "Effect": "Allow", "Principal": {"AWS": "arn:aws:iam::111122223333:root"},
+    "Action": "kms:*", "Resource": "*"}]}
+
+
+def default_key_policy(*policies: dict) -> dict:
+    document: dict = {}
+    k.default_key_policy({"examples": {"GetKeyPolicy": [{"output": {"Policy": json.dumps(policy)}}
+                                                       for policy in policies]}}, document)
+    return document["defaultKeyPolicy"]
+
+
+def test_the_default_key_policy_is_the_example_s_for_any_account_and_partition():
+    statement = {**EXAMPLE_POLICY["Statement"][0], "Principal": {"AWS": "arn:${Partition}:iam::${Account}:root"}}
+
+    assert default_key_policy(EXAMPLE_POLICY, EXAMPLE_POLICY) == {**EXAMPLE_POLICY, "Statement": [statement]}
+
+
+def test_examples_printing_no_one_default_key_policy_are_refused():
+    with pytest.raises(ValueError, match="print 0 key policies, not one"):
+        default_key_policy()
+    with pytest.raises(ValueError, match="print 2 key policies, not one"):
+        default_key_policy(EXAMPLE_POLICY, {**EXAMPLE_POLICY, "Id": "key-consolepolicy-3"})
+    role = [{**EXAMPLE_POLICY["Statement"][0], "Principal": {"AWS": "arn:aws:iam::111122223333:role/ExampleAdminRole"}}]
+    with pytest.raises(ValueError, match="is not the default key policy"):
+        default_key_policy({**EXAMPLE_POLICY, "Statement": role})
+    with pytest.raises(ValueError, match="is not the default key policy"):
+        default_key_policy({**EXAMPLE_POLICY, "Statement": EXAMPLE_POLICY["Statement"] * 2})
+
+
 def test_an_aws_managed_key_s_statement_names_its_caller_s_account_and_its_service_s_via_service_name():
     assert managed_key_policy() == {
         "statement": {"Effect": "Allow", "Principal": {"AWS": "*"},
@@ -319,3 +350,27 @@ def test_a_statement_or_a_guide_naming_no_caller_s_account_or_no_via_service_nam
     changed["managedKeys"]["aliasFormat"] = "service-name"
     with pytest.raises(ValueError, match="holds no prefix before the service's name"):
         managed_key_policy(changed)
+
+
+ATTESTED_MODEL = {
+    "operations": {"Decrypt": {"input": {"shape": "DecryptRequest"}}, "ListKeys": {}},
+    "shapes": {
+        "DecryptRequest": {"type": "structure", "members": {"Recipient": {"shape": "RecipientInfo"}}},
+        "RecipientInfo": {"type": "structure", "members": {"AttestationDocument": {"shape": "DocumentType"}}},
+        "DocumentType": {"type": "blob", "min": 1, "max": 262144},
+    },
+}
+
+
+def test_the_attestation_document_is_the_one_the_operations_taking_a_recipient_hold():
+    document: dict = {}
+    k.attestation(ATTESTED_MODEL, document, {"keys": [{"operations": ["Decrypt"]}], "document": {"digest": "SHA384"}})
+    assert document["attestation"] == {
+        "recipient": "Recipient", "member": "AttestationDocument", "operations": ["Decrypt"], "shape": "DocumentType",
+        "length": {"min": 1, "max": 262144}, "age": "age_in_seconds", "serviceNames": "service_names",
+        "digest": "SHA384"}
+
+
+def test_an_attestation_key_on_other_operations_than_the_ones_taking_a_recipient_is_refused():
+    with pytest.raises(ValueError, match="on other operations than the ones taking a Recipient: Decrypt"):
+        k.attestation(ATTESTED_MODEL, {}, {"keys": [{"operations": ["Decrypt", "Encrypt"]}], "document": {}})

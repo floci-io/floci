@@ -44,11 +44,18 @@ public class RequestEndpoints {
      */
     public RequestConnection route(RequestConnection connection, String action, String region) {
         int colon = action == null ? -1 : action.indexOf(':');
-        if (connection == null || connection.endpoint() != null || colon <= 0) {
+        return colon <= 0 ? connection : routeTo(connection, action.substring(0, colon), region);
+    }
+
+    /**
+     * {@link #route} for a request to the service of {@code namespace} that is for no action, such as a CORS
+     * preflight, which the route of its client sends through a gateway endpoint as it sends any other.
+     */
+    public RequestConnection routeTo(RequestConnection connection, String namespace, String region) {
+        if (connection == null || connection.endpoint() != null || namespace == null || namespace.isEmpty()) {
             return connection;
         }
-        Optional<String> serviceName = IamGlobalConditionKeys.gatewayEndpointServiceName(
-                action.substring(0, colon), region);
+        Optional<String> serviceName = IamGlobalConditionKeys.gatewayEndpointServiceName(namespace, region);
         if (serviceName.isEmpty()) {
             return connection;
         }
@@ -72,15 +79,6 @@ public class RequestEndpoints {
         return connection.through(organizationOf(endpoint.ownerAccountId())
                 .map(organization -> endpoint.inOrganization(organization.organizationId(), organization.path()))
                 .orElse(endpoint));
-    }
-
-    /**
-     * The Region of the VPC the client of {@code connection} is in, the only one where a gateway endpoint routes its
-     * requests ("A gateway endpoint is available only in the Region where you created it."); empty for a client in no
-     * VPC, or in a VPC no one source alone claims.
-     */
-    public Optional<String> clientRegion(RequestConnection connection) {
-        return connection == null ? Optional.empty() : clientVpcs.of(connection.sourceIp()).map(ClientVpc::region);
     }
 
     private Optional<OrganizationContext> organizationOf(String accountId) {

@@ -24,6 +24,11 @@
 | `RevokeCertificate` | - |
 | `RenewCertificate` | - |
 | `ResendValidationEmail` | - |
+| `SearchCertificates` | Find certificates by ARN, X.509 attributes or ACM metadata, sorted and in pages |
+| `ListCertificateDomainValidations` | List the validation method, challenge and status of each name on a certificate |
+| `TagResource` | Refused for a certificate, which `AddTagsToCertificate` tags |
+| `UntagResource` | Refused for a certificate, which `RemoveTagsFromCertificate` untags |
+| `ListTagsForResource` | Refused for a certificate, whose tags `ListTagsForCertificate` lists |
 <!-- floci:actions:end -->
 
 ## Emulation Behavior
@@ -40,9 +45,12 @@
 - **Certificate Types:** `AMAZON_ISSUED` (default) and `PRIVATE` (when `CertificateAuthorityArn` is provided)
 - **Imported keys:** `ImportCertificate` requires a private key that matches the certificate. A rejected import leaves an existing certificate unchanged.
 - **Reimport:** Importing replacement material under an existing `CertificateArn` preserves the certificate's current tags. Use `AddTagsToCertificate` and `RemoveTagsFromCertificate` to change them.
+- **Search:** `SearchCertificates` filters by every member of `FilterStatement`, nested to any depth, and sorts by any `SortBy` field. A certificate without the sorted field comes first in ascending order. AWS documents no default order; Floci uses the certificate ARN. A certificate still pending reports only the names and key algorithm it was requested with. Floci renews nothing and has no ACME endpoints, so the `RenewalStatus` and ACME filters match no certificate.
+- **Key usages:** `DescribeCertificate`, `ListCertificates` and `SearchCertificates` read `KeyUsages` and `ExtendedKeyUsages` from the certificate. One without those extensions reports `ANY` and `NONE`, and one that is still pending reports none.
+- **Resource tags:** `TagResource`, `UntagResource` and `ListTagsForResource` take every ACM resource except certificates. Floci holds only certificates, so these answer the `ValidationException` that names the certificate operation to use, or `ResourceNotFoundException` for any other ARN.
 - **Export:** `PRIVATE` type certificates, and public ones requested with `Options.Export` set to `ENABLED`, can be exported with their private key
 - **Export option:** `Export` is fixed when the certificate is requested. `UpdateCertificateOptions` refuses a different value with `ValidationException` ("Export option for certificates cannot be updated"), as the model states, and accepts the value the certificate already carries.
-- **In use:** `DescribeCertificate` lists under `InUseBy` the CloudFront distribution of each Cognito custom domain that uses the certificate, each CloudFront distribution whose `ViewerCertificate.ACMCertificateArn` names it, each CloudFront distribution tenant whose managed certificate it is, each ELBv2 or Classic load balancer whose listener serves it, and each API Gateway custom domain name (REST or HTTP/WebSocket) whose `certificateArn` or `regionalCertificateArn` names it. `DeleteCertificate` refuses with `ResourceInUseException` while that list is not empty. On AWS the certificate is bound to a CloudFront distribution or load balancer that API Gateway owns for the domain, and the ARN `InUseBy` reports for it has not been measured; Floci lists the domain name's own ARN (`arn:aws:apigateway:<region>::/domainnames/<name>`), which names what has to be deleted to release the certificate.
+- **In use:** `DescribeCertificate` lists under `InUseBy` the CloudFront distribution of each Cognito custom domain that uses the certificate, each CloudFront distribution whose `ViewerCertificate.ACMCertificateArn` names it, each CloudFront distribution tenant whose managed certificate it is, each ELBv2 or Classic load balancer whose listener serves it, each API Gateway custom domain name (REST or HTTP/WebSocket) whose `certificateArn` or `regionalCertificateArn` names it, and each Amplify domain association with it as its `CUSTOM` certificate, by the ARN of the association. `DeleteCertificate` refuses with `ResourceInUseException` while that list is not empty. On AWS the certificate is bound to a CloudFront distribution or load balancer that API Gateway owns for the domain, and the ARN `InUseBy` reports for it has not been measured; Floci lists the domain name's own ARN (`arn:aws:apigateway:<region>::/domainnames/<name>`), which names what has to be deleted to release the certificate.
 
 ## Configuration
 

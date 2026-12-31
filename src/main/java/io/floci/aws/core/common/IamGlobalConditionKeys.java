@@ -16,24 +16,27 @@ import java.util.Set;
  * table, the Athena ODBC driver's release notes and the pages of the services that serve a resource only in its own
  * Region by {@code tools/aws/regen_iam_global_condition_keys.py}: the keys always included in the request context, the
  * value each has for an anonymous request, the keys a call a service makes on a caller's behalf has redacted, the HTTP
- * header the caller provides each in that AWS names one for, the keys that take the requester's IP address, whether
- * the request was sent using TLS or the Region called, what each other key takes its value from ({@link ValueSource})
- * and the name of each key of one tag before the tag's key, and each key's value on a call a service makes with
- * forward access sessions and on one the principal makes directly, whether a request made through a VPC endpoint
+ * header the caller provides each in that AWS names one for, the keys that take the requester's IP address, whether the
+ * request was sent using TLS or the Region called, what each other key takes its value from ({@link ValueSource}) and
+ * the name of each key of one tag before the tag's key, and each key's value on a call a service makes with forward
+ * access sessions and on one the principal makes directly, the keys the guide's forward access sessions page says such
+ * a call holds the service principal of the service that made it in, whether a request made through a VPC endpoint
  * carries each and what each such key takes from the endpoint, and the services the guide says support each; the
  * {@code aws:PrincipalType} the principal key values table gives each principal; and, from the AWS PrivateLink guide,
  * the endpoint services its gateway endpoint pages name and the policy of an endpoint given none; and the resource type
  * of each ARN an endpoint gives, the one whose ARN format its keys' example value matches; and, for each context of
  * keys the policy simulator page says it fills in whose described keys name one AWS service, the keys of it the global
- * condition keys page does not describe, each with the member of that service's structure named as the context is
- * that is named as the key is.
+ * condition keys page does not describe, each with the member of that service's structure named as the context is that
+ * is named as the key is.
  */
 public final class IamGlobalConditionKeys {
 
     private record Table(Set<String> always, Map<String, String> anonymousValues, Set<String> redactedOnServiceCalls,
                          Map<String, String> headers, Map<String, Set<String>> valueSources,
-                         Map<String, String> forwardedCallValues, Map<String, String> directCallValues,
-                         Map<String, String> principalTypes, Set<String> calledInResourceRegion,
+                         Map<String, String> forwardedCallValues, Map<String, ChainPosition> forwardedCallServices,
+                         Map<String, ForwardedConnection> forwardedCallConnections,
+                         Map<String, String> directCallValues, Map<String, String> principalTypes,
+                         Set<String> calledInResourceRegion,
                          Set<String> onlyThroughEndpoint, Set<String> neverThroughEndpoint,
                          Map<String, Set<String>> supportedNamespaces, Map<String, Set<String>> exceptActions,
                          Map<String, String> gatewayEndpointServiceNames, String defaultEndpointPolicy,
@@ -159,6 +162,8 @@ public final class IamGlobalConditionKeys {
                 Map<String, String> headers = new LinkedHashMap<>();
                 Map<String, Set<String>> valueSources = new LinkedHashMap<>();
                 Map<String, String> forwardedCallValues = new LinkedHashMap<>();
+                Map<String, ChainPosition> forwardedCallServices = new LinkedHashMap<>();
+                Map<String, ForwardedConnection> forwardedCallConnections = new LinkedHashMap<>();
                 Map<String, String> directCallValues = new LinkedHashMap<>();
                 Set<String> onlyThroughEndpoint = new LinkedHashSet<>();
                 Set<String> neverThroughEndpoint = new LinkedHashSet<>();
@@ -195,6 +200,14 @@ public final class IamGlobalConditionKeys {
                     }
                     if (entry.hasNonNull("forwardedCallValue")) {
                         forwardedCallValues.put(key.getKey(), entry.get("forwardedCallValue").asString());
+                    }
+                    if (entry.hasNonNull("forwardedCallService")) {
+                        forwardedCallServices.put(key.getKey(),
+                                ChainPosition.of(entry.get("forwardedCallService").asString()));
+                    }
+                    if (entry.hasNonNull("forwardedCallConnection")) {
+                        forwardedCallConnections.put(key.getKey(),
+                                ForwardedConnection.of(entry.get("forwardedCallConnection").asString()));
                     }
                     if (entry.hasNonNull("directCallValue")) {
                         directCallValues.put(key.getKey(), entry.get("directCallValue").asString());
@@ -257,7 +270,9 @@ public final class IamGlobalConditionKeys {
                 valueSources.forEach((source, sourced) -> sources.put(source, Set.copyOf(sourced)));
                 return new Table(Set.copyOf(always), Map.copyOf(anonymousValues), Set.copyOf(redacted),
                         Map.copyOf(headers), Map.copyOf(sources), Map.copyOf(forwardedCallValues),
-                        Map.copyOf(directCallValues), Map.copyOf(principalTypes), Set.copyOf(calledInResourceRegion),
+                        Map.copyOf(forwardedCallServices), Map.copyOf(forwardedCallConnections),
+                        Map.copyOf(directCallValues),
+                        Map.copyOf(principalTypes), Set.copyOf(calledInResourceRegion),
                         Set.copyOf(onlyThroughEndpoint), Set.copyOf(neverThroughEndpoint),
                         Map.copyOf(supportedNamespaces), Map.copyOf(exceptActions),
                         Map.copyOf(gatewayEndpointServiceNames),
@@ -313,6 +328,77 @@ public final class IamGlobalConditionKeys {
     /** Each key the guide gives a value on a call a service makes with forward access sessions, with that value. */
     public static Map<String, String> forwardedCallValues() {
         return TABLE.forwardedCallValues();
+    }
+
+    /**
+     * The keys the forward access sessions page says a call a service makes with them holds the service principal of
+     * the service that made it in: "When FAS requests are made, aws:CalledVia, aws:CalledViaFirst, and
+     * aws:CalledViaLast condition keys are populated with the service principal of the service that initiated the FAS
+     * call."
+     */
+    public static Set<String> forwardedCallServiceKeys() {
+        return TABLE.forwardedCallServices().keySet();
+    }
+
+    /**
+     * {@link #forwardedCallServiceKeys}, each with which of the services in the chain that made requests on the
+     * principal's behalf the global condition keys page says it holds: "The aws:CalledVia key contains an ordered list
+     * of each service in the chain that made requests on the principal's behalf", and aws:CalledViaFirst and
+     * aws:CalledViaLast "the first" and "the last service that made a request on behalf of the IAM principal".
+     */
+    public static Map<String, ChainPosition> forwardedCallServices() {
+        return TABLE.forwardedCallServices();
+    }
+
+    /** Which of the services in a chain of calls made for a principal a key holds, as the generated file names it. */
+    public enum ChainPosition {
+        /** Each of them, in the order they made their calls. */
+        CHAIN,
+        /** The first. */
+        FIRST,
+        /** The last. */
+        LAST;
+
+        static ChainPosition of(String name) {
+            return switch (name) {
+                case "chain" -> CHAIN;
+                case "first" -> FIRST;
+                case "last" -> LAST;
+                default -> throw new IllegalStateException("the generated global condition keys name no chain "
+                        + "position " + name);
+            };
+        }
+    }
+
+    /**
+     * What the forward access sessions page says a call a service makes with them carries of the connection of the
+     * request it follows under each key it names, read whatever the case of its names, as the Condition element page
+     * says a key's name matches ("Context key names are not case-sensitive"): {@link ForwardedConnection#SAME} for
+     * aws:SourceIp, "A FAS request can occur after an initial request reaches a public AWS service endpoint. In this
+     * case, subsequent FAS requests use the same aws:SourceIP condition key value", and
+     * {@link ForwardedConnection#NOT_USED} for the keys a VPC endpoint gives, "When a FAS request is made after an
+     * initial request is made through a VPC endpoint, the condition key values for aws:SourceVpce, aws:SourceVpc, and
+     * aws:VpcSourceIp from the initial request are not used in FAS requests".
+     */
+    public static Map<String, ForwardedConnection> forwardedCallConnections() {
+        return TABLE.forwardedCallConnections();
+    }
+
+    /** What a call a service makes with forward access sessions carries of the initial request's value of a key. */
+    public enum ForwardedConnection {
+        /** The value the initial request carried, none where it carried none. */
+        SAME,
+        /** None. */
+        NOT_USED;
+
+        static ForwardedConnection of(String name) {
+            return switch (name) {
+                case "same" -> SAME;
+                case "notUsed" -> NOT_USED;
+                default -> throw new IllegalStateException("the generated global condition keys say a forwarded call "
+                        + "carries the initial request's value as " + name);
+            };
+        }
     }
 
     /** Each key the guide gives a value on a call the principal makes directly, with that value. */

@@ -11,17 +11,19 @@ import java.util.Optional;
 /**
  * What IAM asks Amazon MQ of the resources a request names: the broker a request names by its id alone, the one
  * variable of its ARN the request-resources table fills, as its ARN also carries the name {@code CreateBroker} gave it
- * ({@code broker:<name>:<id>}), and the tags it keeps on a broker, which the table's resource-tag keys for the type
- * take as their values ({@code aws:ResourceTag/<key>}).
+ * ({@code broker:<name>:<id>}), and the tags it keeps on a broker or a configuration, which the table's resource-tag
+ * keys for the type take as their values ({@code aws:ResourceTag/<key>}).
  */
 @ApplicationScoped
 public class AmazonMqStoredResourceArns implements StoredResourceArns {
 
     private final AmazonMqService mq;
+    private final AmazonMqConfigurationService configurations;
 
     @Inject
-    public AmazonMqStoredResourceArns(AmazonMqService mq) {
+    public AmazonMqStoredResourceArns(AmazonMqService mq, AmazonMqConfigurationService configurations) {
         this.mq = mq;
+        this.configurations = configurations;
     }
 
     @Override
@@ -36,6 +38,7 @@ public class AmazonMqStoredResourceArns implements StoredResourceArns {
 
     @Override
     public Map<String, String> storedTags(String arn) {
-        return StoredResourceArns.withEmptyValues(mq.storedTags(arn));
+        Map<String, String> brokerTags = mq.storedTags(arn);
+        return StoredResourceArns.withEmptyValues(brokerTags.isEmpty() ? configurations.storedTags(arn) : brokerTags);
     }
 }

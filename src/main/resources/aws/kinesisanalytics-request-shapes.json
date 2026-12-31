@@ -1,0 +1,264 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_kinesisanalytics_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "AddApplicationCloudWatchLoggingOption": "AddApplicationCloudWatchLoggingOptionRequest",
+    "AddApplicationVpcConfiguration": "AddApplicationVpcConfigurationRequest",
+    "CreateApplication": "CreateApplicationRequest",
+    "DeleteApplicationCloudWatchLoggingOption": "DeleteApplicationCloudWatchLoggingOptionRequest",
+    "DeleteApplicationVpcConfiguration": "DeleteApplicationVpcConfigurationRequest",
+    "DescribeApplicationVersion": "DescribeApplicationVersionRequest",
+    "ListApplicationVersions": "ListApplicationVersionsRequest",
+    "UpdateApplication": "UpdateApplicationRequest",
+    "UpdateApplicationMaintenanceConfiguration": "UpdateApplicationMaintenanceConfigurationRequest"
+  },
+  "shapes": {
+    "AddApplicationCloudWatchLoggingOptionRequest": {
+      "type": "structure",
+      "required": [
+        "ApplicationName",
+        "CloudWatchLoggingOption"
+      ],
+      "members": {
+        "ApplicationName": "ApplicationName",
+        "CurrentApplicationVersionId": "ApplicationVersionId",
+        "CloudWatchLoggingOption": "CloudWatchLoggingOption",
+        "ConditionalToken": "ConditionalToken"
+      }
+    },
+    "AddApplicationVpcConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "ApplicationName",
+        "VpcConfiguration"
+      ],
+      "members": {
+        "ApplicationName": "ApplicationName",
+        "CurrentApplicationVersionId": "ApplicationVersionId",
+        "VpcConfiguration": "VpcConfiguration",
+        "ConditionalToken": "ConditionalToken"
+      }
+    },
+    "ApplicationConfiguration": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "VpcConfigurations": "VpcConfigurations"
+      }
+    },
+    "ApplicationConfigurationUpdate": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "VpcConfigurationUpdates": "VpcConfigurationUpdates"
+      }
+    },
+    "ApplicationMaintenanceConfigurationUpdate": {
+      "type": "structure",
+      "required": [
+        "ApplicationMaintenanceWindowStartTimeUpdate"
+      ],
+      "members": {
+        "ApplicationMaintenanceWindowStartTimeUpdate": "ApplicationMaintenanceWindowStartTime"
+      }
+    },
+    "ApplicationMaintenanceWindowStartTime": {
+      "type": "string",
+      "min": 5,
+      "max": 5,
+      "pattern": "([01][0-9]|2[0-3]):[0-5][0-9]"
+    },
+    "ApplicationName": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[a-zA-Z0-9_.-]+"
+    },
+    "ApplicationVersionId": {
+      "type": "long",
+      "min": 1,
+      "max": 999999999
+    },
+    "CloudWatchLoggingOption": {
+      "type": "structure",
+      "required": [
+        "LogStreamARN"
+      ],
+      "members": {
+        "LogStreamARN": "LogStreamARN"
+      }
+    },
+    "CloudWatchLoggingOptionUpdate": {
+      "type": "structure",
+      "required": [
+        "CloudWatchLoggingOptionId"
+      ],
+      "members": {
+        "CloudWatchLoggingOptionId": "Id",
+        "LogStreamARNUpdate": "LogStreamARN"
+      }
+    },
+    "CloudWatchLoggingOptionUpdates": {
+      "type": "list",
+      "member": "CloudWatchLoggingOptionUpdate"
+    },
+    "CloudWatchLoggingOptions": {
+      "type": "list",
+      "member": "CloudWatchLoggingOption"
+    },
+    "ConditionalToken": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "[a-zA-Z0-9-_+/=]+"
+    },
+    "CreateApplicationRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "ApplicationConfiguration": "ApplicationConfiguration",
+        "CloudWatchLoggingOptions": "CloudWatchLoggingOptions"
+      }
+    },
+    "DeleteApplicationCloudWatchLoggingOptionRequest": {
+      "type": "structure",
+      "required": [
+        "ApplicationName",
+        "CloudWatchLoggingOptionId"
+      ],
+      "members": {
+        "ApplicationName": "ApplicationName",
+        "CurrentApplicationVersionId": "ApplicationVersionId",
+        "CloudWatchLoggingOptionId": "Id",
+        "ConditionalToken": "ConditionalToken"
+      }
+    },
+    "DeleteApplicationVpcConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "ApplicationName",
+        "VpcConfigurationId"
+      ],
+      "members": {
+        "ApplicationName": "ApplicationName",
+        "CurrentApplicationVersionId": "ApplicationVersionId",
+        "VpcConfigurationId": "Id",
+        "ConditionalToken": "ConditionalToken"
+      }
+    },
+    "DescribeApplicationVersionRequest": {
+      "type": "structure",
+      "required": [
+        "ApplicationName",
+        "ApplicationVersionId"
+      ],
+      "members": {
+        "ApplicationName": "ApplicationName",
+        "ApplicationVersionId": "ApplicationVersionId"
+      }
+    },
+    "Id": {
+      "type": "string",
+      "min": 1,
+      "max": 50,
+      "pattern": "[a-zA-Z0-9_.-]+"
+    },
+    "ListApplicationVersionsInputLimit": {
+      "type": "integer",
+      "min": 1,
+      "max": 50
+    },
+    "ListApplicationVersionsRequest": {
+      "type": "structure",
+      "required": [
+        "ApplicationName"
+      ],
+      "members": {
+        "ApplicationName": "ApplicationName",
+        "Limit": "ListApplicationVersionsInputLimit",
+        "NextToken": "NextToken"
+      }
+    },
+    "LogStreamARN": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "arn:.*"
+    },
+    "NextToken": {
+      "type": "string",
+      "min": 1,
+      "max": 512
+    },
+    "SecurityGroupId": {
+      "type": "string"
+    },
+    "SecurityGroupIds": {
+      "type": "list",
+      "min": 1,
+      "max": 5,
+      "member": "SecurityGroupId"
+    },
+    "SubnetId": {
+      "type": "string"
+    },
+    "SubnetIds": {
+      "type": "list",
+      "min": 1,
+      "max": 16,
+      "member": "SubnetId"
+    },
+    "UpdateApplicationMaintenanceConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "ApplicationName",
+        "ApplicationMaintenanceConfigurationUpdate"
+      ],
+      "members": {
+        "ApplicationName": "ApplicationName",
+        "ApplicationMaintenanceConfigurationUpdate": "ApplicationMaintenanceConfigurationUpdate"
+      }
+    },
+    "UpdateApplicationRequest": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "ApplicationConfigurationUpdate": "ApplicationConfigurationUpdate",
+        "CloudWatchLoggingOptionUpdates": "CloudWatchLoggingOptionUpdates",
+        "ConditionalToken": "ConditionalToken"
+      }
+    },
+    "VpcConfiguration": {
+      "type": "structure",
+      "required": [
+        "SubnetIds",
+        "SecurityGroupIds"
+      ],
+      "members": {
+        "SubnetIds": "SubnetIds",
+        "SecurityGroupIds": "SecurityGroupIds"
+      }
+    },
+    "VpcConfigurationUpdate": {
+      "type": "structure",
+      "required": [
+        "VpcConfigurationId"
+      ],
+      "members": {
+        "VpcConfigurationId": "Id",
+        "SubnetIdUpdates": "SubnetIds",
+        "SecurityGroupIdUpdates": "SecurityGroupIds"
+      }
+    },
+    "VpcConfigurationUpdates": {
+      "type": "list",
+      "member": "VpcConfigurationUpdate"
+    },
+    "VpcConfigurations": {
+      "type": "list",
+      "member": "VpcConfiguration"
+    }
+  }
+}

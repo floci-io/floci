@@ -6,7 +6,10 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.datasync.model.DataSyncAgent;
 import io.floci.aws.services.datasync.model.DataSyncLocation;
 import io.floci.aws.services.datasync.model.DataSyncLocationType;
+import io.floci.aws.services.datasync.model.DataSyncPhase;
 import io.floci.aws.services.datasync.model.DataSyncTask;
+import io.floci.aws.services.datasync.model.DataSyncTaskExecution;
+import io.floci.aws.services.datasync.model.DataSyncTransferCounters;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
@@ -15,19 +18,14 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
 /**
  * Translates the DataSync JSON wire protocol ({@code X-Amz-Target: FmrsService.<Action>})
- * to and from {@link DataSyncService}.
- *
- * <p>The task-execution data plane ({@code StartTaskExecution}, {@code DescribeTaskExecution},
- * {@code ListTaskExecutions}, {@code CancelTaskExecution}, {@code UpdateTaskExecution}) moves
- * real bytes between real storage systems and is not emulated. Those operations fall through
- * to a clean {@code UnknownOperationException} rather than a stub success, so callers fail
- * fast instead of stranding a waiter on a transfer that will never progress.
+ * to and from {@link DataSyncService} and {@link DataSyncTaskExecutions}.
  *
  * <p>Every location action is spelled out as its own switch label rather than matched by
  * prefix: the action tables in {@code docs/services/datasync.md} are generated from these
@@ -41,11 +39,14 @@ public class DataSyncJsonHandler {
     private static final String UPDATE_LOCATION = "UpdateLocation";
 
     private final DataSyncService dataSyncService;
+    private final DataSyncTaskExecutions taskExecutions;
     private final ObjectMapper mapper;
 
     @Inject
-    public DataSyncJsonHandler(DataSyncService dataSyncService, ObjectMapper mapper) {
+    public DataSyncJsonHandler(DataSyncService dataSyncService, DataSyncTaskExecutions taskExecutions,
+                               ObjectMapper mapper) {
         this.dataSyncService = dataSyncService;
+        this.taskExecutions = taskExecutions;
         this.mapper = mapper;
     }
 
@@ -128,7 +129,7 @@ public class DataSyncJsonHandler {
                 yield ok(mapper.createObjectNode());
             }
             case "DeleteTask" -> {
-                dataSyncService.deleteTask(text(request, "TaskArn"));
+                taskExecutions.deleteTask(text(request, "TaskArn"));
                 yield ok(mapper.createObjectNode());
             }
             case "ListTasks" -> {
@@ -139,9 +140,36 @@ public class DataSyncJsonHandler {
                 for (DataSyncTask task : page.items()) {
                     ObjectNode entry = entries.addObject();
                     entry.put("TaskArn", task.getTaskArn());
-                    entry.put("Status", task.getStatus());
+                    entry.put("Status", taskExecutions.taskStatus(task));
                     entry.put("Name", task.getName() != null ? task.getName() : "");
                     entry.put("TaskMode", task.getTaskMode());
+                }
+                putNextToken(response, page.nextToken());
+                yield ok(response);
+            }
+
+            case "StartTaskExecution" -> ok(mapper.createObjectNode()
+                    .put("TaskExecutionArn", taskExecutions.start(request).getTaskExecutionArn()));
+            case "DescribeTaskExecution" -> ok(taskExecutions.describe(text(request, "TaskExecutionArn"),
+                    this::describeTaskExecution));
+            case "UpdateTaskExecution" -> {
+                taskExecutions.update(text(request, "TaskExecutionArn"), request.get("Options"));
+                yield ok(mapper.createObjectNode());
+            }
+            case "CancelTaskExecution" -> {
+                taskExecutions.cancel(text(request, "TaskExecutionArn"));
+                yield ok(mapper.createObjectNode());
+            }
+            case "ListTaskExecutions" -> {
+                DataSyncService.Page<DataSyncTaskExecution> page = taskExecutions.list(text(request, "TaskArn"),
+                        text(request, "NextToken"), JsonNodes.asInt(request.path("MaxResults"), 0));
+                ObjectNode response = mapper.createObjectNode();
+                ArrayNode entries = response.putArray("TaskExecutions");
+                for (DataSyncTaskExecution execution : page.items()) {
+                    ObjectNode entry = entries.addObject();
+                    entry.put("TaskExecutionArn", execution.getTaskExecutionArn());
+                    entry.put("Status", execution.getStatus());
+                    entry.put("TaskMode", execution.getTaskMode());
                 }
                 putNextToken(response, page.nextToken());
                 yield ok(response);
@@ -213,7 +241,9 @@ public class DataSyncJsonHandler {
     private ObjectNode describeTask(DataSyncTask task) {
         ObjectNode response = mapper.createObjectNode();
         response.put("TaskArn", task.getTaskArn());
-        response.put("Status", task.getStatus());
+        response.put("Status", taskExecutions.taskStatus(task));
+        taskExecutions.currentExecutionArn(task.getTaskArn())
+                .ifPresent(executionArn -> response.put("CurrentTaskExecutionArn", executionArn));
         response.put("Name", task.getName() != null ? task.getName() : "");
         response.put("TaskMode", task.getTaskMode());
         response.put("SourceLocationArn", task.getSourceLocationArn());
@@ -240,6 +270,53 @@ public class DataSyncJsonHandler {
         }
         response.put("CreationTime", epochSeconds(task.getCreationTime()));
         return response;
+    }
+
+    private ObjectNode describeTaskExecution(DataSyncTaskExecution execution) {
+        ObjectNode response = mapper.createObjectNode();
+        response.put("TaskExecutionArn", execution.getTaskExecutionArn());
+        response.put("Status", execution.getStatus());
+        response.put("TaskMode", execution.getTaskMode());
+        response.set("Options", execution.getOptions().deepCopy());
+        response.set("Excludes", execution.getExcludes().deepCopy());
+        response.set("Includes", execution.getIncludes().deepCopy());
+        response.put("StartTime", epochSeconds(execution.getStartTime()));
+        if (execution.getLaunchTime() != null) {
+            response.put("LaunchTime", epochSeconds(execution.getLaunchTime()));
+        }
+        DataSyncTransferCounters counters = execution.getCounters();
+        response.put("EstimatedFilesToTransfer", counters.estimatedFilesToTransfer());
+        response.put("EstimatedBytesToTransfer", counters.estimatedBytesToTransfer());
+        response.put("EstimatedFilesToDelete", counters.estimatedFilesToDelete());
+        response.put("FilesPrepared", counters.filesPrepared());
+        response.put("FilesTransferred", counters.filesTransferred());
+        response.put("BytesTransferred", counters.bytesTransferred());
+        response.put("BytesWritten", counters.bytesTransferred());
+        response.put("BytesCompressed", counters.bytesTransferred());
+        response.put("FilesSkipped", counters.filesSkipped());
+        response.put("FilesDeleted", counters.filesDeleted());
+        response.put("FilesVerified", counters.filesVerified());
+        ObjectNode result = response.putObject("Result");
+        putPhase(result, "Prepare", execution.getPrepare());
+        putPhase(result, "Transfer", execution.getTransfer());
+        putPhase(result, "Verify", execution.getVerify());
+        if (execution.getEndTime() != null) {
+            response.put("EndTime", epochSeconds(execution.getEndTime()));
+            result.put("TotalDuration",
+                    Duration.between(execution.getStartTime(), execution.getEndTime()).toMillis());
+        }
+        if (execution.getErrorCode() != null && execution.isFinished()) {
+            result.put("ErrorCode", execution.getErrorCode());
+            result.put("ErrorDetail", execution.getErrorDetail());
+        }
+        return response;
+    }
+
+    private static void putPhase(ObjectNode result, String name, DataSyncPhase phase) {
+        result.put(name + "Status", phase.status());
+        if (phase.durationMillis() != null) {
+            result.put(name + "Duration", phase.durationMillis());
+        }
     }
 
     private static void putStrings(ObjectNode parent, String member, List<String> values) {

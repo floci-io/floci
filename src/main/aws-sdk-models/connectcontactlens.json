@@ -1,0 +1,15 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "contact-lens", "signingName": "connect"},
+ "operations": {
+  "listRealtimeContactAnalysisSegments": {"method": "POST", "uri": "/realtime-contact-analysis/analysis-segments", "input": "ListRealtimeContactAnalysisSegmentsRequest"}
+ },
+ "shapes": {
+  "CategoriesAttributeAndCondition": {"type": "structure", "members": {"TagConditions": {"shape": "TagAndConditionList"}}},
+  "CategoriesAttributeFilter": {"type": "structure", "members": {"OrConditions": {"shape": "CategoriesAttributeOrConditionList"}, "AndCondition": {"shape": "CategoriesAttributeAndCondition"}, "TagCondition": {"shape": "TagCondition"}}},
+  "CategoriesAttributeOrConditionList": {"type": "list", "member": "CategoriesAttributeAndCondition"},
+  "ListRealtimeContactAnalysisSegmentsRequest": {"type": "structure", "members": {"InstanceId": {"shape": "string"}, "ContactId": {"shape": "string"}, "MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}, "ListFilter": {"shape": "RealTimeContactAnalysisSegmentsFilter"}}},
+  "RealTimeContactAnalysisSegmentsFilter": {"type": "structure", "members": {"CategoriesAttributeFilter": {"shape": "CategoriesAttributeFilter"}}},
+  "TagAndConditionList": {"type": "list", "member": "TagCondition"},
+  "TagCondition": {"type": "structure", "members": {"TagKey": {"shape": "string"}, "TagValue": {"shape": "string"}, "ComparisonType": {"shape": "string"}}}
+ }
+}

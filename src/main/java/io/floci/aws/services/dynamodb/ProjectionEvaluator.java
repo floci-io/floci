@@ -74,6 +74,9 @@ final class ProjectionEvaluator {
      * Used by AttributesToGet (no alias resolution, no nested paths).
      */
     static ObjectNode trimToAttributes(ObjectNode item, Set<String> keep) {
+        if (item instanceof DynamoDbHeldItem held) {
+            return held.only(keep);
+        }
         ObjectNode result = MAPPER.createObjectNode();
         item.properties().iterator().forEachRemaining(entry -> {
             if (keep.contains(entry.getKey())) {

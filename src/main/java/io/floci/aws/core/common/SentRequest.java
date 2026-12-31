@@ -2,7 +2,10 @@ package io.floci.aws.core.common;
 
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,16 +18,26 @@ import java.util.Map;
  *
  * @param body the JSON body, or null for a Query request
  * @param form the Query form, or empty for a JSON request
+ * @param endpoint the endpoint prefix of the service it is sent to, or null where the sender does not say
  */
-public record SentRequest(JsonNode body, Map<String, String> form) {
+public record SentRequest(JsonNode body, Map<String, String> form, String endpoint) {
 
     public SentRequest {
         form = Map.copyOf(form);
     }
 
+    public SentRequest(JsonNode body, Map<String, String> form) {
+        this(body, form, null);
+    }
+
     /** A JSON request of {@code body}. */
     public static SentRequest json(JsonNode body) {
         return new SentRequest(body, Map.of());
+    }
+
+    /** This request, sent to the service of the endpoint prefix {@code endpoint}. */
+    public SentRequest sentTo(String endpoint) {
+        return new SentRequest(body, form, endpoint);
     }
 
     /** A Query request of {@code params}, each parameter's first value. */
@@ -46,6 +59,30 @@ public record SentRequest(JsonNode body, Map<String, String> form) {
     public List<String> values(String member) {
         return form.isEmpty() ? IamConditionContextResolver.bodyValues(member, body)
                 : IamConditionContextResolver.formValues(form, member);
+    }
+
+    /**
+     * This request with only its members of the top-level names {@code members}, as one reading those alone sees it: a
+     * form's parameters under them included ({@code RawMessage.Data} under {@code RawMessage}), a body's members whole.
+     */
+    public SentRequest only(Collection<String> members) {
+        if (body == null) {
+            Map<String, String> kept = new LinkedHashMap<>();
+            form.forEach((name, value) -> {
+                int dot = name.indexOf('.');
+                if (members.contains(dot < 0 ? name : name.substring(0, dot))) {
+                    kept.put(name, value);
+                }
+            });
+            return new SentRequest(null, kept, endpoint);
+        }
+        ObjectNode kept = JsonNodeFactory.instance.objectNode();
+        for (String member : members) {
+            if (body.isObject() && body.has(member)) {
+                kept.set(member, body.get(member));
+            }
+        }
+        return json(kept).sentTo(endpoint);
     }
 
     /** Whether the request names {@code member}, as the filter asks it: a form's parameter, or a body's member. */

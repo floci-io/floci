@@ -15,7 +15,16 @@ public final class BoundedMaps {
      * least recently read or written.
      */
     public static <K, V> Map<K, V> leastRecentlyUsed(int limit) {
-        return Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
+        return bounded(limit, true);
+    }
+
+    /** A thread-safe map of at most {@code limit} entries: adding one past the limit evicts the entry added first. */
+    public static <K, V> Map<K, V> firstInFirstOut(int limit) {
+        return bounded(limit, false);
+    }
+
+    private static <K, V> Map<K, V> bounded(int limit, boolean byAccess) {
+        return Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, byAccess) {
             @Override
             protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
                 return size() > limit;

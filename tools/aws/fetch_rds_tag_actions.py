@@ -31,9 +31,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 PREREQUISITES = "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-data-groups-prereqs.html"
 # The section of the page listing the permissions each data group operation needs.
@@ -99,12 +100,6 @@ def build(page: str) -> dict:
         },
         "operations": [read_create(text, operation, resource) for operation, resource in CREATES.items()],
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple[str]:

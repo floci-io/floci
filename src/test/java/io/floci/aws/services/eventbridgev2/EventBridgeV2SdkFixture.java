@@ -16,17 +16,17 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-final class EventBridgeV2SdkFixture {
+public final class EventBridgeV2SdkFixture {
     private static final String ACCOUNT = "000000000000";
 
     private EventBridgeV2SdkFixture() {
     }
 
-    static EventBridgeV2Client rootClient() {
+    public static EventBridgeV2Client rootClient() {
         return AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT, Region.US_EAST_1);
     }
 
-    static String createBus(PartitionCleanup cleanup, EventBridgeV2Client events, String name) {
+    public static String createBus(PartitionCleanup cleanup, EventBridgeV2Client events, String name) {
         String bus = events.createEventBus(request -> request.name(name)).eventBusArn();
         cleanup.register(() -> {
             try (EventBridgeV2Client client = rootClient()) {
@@ -45,5 +45,6 @@ final class EventBridgeV2SdkFixture {
     static void assertDenied(Supplier<?> call) {
         EventBridgeV2Exception exception = assertThrows(EventBridgeV2Exception.class, call::get);
         assertEquals("AccessDeniedException", exception.awsErrorDetails().errorCode());
+        assertEquals("Access denied.", exception.awsErrorDetails().errorMessage());
     }
 }

@@ -1,8 +1,6 @@
 package io.floci.aws.services.glue;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.model.Crawler;
 import io.floci.aws.services.glue.model.CrawlerTargets;
 import io.floci.aws.services.glue.model.ExecutionProperty;
@@ -16,10 +14,7 @@ import io.floci.aws.services.glue.model.TriggerAction;
 import io.floci.aws.services.glue.model.TriggerCondition;
 import io.floci.aws.services.glue.model.Workflow;
 import io.floci.aws.services.glue.model.WorkflowRun;
-import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
-import io.floci.aws.services.kms.KmsService;
-import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
-import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.GlueServiceFixtures;
 import io.floci.aws.testing.MutableClock;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,7 +42,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class GlueWorkflowServiceTest {
 
     private static final String REGION = "us-east-1";
-    private static final String ACCOUNT_ID = "000000000000";
     private static final String ROLE = "arn:aws:iam::000000000000:role/glue";
 
     private GlueService glueService;
@@ -58,11 +52,7 @@ class GlueWorkflowServiceTest {
 
     @BeforeEach
     void setUp() {
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT_ID);
-        StorageFactory storageFactory = new InMemoryStorageFactory(ACCOUNT_ID);
-        glueService = new GlueService(storageFactory, new GlueSchemaRegistryService(storageFactory, regionResolver),
-                regionResolver, new ResourceGroupsTaggingService(storageFactory),
-                new KmsService(storageFactory, regionResolver));
+        glueService = GlueServiceFixtures.inMemoryService();
         clock = new MutableClock();
         useRunDuration(0);
         for (String job : List.of("extract", "load")) {

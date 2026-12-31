@@ -18,10 +18,12 @@ import software.amazon.awssdk.services.sesv2.model.DeleteConfigurationSetRequest
 import software.amazon.awssdk.services.sesv2.model.DeleteDedicatedIpPoolRequest;
 import software.amazon.awssdk.services.sesv2.model.DeleteEmailIdentityRequest;
 import software.amazon.awssdk.services.sesv2.model.DeliveryOptions;
+import software.amazon.awssdk.services.sesv2.model.FeatureStatus;
 import software.amazon.awssdk.services.sesv2.model.GetConfigurationSetRequest;
 import software.amazon.awssdk.services.sesv2.model.GetConfigurationSetResponse;
 import software.amazon.awssdk.services.sesv2.model.GuardianOptions;
 import software.amazon.awssdk.services.sesv2.model.MessageSecurityOptions;
+import software.amazon.awssdk.services.sesv2.model.MessageThreading;
 import software.amazon.awssdk.services.sesv2.model.NotFoundException;
 import software.amazon.awssdk.services.sesv2.model.PutConfigurationSetArchivingOptionsRequest;
 import software.amazon.awssdk.services.sesv2.model.PutConfigurationSetDeliveryOptionsRequest;
@@ -45,7 +47,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *   - {@code putConfigurationSetTrackingOptions}   / {@code TrackingOptions}
  *   - {@code putConfigurationSetDeliveryOptions}   / {@code DeliveryOptions}
  *   - {@code putConfigurationSetArchivingOptions}  / {@code ArchivingOptions}
- *   - {@code updateConfigurationSet}               / {@code MessageSecurityOptions}
+ *   - {@code updateConfigurationSet}               / {@code MessageSecurityOptions}, {@code MessageThreading}
  * and the {@code GetConfigurationSet} response carrying each block, plus the
  * server-side validation errors surfaced as {@link BadRequestException} /
  * {@link NotFoundException}.
@@ -58,6 +60,7 @@ class SesConfigurationSetOptionsTest {
     private static final String CREATE_CS = "compat-cs-options-create";
     private static final String CREATE_CS_BAD = "compat-cs-options-create-bad";
     private static final String CREATE_CS_SMIME = "compat-cs-options-create-smime";
+    private static final String CREATE_CS_THREADING = "compat-cs-options-create-threading";
     private static final String TRACK_DOMAIN = "compat-track.example.com";
     private static final String ARCHIVE_ARN =
             "arn:aws:ses:us-east-1:123456789012:mailmanager-archive/a-abcdefghijklmnopqrstuvwx";
@@ -71,6 +74,7 @@ class SesConfigurationSetOptionsTest {
         deleteConfigSetQuietly(CREATE_CS);
         deleteConfigSetQuietly(CREATE_CS_BAD);
         deleteConfigSetQuietly(CREATE_CS_SMIME);
+        deleteConfigSetQuietly(CREATE_CS_THREADING);
         sesV2.createConfigurationSet(CreateConfigurationSetRequest.builder()
                 .configurationSetName(CS_NAME).build());
         TestFixtures.verifySesDomainIdentityViaRoute53(sesV2, TRACK_DOMAIN);
@@ -83,6 +87,7 @@ class SesConfigurationSetOptionsTest {
             deleteConfigSetQuietly(CREATE_CS);
             deleteConfigSetQuietly(CREATE_CS_BAD);
             deleteConfigSetQuietly(CREATE_CS_SMIME);
+            deleteConfigSetQuietly(CREATE_CS_THREADING);
             try {
                 sesV2.deleteEmailIdentity(DeleteEmailIdentityRequest.builder()
                         .emailIdentity(TRACK_DOMAIN).build());
@@ -317,5 +322,28 @@ class SesConfigurationSetOptionsTest {
                         .build())
                 .build()))
                 .isInstanceOf(NotFoundException.class);
+    }
+
+    // DISABLED needs no Mail Manager rule set, so this runs against real SES too.
+    @Test
+    @Order(16)
+    void messageThreading_roundTripsAndUpdatesOnlyTheNamedMembers() {
+        sesV2.createConfigurationSet(r -> r.configurationSetName(CREATE_CS_THREADING)
+                .trackingOptions(t -> t.messageThreading(m -> m.status(FeatureStatus.DISABLED)
+                        .replyToLocalPartPrefix("support").replyToDisplayName("Example Support"))));
+
+        sesV2.updateConfigurationSet(r -> r.configurationSetName(CREATE_CS_THREADING)
+                .trackingOptions(t -> t.messageThreading(m -> m.replyToDisplayName("Other"))));
+
+        TrackingOptions stored = sesV2.getConfigurationSet(r -> r.configurationSetName(CREATE_CS_THREADING))
+                .trackingOptions();
+        assertThat(stored.messageThreading()).isEqualTo(MessageThreading.builder().status(FeatureStatus.DISABLED)
+                .replyToLocalPartPrefix("support").replyToDisplayName("Other").build());
+        assertThat(stored.httpsPolicyAsString()).isEqualTo("OPTIONAL");
+        assertThatThrownBy(() -> sesV2.updateConfigurationSet(r -> r.configurationSetName(CREATE_CS_THREADING)
+                .trackingOptions(t -> t.messageThreading(m -> m.status(FeatureStatus.ENABLED)))))
+                .isInstanceOfSatisfying(BadRequestException.class,
+                        e -> assertThat(e.awsErrorDetails().errorMessage()).isEqualTo("MessageThreading.ReplyRuleSetArn "
+                                + "must be specified when MessageThreading.Status is ENABLED."));
     }
 }

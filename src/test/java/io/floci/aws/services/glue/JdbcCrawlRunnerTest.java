@@ -2,8 +2,6 @@ package io.floci.aws.services.glue;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.JdbcCatalogReader.JdbcColumn;
 import io.floci.aws.services.glue.JdbcCatalogReader.JdbcTableSchema;
 import io.floci.aws.services.glue.model.AuthenticationConfiguration;
@@ -17,12 +15,9 @@ import io.floci.aws.services.glue.model.S3Target;
 import io.floci.aws.services.glue.model.SchemaChangePolicy;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
-import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
-import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets;
 import io.floci.aws.services.redshift.RedshiftJdbcUrl;
-import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
-import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.GlueServiceFixtures;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -66,11 +61,8 @@ class JdbcCrawlRunnerTest {
 
     @BeforeEach
     void setUp() {
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT_ID);
-        StorageFactory storageFactory = new InMemoryStorageFactory(ACCOUNT_ID);
-        KmsService kmsService = new KmsService(storageFactory, regionResolver);
-        glueService = new GlueService(storageFactory, new GlueSchemaRegistryService(storageFactory, regionResolver),
-                regionResolver, new ResourceGroupsTaggingService(storageFactory), kmsService);
+        GlueServiceFixtures.Wiring wiring = GlueServiceFixtures.inMemory();
+        glueService = wiring.glue();
         jdbcTargets = mock(RedshiftJdbcTargets.class);
         when(jdbcTargets.resolve(eq(ACCOUNT_ID), eq(REGION), any(RedshiftJdbcUrl.class)))
                 .thenReturn(new RedshiftJdbcTargets.Backend("cluster analytics", "rs-backend", 15439, "dev", "admin"));
@@ -83,7 +75,7 @@ class JdbcCrawlRunnerTest {
             }
             return tables;
         };
-        runner = new JdbcCrawlRunner(glueService, jdbcTargets, kmsService, regionResolver, reader);
+        runner = new JdbcCrawlRunner(glueService, jdbcTargets, wiring.kms(), wiring.regions(), reader);
         glueService.createDatabase(new Database("lake"));
     }
 

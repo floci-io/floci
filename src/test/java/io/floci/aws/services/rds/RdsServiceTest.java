@@ -37,6 +37,7 @@ import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
+import io.floci.aws.services.rds.model.DbInstanceAutomatedBackup;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbInstanceStatus;
@@ -404,7 +405,7 @@ class RdsServiceTest {
         InOrder teardown = inOrder(proxyManager, containerManager, storage);
         teardown.verify(proxyManager).stopAllForReset();
         teardown.verify(containerManager).stopAllForReset();
-        teardown.verify(storage).clearAll();
+        teardown.verify(storage).clearAll(Set.of());
     }
 
     @Test
@@ -415,10 +416,10 @@ class RdsServiceTest {
         doThrow(failure).doNothing().when(containerManager).stopAllForReset();
 
         assertSame(failure, assertThrows(IllegalStateException.class, controller::reset));
-        verify(storage, never()).clearAll();
+        verifyNoInteractions(storage);
 
         controller.reset();
-        verify(storage).clearAll();
+        verify(storage).clearAll(Set.of());
         verify(containerManager, times(2)).stopAllForReset();
     }
 
@@ -428,7 +429,7 @@ class RdsServiceTest {
         when(resettables.iterator()).thenAnswer(call -> services.iterator());
         Instance<ContainerTeardown> teardowns = mock();
         when(teardowns.iterator()).thenAnswer(call -> List.of(otherContainers, rdsService).iterator());
-        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, config, null);
+        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, config, null, Set::of);
     }
 
     @Test
@@ -561,9 +562,18 @@ class RdsServiceTest {
     }
 
     private static PointInTimeRestoreRequest restoreLatestBackup(String target, DbInstance source) {
-        return new PointInTimeRestoreRequest(target, null, source.getDbiResourceId(), null, null, true,
+        return restoreLatest(target, null, source.getDbiResourceId());
+    }
+
+    private static PointInTimeRestoreRequest restoreLatest(String target, String identifier, String resourceId) {
+        return restoreLatest(target, identifier, resourceId, null);
+    }
+
+    private static PointInTimeRestoreRequest restoreLatest(String target, String identifier, String resourceId,
+                                                           String engine) {
+        return new PointInTimeRestoreRequest(target, identifier, resourceId, null, null, true,
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                null, null, Map.of());
+                null, null, Map.of(), null, null, engine);
     }
 
     @Test
@@ -1070,6 +1080,9 @@ class RdsServiceTest {
                 service.findStoredArn("target-group", List.of("one", "default"), "us-east-1"));
         assertEquals(Optional.of(two.getTargetGroupArn()),
                 service.findStoredArn("target-group", List.of("two", "default"), "us-east-1"));
+        assertEquals(Optional.of(one.getTargetGroupArn()),
+                service.findStoredArn("target-group", List.of("one"), "us-east-1"));
+        assertEquals(Optional.empty(), service.findStoredArn("target-group", List.of("one", "other"), "us-east-1"));
         assertEquals(Optional.empty(), service.findStoredArn("target-group", List.of("default"), "us-east-1"));
         assertEquals(Optional.empty(), service.findStoredArn("proxy", List.of("one"), "us-west-2"));
         assertEquals(Map.of("Owner", "team-a"), service.storedTags(proxy.getDbProxyArn()));
@@ -5863,6 +5876,103 @@ class RdsServiceTest {
                 List.of(instance.getDbiResourceId().toLowerCase())).isEmpty());
     }
 
+    /**
+     * A point-in-time restore carrying a blank SourceDBInstanceIdentifier names a source by it, one matching no
+     * existing instance ("Must match the identifier of an existing DB instance"): beside a SourceDbiResourceId it names
+     * two and is refused, not restored from the instance of that resource ID, and alone it names no instance.
+     */
+    @Test
+    void aBlankSourceIdentifierOfAPointInTimeRestoreNamesASource() {
+        DbInstance source = rdsService.createDbInstance("pitr-blank", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceToPointInTime(restoreLatest("restored", " ",
+                        source.getDbiResourceId()), "us-east-1")).getErrorCode());
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceToPointInTime(restoreLatest("restored", " ", null), "us-east-1"))
+                .getErrorCode());
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceToPointInTime(restoreLatest("restored", null, null), "us-east-1"))
+                .getErrorCode());
+    }
+
+    /**
+     * A DB instance named by its resource ID is the caller's instance of the Region holding it, live or kept by the
+     * automated backup retained after its deletion, as a point-in-time restore reads its source; none for an ID no
+     * instance holds, nor for one held in another Region.
+     */
+    @Test
+    void aDbInstanceNamedByItsResourceIdIsTheOneHoldingItLiveOrRetained() {
+        DbInstance live = rdsService.createDbInstance("live-db", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        String resourceId = live.getDbiResourceId();
+        assertEquals(Optional.of(live.getDbInstanceArn()),
+                rdsService.storedInstanceArnByResourceId(resourceId, "us-east-1"));
+        assertEquals(Optional.of(live.getDbInstanceArn()),
+                rdsService.storedInstanceArnByResourceId(resourceId.toLowerCase(), "us-east-1"));
+        assertEquals(Optional.empty(), rdsService.storedInstanceArnByResourceId("db-NONE", "us-east-1"));
+        assertEquals(Optional.empty(), rdsService.storedInstanceArnByResourceId(resourceId, "us-west-2"));
+        assertEquals(Optional.empty(), rdsService.storedInstanceArnByResourceId("", "us-east-1"));
+        rdsService.deleteDbInstance("live-db", "us-east-1", false);
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("live-db")).getErrorCode());
+        assertEquals(Optional.of(live.getDbInstanceArn()),
+                rdsService.storedInstanceArnByResourceId(resourceId, "us-east-1"));
+    }
+
+    /**
+     * The record of a DB instance named by its resource ID is the live instance's own, or, once it is deleted, the
+     * automated backup retained of it, even where a live instance of its name holds its ARN now; none for an ID no
+     * instance holds.
+     */
+    @Test
+    void theRecordOfADbInstanceNamedByItsResourceIdIsOfTheOneHoldingThatId() {
+        DbInstance first = rdsService.createDbInstance("named-db", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        String resourceId = first.getDbiResourceId();
+        assertEquals(Optional.of(first.getDbInstanceArn()),
+                rdsService.storedRecordArnByResourceId(resourceId, "us-east-1"));
+        rdsService.deleteDbInstance("named-db", "us-east-1", false);
+        DbInstance second = rdsService.createDbInstance("named-db", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.large",
+                20, false, null, null, null, null, false);
+        assertEquals(first.getDbInstanceArn(), second.getDbInstanceArn());
+        String backup = rdsService.storedRecordArnByResourceId(resourceId, "us-east-1").orElseThrow();
+        assertTrue(backup.contains(":auto-backup:"), backup);
+        assertEquals("db.t3.micro", rdsService.storedBackupInstance(backup).orElseThrow().getDbInstanceClass());
+        assertEquals(Optional.of(second.getDbInstanceArn()),
+                rdsService.storedRecordArnByResourceId(second.getDbiResourceId(), "us-east-1"));
+        assertEquals(Optional.empty(), rdsService.storedRecordArnByResourceId("db-NONE", "us-east-1"));
+    }
+
+    /**
+     * The instance a backup replicated from another Region was kept of is its live source, as a restore from the
+     * replica reads it, not the copy the replica holds, which keeps the class the source had when replication began.
+     */
+    @Test
+    void theInstanceOfAReplicatedBackupIsItsLiveSource() {
+        DbInstance source = rdsService.createDbInstance("replicated-db", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        DbInstanceAutomatedBackup replica = rdsService.startDbInstanceAutomatedBackupsReplication("us-west-2",
+                source.getDbInstanceArn(), null, null);
+        // A stored replica holds its own copy of the source, as kept when replication began.
+        DbInstance copy = new DbInstance();
+        copy.setDbInstanceIdentifier(source.getDbInstanceIdentifier());
+        copy.setDbInstanceArn(source.getDbInstanceArn());
+        copy.setDbiResourceId(source.getDbiResourceId());
+        copy.setDbInstanceClass("db.t3.micro");
+        replica.setInstance(copy);
+        source.setDbInstanceClass("db.t3.large");
+        String replicaArn = replica.getDbInstanceAutomatedBackupsArn();
+        assertEquals("db.t3.large", rdsService.storedBackupInstance(replicaArn).orElseThrow().getDbInstanceClass());
+        assertEquals(Optional.of(replicaArn),
+                rdsService.storedRecordArnByResourceId(source.getDbiResourceId(), "us-west-2"));
+    }
+
     @ParameterizedTest
     @CsvSource({"aurora-postgresql,false", "aurora-postgresql,true", "aurora-mysql,false", "aurora-mysql,true"})
     void memberPasswordModificationPreservesClusterPasswordAndOtherChanges(String engine, boolean mockMode) {
@@ -6128,7 +6238,7 @@ class RdsServiceTest {
 
     @Test
     void aLegacySubnetGroupKeepsTheTagsAppliedUnderItsOldArnWhenItIsRenamed() {
-        ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null);
+        ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null, regionResolver);
         String oldArn = regionResolver.buildArn("rds", "us-east-1", "subgrp:CaseGroup");
         String newArn = regionResolver.buildArn("rds", "us-east-1", "subgrp:casegroup");
         tagging.tagResources(List.of(oldArn), Map.of("k", "v"), "us-east-1");
@@ -8821,6 +8931,74 @@ class RdsServiceTest {
                 eq("MYSQL_DUMP"));
         verify(containerManager, never()).createPostgresSnapshot(any(), any());
         verify(containerManager, never()).restorePostgresSnapshot(any(), any(), any());
+    }
+
+    /**
+     * A snapshot restore runs the engine it names where that is compatible with the snapshot's: the snapshot's own
+     * keeps its version, and MariaDB from a MySQL snapshot, which "must use a DB snapshot that was created from an
+     * Amazon RDS DB instance running MySQL 5.6 or 5.7", takes the version RDS selects. A MySQL 8.0 snapshot as
+     * MariaDB, an Aurora engine and an engine of another family are refused before any instance is created.
+     */
+    @Test
+    void aSnapshotRestoreRunsTheCompatibleEngineItNames() {
+        rdsService.createDbInstance("mydb", "mysql", "8.0",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        when(containerManager.createMysqlSnapshot(eq(DatabaseEngine.MYSQL), any(), eq("admin"), eq("password")))
+                .thenReturn("MYSQL_DUMP");
+        rdsService.createDbSnapshot("mysnap", "mydb");
+
+        DbInstance same = rdsService.restoreDbInstanceFromDbSnapshot("same", "mysnap", null, null, false, null,
+                List.of(), Map.of(), "us-east-1", null, null, null, null, null, "MySQL");
+        assertEquals(DatabaseEngine.MYSQL, same.getEngine());
+        assertEquals("8.0", same.getEngineVersion());
+        for (String engine : List.of("mariadb", "aurora-mysql", "postgres")) {
+            AwsException refused = assertThrows(AwsException.class, () -> rdsService.restoreDbInstanceFromDbSnapshot(
+                    "refused", "mysnap", null, null, false, null, List.of(), Map.of(), "us-east-1", null, null,
+                    null, null, null, engine), engine);
+            assertEquals("InvalidParameterCombination", refused.getErrorCode(), engine);
+            assertEquals("Requested DBSnapshot and Engine are incompatible.", refused.getMessage(), engine);
+        }
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("refused")).getErrorCode());
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceFromDbSnapshot("unknown", "mysnap", null, null, false, null,
+                        List.of(), Map.of(), "us-east-1", null, null, null, null, null, "mongodb")).getErrorCode());
+
+        rdsService.createDbInstance("olddb", "mysql", "5.7",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        rdsService.createDbSnapshot("oldsnap", "olddb");
+        DbInstance maria = rdsService.restoreDbInstanceFromDbSnapshot("maria", "oldsnap", null, null, false, null,
+                List.of(), Map.of(), "us-east-1", null, null, null, null, null, "mariadb");
+        assertEquals(DatabaseEngine.MARIADB, maria.getEngine());
+        assertEquals(RdsEngineCatalog.defaultVersion("mariadb"), maria.getEngineVersion());
+        verify(containerManager).restoreMysqlSnapshot(eq(DatabaseEngine.MARIADB), any(), eq("admin"),
+                eq("password"), eq("MYSQL_DUMP"));
+    }
+
+    /**
+     * A point-in-time restore runs the engine it names under the same constraint ("Must be compatible with the engine
+     * of the source"): a PostgreSQL source restores as PostgreSQL and refuses MySQL and Aurora PostgreSQL, which the
+     * restore does not apply to.
+     */
+    @Test
+    void aPointInTimeRestoreRefusesAnEngineIncompatibleWithItsSource() {
+        rdsService.createDbInstance("pitr-engine", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        for (String engine : List.of("mysql", "aurora-postgresql")) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> rdsService.restoreDbInstanceToPointInTime(restoreLatest("pitr-refused", "pitr-engine", null,
+                            engine), "us-east-1"), engine);
+            assertEquals("InvalidParameterCombination", refused.getErrorCode(), engine);
+        }
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("pitr-refused")).getErrorCode());
+        DbInstance restored = rdsService.restoreDbInstanceToPointInTime(restoreLatest("pitr-postgres",
+                "pitr-engine", null, "postgres"), "us-east-1");
+        assertEquals(DatabaseEngine.POSTGRES, restored.getEngine());
+        assertEquals("13", restored.getEngineVersion());
     }
 
     @Test

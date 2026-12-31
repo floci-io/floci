@@ -144,6 +144,7 @@ class AppConfigListResourcesPaginationTest {
             assertNull(lastPage.jsonPath().getString("NextToken"));
         } finally {
             deleteProfile(app, otherProfile);
+            deleteHostedVersions(app, profile);
             deleteProfile(app, profile);
             deleteApplication(app);
         }
@@ -321,6 +322,19 @@ class AppConfigListResourcesPaginationTest {
         given().header("Authorization", SCOPE)
                 .when().delete("/applications/" + app + "/environments/" + environment)
                 .then().statusCode(204);
+    }
+
+    /** A profile is deleted only once it has no hosted versions. */
+    private static void deleteHostedVersions(String app, String profile) {
+        String path = "/applications/" + app + "/configurationprofiles/" + profile + "/hostedconfigurationversions";
+        List<Integer> page;
+        do {
+            page = given().header("Authorization", SCOPE).when().get(path)
+                    .then().statusCode(200).extract().jsonPath().getList("Items.VersionNumber", Integer.class);
+            for (Integer version : page) {
+                given().header("Authorization", SCOPE).when().delete(path + "/" + version).then().statusCode(204);
+            }
+        } while (!page.isEmpty());
     }
 
     private static void createHostedVersions(String path, int count) {

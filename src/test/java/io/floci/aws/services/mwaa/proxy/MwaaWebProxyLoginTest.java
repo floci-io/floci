@@ -1,12 +1,14 @@
 package io.floci.aws.services.mwaa.proxy;
 
-import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.core.docker.ContainerExec;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerRequest;
@@ -25,6 +27,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -132,8 +135,9 @@ class MwaaWebProxyLoginTest {
         proxy = new MwaaWebProxy("env1", vertx, "127.0.0.1", backend.actualPort(),
                 (environmentName, token) -> false,
                 command -> new ContainerExec.Result(0, "", "", false),
-                (environmentName, token) -> "env1".equals(environmentName) && "good-token".equals(token),
-                new MwaaWebProxy.AirflowAccount("admin", password, airflowVersion));
+                (environmentName, token) -> "env1".equals(environmentName) && "good-token".equals(token)
+                        ? Optional.of(AirflowUser.ADMIN) : Optional.empty(),
+                new MwaaWebProxy.AirflowAccount("admin", password, airflowVersion), null);
         proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort);
     }
@@ -150,10 +154,10 @@ class MwaaWebProxyLoginTest {
                         .setURI(path))
                 .compose(request -> {
                     request.putHeader("Content-Type", contentType);
-                    return request.send(Buffer.buffer(body));
+                    return ClientAnswers.answer(request, body, response -> response.body()
+                            .map(responseBody -> new LoginResponse(response.statusCode(),
+                                    response.getHeader("Location"), response.cookies(), responseBody.toString())));
                 })
-                .compose(response -> response.body().map(responseBody -> new LoginResponse(response.statusCode(),
-                        response.getHeader("Location"), response.cookies(), responseBody.toString())))
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
 
@@ -247,8 +251,7 @@ class MwaaWebProxyLoginTest {
 
         String body = client.request(new RequestOptions().setHost("127.0.0.1").setPort(proxyPort)
                         .setMethod(HttpMethod.GET).setURI("/aws_mwaa/login"))
-                .compose(request -> request.send())
-                .compose(response -> response.body())
+                .compose(request -> ClientAnswers.answer(request, HttpClientResponse::body))
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS).toString();
 
         assertEquals("forwarded /aws_mwaa/login", body);
@@ -259,8 +262,9 @@ class MwaaWebProxyLoginTest {
         proxy = new MwaaWebProxy("env1", vertx, "127.0.0.1", backend.actualPort(),
                 (environmentName, token) -> false,
                 command -> new ContainerExec.Result(0, "", "", false),
-                (environmentName, token) -> "good-token".equals(token),
-                new MwaaWebProxy.AirflowAccount("admin", "s3cret&=", "2.10.5"));
+                (environmentName, token) -> "good-token".equals(token)
+                        ? Optional.of(AirflowUser.ADMIN) : Optional.empty(),
+                new MwaaWebProxy.AirflowAccount("admin", "s3cret&=", "2.10.5"), null);
         proxyPort = FreePorts.anyInterfacePort();
         proxy.start(proxyPort, SelfSignedCertificate.create("localhost").keyCertOptions());
         tlsClient = vertx.createHttpClient(new HttpClientOptions().setSsl(true).setTrustAll(true)

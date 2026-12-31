@@ -26,6 +26,15 @@ class S3ControllerTimestampTest {
     }
 
     @Test
+    void xmlTimestampsAreToTheSecondWithMillisecondsAsS3sAreAndTheUnshownOnesWithout() {
+        Instant instant = Instant.parse("2026-10-29T10:15:14.999Z");
+
+        assertEquals("2026-10-29T10:15:14.000Z", S3Controller.isoSeconds(instant));
+        assertEquals("2026-10-29T10:15:14.000Z", S3Controller.ISO_FORMAT.format(instant));
+        assertEquals("2026-10-29T10:15:14Z", S3Controller.ISO_SECONDS_FORMAT.format(instant));
+    }
+
+    @Test
     void rfc822MatchesFormatter() {
         List<Instant> instants = new ArrayList<>(List.of(
                 Instant.EPOCH,

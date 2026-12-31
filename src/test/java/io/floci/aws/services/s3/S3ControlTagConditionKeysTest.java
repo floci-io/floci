@@ -49,6 +49,17 @@ class S3ControlTagConditionKeysTest {
         assertFalse(S3ControlTagConditionKeys.takes("s3:GetBucketObjectLockConfiguration", "s3:x-amz-content-sha256"));
     }
 
+    /**
+     * The guide's note on the existing-object-tag key: "you cannot create a policy to grant or deny a user permissions
+     * to delete or overwrite an object based on its existing tags".
+     */
+    @Test
+    void theExistingObjectTagKeyComesFromTheTableUnreadByAnOverwriteOrADeletion() {
+        assertEquals("s3:ExistingObjectTag/<key>", S3ControlTagConditionKeys.EXISTING_OBJECT_TAG);
+        assertEquals("s3:ExistingObjectTag/", S3ControlTagConditionKeys.EXISTING_OBJECT_TAG_PREFIX);
+        assertFalse(S3ControlTagConditionKeys.EXISTING_OBJECT_TAG_ON_OVERWRITE_OR_DELETE);
+    }
+
     @Test
     void noActionTakesARequestTagKeyFromThisTable() {
         assertFalse(S3ControlTagConditionKeys.takes("s3:TagResource", "aws:RequestTag/${TagKey}"));

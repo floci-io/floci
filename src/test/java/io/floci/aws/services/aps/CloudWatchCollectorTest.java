@@ -28,7 +28,7 @@ class CloudWatchCollectorTest {
         assertEquals(Map.of("sigv4auth", Map.of("region", "eu-west-2", "service", "monitoring")),
                 collector.get("extensions"));
         assertEquals(Map.of("prometheus", Map.of("config", Map.of(
-                        "global", Map.of("scrape_interval", "30s"),
+                        "global", Map.of("scrape_interval", "30s", "body_size_limit", "50MB"),
                         "scrape_configs", List.of(Map.of("job_name", "apiserver",
                                 "kubernetes_sd_configs", List.of(Map.of("role", "endpoints"))))))),
                 collector.get("receivers"));
@@ -60,7 +60,8 @@ class CloudWatchCollectorTest {
         Map<String, Object> collector = collector("remote_write:\n  - url: http://elsewhere/write\n"
                 + "remote_read:\n  - url: http://elsewhere/read\nscrape_configs: []\n");
 
-        assertEquals(Map.of("scrape_configs", List.of()), at(collector, "receivers", "prometheus", "config"));
+        assertEquals(Map.of("scrape_configs", List.of(), "global", Map.of("body_size_limit", "50MB")),
+                at(collector, "receivers", "prometheus", "config"));
     }
 
     @Test
@@ -91,20 +92,64 @@ class CloudWatchCollectorTest {
     void aScraperWithAKafkaExporterScrapesItFromItsReceiversJob() {
         Map<String, Object> collector = new Yaml().load(CloudWatchCollector.configuration(
                 scraper("scrape_configs:\n  - job_name: kafka-exporter\n"), DATASET, "000000000000", "eu-west-2", FLOCI,
-                true).orElseThrow());
+                ManagedExporter.of("[{\"kafkaConfiguration\":{\"clusterArn\":\"c\"}}]")).orElseThrow());
 
         Map<?, ?> job = (Map<?, ?>) ((List<?>) at(collector, "receivers", "prometheus", "config", "scrape_configs"))
                 .getFirst();
-        assertEquals(List.of(Map.of("targets", List.of(KafkaExporter.TARGET))), job.get("static_configs"));
+        assertEquals(List.of(Map.of("targets", List.of(ManagedExporter.Kind.KAFKA.target()))),
+                job.get("static_configs"));
+    }
+
+    // Catches: the rules keeping only what the cluster's policy allows missing from the receiver's job, or a $ in a
+    // group's name read by the collector as the start of a variable, which leaves the regex matching another name or
+    // refused; or the receiver's job reaching the exporter without the client certificate it answers alone.
+    @Test
+    void aScraperWithAKafkaExporterKeepsWhatThePolicyAllowsThroughTheCollectorsEscaping() {
+        ExporterTls tls = ExporterTls.mint(ManagedExporter.Kind.KAFKA);
+        Map<String, Object> collector = new Yaml().load(CloudWatchCollector.configuration(
+                scraper("scrape_configs:\n  - job_name: kafka-exporter\n"), DATASET, "000000000000", "eu-west-2", FLOCI,
+                ManagedExporter.of("[{\"kafkaConfiguration\":{\"clusterArn\":\"c\"}}]"),
+                Map.of("consumergroup", "(?:pay\\$ments)"), tls).orElseThrow());
+
+        Map<?, ?> job = (Map<?, ?>) ((List<?>) at(collector, "receivers", "prometheus", "config", "scrape_configs"))
+                .getFirst();
+        assertEquals("https", job.get("scheme"));
+        assertEquals(Map.of("ca", tls.authorityPem(), "cert", tls.clientCertificatePem(), "key", tls.clientKeyPem(),
+                "server_name", "localhost"), job.get("tls_config"));
+        assertEquals(List.of(Map.of("source_labels", List.of("exported_consumergroup"), "regex",
+                                "|(?:(?:pay\\$$ments))", "action", "keep"),
+                        Map.of("source_labels", List.of("exported_consumergroup"), "regex", ".+", "target_label",
+                                "__tmp_floci_moved_consumergroup", "replacement", "1", "action", "replace"),
+                        Map.of("source_labels", List.of("__tmp_floci_moved_consumergroup", "consumergroup"),
+                                "separator", ";", "regex", "1;.*|;(?:|(?:(?:pay\\$$ments)))", "action", "keep"),
+                        Map.of("regex", "__tmp_floci_moved_consumergroup", "action", "labeldrop")),
+                job.get("metric_relabel_configs"));
+    }
+
+    // Catches: the rename's $1 read by the collector as a variable, which leaves every OpenSearch metric named
+    // opensearch_ alone and so all of them one series.
+    @Test
+    void aScraperWithAnOpenSearchExporterRenamesItsMetricsThroughTheCollectorsEscaping() {
+        Map<String, Object> collector = new Yaml().load(CloudWatchCollector.configuration(
+                scraper("scrape_configs:\n  - job_name: opensearch-exporter\n"), DATASET, "000000000000",
+                "eu-west-2", FLOCI, ManagedExporter.of("[{\"openSearchConfiguration\":{\"domainArn\":\"d\"}}]"))
+                .orElseThrow());
+
+        Map<?, ?> job = (Map<?, ?>) ((List<?>) at(collector, "receivers", "prometheus", "config", "scrape_configs"))
+                .getFirst();
+        assertEquals(List.of(Map.of("targets", List.of(ManagedExporter.Kind.OPENSEARCH.target()))),
+                job.get("static_configs"));
+        Map<?, ?> rename = (Map<?, ?>) ((List<?>) job.get("metric_relabel_configs")).getFirst();
+        assertEquals("opensearch_$$1", rename.get("replacement"));
     }
 
     @Test
     void aConfigurationThatIsNoMappingIsRefused() {
         assertEquals(Optional.empty(),
                 CloudWatchCollector.configuration(scraper("- a list\n"), DATASET, "000000000000", "eu-west-2", FLOCI,
-                        false));
+                        null));
         assertEquals(Optional.empty(), CloudWatchCollector.configuration(scraper("global: [unclosed\n"), DATASET,
-                "000000000000", "eu-west-2", FLOCI, false));
+                "000000000000", "eu-west-2", FLOCI, null));
     }
 
     @Test
@@ -190,7 +235,7 @@ class CloudWatchCollectorTest {
 
     private static Map<String, Object> collector(String scrapeConfiguration, String accountId, String region) {
         return new Yaml().load(CloudWatchCollector.configuration(scraper(scrapeConfiguration), DATASET, accountId,
-                region, FLOCI, false).orElseThrow());
+                region, FLOCI, null).orElseThrow());
     }
 
     @SuppressWarnings("unchecked")

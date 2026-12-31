@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
 import static io.floci.aws.services.ses.SesV2Requests.AUTH;
+import static io.floci.aws.services.ses.SesV2Requests.getConfigurationSet;
 import static io.floci.aws.services.ses.SesV2Requests.v2;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anEmptyMap;
@@ -38,7 +39,7 @@ class SesConfigurationSetMessageSecurityV2IntegrationTest {
     void createWithoutOptions_getOmitsMessageSecurityOptions() {
         create("{\"ConfigurationSetName\":\"" + CS + "\"}").statusCode(200);
 
-        get(CS).body("$", not(hasKey("MessageSecurityOptions")));
+        getConfigurationSet(CS).body("$", not(hasKey("MessageSecurityOptions")));
     }
 
     @Test
@@ -46,7 +47,7 @@ class SesConfigurationSetMessageSecurityV2IntegrationTest {
     void updateWithoutOptions_keepsTheSetUnchanged() {
         update("{\"ConfigurationSetName\":\"" + CS + "\"}").statusCode(200);
 
-        get(CS).body("$", not(hasKey("MessageSecurityOptions")));
+        getConfigurationSet(CS).body("$", not(hasKey("MessageSecurityOptions")));
     }
 
     @Test
@@ -54,7 +55,8 @@ class SesConfigurationSetMessageSecurityV2IntegrationTest {
     void updateSmime_isReturnedByGet() {
         update(withOptions(SMIME)).statusCode(200);
 
-        get(CS).body("MessageSecurityOptions.SigningScheme.SmimeScheme.SignatureFormat", equalTo("DETACHED"))
+        getConfigurationSet(CS)
+                .body("MessageSecurityOptions.SigningScheme.SmimeScheme.SignatureFormat", equalTo("DETACHED"))
                 .body("MessageSecurityOptions.SigningScheme", not(hasKey("DefaultScheme")));
     }
 
@@ -63,7 +65,8 @@ class SesConfigurationSetMessageSecurityV2IntegrationTest {
     void updateWithEmptyOptionsBlock_keepsTheStoredScheme() {
         update(withOptions("{}")).statusCode(200);
 
-        get(CS).body("MessageSecurityOptions.SigningScheme.SmimeScheme.SignatureFormat", equalTo("DETACHED"));
+        getConfigurationSet(CS)
+                .body("MessageSecurityOptions.SigningScheme.SmimeScheme.SignatureFormat", equalTo("DETACHED"));
     }
 
     @Test
@@ -71,7 +74,7 @@ class SesConfigurationSetMessageSecurityV2IntegrationTest {
     void updateWithEmptySigningScheme_resetsToDefaultScheme() {
         update(withOptions("{\"SigningScheme\":{}}")).statusCode(200);
 
-        get(CS).body("MessageSecurityOptions.SigningScheme.DefaultScheme", anEmptyMap())
+        getConfigurationSet(CS).body("MessageSecurityOptions.SigningScheme.DefaultScheme", anEmptyMap())
                 .body("MessageSecurityOptions.SigningScheme", not(hasKey("SmimeScheme")));
     }
 
@@ -81,7 +84,8 @@ class SesConfigurationSetMessageSecurityV2IntegrationTest {
         update(withOptions("{\"SigningScheme\":{\"DefaultScheme\":{},"
                 + "\"SmimeScheme\":{\"SignatureFormat\":\"DETACHED\"}}}")).statusCode(200);
 
-        get(CS).body("MessageSecurityOptions.SigningScheme.SmimeScheme.SignatureFormat", equalTo("DETACHED"))
+        getConfigurationSet(CS)
+                .body("MessageSecurityOptions.SigningScheme.SmimeScheme.SignatureFormat", equalTo("DETACHED"))
                 .body("MessageSecurityOptions.SigningScheme", not(hasKey("DefaultScheme")));
     }
 
@@ -90,7 +94,7 @@ class SesConfigurationSetMessageSecurityV2IntegrationTest {
     void updateDefault_replacesSmime() {
         update(withOptions(DEFAULT)).statusCode(200);
 
-        get(CS).body("MessageSecurityOptions.SigningScheme.DefaultScheme", anEmptyMap());
+        getConfigurationSet(CS).body("MessageSecurityOptions.SigningScheme.DefaultScheme", anEmptyMap());
     }
 
     @Test
@@ -98,7 +102,8 @@ class SesConfigurationSetMessageSecurityV2IntegrationTest {
     void updateSmimeWithoutFormat_storesDetached() {
         update(withOptions("{\"SigningScheme\":{\"SmimeScheme\":{}}}")).statusCode(200);
 
-        get(CS).body("MessageSecurityOptions.SigningScheme.SmimeScheme.SignatureFormat", equalTo("DETACHED"));
+        getConfigurationSet(CS)
+                .body("MessageSecurityOptions.SigningScheme.SmimeScheme.SignatureFormat", equalTo("DETACHED"));
     }
 
     @Test
@@ -114,7 +119,7 @@ class SesConfigurationSetMessageSecurityV2IntegrationTest {
                 .statusCode(400)
                 .body("message", equalTo(BAD_FORMAT_MESSAGE));
 
-        get(CS).body("MessageSecurityOptions.SigningScheme.DefaultScheme", anEmptyMap());
+        getConfigurationSet(CS).body("MessageSecurityOptions.SigningScheme.DefaultScheme", anEmptyMap());
     }
 
     @Test
@@ -141,7 +146,7 @@ class SesConfigurationSetMessageSecurityV2IntegrationTest {
         create("{\"ConfigurationSetName\":\"cs-message-security-created\",\"MessageSecurityOptions\":"
                 + SMIME + "}").statusCode(200);
 
-        get("cs-message-security-created")
+        getConfigurationSet("cs-message-security-created")
                 .body("MessageSecurityOptions.SigningScheme.SmimeScheme.SignatureFormat", equalTo("DETACHED"));
     }
 
@@ -197,11 +202,5 @@ class SesConfigurationSetMessageSecurityV2IntegrationTest {
         return v2().body(body)
         .when().post("/v2/email/update-configuration-sets")
         .then();
-    }
-
-    private static ValidatableResponse get(String name) {
-        return given().header("Authorization", AUTH)
-        .when().get("/v2/email/configuration-sets/" + name)
-        .then().statusCode(200);
     }
 }

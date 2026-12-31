@@ -86,6 +86,8 @@ public class ApplicationAutoScalingCfnProvisioner implements CfnResourceProvisio
                         ctx.engine().resolveNode(props.path("TargetTrackingScalingPolicyConfiguration")), objectMapper),
                 ScalingConfigurationParser.parseStepScaling(
                         ctx.engine().resolveNode(props.path("StepScalingPolicyConfiguration"))),
+                ScalingConfigurationParser.parsePredictiveScaling(
+                        ctx.engine().resolveNode(props.path("PredictiveScalingPolicyConfiguration")), objectMapper),
                 ctx.region());
         // Ref on a scaling policy is its ARN, so the ARN is the physical id rather than the name.
         r.setPhysicalId(policy.getPolicyArn());

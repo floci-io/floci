@@ -460,7 +460,9 @@ class Route53CfnProvisionerTest {
                 .put("HostedZoneName", "example.com.")
                 .put("Name", "www.example.com")
                 .put("Type", "A");
-        ProvisionContext context = new ProvisionContext(recordEngine(), "us-east-1", "623666680275", "dns-stack");
+        CloudFormationTemplateEngine engine = recordEngine();
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
         resource.setLogicalId("Www");
         resource.setResourceType("AWS::Route53::RecordSet");
@@ -481,7 +483,9 @@ class Route53CfnProvisionerTest {
                 .put("HostedZoneName", "Example.COM.")
                 .put("Name", "www.example.com")
                 .put("Type", "A");
-        ProvisionContext context = new ProvisionContext(recordEngine(), "us-east-1", "623666680275", "dns-stack");
+        CloudFormationTemplateEngine engine = recordEngine();
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
         resource.setLogicalId("Www");
         resource.setResourceType("AWS::Route53::RecordSet");
@@ -502,7 +506,9 @@ class Route53CfnProvisionerTest {
                 .put("HostedZoneName", "app.example.com.")
                 .put("Name", "www.app.example.com")
                 .put("Type", "A");
-        ProvisionContext context = new ProvisionContext(recordEngine(), "us-east-1", "623666680275", "dns-stack");
+        CloudFormationTemplateEngine engine = recordEngine();
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
         resource.setLogicalId("Www");
         resource.setResourceType("AWS::Route53::RecordSet");
@@ -543,7 +549,9 @@ class Route53CfnProvisionerTest {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
-        ProvisionContext context = new ProvisionContext(recordEngine(), "us-east-1", "623666680275", "dns-stack");
+        CloudFormationTemplateEngine engine = recordEngine();
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        ProvisionContext context = new ProvisionContext(engine, "us-east-1", "623666680275", "dns-stack");
         StackResource resource = new StackResource();
         resource.setLogicalId("Www");
         resource.setResourceType("AWS::Route53::RecordSet");
@@ -801,6 +809,15 @@ class Route53CfnProvisionerTest {
         assertRecordSetRejected("""
                 {"HostedZoneId":"Z1", "Name":"multi.example.test.", "Type":"A", "TTL":"10",
                  "SetIdentifier":"instance-1", "ResourceRecords":["192.0.2.1"], "MultiValueAnswer":%s}
+                """.formatted(value));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"CollectionId\":\"c\"}", "{\"LocationName\":\"edge\"}", "\"edge\""})
+    void recordSetWithAnIncompleteCidrRoutingConfigIsRejected(String value) {
+        assertRecordSetRejected("""
+                {"HostedZoneId":"Z1", "Name":"edge.example.test.", "Type":"A", "TTL":"10",
+                 "SetIdentifier":"edge", "ResourceRecords":["192.0.2.1"], "CidrRoutingConfig":%s}
                 """.formatted(value));
     }
 

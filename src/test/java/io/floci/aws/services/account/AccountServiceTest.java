@@ -2,16 +2,25 @@ package io.floci.aws.services.account;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.model.AccountInformation;
 import io.floci.aws.services.account.model.AlternateContact;
 import io.floci.aws.services.account.model.ContactInformation;
+import io.floci.aws.services.account.model.MpaConfiguration;
 import io.floci.aws.services.account.model.PhoneVerification;
+import io.floci.aws.services.account.model.PrimaryEmailUpdate;
+import io.floci.aws.services.account.model.RegionStatus;
+import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
+import io.floci.aws.services.ses.SesService;
+import io.floci.aws.services.ses.model.EmailContent;
+import io.floci.aws.services.ses.model.SendEmailRequest;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,12 +31,14 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -44,18 +55,25 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class AccountServiceTest {
     private static final String ACCOUNT_ID = "123456789012";
     private static final String MANAGEMENT_ACCOUNT_ID = "444455556666";
+    private static final String MEMBER = "111122223333";
+    private static final String NEW_EMAIL = "new@example.com";
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AccountService service;
     private OrganizationsService organizations;
     private SnsService sns;
+    private SesService ses;
+    private EventBridgeService eventBridge;
+    private AccountRegions regions;
     private ManualClock clock;
 
     @BeforeEach
@@ -75,10 +93,138 @@ class AccountServiceTest {
                 AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
         when(storageFactory.create(eq("account"), eq("account-phone-verifications.json"), any(TypeReference.class)))
                 .thenReturn((AccountAwareStorageBackend) verificationStore);
+        AccountAwareStorageBackend<PrimaryEmailUpdate> emailStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
+        when(storageFactory.create(eq("account"), eq("account-primary-email-updates.json"), any(TypeReference.class)))
+                .thenReturn((AccountAwareStorageBackend) emailStore);
+        AccountAwareStorageBackend<Boolean> regionStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
+        when(storageFactory.create(eq("account"), eq("account-regions.json"), any(TypeReference.class)))
+                .thenReturn((AccountAwareStorageBackend) regionStore);
+        AccountAwareStorageBackend<MpaConfiguration> mpaStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
+        when(storageFactory.create(eq("account"), eq("account-mpa-configurations.json"), any(TypeReference.class)))
+                .thenReturn((AccountAwareStorageBackend) mpaStore);
         organizations = mock(OrganizationsService.class);
         sns = mock(SnsService.class);
         clock = new ManualClock(Instant.parse("2026-12-01T12:00:00Z"));
-        service = new AccountService(storageFactory, organizations, sns, clock);
+        ses = mock(SesService.class);
+        eventBridge = mock(EventBridgeService.class);
+        regions = new AccountRegions(storageFactory);
+        service = new AccountService(storageFactory, organizations, sns, ses, regions,
+                new MpaConfigurationService(storageFactory, organizations, clock),
+                new AccountEventPublisher(eventBridge, mapper), new RegionResolver("us-east-1", ACCOUNT_ID), clock);
+    }
+
+    @Test
+    void anOptInRegionIsEnabledAndDisabled() {
+        ObjectNode request = mapper.createObjectNode().put("RegionName", "ap-east-1");
+        assertEquals("DISABLED", service.getRegionOptStatus(ACCOUNT_ID, request, "us-east-1").regionOptStatus());
+
+        service.enableRegion(ACCOUNT_ID, request, "us-east-1");
+        service.enableRegion(ACCOUNT_ID, request, "us-east-1");
+        assertEquals("ENABLED", service.getRegionOptStatus(ACCOUNT_ID, request, "us-east-1").regionOptStatus());
+        assertEquals("DISABLED", service.getRegionOptStatus("210987654321", request, "us-east-1").regionOptStatus());
+
+        service.disableRegion(ACCOUNT_ID, request, "us-east-1");
+        assertEquals("DISABLED", service.getRegionOptStatus(ACCOUNT_ID, request, "us-east-1").regionOptStatus());
+
+        InOrder inOrder = inOrder(eventBridge);
+        for (String status : List.of("ENABLING", "ENABLED", "DISABLING", "DISABLED")) {
+            inOrder.verify(eventBridge).publishServiceEvent("aws.account", "Region Opt-In Status Change",
+                    "{\"accountId\":\"" + ACCOUNT_ID + "\",\"regionName\":\"ap-east-1\",\"status\":\"" + status + "\"}",
+                    "arn:aws:account::" + ACCOUNT_ID + ":account", "us-east-1");
+        }
+        verifyNoMoreInteractions(eventBridge);
+    }
+
+    @Test
+    void aDefaultOrUnknownRegionIsNotChanged() {
+        for (String region : List.of("us-west-2", "xx-nowhere-1", "cn-north-1")) {
+            ObjectNode request = mapper.createObjectNode().put("RegionName", region);
+            for (Executable change : List.<Executable>of(
+                    () -> service.enableRegion(ACCOUNT_ID, request, "us-east-1"),
+                    () -> service.disableRegion(ACCOUNT_ID, request, "us-east-1"))) {
+                assertEquals("ValidationException", assertThrows(AwsException.class, change).getErrorCode());
+            }
+        }
+        assertEquals("ENABLED_BY_DEFAULT", service.getRegionOptStatus(ACCOUNT_ID,
+                mapper.createObjectNode().put("RegionName", "us-west-2"), "us-east-1").regionOptStatus());
+    }
+
+    @Test
+    void regionsAreListedByStatusAndPage() {
+        service.enableRegion(ACCOUNT_ID, mapper.createObjectNode().put("RegionName", "ap-east-1"), "us-east-1");
+        ObjectNode enabled = mapper.createObjectNode();
+        enabled.putArray("RegionOptStatusContains").add("ENABLED");
+        assertEquals(List.of(new RegionStatus("ap-east-1", "ENABLED")),
+                service.listRegions(ACCOUNT_ID, enabled, "us-east-1").items());
+
+        ObjectNode page = mapper.createObjectNode().put("MaxResults", 50);
+        List<RegionStatus> all = service.listRegions(ACCOUNT_ID, page, "us-east-1").items();
+        List<RegionStatus> paged = new ArrayList<>();
+        page.put("MaxResults", 10);
+        String token;
+        do {
+            PaginatedResult<RegionStatus> result = service.listRegions(ACCOUNT_ID, page, "us-east-1");
+            paged.addAll(result.items());
+            token = result.nextToken();
+            page.put("NextToken", token);
+        } while (token != null);
+        assertEquals(all, paged);
+        page.put("MaxResults", 1);
+        page.remove("NextToken");
+        String unfiltered = service.listRegions(ACCOUNT_ID, page, "us-east-1").nextToken();
+        ObjectNode filtered = mapper.createObjectNode().put("NextToken", unfiltered);
+        filtered.putArray("RegionOptStatusContains").add("DISABLED");
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> service.listRegions(ACCOUNT_ID, filtered, "us-east-1")).getErrorCode());
+        page.put("NextToken", "not-a-token");
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> service.listRegions(ACCOUNT_ID, page, "us-east-1")).getErrorCode());
+    }
+
+    @Test
+    void aPrimaryEmailPasscodeIsAcceptedForADay() {
+        when(organizations.changeAccountEmail(MEMBER, NEW_EMAIL)).thenReturn(true);
+        String passcode = startPrimaryEmailUpdate();
+        clock.advance(Duration.ofHours(24).minusSeconds(1));
+
+        assertEquals("ACCEPTED", service.acceptPrimaryEmailUpdate(ACCOUNT_ID, primaryEmail().put("Otp", passcode))
+                .status());
+    }
+
+    @Test
+    void aPrimaryEmailPasscodeIsRefusedAfterADay() {
+        String passcode = startPrimaryEmailUpdate();
+        clock.advance(Duration.ofHours(24));
+
+        assertEquals("ValidationException", assertThrows(AwsException.class, () -> service.acceptPrimaryEmailUpdate(
+                ACCOUNT_ID, primaryEmail().put("Otp", passcode))).getErrorCode());
+        verify(organizations, never()).changeAccountEmail(any(), any());
+    }
+
+    @Test
+    void aPrimaryEmailUpdateIsNotCompletedForAnAccountThatLeftItsOrganization() {
+        String passcode = startPrimaryEmailUpdate();
+        when(organizations.changeAccountEmail(MEMBER, NEW_EMAIL)).thenReturn(false);
+
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> service.acceptPrimaryEmailUpdate(ACCOUNT_ID, primaryEmail().put("Otp", passcode))).getErrorCode());
+        assertEquals("PENDING", service.getPrimaryEmailUpdateStatus(ACCOUNT_ID,
+                mapper.createObjectNode().put("AccountId", MEMBER)).status());
+    }
+
+    private String startPrimaryEmailUpdate() {
+        callerIsInAnOrganizationManagedBy(ACCOUNT_ID, new OrganizationAccount());
+        OrganizationAccount member = new OrganizationAccount();
+        member.setId(MEMBER);
+        when(organizations.findAccount(MEMBER)).thenReturn(Optional.of(member));
+        service.startPrimaryEmailUpdate(ACCOUNT_ID, primaryEmail(), "us-east-1");
+        ArgumentCaptor<SendEmailRequest> mail = ArgumentCaptor.forClass(SendEmailRequest.class);
+        verify(ses).sendServiceEmail(mail.capture());
+        return passcodeOf(((EmailContent.Simple) mail.getValue().content()).bodyText());
+    }
+
+    private ObjectNode primaryEmail() {
+        return mapper.createObjectNode().put("AccountId", MEMBER).put("PrimaryEmail", NEW_EMAIL);
     }
 
     @Test

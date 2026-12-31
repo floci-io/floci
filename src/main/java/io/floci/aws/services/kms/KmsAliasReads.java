@@ -1,8 +1,7 @@
 package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.RequestContext;
-import io.quarkus.arc.Arc;
-import io.quarkus.arc.ArcContainer;
+import io.floci.aws.core.common.RequestScopes;
 import io.quarkus.arc.Unremovable;
 import jakarta.enterprise.context.RequestScoped;
 
@@ -39,7 +38,7 @@ public class KmsAliasReads {
      */
     static Optional<String> target(String account, String region, String aliasName,
                                    Supplier<Optional<String>> lookup) {
-        Optional<KmsAliasReads> served = inScope(true);
+        Optional<KmsAliasReads> served = RequestScopes.inScope(KmsAliasReads.class, true);
         return served.isEmpty() ? lookup.get() : served.get().read(new Key(account, region, aliasName), lookup);
     }
 
@@ -48,7 +47,8 @@ public class KmsAliasReads {
      * the write was made as part of an API request.
      */
     static void forget(String account, String region, String aliasName) {
-        inScope(false).ifPresent(served -> served.drop(new Key(account, region, aliasName)));
+        RequestScopes.inScope(KmsAliasReads.class, false)
+                .ifPresent(served -> served.drop(new Key(account, region, aliasName)));
     }
 
     // Called on the bean's client proxy, which hands a method call, never a field, to the request's own instance.
@@ -59,15 +59,5 @@ public class KmsAliasReads {
 
     void drop(Key key) {
         reads.remove(key);
-    }
-
-    /** The active request scope's reads, none outside one, or outside an API request when {@code apiRequest}. */
-    private static Optional<KmsAliasReads> inScope(boolean apiRequest) {
-        ArcContainer container = Arc.container();
-        if (container == null || !container.isRunning() || !container.requestContext().isActive()
-                || apiRequest && !container.instance(RequestContext.class).get().isApiRequest()) {
-            return Optional.empty();
-        }
-        return Optional.of(container.instance(KmsAliasReads.class).get());
     }
 }

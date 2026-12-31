@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IdentityPoolTokenKeys;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.OidcIssuerKeyLookup;
 import io.floci.aws.core.common.RegionResolver;
@@ -15,6 +16,8 @@ import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.OutboundWebIdentityFederation;
 import io.floci.aws.testing.PartitionMatrix;
 import io.floci.aws.testing.PartitionMatrix.PartitionCase;
+import io.floci.aws.testutil.LogCapture;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -53,6 +56,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class StsQueryHandlerTest {
@@ -118,6 +122,14 @@ class StsQueryHandlerTest {
     private static StsQueryHandler newHandler(IamService iamService, RegionResolver regionResolver,
                                               Clock clock, DelegationRequestService delegation,
                                               WebIdentityTokenIssuer tokenIssuer, WebIdentityTokenVerifier verifier) {
+        return newHandler(iamService, regionResolver, clock, delegation, tokenIssuer, verifier,
+                mock(IdentityPoolTokenKeys.class));
+    }
+
+    private static StsQueryHandler newHandler(IamService iamService, RegionResolver regionResolver,
+                                              Clock clock, DelegationRequestService delegation,
+                                              WebIdentityTokenIssuer tokenIssuer, WebIdentityTokenVerifier verifier,
+                                              IdentityPoolTokenKeys identityPoolKeys) {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.IamServiceConfig iam = mock(EmulatorConfig.IamServiceConfig.class);
@@ -134,6 +146,7 @@ class StsQueryHandlerTest {
                 mock(WebIdentityTrustPolicyEvaluator.class),
                 verifier,
                 mock(OidcIssuerKeyLookup.class),
+                identityPoolKeys,
                 mock(JwtSignatureVerifier.class),
                 mock(SAMLProviderService.class),
                 mock(SAMLTrustPolicyEvaluator.class),
@@ -141,6 +154,7 @@ class StsQueryHandlerTest {
                 mock(CentralRootAccess.class),
                 tokenIssuer,
                 new RequestContext(),
+                mock(CurrentVertxRequest.class),
                 clock);
     }
 
@@ -186,7 +200,9 @@ class StsQueryHandlerTest {
             assertEquals(403, response.getStatus());
             assertTrue(response.getEntity().toString().contains("<Code>AccessDenied</Code>"));
             assertTrue(response.getEntity().toString().contains("Cannot call " + action + " with session credentials"));
-            verifyNoInteractions(service);
+            // The refusal reads the caller's ARN for its log line, and nothing else.
+            verify(service).resolveCallerArn(any());
+            verifyNoMoreInteractions(service);
         }
     }
 
@@ -935,6 +951,63 @@ class StsQueryHandlerTest {
     }
 
     @Test
+    void anUnknownRolesRefusalOfAnUnverifiedTokenIsLoggedWithTheIssuerAndSubjectItClaims() throws Exception {
+        IamService iamService = mock(IamService.class);
+        when(iamService.findRole(anyString(), anyString())).thenReturn(Optional.empty());
+        WebIdentityTokenVerifier verifier = mock(WebIdentityTokenVerifier.class);
+        when(verifier.peekIssuer("unverified")).thenReturn(Optional.of("https://issuer.example"));
+        when(verifier.peekClaims("unverified")).thenReturn(Optional.of(JacksonConfig.jsonMapper().readTree(
+                "{\"sub\":\"claimed-subject\"}")));
+        StsQueryHandler handler = newHandler(iamService, new RegionResolver(REGION, "000000000000"),
+                Clock.systemUTC(), mock(DelegationRequestService.class), mock(WebIdentityTokenIssuer.class), verifier);
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("RoleArn", "arn:aws:iam::000000000000:role/NonexistentRole");
+        params.putSingle("RoleSessionName", "test-session");
+        params.putSingle("WebIdentityToken", "unverified");
+
+        List<String> logged = LogCapture.formattedFromThisThread(StsQueryHandler.class,
+                () -> assertEquals(403, handler.handle("AssumeRoleWithWebIdentity", params).getStatus())).stream()
+                .filter(line -> line.contains("NonexistentRole")).toList();
+
+        assertEquals(List.of("STS DENY: caller=https://issuer.example subject=claimed-subject"
+                + " action=sts:AssumeRoleWithWebIdentity role=arn:aws:iam::000000000000:role/NonexistentRole,"
+                + " which does not exist"), logged);
+    }
+
+    /** With IAM enforcement off too, a token for a pool Floci has is held to that pool's key, whatever its kid. */
+    @Test
+    void aTokenClaimingAPoolFlociHasIsNeverTakenUnverified() throws Exception {
+        String issuer = "https://cognito-identity.amazonaws.com";
+        String signed = "us-east-1:00000000-0000-4000-8000-000000000001";
+        String neverSigned = "us-east-1:00000000-0000-4000-8000-000000000002";
+        IamService iamService = mock(IamService.class);
+        IdentityPoolTokenKeys pools = mock(IdentityPoolTokenKeys.class);
+        when(pools.findSigningKey(issuer, signed)).thenReturn(Optional.of(new IdentityPoolTokenKeys.PoolKey(
+                signed, "000000000000", "cognito-identity.amazonaws.com", mock(RSAPublicKey.class))));
+        when(pools.findSigningKey(issuer, neverSigned)).thenReturn(Optional.of(new IdentityPoolTokenKeys.PoolKey(
+                neverSigned, "000000000000", "cognito-identity.amazonaws.com", null)));
+        WebIdentityTokenVerifier verifier = mock(WebIdentityTokenVerifier.class);
+        when(verifier.peekIssuer(anyString())).thenReturn(Optional.of(issuer));
+        when(verifier.verify(anyString(), any(), eq(issuer), eq(List.of(signed)), anyList()))
+                .thenThrow(new WebIdentityTokenVerifier.InvalidTokenException("signature"));
+        StsQueryHandler handler = newHandler(iamService, new RegionResolver(REGION, "000000000000"),
+                Clock.systemUTC(), mock(DelegationRequestService.class), mock(WebIdentityTokenIssuer.class), verifier,
+                pools);
+
+        for (String pool : List.of(signed, neverSigned)) {
+            when(verifier.peekClaims(pool)).thenReturn(Optional.of(JacksonConfig.jsonMapper().readTree(
+                    "{\"aud\":\"" + pool + "\"}")));
+            MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+            params.putSingle("RoleArn", "arn:aws:iam::000000000000:role/TestRole");
+            params.putSingle("RoleSessionName", "test-session");
+            params.putSingle("WebIdentityToken", pool);
+            Response response = handler.handle("AssumeRoleWithWebIdentity", params);
+            assertEquals(400, response.getStatus());
+            assertTrue(((String) response.getEntity()).contains("<Code>InvalidIdentityToken</Code>"));
+        }
+    }
+
+    @Test
     void assumeRoleWithWebIdentityRejectsMalformedRoleArnWhenTokenCannotBeVerified() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("RoleArn", "not-an-arn");
@@ -1172,7 +1245,8 @@ class StsQueryHandlerTest {
         OidcIssuerKeyLookup keys = mock(OidcIssuerKeyLookup.class);
         when(keys.findVerificationKey(issuer)).thenReturn(Optional.of(mock(RSAPublicKey.class)));
         WebIdentityTrustPolicyEvaluator trust = mock(WebIdentityTrustPolicyEvaluator.class);
-        when(trust.allows(eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"), anyMap(), eq("app"), anyMap()))
+        when(trust.allows(eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"), anyMap(), eq("app"), anyMap(),
+                eq(List.of())))
                 .thenReturn(true);
         // The token passes a session tag, which the trust policy has to permit as well.
         when(trust.allowsCompanion(eq("sts:TagSession"), eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"),
@@ -1181,9 +1255,10 @@ class StsQueryHandlerTest {
 
         StsQueryHandler handler = new StsQueryHandler(iamService, mock(AccountResolver.class),
                 new RegionResolver(REGION, "000000000000"), config, mock(AssumeRolePolicyEvaluator.class),
-                trust, verifier, keys, mock(JwtSignatureVerifier.class), mock(SAMLProviderService.class), mock(SAMLTrustPolicyEvaluator.class),
+                trust, verifier, keys, mock(IdentityPoolTokenKeys.class), mock(JwtSignatureVerifier.class),
+                mock(SAMLProviderService.class), mock(SAMLTrustPolicyEvaluator.class),
                 mock(DelegationRequestService.class), mock(CentralRootAccess.class),
-                mock(WebIdentityTokenIssuer.class), new RequestContext());
+                mock(WebIdentityTokenIssuer.class), new RequestContext(), mock(CurrentVertxRequest.class));
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("RoleArn", requestedRoleArn);
         params.putSingle("RoleSessionName", "app");
@@ -1192,13 +1267,17 @@ class StsQueryHandlerTest {
         Response response = handler.handle("AssumeRoleWithWebIdentity", params);
 
         assertEquals(200, response.getStatus(), (String) response.getEntity());
-        verify(trust).allows(eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"), anyMap(), eq("app"), anyMap());
+        verify(trust).allows(eq("{}"), eq(providerArn), eq("oidc.example.com/id/ABC"), anyMap(), eq("app"), anyMap(),
+                eq(List.of()));
         assertEquals("arn:aws-cn:sts::000000000000:assumed-role/web-role/app",
                 extract(ARN, (String) response.getEntity()));
         // The token's own transitive key is recorded with its tags, so a session assumed from this
         // one inherits the tag.
         verify(iamService).recordSessionTags(anyString(), eq(Map.of("Project", "atlas")),
                 eq(List.of("Project")));
+        // The token's sub and aud are in the session, which the guide gives as available there.
+        verify(iamService).recordWebIdentityKeys(anyString(), eq(Map.of("oidc.example.com/id/ABC:aud",
+                List.of("sts.amazonaws.com"))));
         // The token's tags are state its session carries, so they count with the token itself.
         assertEquals(Integer.toString(200 + "Project".length() + "atlas".length()),
                 extract(SESSION_TOKEN_SIZE, (String) response.getEntity()));

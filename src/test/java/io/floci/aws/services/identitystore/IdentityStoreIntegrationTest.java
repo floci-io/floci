@@ -6,6 +6,7 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -116,6 +117,31 @@ class IdentityStoreIntegrationTest {
     }
 
     @Test
+    void createdUserIsEnabledAndUpdateUserCanDisableIt() {
+        String store = "d-3333333333";
+        String user = json("AWSIdentityStore.CreateUser",
+                "{\"IdentityStoreId\":\"" + store + "\",\"UserName\":\"status-" + UUID.randomUUID() + "@example.com\"}")
+                .statusCode(200).extract().path("UserId");
+        try {
+            String describe = "{\"IdentityStoreId\":\"" + store + "\",\"UserId\":\"" + user + "\"}";
+            json("AWSIdentityStore.DescribeUser", describe)
+                    .statusCode(200).body("UserStatus", equalTo("ENABLED"));
+            json("AWSIdentityStore.ListUsers", "{\"IdentityStoreId\":\"" + store + "\"}")
+                    .statusCode(200).body("Users.find { it.UserId == '" + user + "' }.UserStatus", equalTo("ENABLED"));
+
+            json("AWSIdentityStore.UpdateUser",
+                    "{\"IdentityStoreId\":\"" + store + "\",\"UserId\":\"" + user
+                            + "\",\"Operations\":[{\"AttributePath\":\"userStatus\",\"AttributeValue\":\"DISABLED\"}]}")
+                    .statusCode(200);
+            json("AWSIdentityStore.DescribeUser", describe)
+                    .statusCode(200).body("UserStatus", equalTo("DISABLED"));
+        } finally {
+            json("AWSIdentityStore.DeleteUser",
+                    "{\"IdentityStoreId\":\"" + store + "\",\"UserId\":\"" + user + "\"}");
+        }
+    }
+
+    @Test
     void duplicateUserReturnsConflict() {
         String body = "{\"IdentityStoreId\":\"d-1111111111\",\"UserName\":\"duplicate@example.com\"}";
         json("AWSIdentityStore.CreateUser", body).statusCode(200);
@@ -150,6 +176,38 @@ class IdentityStoreIntegrationTest {
                 .body("UserName", equalTo("immutable@example.com"));
     }
 
+    @Test
+    void anIdentityStoreIsListedDescribedAndUpdatedByIdOrArn() {
+        String store = "d-9067f2a3c1";
+        String arn = "arn:aws:identitystore::000000000000:identitystore/" + store;
+        json("AWSIdentityStore.ListIdentityStores", "{}")
+                .statusCode(200)
+                .body("IdentityStores", hasSize(1))
+                .body("IdentityStores[0].IdentityStoreId", equalTo(store))
+                .body("IdentityStores[0].IdentityStoreArn", equalTo(arn));
+        json("AWSIdentityStore.UpdateIdentityStore", "{\"IdentityStoreId\":\"" + arn
+                + "\",\"NetworkConfiguration\":{\"VpceAccessRequired\":false,\"ScimAllowSourceIps\":[\"0.0.0.0/0\"]}}")
+                .statusCode(200)
+                .body("IdentityStoreId", equalTo(store))
+                .body("IdentityStoreArn", equalTo(arn))
+                .body("NetworkConfiguration", nullValue());
+        json("AWSIdentityStore.DescribeIdentityStore", "{\"IdentityStoreId\":\"" + store + "\"}")
+                .statusCode(200)
+                .body("IdentityStoreArn", equalTo(arn))
+                .body("NetworkConfiguration.VpceAccessRequired", equalTo(false))
+                .body("NetworkConfiguration.ScimAllowSourceIps[0]", equalTo("0.0.0.0/0"));
+        json("AWSIdentityStore.ListUsers", "{\"IdentityStoreId\":\"" + arn + "\"}").statusCode(200);
+        json("AWSIdentityStore.DescribeIdentityStore",
+                "{\"IdentityStoreId\":\"" + arn.replace("000000000000", "210987654321") + "\"}")
+                .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+        for (String malformed : List.of(arn + "x", "arn:aws:s3:::" + store)) {
+            json("AWSIdentityStore.ListUsers", "{\"IdentityStoreId\":\"" + malformed + "\"}")
+                    .statusCode(400).body("__type", equalTo("ValidationException"));
+        }
+        json("AWSIdentityStore.DescribeIdentityStore", "{\"IdentityStoreId\":\"store\"}")
+                .statusCode(400).body("__type", equalTo("ValidationException"));
+    }
+
     /**
      * The default account's IAM Identity Center instance holds its identity store, which an account outside that
      * account's organization cannot see, and a store no instance holds stays usable by any account. The refused
@@ -171,6 +229,8 @@ class IdentityStoreIntegrationTest {
                     .statusCode(400)
                     .body("__type", equalTo("ResourceNotFoundException"))
                     .body("ResourceType", equalTo("IDENTITY_STORE"));
+            json(outsider, "AWSIdentityStore.ListIdentityStores", "{}")
+                    .statusCode(200).body("IdentityStores", hasSize(0));
             json(outsider, "AWSIdentityStore.ListUsers", "{\"IdentityStoreId\":\"" + owned + "\"}")
                     .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
             json(outsider, "AWSIdentityStore.CreateUser",

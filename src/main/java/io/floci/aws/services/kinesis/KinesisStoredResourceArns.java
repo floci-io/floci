@@ -10,13 +10,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/** IAM's lookup of the tags Kinesis Data Streams holds on a stream or a consumer, for the {@code kinesis} namespace. */
+/**
+ * IAM's lookup of what Kinesis Data Streams holds, for the {@code kinesis} namespace: the tags of a stream or a
+ * consumer, the KMS key a stream is encrypted under, and the stream a shard iterator reads.
+ */
 @ApplicationScoped
 public class KinesisStoredResourceArns implements StoredResourceArns {
 
     private static final String NAMESPACE = "kinesis";
     private static final String STREAM = "stream/";
     private static final String CONSUMER = "/consumer/";
+    private static final String KEY_ID = "KeyId";
+    private static final String SHARD_ITERATOR = "ShardIterator";
 
     private final KinesisService kinesis;
     private final RegionResolver regionResolver;
@@ -36,6 +41,24 @@ public class KinesisStoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
+    }
+
+    /** The stream a {@code ShardIterator} reads, in the request's account; none for an iterator GetRecords refuses. */
+    @Override
+    public List<String> through(String member, String value, String region) {
+        return SHARD_ITERATOR.equals(member) ? kinesis.streamArnOfIterator(value, region).stream().toList() : List.of();
+    }
+
+    /** The KMS key a stream is encrypted under, as DescribeStream gives its {@code KeyId}, in the ARN's own account. */
+    @Override
+    public Optional<String> recorded(String arn, String member) {
+        if (!KEY_ID.equals(member) || !AwsArnUtils.isArnFor(arn, NAMESPACE)) {
+            return Optional.empty();
+        }
+        String resource = AwsArnUtils.parse(arn).resource();
+        return resource.startsWith(STREAM) && !resource.contains(CONSUMER)
+                ? kinesis.streamKeyInAccount(arn, resource.substring(STREAM.length()))
+                : Optional.empty();
     }
 
     /**

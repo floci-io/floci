@@ -3,7 +3,6 @@ package io.floci.aws.services.aps;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.aps.model.RequestReceipt;
 import io.floci.aws.services.aps.model.Scraper;
@@ -19,7 +18,6 @@ import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
-import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
@@ -60,15 +58,15 @@ public class ApsScraperController {
 
     @POST
     @Path("/scrapers")
-    public Response createScraper(@Context HttpHeaders headers, Map<String, Object> request) {
+    public Response createScraper(Map<String, Object> request) {
         ObjectNode checked = checked("CreateScraper", null, request);
-        Scraper scraper = service.createScraper(regionResolver.resolveRegion(headers), checked);
+        Scraper scraper = service.createScraper(regionResolver.getRegion(), checked);
         return Response.status(202).entity(mutation(scraper, true)).build();
     }
 
     @GET
     @Path("/scrapers")
-    public Response listScrapers(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+    public Response listScrapers(@Context UriInfo uriInfo,
                                  @QueryParam("nextToken") String nextToken,
                                  @QueryParam("maxResults") String maxResults) {
         Map<String, List<String>> filters = new LinkedHashMap<>();
@@ -84,12 +82,12 @@ public class ApsScraperController {
         if (nextToken != null) {
             members.put("nextToken", nextToken);
         }
-        Integer pageSize = Pagination.parseMaxResults(maxResults, "ValidationException");
+        Integer pageSize = ApsRequestShapes.maxResults(maxResults);
         if (pageSize != null) {
             members.put("maxResults", pageSize);
         }
         checked("ListScrapers", null, members);
-        PaginatedResult<Scraper> page = service.listScrapers(regionResolver.resolveRegion(headers), filters,
+        PaginatedResult<Scraper> page = service.listScrapers(regionResolver.getRegion(), filters,
                 pageSize, nextToken);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("scrapers", objectMapper.valueToTree(page.items().stream()
@@ -102,9 +100,9 @@ public class ApsScraperController {
 
     @GET
     @Path("/scrapers/{scraperId}")
-    public Response describeScraper(@Context HttpHeaders headers, @PathParam("scraperId") String scraperId) {
+    public Response describeScraper(@PathParam("scraperId") String scraperId) {
         checked("DescribeScraper", scraperId, null);
-        Scraper scraper = service.describeScraper(regionResolver.resolveRegion(headers), scraperId);
+        Scraper scraper = service.describeScraper(regionResolver.getRegion(), scraperId);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("scraper", description(scraper, true));
         return Response.ok(response).build();
@@ -112,20 +110,20 @@ public class ApsScraperController {
 
     @PUT
     @Path("/scrapers/{scraperId}")
-    public Response updateScraper(@Context HttpHeaders headers, @PathParam("scraperId") String scraperId,
+    public Response updateScraper(@PathParam("scraperId") String scraperId,
                                   Map<String, Object> request) {
         ObjectNode checked = checked("UpdateScraper", scraperId, request);
         checked.remove("scraperId");
-        Scraper scraper = service.updateScraper(regionResolver.resolveRegion(headers), scraperId, checked);
+        Scraper scraper = service.updateScraper(regionResolver.getRegion(), scraperId, checked);
         return Response.status(202).entity(mutation(scraper, true)).build();
     }
 
     @DELETE
     @Path("/scrapers/{scraperId}")
-    public Response deleteScraper(@Context HttpHeaders headers, @PathParam("scraperId") String scraperId,
+    public Response deleteScraper(@PathParam("scraperId") String scraperId,
                                   @QueryParam("clientToken") String clientToken) {
         checked("DeleteScraper", scraperId, clientToken == null ? null : Map.of("clientToken", clientToken));
-        Scraper scraper = service.deleteScraper(regionResolver.resolveRegion(headers), scraperId, clientToken);
+        Scraper scraper = service.deleteScraper(regionResolver.getRegion(), scraperId, clientToken);
         return Response.status(202).entity(mutation(scraper, false)).build();
     }
 
@@ -139,11 +137,10 @@ public class ApsScraperController {
 
     @GET
     @Path("/scrapers/{scraperId}/logging-configuration")
-    public Response describeScraperLoggingConfiguration(@Context HttpHeaders headers,
-                                                        @PathParam("scraperId") String scraperId) {
+    public Response describeScraperLoggingConfiguration(@PathParam("scraperId") String scraperId) {
         checked("DescribeScraperLoggingConfiguration", scraperId, null);
         ScraperLoggingConfiguration configuration = service.describeScraperLoggingConfiguration(
-                regionResolver.resolveRegion(headers), scraperId);
+                regionResolver.getRegion(), scraperId);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("status", status(configuration.getStatus(), configuration.getStatusReason()));
         response.put("scraperId", configuration.getScraperId());
@@ -155,11 +152,10 @@ public class ApsScraperController {
 
     @PUT
     @Path("/scrapers/{scraperId}/logging-configuration")
-    public Response updateScraperLoggingConfiguration(@Context HttpHeaders headers,
-                                                      @PathParam("scraperId") String scraperId,
+    public Response updateScraperLoggingConfiguration(@PathParam("scraperId") String scraperId,
                                                       Map<String, Object> request) {
         ObjectNode checked = checked("UpdateScraperLoggingConfiguration", scraperId, request);
-        RequestReceipt answer = service.updateScraperLoggingConfiguration(regionResolver.resolveRegion(headers),
+        RequestReceipt answer = service.updateScraperLoggingConfiguration(regionResolver.getRegion(),
                 scraperId, checked.path("loggingDestination").path("cloudWatchLogs").path("logGroupArn").asString(),
                 checked.get("scraperComponents"), textOrNull(checked, "clientToken"));
         ObjectNode response = objectMapper.createObjectNode();
@@ -169,12 +165,11 @@ public class ApsScraperController {
 
     @DELETE
     @Path("/scrapers/{scraperId}/logging-configuration")
-    public Response deleteScraperLoggingConfiguration(@Context HttpHeaders headers,
-                                                      @PathParam("scraperId") String scraperId,
+    public Response deleteScraperLoggingConfiguration(@PathParam("scraperId") String scraperId,
                                                       @QueryParam("clientToken") String clientToken) {
         checked("DeleteScraperLoggingConfiguration", scraperId,
                 clientToken == null ? null : Map.of("clientToken", clientToken));
-        service.deleteScraperLoggingConfiguration(regionResolver.resolveRegion(headers), scraperId, clientToken);
+        service.deleteScraperLoggingConfiguration(regionResolver.getRegion(), scraperId, clientToken);
         return Response.status(202).build();
     }
 

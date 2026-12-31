@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsEventStreamDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /** Splits an AWS event stream into its messages through {@link AwsEventStreamDecoder}, which checks their CRCs. */
 public final class EventStreamMessages {
@@ -27,5 +28,11 @@ public final class EventStreamMessages {
     public static List<Message> decode(byte[] stream) {
         return AwsEventStreamDecoder.decode(stream).stream()
                 .map(message -> new Message(message.headers(), message.payload())).toList();
+    }
+
+    /** The result of a SelectObjectContent response: the payloads of its Records events, joined. */
+    public static String records(List<Message> messages) {
+        return messages.stream().filter(message -> "Records".equals(message.type())).map(Message::text)
+                .collect(Collectors.joining());
     }
 }

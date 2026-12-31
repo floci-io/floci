@@ -1,0 +1,42 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/appsync/latest/devguide/security-authz.html"
+    ],
+    "fetcher": "tools/aws/fetch_appsync_graphql_permissions.py",
+    "retrieved": "2026-12-27",
+    "note": "The policies the guide's AWS_IAM authorization section gives a caller of a GraphQL API, each with the sentence before it."
+  },
+  "policies": [
+    {
+      "sentence": "If you want a role that has access to perform all data operations:",
+      "actions": [
+        "appsync:GraphQL"
+      ],
+      "resources": [
+        "arn:aws:appsync:us-west-2:123456789012:apis/YourGraphQLApiId/*"
+      ]
+    },
+    {
+      "sentence": "If you want to restrict access to just certain GraphQL operations, you can do this for the root Query, Mutation, and Subscription fields.",
+      "actions": [
+        "appsync:GraphQL"
+      ],
+      "resources": [
+        "arn:aws:appsync:us-west-2:123456789012:apis/YourGraphQLApiId/types/Query/fields/<Field-1>",
+        "arn:aws:appsync:us-west-2:123456789012:apis/YourGraphQLApiId/types/Query/fields/<Field-2>",
+        "arn:aws:appsync:us-west-2:123456789012:apis/YourGraphQLApiId/types/Mutation/fields/<Field-1>",
+        "arn:aws:appsync:us-west-2:123456789012:apis/YourGraphQLApiId/types/Subscription/fields/<Field-1>"
+      ]
+    },
+    {
+      "sentence": "The corresponding IAM policy for a role (that you could attach to an Amazon Cognito identity pool, for example) would look like the following:",
+      "actions": [
+        "appsync:GraphQL"
+      ],
+      "resources": [
+        "arn:aws:appsync:us-west-2:123456789012:apis/YourGraphQLApiId/types/Query/fields/posts"
+      ]
+    }
+  ]
+}

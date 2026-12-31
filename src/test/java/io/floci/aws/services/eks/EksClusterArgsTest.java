@@ -146,6 +146,8 @@ class EksClusterArgsTest {
             "authentication-token-webhook-config-file",
             "authentication-token-webhook-version",
             "authentication-token-webhook-cache-ttl",
+            "authorization-webhook-config-file",
+            "authorization-webhook-version",
             "service-account-issuer",
             "service-account-key-file",
             "service-account-signing-key-file",
@@ -188,6 +190,7 @@ class EksClusterArgsTest {
             "authorization-mode+=AlwaysAllow",
             "authorization-mode-=AlwaysAllow",
             "authorization-mode+",
+            "authorization-config=/custom/authz.yaml",
             "storage-backend=etcd3",
             "storage-backend+=etcd3",
             "etcd-servers=https://127.0.0.1:2379"

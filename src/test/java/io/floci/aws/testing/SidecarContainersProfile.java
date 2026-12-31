@@ -218,6 +218,8 @@ public class SidecarContainersProfile implements QuarkusTestProfile {
     /**
      * Skips the calling class or test without Docker, for one whose manager pulls the image it
      * needs itself, and removes what killed runs left behind, as {@link #requireDockerAndImage} does.
+     * The daemon version check has a 30-second deadline. Cleanup and image inspection wait for
+     * their separate Docker commands to finish.
      */
     public static void requireDocker() {
         Assumptions.assumeTrue(isDockerAvailable(), "Docker daemon must be available for sidecar integration tests");
@@ -270,7 +272,12 @@ public class SidecarContainersProfile implements QuarkusTestProfile {
     }
 
     private static boolean isDockerAvailable() {
-        return run("docker", "version", "--format", "{{.Server.Version}}");
+        try {
+            return DockerAvailability.isAvailable();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while probing Docker", e);
+        }
     }
 
     private static boolean imageUsable(String image) {

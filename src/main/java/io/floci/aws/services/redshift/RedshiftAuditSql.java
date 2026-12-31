@@ -249,7 +249,7 @@ public final class RedshiftAuditSql {
         return tokens(sql, false);
     }
 
-    private static List<Token> tokens(String sql, boolean ordinaryStringEscapes) {
+    public static List<Token> tokens(String sql, boolean ordinaryStringEscapes) {
         List<Token> tokens = new ArrayList<>();
         int i = 0;
         while (i < sql.length()) {
@@ -335,7 +335,10 @@ public final class RedshiftAuditSql {
         return i;
     }
 
-    private static String dollarDelimiter(String sql, int start) {
+    public static String dollarDelimiter(String sql, int start) {
+        if (start < 0 || start >= sql.length() || sql.charAt(start) != '$') {
+            return null;
+        }
         int i = start + 1;
         if (i < sql.length() && sql.charAt(i) == '$') {
             return "$$";

@@ -46,13 +46,13 @@ public class AppSyncDataSourceInvokers {
      */
     public Object invoke(DataSource dataSource, Object request, String region) {
         AppSyncDataSourceInvoker invoker = invokerFor(dataSource);
-        authorizer.authorize(dataSource, request, region);
+        authorizer.authorize(dataSource, region);
         return invoker.invoke(dataSource, request, region);
     }
 
     public Object invokeVtl(DataSource dataSource, Object request, String region) {
         AppSyncDataSourceInvoker invoker = invokerFor(dataSource);
-        authorizer.authorize(dataSource, request, region);
+        authorizer.authorize(dataSource, region);
         return invoker.invokeVtl(dataSource, request, region);
     }
 

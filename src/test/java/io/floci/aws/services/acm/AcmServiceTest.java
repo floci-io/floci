@@ -243,7 +243,7 @@ class AcmServiceTest {
         when(providers.iterator()).thenAnswer(call -> List.of(provider).iterator());
         service.referenceProviders = providers;
         ObjectMapper mapper = JacksonConfig.jsonMapper();
-        AcmJsonHandler handler = new AcmJsonHandler(service, mapper);
+        AcmJsonHandler handler = new AcmJsonHandler(service, null, mapper);
         JsonNode response = (JsonNode) handler.handle("ListCertificates", mapper.createObjectNode(), REGION).getEntity();
         Map<String, Boolean> uses = new HashMap<>();
         response.path("CertificateSummaryList").forEach(row -> uses.put(row.path("CertificateArn").asString(),
@@ -531,7 +531,7 @@ class AcmServiceTest {
         AcmService pending = newService(-1);
         String arn = pending.requestCertificate("get-pending.example.test", List.of(), ValidationMethod.DNS, null,
                 KeyAlgorithm.RSA_2048, null, null, null, REGION).getArn();
-        AcmJsonHandler handler = new AcmJsonHandler(pending, new ObjectMapper());
+        AcmJsonHandler handler = new AcmJsonHandler(pending, null, new ObjectMapper());
 
         AwsException failure = assertThrows(AwsException.class, () -> handler.handle("GetCertificate",
                 new ObjectMapper().createObjectNode().put("CertificateArn", arn), REGION));

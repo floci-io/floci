@@ -18,6 +18,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 @QuarkusTest
 class LambdaDeadLetterQueueIntegrationTest {
@@ -68,6 +69,7 @@ class LambdaDeadLetterQueueIntegrationTest {
 
         assertEquals(1, messages.size(), "DLQ should receive exactly 1 message");
         Message message = messages.get(0);
+        assertNull(message.getDeadLetterQueueSourceArn());
         assertEquals("{\"probe\":1,\"message\":\"hello\"}", message.getBody());
         assertNotNull(message.getMessageAttributes());
         assertThat(message.getMessageAttributes().get("RequestID").getStringValue(), equalTo("test-req-123"));

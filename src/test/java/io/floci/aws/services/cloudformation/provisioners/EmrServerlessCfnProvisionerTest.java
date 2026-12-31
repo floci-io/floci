@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.tags;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -111,15 +112,6 @@ class EmrServerlessCfnProvisionerTest {
         } catch (JacksonException e) {
             throw new IllegalArgumentException(text, e);
         }
-    }
-
-    /** Tags in the order given, as key, value, key, value. */
-    private static Map<String, String> tags(String... keysAndValues) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (int i = 0; i < keysAndValues.length; i += 2) {
-            tags.put(keysAndValues[i], keysAndValues[i + 1]);
-        }
-        return tags;
     }
 
     /** What ListTagsForResource answers for application {@link #ID}, the first time and then every time after. */

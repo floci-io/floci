@@ -22,6 +22,14 @@ public class Snapshot {
     private boolean encrypted;
     private String region;
     private List<Tag> tags = new ArrayList<>();
+    /**
+     * Whether Floci keeps the volume's data for this snapshot, so a volume made from it starts with that data. False
+     * for a snapshot taken without volume block devices, of an instance's root volume, or by CreateImage, and for
+     * every record stored before snapshots held data: a volume made from one of those starts empty.
+     */
+    private boolean holdsData;
+    /** Why the snapshot is in the {@code error} state; null otherwise. */
+    private String stateMessage;
 
     public Snapshot() {}
 
@@ -57,4 +65,8 @@ public class Snapshot {
 
     public List<Tag> getTags() { return tags; }
     public void setTags(List<Tag> tags) { this.tags = tags; }
+    public boolean isHoldsData() { return holdsData; }
+    public void setHoldsData(boolean holdsData) { this.holdsData = holdsData; }
+    public String getStateMessage() { return stateMessage; }
+    public void setStateMessage(String stateMessage) { this.stateMessage = stateMessage; }
 }

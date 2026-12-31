@@ -15,8 +15,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.crypto.Cipher;
+import javax.crypto.KEM;
 import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.PSource;
 import javax.crypto.spec.SecretKeySpec;
@@ -64,6 +66,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class KmsIntegrationTest {
 
     private static final String KMS_CONTENT_TYPE = "application/x-amz-json-1.1";
+    /** What follows the refused value in the message of a KeySpec outside the model's enum. */
+    private static final String KEY_SPEC_REFUSED = "' at 'keySpec' failed to satisfy constraint: "
+            + "Member must satisfy enum value set: [RSA_2048, RSA_3072, RSA_4096, ECC_NIST_P256, ECC_NIST_P384, "
+            + "ECC_NIST_P521, ECC_SECG_P256K1, ECC_NIST_EDWARDS25519, SYMMETRIC_DEFAULT, HMAC_224, HMAC_256, "
+            + "HMAC_384, HMAC_512, SM2, ML_DSA_44, ML_DSA_65, ML_DSA_87, ML_KEM_512, ML_KEM_768, ML_KEM_1024]";
+    /** As above, for a KeyPairSpec. */
+    private static final String KEY_PAIR_SPEC_REFUSED = "' at 'keyPairSpec' failed to satisfy constraint: "
+            + "Member must satisfy enum value set: [RSA_2048, RSA_3072, RSA_4096, ECC_NIST_P256, ECC_NIST_P384, "
+            + "ECC_NIST_P521, ECC_SECG_P256K1, SM2, ECC_NIST_EDWARDS25519, ML_KEM_512, ML_KEM_768, ML_KEM_1024, "
+            + "ML_DSA_44, ML_DSA_65, ML_DSA_87]";
     /** Reads JSON numbers as exact decimals rather than floats. */
     private static final JsonPathConfig EXACT_NUMBERS = new JsonPathConfig(JsonPathConfig.NumberReturnType.BIG_DECIMAL);
 
@@ -151,6 +163,49 @@ class KmsIntegrationTest {
                 () -> kmsService.createKey("path mismatch", null, null, policy, Map.of(), null, "us-east-1"));
 
         assertEquals("MalformedPolicyDocumentException", error.getErrorCode());
+    }
+
+    @Test
+    void updatePrimaryRegionAnswersNoBodyAndDescribeKeyShowsTheChange() {
+        String keyId = kms("us-east-1", "CreateKey", "{\"MultiRegion\": true}")
+                .statusCode(200).extract().path("KeyMetadata.KeyId");
+        kms("us-east-1", "ReplicateKey", "{\"KeyId\": \"" + keyId + "\", \"ReplicaRegion\": \"us-west-2\"}")
+                .statusCode(200);
+
+        kms("us-east-1", "UpdatePrimaryRegion", "{\"KeyId\": \"" + keyId + "\", \"PrimaryRegion\": \"us-west-2\"}")
+                .statusCode(200).body(emptyString());
+
+        for (String region : new String[] {"us-east-1", "us-west-2"}) {
+            String configuration = "KeyMetadata.MultiRegionConfiguration.";
+            kms(region, "DescribeKey", "{\"KeyId\": \"" + keyId + "\"}")
+                    .statusCode(200)
+                    .body(configuration + "MultiRegionKeyType",
+                            equalTo("us-west-2".equals(region) ? "PRIMARY" : "REPLICA"))
+                    .body(configuration + "PrimaryKey.Region", equalTo("us-west-2"))
+                    .body(configuration + "ReplicaKeys.Region", equalTo(List.of("us-east-1")));
+        }
+    }
+
+    @Test
+    void updatePrimaryRegionRefusesAPrimaryRegionTheModelDoes() {
+        String request = "{\"KeyId\": \"mrk-1234abcd12ab34cd56ef1234567890ab\"%s}";
+        kms("us-east-1", "UpdatePrimaryRegion", request.formatted(""))
+                .statusCode(400).body("__type", equalTo("ValidationException"));
+        kms("us-east-1", "UpdatePrimaryRegion", request.formatted(", \"PrimaryRegion\": \"west\""))
+                .statusCode(400).body("__type", equalTo("ValidationException"));
+        kms("us-east-1", "UpdatePrimaryRegion", request.formatted(", \"PrimaryRegion\": 2"))
+                .statusCode(400).body("__type", equalTo("SerializationException"));
+    }
+
+    private static ValidatableResponse kms(String region, String action, String body) {
+        return given()
+                .contentType(KMS_CONTENT_TYPE)
+                .header("X-Amz-Target", "TrentService." + action)
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=AKID/20260904/" + region + "/kms/aws4_request")
+                .body(body)
+            .when()
+                .post("/")
+            .then();
     }
 
     @Test
@@ -562,7 +617,7 @@ class KmsIntegrationTest {
     }
 
     @Test
-    void generateRandomWithRecipientReturnsError() {
+    void generateRandomWithARecipientHoldingNoDocumentReturnsError() {
         given()
             .header("X-Amz-Target", "TrentService.GenerateRandom")
             .contentType(KMS_CONTENT_TYPE)
@@ -732,6 +787,42 @@ class KmsIntegrationTest {
                     .body("PendingWindowInDays", equalTo(days == null ? 30 : days))
                     .body("DeletionDate", notNullValue());
         }
+    }
+
+    @Test
+    void aPrimaryKeyWithAReplicaAnswersNoDeletionDate() {
+        String keyId = kms("us-east-1", "CreateKey", "{\"MultiRegion\":true}")
+                .statusCode(200).extract().path("KeyMetadata.KeyId");
+        kms("us-east-1", "ReplicateKey", "{\"KeyId\":\"" + keyId + "\",\"ReplicaRegion\":\"us-west-2\"}")
+                .statusCode(200);
+
+        kms("us-east-1", "ScheduleKeyDeletion", "{\"KeyId\":\"" + keyId + "\",\"PendingWindowInDays\":7}")
+                .statusCode(200)
+                .body("KeyState", equalTo("PendingReplicaDeletion"))
+                .body("PendingWindowInDays", equalTo(7))
+                .body("$", not(hasKey("DeletionDate")));
+        kms("us-east-1", "DescribeKey", "{\"KeyId\":\"" + keyId + "\"}")
+                .statusCode(200)
+                .body("KeyMetadata.KeyState", equalTo("PendingReplicaDeletion"))
+                .body("KeyMetadata.PendingDeletionWindowInDays", equalTo(7))
+                .body("KeyMetadata", not(hasKey("DeletionDate")));
+    }
+
+    @Test
+    void cancellingADeletionLeavesTheKeyDisabled() {
+        String keyId = kms("us-east-1", "CreateKey", "{}").statusCode(200).extract().path("KeyMetadata.KeyId");
+        String key = "{\"KeyId\":\"" + keyId + "\"}";
+        kms("us-east-1", "ScheduleKeyDeletion", key).statusCode(200);
+
+        kms("us-east-1", "CancelKeyDeletion", key).statusCode(200);
+        kms("us-east-1", "DescribeKey", key)
+                .statusCode(200)
+                .body("KeyMetadata.KeyState", equalTo("Disabled"))
+                .body("KeyMetadata.Enabled", equalTo(false))
+                .body("KeyMetadata", not(hasKey("DeletionDate")));
+        kms("us-east-1", "CancelKeyDeletion", key)
+                .statusCode(400)
+                .body("__type", equalTo("KMSInvalidStateException"));
     }
 
     @Test
@@ -1761,7 +1852,8 @@ class KmsIntegrationTest {
     }
 
     @Test
-    void retireGrantReturnsNotFoundForInvalidToken() {
+    void retireGrantReturnsInvalidGrantTokenForInvalidToken() {
+        // As AWS refuses a grant token KMS didn't give (measured).
         given()
                 .header("X-Amz-Target", "TrentService.RetireGrant")
                 .contentType(KMS_CONTENT_TYPE)
@@ -1769,7 +1861,8 @@ class KmsIntegrationTest {
                 .when().post("/")
                 .then()
                 .statusCode(400)
-                .body("__type", equalTo("NotFoundException"));
+                .body("__type", equalTo("InvalidGrantTokenException"))
+                .body("$", not(hasKey("message")));
     }
 
     @Test
@@ -1800,6 +1893,9 @@ class KmsIntegrationTest {
             "ML_DSA_44, SIGN_VERIFY, SigningAlgorithms, ML_DSA_SHAKE_256",
             "ML_DSA_65, SIGN_VERIFY, SigningAlgorithms, ML_DSA_SHAKE_256",
             "ML_DSA_87, SIGN_VERIFY, SigningAlgorithms, ML_DSA_SHAKE_256",
+            "ML_KEM_512, ENCAPSULATE_DECAPSULATE, EncapsulationAlgorithms, ML_KEM",
+            "ML_KEM_768, ENCAPSULATE_DECAPSULATE, EncapsulationAlgorithms, ML_KEM",
+            "ML_KEM_1024, ENCAPSULATE_DECAPSULATE, EncapsulationAlgorithms, ML_KEM",
             "HMAC_224, GENERATE_VERIFY_MAC, MacAlgorithms, HMAC_SHA_224",
             "HMAC_256, GENERATE_VERIFY_MAC, MacAlgorithms, HMAC_SHA_256",
             "HMAC_384, GENERATE_VERIFY_MAC, MacAlgorithms, HMAC_SHA_384",
@@ -1909,7 +2005,14 @@ class KmsIntegrationTest {
             "ML_DSA_87, ENCRYPT_DECRYPT, 400",
             "ML_DSA_87, SIGN_VERIFY, 200",
             "ML_DSA_87, GENERATE_VERIFY_MAC, 400",
-            "ML_DSA_87, KEY_AGREEMENT, 400"
+            "ML_DSA_87, KEY_AGREEMENT, 400",
+            "ML_DSA_87, ENCAPSULATE_DECAPSULATE, 400",
+
+            "ML_KEM_768, ENCRYPT_DECRYPT, 400",
+            "ML_KEM_768, SIGN_VERIFY, 400",
+            "ML_KEM_768, GENERATE_VERIFY_MAC, 400",
+            "ML_KEM_768, KEY_AGREEMENT, 400",
+            "ML_KEM_768, ENCAPSULATE_DECAPSULATE, 200"
     })
     void createKeyWithCombinations(String keySpec, String keyUsage, int expectedStatusCode) {
         given()
@@ -1951,9 +2054,8 @@ class KmsIntegrationTest {
     }
 
     /**
-     * AWS accepts KEY_AGREEMENT for NIST-standard ECC key specs at CreateKey, even though
-     * Floci has no DeriveSharedSecret operation yet. Matching AWS at the CreateKey boundary
-     * is deliberate; this guards against an over-broad tightening.
+     * AWS accepts KEY_AGREEMENT for NIST-standard ECC key specs at CreateKey, as DeriveSharedSecret
+     * needs; this guards against an over-broad tightening.
      */
     @Test
     void createKeyAllowsKeyAgreementForNistEccSpecs() {
@@ -2709,9 +2811,12 @@ class KmsIntegrationTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "GenerateDataKey|\"KeySpec\":\"FOO\"|Value 'FOO' at 'keySpec' failed to satisfy constraint: Member must satisfy enum value set: [RSA_2048, RSA_3072, RSA_4096, ECC_NIST_P256, ECC_NIST_P384, ECC_NIST_P521, ECC_SECG_P256K1, ECC_NIST_EDWARDS25519, SYMMETRIC_DEFAULT, HMAC_224, HMAC_256, HMAC_384, HMAC_512, SM2, ML_DSA_44, ML_DSA_65, ML_DSA_87]",
-            "GenerateDataKey|\"KeySpec\":\"RSA_2048\"|Value 'RSA_2048' at 'keySpec' failed to satisfy constraint: Member must satisfy enum value set: [RSA_2048, RSA_3072, RSA_4096, ECC_NIST_P256, ECC_NIST_P384, ECC_NIST_P521, ECC_SECG_P256K1, ECC_NIST_EDWARDS25519, SYMMETRIC_DEFAULT, HMAC_224, HMAC_256, HMAC_384, HMAC_512, SM2, ML_DSA_44, ML_DSA_65, ML_DSA_87]",
-            "GenerateDataKeyWithoutPlaintext|\"KeySpec\":\"FOO\"|Value 'FOO' at 'keySpec' failed to satisfy constraint: Member must satisfy enum value set: [RSA_2048, RSA_3072, RSA_4096, ECC_NIST_P256, ECC_NIST_P384, ECC_NIST_P521, ECC_SECG_P256K1, ECC_NIST_EDWARDS25519, SYMMETRIC_DEFAULT, HMAC_224, HMAC_256, HMAC_384, HMAC_512, SM2, ML_DSA_44, ML_DSA_65, ML_DSA_87]",
+            "GenerateDataKey|\"KeySpec\":\"FOO\"|Value 'FOO"
+                    + KEY_SPEC_REFUSED,
+            "GenerateDataKey|\"KeySpec\":\"RSA_2048\"|Value 'RSA_2048"
+                    + KEY_SPEC_REFUSED,
+            "GenerateDataKeyWithoutPlaintext|\"KeySpec\":\"FOO\"|Value 'FOO"
+                    + KEY_SPEC_REFUSED,
             "GenerateDataKey|\"NumberOfBytes\":0|Value '0' at 'numberOfBytes' failed to satisfy constraint: Member must have value greater than or equal to 1",
             "GenerateDataKey|\"NumberOfBytes\":1025|Value '1025' at 'numberOfBytes' failed to satisfy constraint: Member must have value less than or equal to 1024",
     })
@@ -2793,7 +2898,8 @@ class KmsIntegrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"RSA_2048", "RSA_4096", "ECC_NIST_P256", "ECC_NIST_P521", "ECC_SECG_P256K1", "ECC_NIST_EDWARDS25519"})
+    @CsvSource({"RSA_2048", "RSA_4096", "ECC_NIST_P256", "ECC_NIST_P521", "ECC_SECG_P256K1", "ECC_NIST_EDWARDS25519",
+            "ML_KEM_768"})
     void generateDataKeyPairEncryptsItsPrivateKeyUnderTheKmsKey(String keyPairSpec) {
         String keyArn = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
 
@@ -2883,8 +2989,10 @@ class KmsIntegrationTest {
     @CsvSource(delimiter = '|', value = {
             "GenerateDataKeyPair||Value null at 'keyPairSpec' failed to satisfy constraint: Member must not be null",
             "GenerateDataKeyPairWithoutPlaintext||Value null at 'keyPairSpec' failed to satisfy constraint: Member must not be null",
-            "GenerateDataKeyPair|,\"KeyPairSpec\":\"AES_256\"|Value 'AES_256' at 'keyPairSpec' failed to satisfy constraint: Member must satisfy enum value set: [RSA_2048, RSA_3072, RSA_4096, ECC_NIST_P256, ECC_NIST_P384, ECC_NIST_P521, ECC_SECG_P256K1, SM2, ECC_NIST_EDWARDS25519]",
-            "GenerateDataKeyPairWithoutPlaintext|,\"KeyPairSpec\":\"HMAC_256\"|Value 'HMAC_256' at 'keyPairSpec' failed to satisfy constraint: Member must satisfy enum value set: [RSA_2048, RSA_3072, RSA_4096, ECC_NIST_P256, ECC_NIST_P384, ECC_NIST_P521, ECC_SECG_P256K1, SM2, ECC_NIST_EDWARDS25519]",
+            "GenerateDataKeyPair|,\"KeyPairSpec\":\"AES_256\"|Value 'AES_256"
+                    + KEY_PAIR_SPEC_REFUSED,
+            "GenerateDataKeyPairWithoutPlaintext|,\"KeyPairSpec\":\"HMAC_256\"|Value 'HMAC_256"
+                    + KEY_PAIR_SPEC_REFUSED,
     })
     void generateDataKeyPairValidatesItsKeyPairSpecBeforeLookingUpTheKey(String operation, String member, String error) {
         List<String> keysBefore = listKeyIds();
@@ -3286,6 +3394,7 @@ class KmsIntegrationTest {
         String policy = callKms("GetKeyPolicy", "{\"KeyId\":\"%s\"}".formatted(keyArn))
                 .then().statusCode(200)
                 .body("PolicyName", equalTo("default"))
+                .body("Policy", containsString("\"Id\":\"key-default-1\""))
                 .extract().path("Policy");
 
         callKms("GetKeyPolicy", "{\"KeyId\":\"%s\",\"PolicyName\":\"default\"}".formatted(keyArn))
@@ -3915,6 +4024,75 @@ class KmsIntegrationTest {
 
     private static List<String> listKeyIds() {
         return callKms("ListKeys", "{}").then().statusCode(200).extract().jsonPath().getList("Keys.KeyId");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ML_KEM_512", "ML_KEM_768", "ML_KEM_1024"})
+    void decapsulateAnswersTheSecretEncapsulatedInAndOutsideKms(String keySpec) throws Exception {
+        String keyArn = createKeyArn(keySpec, "ENCAPSULATE_DECAPSULATE");
+
+        JsonPath encapsulated = callKms("Encapsulate", encapsulation(keyArn, ""))
+                .then().statusCode(200)
+                .body("KeyId", equalTo(keyArn))
+                .body("EncapsulationAlgorithm", equalTo("ML_KEM"))
+                .extract().jsonPath();
+        assertDecapsulates(keyArn, encapsulated.getString("SharedSecretCiphertextBlob"),
+                encapsulated.getString("SharedSecret"));
+
+        String publicKey = callKms("GetPublicKey", "{\"KeyId\":\"%s\"}".formatted(keyArn))
+                .then().statusCode(200).extract().path("PublicKey");
+        KEM.Encapsulated outside = KEM.getInstance("ML-KEM").newEncapsulator(KeyFactory.getInstance("ML-KEM")
+                .generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(publicKey)))).encapsulate();
+        assertDecapsulates(keyArn, Base64.getEncoder().encodeToString(outside.encapsulation()),
+                Base64.getEncoder().encodeToString(outside.key().getEncoded()));
+    }
+
+    @Test
+    void encapsulateAndDecapsulateAnswerTheirErrors() {
+        String keyArn = createKeyArn("ML_KEM_768", "ENCAPSULATE_DECAPSULATE");
+        String shortCiphertext = ",\"SharedSecretCiphertextBlob\":\"%s\""
+                .formatted(Base64.getEncoder().encodeToString(new byte[768]));
+
+        assertKmsError("Decapsulate", encapsulation(keyArn, shortCiphertext), "InvalidCiphertextException");
+        assertKmsError("Decapsulate", encapsulation(keyArn, ""), "ValidationException");
+        assertKmsError("Encapsulate", encapsulation(createKeyArn("ML_DSA_44", "SIGN_VERIFY"), ""),
+                "InvalidKeyUsageException");
+        assertKmsError("Encapsulate", encapsulation(UUID.randomUUID().toString(), ""), "NotFoundException");
+        callKms("DisableKey", "{\"KeyId\":\"%s\"}".formatted(keyArn)).then().statusCode(200);
+        assertKmsError("Encapsulate", encapsulation(keyArn, ""), "DisabledException");
+    }
+
+    @Test
+    void anMlKemDataKeyPairWithoutPlaintextGivesItsPrivateKeyEncryptedOnly() {
+        String wrappingArn = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+
+        String ciphertext = callKms("GenerateDataKeyPairWithoutPlaintext",
+                "{\"KeyId\":\"%s\",\"KeyPairSpec\":\"ML_KEM_768\"}".formatted(wrappingArn))
+                .then().statusCode(200)
+                .body("KeyPairSpec", equalTo("ML_KEM_768"))
+                .body("PublicKey", notNullValue())
+                .body("PrivateKeyPlaintext", nullValue())
+                .extract().path("PrivateKeyCiphertextBlob");
+
+        callKms("Decrypt", "{\"CiphertextBlob\":\"%s\"}".formatted(ciphertext))
+                .then().statusCode(200)
+                .body("KeyId", equalTo(wrappingArn))
+                .body("Plaintext", notNullValue());
+    }
+
+    private static String encapsulation(String keyId, String members) {
+        return "{\"KeyId\":\"%s\",\"EncapsulationAlgorithm\":\"ML_KEM\"%s}".formatted(keyId, members);
+    }
+
+    private static void assertDecapsulates(String keyArn, String ciphertext, String secret) {
+        callKms("Decapsulate", encapsulation(keyArn, ",\"SharedSecretCiphertextBlob\":\"%s\"".formatted(ciphertext)))
+                .then().statusCode(200)
+                .body("KeyId", equalTo(keyArn))
+                .body("SharedSecret", equalTo(secret));
+    }
+
+    private static void assertKmsError(String operation, String request, String code) {
+        callKms(operation, request).then().statusCode(400).body("__type", equalTo(code));
     }
 
     private static String createKeyArn(String keySpec, String keyUsage) {

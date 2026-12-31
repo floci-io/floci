@@ -32,9 +32,13 @@ public final class SlowVerificationCodeStore extends InMemoryStorage<String, Ver
 
     @Override
     public Optional<VerificationCode> get(String key) {
-        Optional<VerificationCode> read = super.get(key).map(code -> new VerificationCode(code.getUserPoolId(),
-                code.getUsername(), code.getPurpose(), code.getCodeHash(), code.getSalt(), code.getIssuedAt(),
-                code.getExpiresAt(), code.getAttemptsRemaining(), code.isConsumed()));
+        Optional<VerificationCode> read = super.get(key).map(code -> {
+            VerificationCode copy = new VerificationCode(code.getUserPoolId(), code.getUsername(), code.getPurpose(),
+                    code.getCodeHash(), code.getSalt(), code.getIssuedAt(), code.getExpiresAt(),
+                    code.getAttemptsRemaining(), code.isConsumed());
+            copy.setDestination(code.getDestination());
+            return copy;
+        });
         pause();
         return read;
     }

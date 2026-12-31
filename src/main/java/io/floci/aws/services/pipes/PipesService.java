@@ -319,14 +319,10 @@ public class PipesService implements TagHandler, ResourceProvider {
 
     private String listScope(String region, String namePrefix, String sourcePrefix, String targetPrefix,
                              DesiredState desiredState, PipeState currentState) {
-        String[] parts = {regionResolver.getAccountId(), region, namePrefix, sourcePrefix, targetPrefix,
+        return Pagination.lengthPrefixedScope("pipes:ListPipes", ":",
+                regionResolver.getAccountId(), region, namePrefix, sourcePrefix, targetPrefix,
                 desiredState == null ? null : desiredState.name(),
-                currentState == null ? null : currentState.name()};
-        StringBuilder scope = new StringBuilder("pipes:ListPipes");
-        for (String part : parts) {
-            scope.append(':').append(part == null ? "-1:" : part.length() + ":" + part);
-        }
-        return scope.toString();
+                currentState == null ? null : currentState.name());
     }
 
     public synchronized Pipe startPipe(String name, String region) {

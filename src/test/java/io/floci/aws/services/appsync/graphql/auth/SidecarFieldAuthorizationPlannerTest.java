@@ -4,17 +4,20 @@ import io.floci.aws.services.appsync.GraphqlSidecarClient.DenyField;
 import io.floci.aws.services.appsync.GraphqlSidecarClient.PlanResult;
 import io.floci.aws.services.appsync.GraphqlSidecarClient.PlannedDirective;
 import io.floci.aws.services.appsync.GraphqlSidecarClient.PlannedField;
+import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
 import io.floci.aws.services.appsync.model.AdditionalAuthenticationProvider;
 import io.floci.aws.services.appsync.model.AuthenticationType;
 import io.floci.aws.services.appsync.model.GraphqlApi;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -37,7 +40,7 @@ class SidecarFieldAuthorizationPlannerTest {
     @BeforeEach
     void setUp() {
         iamAuthValidator = mock(IamAuthValidator.class);
-        when(iamAuthValidator.isFieldDenied(anyString(), anyString())).thenReturn(false);
+        when(iamAuthValidator.isDenied(anyString(), anyString())).thenReturn(false);
         planner = new SidecarFieldAuthorizationPlanner(iamAuthValidator);
     }
 
@@ -161,6 +164,60 @@ class SidecarFieldAuthorizationPlannerTest {
                 AuthenticationType.AWS_LAMBDA, Set.of(arn), api, null, "us-east-1", "000000000000");
 
         assertDenied(planner.planDenyFields(plan, ctx));
+    }
+
+    /** The guide's policy "to restrict access to getting all posts" names the root field posts, not what it returns. */
+    @Test
+    void aPolicyOnARootFieldAllowsWhatItReturnsAndNoOtherRootField() {
+        PlanResult plan = new PlanResult("QUERY", List.of(field("Query", "posts", List.of(), List.of()),
+                field("Post", "title", List.of(), List.of()), field("Query", "secret", List.of(), List.of())));
+        AppSyncAuthContext caller = iamContext(api(AuthenticationType.AWS_IAM));
+        allowOnly("types/Query/fields/posts");
+
+        planner.requirePermission(plan, caller);
+        List<DenyField> denied = planner.planDenyFields(plan, caller);
+
+        assertDenied(denied);
+        assertEquals("Not Authorized to access secret on type Query", denied.getFirst().message());
+    }
+
+    @Test
+    void aCallerAllowedNoRootFieldOfTheQueryIsRefusedTheRequest() {
+        AppSyncAuthContext caller = iamContext(api(AuthenticationType.AWS_IAM));
+        allowOnly("types/Mutation/fields/addPost");
+        PlanResult plan = new PlanResult("QUERY", List.of(field("Query", "posts", List.of(), List.of()),
+                field("Post", "title", List.of(), List.of())));
+
+        for (PlanResult refused : Arrays.asList(plan, new PlanResult(null, List.of()), null)) {
+            AppSyncTransportException refusal = assertThrows(AppSyncTransportException.class,
+                    () -> planner.requirePermission(refused, caller));
+            assertEquals(401, refusal.getHttpStatus());
+            assertEquals("UnauthorizedException", refusal.getErrorType());
+            assertEquals("Permission denied", refusal.getMessage());
+        }
+        planner.requirePermission(plan(field("Mutation", "addPost", List.of(), List.of())), caller);
+        planner.requirePermission(plan, apiKeyContext(api(AuthenticationType.API_KEY)));
+    }
+
+    @Test
+    void theRootTypeIsTheOneTheSchemaNames() {
+        PlanResult plan = new PlanResult("QUERY", List.of(field("RootQuery", "posts", List.of(), List.of()),
+                field("Query", "text", List.of(), List.of()), field("RootQuery", "secret", List.of(), List.of()),
+                field("Subscription", "plan", List.of(), List.of())));
+        AppSyncAuthContext caller = iamContext(api(AuthenticationType.AWS_IAM));
+        allowOnly("types/RootQuery/fields/posts");
+
+        planner.requirePermission(plan, caller);
+        assertEquals(List.of("secret"), planner.planDenyFields(plan, caller).stream().map(DenyField::fieldName).toList());
+
+        allowOnly("types/Query/fields/text");
+        assertThrows(AppSyncTransportException.class, () -> planner.requirePermission(plan, caller));
+    }
+
+    private void allowOnly(String resource) {
+        when(iamAuthValidator.isDenied(anyString(), anyString())).thenReturn(true);
+        when(iamAuthValidator.isDenied("test", "arn:aws:appsync:us-east-1:000000000000:apis/api-1/" + resource))
+                .thenReturn(false);
     }
 
     @Test

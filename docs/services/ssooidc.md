@@ -23,7 +23,7 @@ Floci emulates the IAM Identity Center OIDC registration and token endpoints use
 
 `CreateToken` supports all three AWS-documented public-client grants. Device authorization can be completed locally by visiting the returned `/device?user_code=...` URL. Authorization Code uses the local `/authorize` endpoint with PKCE S256 and registered redirect URIs. Portal-capable local authorization never trusts a caller-selected identity: configure `FLOCI_SERVICES_SSOOIDC_LOCAL_PRINCIPAL_ID` to bind these local authorization helpers to one Identity Store principal. A mismatched `principal_id` is rejected, and when no local principal is configured the resulting public OIDC session is not associated with a Portal identity. Floci issues one-hour access tokens and 30-day refresh tokens as emulator defaults; the public API documentation does not define fixed lifetimes for these values. The `scope` request is intentionally ignored because AWS states that this operation always grants the scopes configured during client registration.
 
-`CreateTokenWithIAM` requires SigV4 and reads the application's IAM authentication method, OAuth grants, and access scopes from the SSO Admin service. ActorPolicy evaluation honors explicit deny and supports wildcard or account/root principals that Floci can resolve from the signing credential. Role- and user-specific principal ARNs are denied because the current request context retains account and Region but not the exact signing principal ARN. Token Exchange requires a token issued to a different IAM application and an authorized target on one of the subject token's scopes.
+`CreateTokenWithIAM` requires SigV4 and reads the application's IAM authentication method, OAuth grants, and access scopes from the SSO Admin service. The application's ActorPolicy is evaluated as any resource-based policy is, for the IAM role session, user or account root that signed the request, whether or not IAM enforcement is on: a policy naming a role lets that role's sessions create tokens, an explicit deny wins, and conditions on the caller are read. An application with no ActorPolicy, or one whose `Version` is not `2012-10-17`, refuses every caller. Token Exchange requires a token issued to a different IAM application and an authorized target on one of the subject token's scopes.
 
 JWT Bearer takes an assertion as the IAM Identity Center User Guide requires of a [trusted token issuer](https://docs.aws.amazon.com/singlesignon/latest/userguide/using-apps-with-trusted-token-issuer.html)'s tokens: a JWT signed with RS256 that carries `iss`, `sub`, `aud` and `exp`. Its `iss` must be the `IssuerUrl` of a trusted token issuer the grant lists, its `aud` one of the audiences the grant gives that issuer, and its signature must verify with the keys the issuer publishes, which Floci finds through OIDC discovery at `IssuerUrl`. The guide names no `kid` rule, so an assertion with no `kid` is verified with the issuer's key when its key set holds exactly one key (see [JWT signing keys](api-gateway.md#jwt-signing-keys)). An expired assertion is refused with `ExpiredTokenException`, and any other that fails with `InvalidGrantException`. The issuer is fetched under the [JWT issuer network policy](api-gateway.md#jwt-issuer-network-policy), so one on a local or private address needs `FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS=true`. Identity Center also refuses an assertion whose `jti` it has already exchanged; Floci does not yet.
 
@@ -39,8 +39,12 @@ checks for its operation, from the generated tables: `CreateTokenWithIAM`, and a
 `RegisterClient`, `StartDeviceAuthorization` and `CreateToken` are operations AWS serves without credentials, so the
 `aws sso login` flow stays unsigned and unchecked.
 
-Not checked yet: `CreateTokenWithIAM` is checked on `*` rather than the application its `clientId` gives, whose ARN is
-of the `sso` service.
+`CreateTokenWithIAM` is checked on the application its `clientId` names, which botocore documents as "This value is
+an application ARN that has OAuth grants configured", the Service Reference's `Application` type of the `sso`
+service (`arn:${Partition}:sso::${AccountId}:application/${InstanceId}/${ApplicationId}`): a grant or a Deny on one
+application holds for that application alone. The IAM Identity Center User Guide says the application's own policy
+"defines which IAM principals are authorized to call IAM authentication method API actions such as
+CreateTokenWithIAM", its `Resource` "*" meaning "this application"; Floci reads that policy as well.
 
 ## Configuration
 

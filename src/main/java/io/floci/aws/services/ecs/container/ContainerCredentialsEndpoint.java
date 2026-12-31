@@ -23,6 +23,8 @@ public class ContainerCredentialsEndpoint {
 
     /** The variable naming the session's path on the endpoint, which the AWS SDKs read. */
     public static final String RELATIVE_URI = "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI";
+    /** The variable naming the endpoint in full, for one a container serves itself on its loopback address. */
+    public static final String FULL_URI = "AWS_CONTAINER_CREDENTIALS_FULL_URI";
     private static final long SERVER_START_SECONDS = 30;
 
     private final EcsTaskRoleCredentialsServer server;
@@ -70,6 +72,11 @@ public class ContainerCredentialsEndpoint {
         env.put("AWS_SECRET_ACCESS_KEY", session.getSecretAccessKey());
         env.put("AWS_SESSION_TOKEN", session.getSessionToken());
         return env;
+    }
+
+    /** The session as the endpoint answers it, for a container that serves it itself. */
+    public static String asJson(SessionCredential session) {
+        return EcsTaskRoleCredentialsServer.asJson(session);
     }
 
     private void startServer() {

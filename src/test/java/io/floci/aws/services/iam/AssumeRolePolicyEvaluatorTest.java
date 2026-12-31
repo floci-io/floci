@@ -38,9 +38,9 @@ class AssumeRolePolicyEvaluatorTest {
     @Test
     void allowsAServicePrincipalInTheUniversalForm() {
         assertTrue(evaluator.allowsService(
-                trust("{\"Service\":\"redshift.amazonaws.com\"}"), "redshift.amazonaws.com"));
+                trust("{\"Service\":\"redshift.amazonaws.com\"}"), "redshift.amazonaws.com", null, null));
         assertFalse(evaluator.allowsService(
-                trust("{\"Service\":\"lambda.amazonaws.com\"}"), "redshift.amazonaws.com"));
+                trust("{\"Service\":\"lambda.amazonaws.com\"}"), "redshift.amazonaws.com", null, null));
     }
 
     @Test
@@ -48,23 +48,38 @@ class AssumeRolePolicyEvaluatorTest {
         // AWS still honours the per-partition forms it used before the universal rule, so a
         // trust policy written in China or ISO spelling matches the universal principal.
         assertTrue(evaluator.allowsService(
-                trust("{\"Service\":\"elasticmapreduce.amazonaws.com.cn\"}"), "elasticmapreduce.amazonaws.com"));
+                trust("{\"Service\":\"elasticmapreduce.amazonaws.com.cn\"}"), "elasticmapreduce.amazonaws.com", null, null));
         assertTrue(evaluator.allowsService(
                 trust("{\"Service\":[\"logs.cn-north-1.amazonaws.com.cn\",\"lambda.amazonaws.com\"]}"),
-                "logs.amazonaws.com"));
-        assertTrue(evaluator.allowsService(trust("{\"Service\":\"config.c2s.ic.gov\"}"), "config.amazonaws.com"));
+                "logs.amazonaws.com", null, null));
+        assertTrue(evaluator.allowsService(trust("{\"Service\":\"config.c2s.ic.gov\"}"), "config.amazonaws.com", null, null));
         // And the other way round: the check itself may arrive in a legacy spelling.
         assertTrue(evaluator.allowsService(
-                trust("{\"Service\":\"redshift.amazonaws.com\"}"), "redshift.amazonaws.com.cn"));
+                trust("{\"Service\":\"redshift.amazonaws.com\"}"), "redshift.amazonaws.com.cn", null, null));
+    }
+
+    @Test
+    void aServiceWithTwoPrincipalsIsAllowedByEitherAndDeniedByEither() {
+        ServiceCaller caller = new ServiceCaller(List.of("a.amazonaws.com", "b.amazonaws.com"), null, null, null,
+                Map.of());
+        IamRole role = new IamRole();
+        role.setAssumeRolePolicyDocument(trust("{\"Service\":\"b.amazonaws.com\"}"));
+        assertTrue(evaluator.allowsService(role, caller));
+
+        role.setAssumeRolePolicyDocument("""
+                {"Version": "2012-10-17", "Statement": [
+                  {"Effect": "Allow", "Principal": {"Service": "a.amazonaws.com"}, "Action": "sts:AssumeRole"},
+                  {"Effect": "Deny", "Principal": {"Service": "b.amazonaws.com"}, "Action": "sts:AssumeRole"}]}""");
+        assertFalse(evaluator.allowsService(role, caller));
     }
 
     @Test
     void aServicePrincipalMatchesExactlyAndCaseSensitivelyInEitherForm() {
-        assertFalse(evaluator.allowsService(trust("{\"Service\":\"*.amazonaws.com\"}"), "redshift.amazonaws.com"));
+        assertFalse(evaluator.allowsService(trust("{\"Service\":\"*.amazonaws.com\"}"), "redshift.amazonaws.com", null, null));
         assertFalse(evaluator.allowsService(
-                trust("{\"Service\":\"Redshift.amazonaws.com\"}"), "redshift.amazonaws.com"));
+                trust("{\"Service\":\"Redshift.amazonaws.com\"}"), "redshift.amazonaws.com", null, null));
         assertFalse(evaluator.allowsService(
-                trust("{\"Service\":\"redshift.AMAZONAWS.COM.CN\"}"), "redshift.amazonaws.com"));
+                trust("{\"Service\":\"redshift.AMAZONAWS.COM.CN\"}"), "redshift.amazonaws.com", null, null));
     }
 
     @Test
@@ -299,13 +314,13 @@ class AssumeRolePolicyEvaluatorTest {
     @Test
     void allowsMatchingServicePrincipal() {
         assertTrue(evaluator.allowsService(trust("{\"Service\":\"redshift.amazonaws.com\"}"),
-                "redshift.amazonaws.com"));
+                "redshift.amazonaws.com", null, null));
     }
 
     @Test
     void deniesDifferentServicePrincipal() {
         assertFalse(evaluator.allowsService(trust("{\"Service\":\"lambda.amazonaws.com\"}"),
-                "redshift.amazonaws.com"));
+                "redshift.amazonaws.com", null, null));
     }
 
     @Test
@@ -315,7 +330,7 @@ class AssumeRolePolicyEvaluatorTest {
               {"Effect":"Allow","Principal":{"Service":"redshift.amazonaws.com"},"Action":"sts:AssumeRole"},
               {"Effect":"Deny","Principal":{"Service":"redshift.amazonaws.com"},"Action":"sts:AssumeRole"}]}
             """;
-        assertFalse(evaluator.allowsService(doc, "redshift.amazonaws.com"));
+        assertFalse(evaluator.allowsService(doc, "redshift.amazonaws.com", null, null));
     }
 
     @Test
@@ -325,7 +340,7 @@ class AssumeRolePolicyEvaluatorTest {
               {"Effect":"Allow","Principal":{"Service":"appsync.amazonaws.com"},"Action":"sts:AssumeRole"},
               {"Principal":{"Service":"appsync.amazonaws.com"},"Action":"sts:AssumeRole"}]}
             """;
-        assertFalse(evaluator.allowsService(doc, "appsync.amazonaws.com"));
+        assertFalse(evaluator.allowsService(doc, "appsync.amazonaws.com", null, null));
         assertFalse(evaluator.allowsService(doc, "appsync.amazonaws.com",
                 "arn:aws:appsync:us-east-1:000000000000:apis/example", "000000000000"));
     }
@@ -425,7 +440,7 @@ class AssumeRolePolicyEvaluatorTest {
 
     @Test
     void aWildcardPrincipalNamesAServiceToo() {
-        assertTrue(evaluator.allowsService(trust("{\"AWS\":\"*\"}"), "lambda.amazonaws.com"));
+        assertTrue(evaluator.allowsService(trust("{\"AWS\":\"*\"}"), "lambda.amazonaws.com", null, null));
         assertTrue(evaluator.allowsService(trust("{\"AWS\":[\"*\"]}"), "lambda.amazonaws.com", null, null));
         assertTrue(evaluator.allowsService(trust("\"*\""), "lambda.amazonaws.com", null, null));
         assertFalse(evaluator.allowsService(trust("{\"AWS\":\"arn:aws:iam::000000000000:root\"}"),
@@ -435,7 +450,7 @@ class AssumeRolePolicyEvaluatorTest {
               {"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"},
               {"Effect":"Deny","Principal":{"AWS":"*"},"Action":"sts:AssumeRole"}]}
             """;
-        assertFalse(evaluator.allowsService(denied, "lambda.amazonaws.com"));
+        assertFalse(evaluator.allowsService(denied, "lambda.amazonaws.com", null, null));
         assertFalse(evaluator.allowsService(denied, "lambda.amazonaws.com", null, null));
     }
 

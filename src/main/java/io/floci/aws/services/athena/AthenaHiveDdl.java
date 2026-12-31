@@ -19,8 +19,8 @@ import java.util.Set;
  * PARTITION}, {@code MSCK REPAIR TABLE} and {@code SHOW PARTITIONS}, and the Iceberg {@code CREATE TABLE ...
  * TBLPROPERTIES ('table_type'='ICEBERG')}, {@code VACUUM} and {@code OPTIMIZE}, which Floci runs against Glue's Iceberg
  * catalog. A table is named {@code t} or {@code db.t}, its catalog being the query's context catalog.
- * {@link #parse} answers null for every other statement, {@code CREATE TABLE AS} included, so those keep going to
- * the query engine.
+ * {@link #parse} answers null for every other statement, {@code CREATE TABLE AS} included ({@link AthenaCreateTableAs}
+ * reads it), so those keep going to the query engine.
  *
  * <p>Names are lower-cased, as Athena stores them in Glue. String literals take Hive's backslash
  * escapes, so {@code FIELDS TERMINATED BY '\t'} stores a tab.
@@ -72,7 +72,7 @@ final class AthenaHiveDdl {
     record Optimize(TableRef ref) implements Statement {
     }
 
-    private record Format(String inputFormat, String outputFormat, String serde) {
+    record Format(String inputFormat, String outputFormat, String serde) {
     }
 
     private static final String LAZY_SIMPLE_SERDE = "org.apache.hadoop.hive.serde2.lazy.LazySimpleSerDe";
@@ -95,6 +95,11 @@ final class AthenaHiveDdl {
             "ION", new Format("com.amazon.ionhiveserde.formats.IonInputFormat",
                     "com.amazon.ionhiveserde.formats.IonOutputFormat", "com.amazon.ionhiveserde.IonHiveSerDe"));
 
+    /** How a table {@code STORED AS} the format {@code name} is stored. */
+    static Format format(String name) {
+        return FORMATS.get(name);
+    }
+
     /** Words that end a column type when they follow it at the top level. */
     private static final Set<String> TYPE_TERMINATORS = Set.of("COMMENT");
 
@@ -105,27 +110,39 @@ final class AthenaHiveDdl {
         this.tokens = tokens;
     }
 
-    /** The statement {@code sql} holds, or null when it is not one of the statements this class runs. */
+    /** As {@link #parse(String, boolean)}, for a statement of engine version 3. */
     static Statement parse(String sql) {
+        return parse(sql, false);
+    }
+
+    /**
+     * The statement {@code sql} holds, or null when it is not one of the statements this class runs.
+     *
+     * @param duckDbSql whether a query in it is DuckDB SQL, which can start with {@code FROM}
+     */
+    static Statement parse(String sql, boolean duckDbSql) {
         List<Token> tokens = tokenize(sql);
         if (tokens.isEmpty()) {
             return null;
         }
-        return new AthenaHiveDdl(tokens).statement();
+        return new AthenaHiveDdl(tokens).statement(duckDbSql);
     }
 
-    /** Whether {@code sql} is a {@code CREATE TABLE AS} (with a {@code WITH (...)} property list or not). */
+    /**
+     * Whether {@code sql} is a {@code CREATE TABLE AS} (with a {@code WITH (...)} property list or not), its query in
+     * Trino or DuckDB SQL: {@link #parse(String, boolean)} refuses one the engine version does not take.
+     */
     static boolean isCreateTableAs(String sql) {
         AthenaHiveDdl ddl = new AthenaHiveDdl(tokenize(sql));
-        return ddl.peekWords("CREATE", "TABLE") && ddl.isCtas();
+        return ddl.peekWords("CREATE", "TABLE") && ddl.isCtas(true);
     }
 
-    private Statement statement() {
+    private Statement statement(boolean duckDbSql) {
         if (acceptWords("CREATE", "EXTERNAL", "TABLE")) {
             return finish(createTable());
         }
         if (peekWords("CREATE", "TABLE")) {
-            if (isCtas()) {
+            if (isCtas(duckDbSql)) {
                 return null;
             }
             if (isIceberg()) {
@@ -181,12 +198,12 @@ final class AthenaHiveDdl {
     }
 
     /** A {@code CREATE TABLE AS} (with a {@code WITH (...)} property list or not), which the query engine runs. */
-    private boolean isCtas() {
+    private boolean isCtas(boolean duckDbSql) {
         for (int i = position; i < tokens.size(); i++) {
             Token token = tokens.get(i);
             Token following = i + 1 < tokens.size() ? tokens.get(i + 1) : null;
             boolean query = following != null && (following.isWord("SELECT") || following.isWord("WITH")
-                    || following.isWord("VALUES") || following.is("("));
+                    || following.isWord("VALUES") || following.is("(") || duckDbSql && following.isWord("FROM"));
             if (token.isWord("AS") && query || token.isWord("WITH") && following != null && following.is("(")) {
                 return true;
             }

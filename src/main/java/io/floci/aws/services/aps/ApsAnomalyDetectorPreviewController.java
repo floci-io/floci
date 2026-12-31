@@ -29,7 +29,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 /**
  * AMP's PreviewAnomalyDetector, served on a workspace's {@code prometheusEndpoint} as the user guide's anomaly detection
@@ -43,8 +42,9 @@ import java.util.regex.Pattern;
  * any of its points (see {@link AnomalyDetectorScoring}). A query that is no RCF function is answered as Prometheus
  * answers a bad one, 400 with {@code bad_data}; what Cortex refuses is answered as Cortex answered it.
  *
- * <p>The page is not among the Prometheus-compatible APIs the vendored table lists, and Cortex has no such endpoint, so
- * {@link ApsDataPlaneRouteFilter} moves this route to the internal prefix on its own, and Floci answers it.
+ * <p>The vendored API table lists the page, so {@link ApsDataPlaneRouteFilter} moves this route to the internal prefix
+ * with the others; Cortex has no such endpoint, so Floci answers it here, whose literal path wins over the one
+ * {@link ApsDataPlaneController} forwards to Cortex.
  */
 @Path(ApsDataPlaneRouteFilter.INTERNAL_PREFIX + ApsAnomalyDetectorPreviewController.ROUTE)
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
@@ -52,34 +52,32 @@ public class ApsAnomalyDetectorPreviewController {
 
     /** The route, from the page's sample request ({@code POST /workspaces/workspace-id/anomalydetectors/preview}). */
     static final String ROUTE = "/workspaces/{workspaceId}/anomalydetectors/preview";
-    /**
-     * The paths of {@link #ROUTE}, a workspace ID being one segment of unreserved characters that is not {@code .} or
-     * {@code ..}, as the data plane's routes take one.
-     */
-    static final Pattern PATH = Pattern.compile("^/workspaces/(?!\\.{1,2}/)[A-Za-z0-9._~-]+/anomalydetectors/preview$");
     /** The parameters the preview reads, a range query's. */
     static final Set<String> NAMES = Set.of("query", "start", "end", "step");
 
     private final ApsService workspaces;
     private final RegionResolver regionResolver;
     private final AnomalyDetectorScoring scoring;
+    private final ApsWorkspaceKeys keys;
     private final ObjectMapper mapper;
     private final Supplier<String> rawQuery;
 
     @Inject
     public ApsAnomalyDetectorPreviewController(ApsService workspaces, RegionResolver regionResolver,
-                                               AnomalyDetectorScoring scoring, ObjectMapper mapper,
-                                               CurrentVertxRequest currentVertxRequest) {
-        this(workspaces, regionResolver, scoring, mapper, () -> currentVertxRequest.getCurrent().request().query());
+                                               AnomalyDetectorScoring scoring, ApsWorkspaceKeys keys,
+                                               ObjectMapper mapper, CurrentVertxRequest currentVertxRequest) {
+        this(workspaces, regionResolver, scoring, keys, mapper,
+                () -> currentVertxRequest.getCurrent().request().query());
     }
 
     /** Reads the current request's query string, as the client sent it or null for none, from {@code rawQuery}. */
     ApsAnomalyDetectorPreviewController(ApsService workspaces, RegionResolver regionResolver,
-                                        AnomalyDetectorScoring scoring, ObjectMapper mapper,
+                                        AnomalyDetectorScoring scoring, ApsWorkspaceKeys keys, ObjectMapper mapper,
                                         Supplier<String> rawQuery) {
         this.workspaces = workspaces;
         this.regionResolver = regionResolver;
         this.scoring = scoring;
+        this.keys = keys;
         this.mapper = mapper;
         this.rawQuery = rawQuery;
     }
@@ -118,7 +116,9 @@ public class ApsAnomalyDetectorPreviewController {
         } catch (PrometheusForm.InvalidException | RandomCutForestQuery.InvalidException e) {
             return Response.status(400).entity(badData(e.getMessage())).build();
         }
-        String tenant = ApsService.tenant(AwsArnUtils.parse(workspace.getArn()).accountId(), workspaceId);
+        // A workspace whose key AMP cannot use gives none of its samples, as the data plane's reads do.
+        String tenant = keys.readTenant(workspace,
+                ApsService.tenant(AwsArnUtils.parse(workspace.getArn()).accountId(), workspaceId));
         QueryReply reply = scoring.rangeQuery(workspaces::syncedCortex, tenant, query.query(),
                 first(parameters, "start"), first(parameters, "end"), first(parameters, "step"));
         if (!reply.succeeded()) {

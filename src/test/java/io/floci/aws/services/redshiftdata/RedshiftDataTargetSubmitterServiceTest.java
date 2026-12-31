@@ -126,6 +126,11 @@ class RedshiftDataTargetSubmitterServiceTest {
         assertEquals(List.of("redshift-data:ExecuteStatement", "redshift:GetClusterCredentials",
                 "redshift:GetClusterCredentials"), asked.get().stream().map(Permission::action).toList());
 
+        submitter.submit(CLUSTER, new RedshiftDataTargetSubmitter.Statement(
+                "dev", " ", null, "SELECT 1", null, null, null), ROLE, ACCOUNT, REGION, AS_IS, roleCheck);
+        assertEquals(List.of("redshift-data:ExecuteStatement", "redshift:GetClusterCredentialsWithIAM"),
+                asked.get().stream().map(Permission::action).toList());
+
         String secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:db-AbCdEf";
         submitter.submit(CLUSTER, new RedshiftDataTargetSubmitter.Statement(
                 "dev", null, secret, null, List.of("SELECT 1"), null, null), ROLE, ACCOUNT, REGION, AS_IS, roleCheck);

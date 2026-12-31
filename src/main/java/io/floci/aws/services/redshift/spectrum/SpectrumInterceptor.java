@@ -62,6 +62,10 @@ public final class SpectrumInterceptor {
         PostgresBackendSession backendSql = new PostgresBackendSession(backend);
         Plan plan = plan(sql, session, backendSql);
         if (plan instanceof Plan.Forward && preparation != null) {
+            Optional<String> showModelSql = preparation.rewriteShowModel(sql, session, backendSql);
+            if (showModelSql.isPresent()) {
+                return new Decision.Rewritten(showModelSql.get(), null);
+            }
             preparation.prepare(sql, session, backendSql);
         }
         return execute(plan, session.accountId(), session.databaseName(), backend);

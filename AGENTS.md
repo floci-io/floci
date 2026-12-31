@@ -70,6 +70,35 @@ Floci follows a layered design:
 
 ---
 
+## Shared Code (floci-core)
+
+Every Floci emulator builds on [floci-core](https://github.com/floci-io/floci-core). Code that is not specific
+to AWS (storage, Docker containers, host ports, DNS, TLS, configuration keys, init hooks, XML and JSON setup)
+belongs there; wire formats, error codes, ARNs and service catalogs stay here. Before you write or change such
+code, also when it is a private helper inside a service, look for it in floci-core:
+
+1. **It is in the version of `floci-core.version` in `pom.xml`.** Use it. What only this emulator needs goes in a
+   thin wrapper or subclass, not in a copy.
+2. **It is only on floci-core's `main` or in a pull request there.** It cannot be used yet. Keep the local class,
+   fix bugs in floci-core first, and add the class to [#12918](https://github.com/floci-io/floci/issues/12918).
+3. **It is not in floci-core, and another emulator needs it or has a copy.** Write it here so that it can move, and
+   add it to [floci-core#48](https://github.com/floci-io/floci-core/issues/48), or open an issue there when it
+   needs a discussion.
+
+In cases 2 and 3, add a `Shared code:` paragraph that links the issue to the class Javadoc:
+
+```java
+/**
+ * Hands out host ports from a range.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci/issues/12918">#12918</a>.
+ */
+```
+
+After an update of `floci-core.version`, `grep -rn "Shared code:" src/main/java` lists the copies to check. A pull
+request that replaces one deletes it with the tests that floci-core already has.
+
 ## Package Layout
 
 - `io.floci.aws.config`
@@ -295,10 +324,12 @@ Guidelines:
 - Docker end-to-end checks: `*DockerNightlyIntegrationTest.java`, for an integration test that starts
   real containers (a k3s node, a database engine, a sidecar, a task) and takes more than a few seconds.
   It runs in the nightly workflow, and also on a pull request whose change it can reach: its service's
-  `src/main` package, a service it imports, `core/common/docker`, an image pin, or a test helper it names.
+  `src/main` package, a service it imports, its image setting, a `core/common/docker` class its service uses,
+  or a test helper it names.
   `.github/ci/select-nightly-checks.sh` picks them and its header lists the rules; a check that exercises
-  another service without importing it goes in that script's `CONSUMERS`. Keep a fast container smoke test
-  of the same path in the shards when one exists
+  another service without importing it goes in that script's `CONSUMERS`, and one that imports a service only
+  to set itself up can go in its `SETUP_ONLY`. Keep a fast container smoke test of the same path in the shards
+  when one exists
 - Prefer package-private constructors for testability
 - Integration tests may use ordered execution when stateful behavior requires it
 
@@ -352,9 +383,14 @@ When adding functionality:
 4. Add `floci.services.<key>.enabled` to both `src/main/resources/application.yml` and
    `src/test/resources/application.yml`
 5. JSON 1.1 only: inject the `<Svc>JsonHandler` in `AwsJson11Controller`
-6. Obtain storage through `StorageFactory` and implement `Resettable`
+6. Obtain storage through `StorageFactory` and implement `Resettable`. A `Resettable` or
+   `ContainerTeardown` also implements `AccountPurgeable`, which removes what the service keeps
+   outside its storage for one account when Organizations permanently closes it, or gets a row with a
+   reason in `src/test/resources/account-purge/exemptions.tsv`; `AccountPurgeInventoryTest` fails
+   until one of the two exists
 7. List any static `Random` or `SecureRandom` field under `--initialize-at-run-time` in
-   `application.yml`
+   `application.yml`, and read no configuration in a static initializer: most run while the
+   native image is built
 8. Check every timestamp member you emit for a `TimestampFormatTrait` before using the
    epoch-seconds idiom. It is the awsJson1.1 default, but a model can override it per
    member, and the mismatch is invisible to the AWS CLI because botocore coerces the
@@ -426,8 +462,11 @@ the registry and stubs what nothing serves; never add type-specific code to it.
     records, for each writable property it reads, what a drop does in `drop-policy.tsv` (same
     directory). A writable property the provisioner never reads goes in
     `src/main/resources/cloudformation/writable-property-gaps.tsv`, which Floci reads to name it in the
-    resource's stack event; start its reason with "rejected" only when the provisioner refuses it with
-    a ValidationError, which leaves it out of that.
+    resource's stack event. Never add or delete its row by hand: run `make cfn-property-gaps-sync`.
+    It writes a new row as `accepted and ignored` and keeps a reason changed afterwards: when the
+    provisioner refuses the property with a ValidationError, change the reason to one starting with
+    "rejected", which leaves the property out of the stack event. Check that the property of each row
+    it deletes is applied, as the scan counts any mention of the name in a read.
 
 References: `SqsCfnProvisioner` (smallest), `Ec2LaunchTemplateCfnProvisioner`
 (update-in-place and replacement), `LogsCfnProvisioner` (reconcile-vs-replace update).
@@ -606,10 +645,11 @@ Treat release workflows as critical infrastructure.
 
 1. Identify service and protocol
 2. Locate an existing implementation to mirror
-3. Check config impact
-4. Check storage impact
-5. Check documentation impact
-6. Define the minimal useful test plan
+3. For infrastructure code, check floci-core first ([Shared Code](#shared-code-floci-core))
+4. Check config impact
+5. Check storage impact
+6. Check documentation impact
+7. Define the minimal useful test plan
 
 ### Before finishing
 
@@ -629,6 +669,7 @@ Treat release workflows as critical infrastructure.
 - Producing inconsistent URLs or ARNs
 - Testing only with raw HTTP
 - Introducing unnecessary new patterns
+- Writing infrastructure code that floci-core already has
 - Adding type-specific code to `CfnResourceDispatcher` instead of a per-service
   provisioner
 - Setting a CloudFormation resource's physical id but not its `Fn::GetAtt`

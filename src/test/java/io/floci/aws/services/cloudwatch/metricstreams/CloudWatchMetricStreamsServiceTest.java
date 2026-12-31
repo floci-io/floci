@@ -78,8 +78,13 @@ class CloudWatchMetricStreamsServiceTest {
         MetricStream missingRole = stream("ops");
         missingRole.setRoleArn(null);
         AwsException e = assertThrows(AwsException.class, () -> service.putMetricStream(missingRole, REGION));
-        assertEquals("MissingParameter", e.getErrorCode());
+        assertEquals("ValidationError", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
+
+        MetricStream blankRole = stream("ops");
+        blankRole.setRoleArn(" ");
+        assertEquals("MissingParameter",
+                assertThrows(AwsException.class, () -> service.putMetricStream(blankRole, REGION)).getErrorCode());
 
         MetricStream badFormat = stream("ops");
         badFormat.setOutputFormat("csv");

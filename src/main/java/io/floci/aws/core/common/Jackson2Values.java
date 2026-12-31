@@ -23,10 +23,8 @@ public final class Jackson2Values {
         }
         int depth = 0;
         do {
-            if (token == JsonToken.VALUE_STRING) {
-                // The parser decodes a string only when asked, and a malformed one must still fail.
-                parser.getText();
-            } else if (token.isStructStart()) {
+            decodeString(parser, token);
+            if (token.isStructStart()) {
                 depth++;
             } else if (token.isStructEnd()) {
                 depth--;
@@ -34,5 +32,19 @@ public final class Jackson2Values {
             token = depth > 0 ? parser.nextToken() : null;
         } while (token != null);
         return true;
+    }
+
+    /** Reads every value from {@code parser}, up to the end of the input. */
+    public static void readAll(JsonParser parser) throws IOException {
+        for (JsonToken token = parser.nextToken(); token != null; token = parser.nextToken()) {
+            decodeString(parser, token);
+        }
+    }
+
+    /** The parser decodes a string only when asked, and a malformed one must still fail. */
+    private static void decodeString(JsonParser parser, JsonToken token) throws IOException {
+        if (token == JsonToken.VALUE_STRING) {
+            parser.getText();
+        }
     }
 }

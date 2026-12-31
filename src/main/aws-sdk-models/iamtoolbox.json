@@ -1,0 +1,16 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "iam-toolbox", "signingName": "iam"},
+ "operations": {
+  "getRequestAuthorizationDetails": {"method": "GET", "uri": "/authorization-details/{authorizationId}", "input": "GetRequestAuthorizationDetailsInput"},
+  "getRequestAuthorizationPolicy": {"method": "GET", "uri": "/authorization-details/{authorizationId}/policy", "input": "GetRequestAuthorizationPolicyInput"},
+  "testRequestAuthorizationPolicies": {"method": "POST", "uri": "/authorization-details/{authorizationId}/test", "input": "TestRequestAuthorizationPoliciesInput"}
+ },
+ "shapes": {
+  "Document": {"type": "structure", "members": {}},
+  "GetRequestAuthorizationDetailsInput": {"type": "structure", "members": {"authorizationId": {"shape": "string", "location": "uri", "locationName": "authorizationId", "sdkName": "AuthorizationId"}, "nextToken": {"shape": "string", "location": "querystring", "locationName": "nextToken", "sdkName": "NextToken"}}},
+  "GetRequestAuthorizationPolicyInput": {"type": "structure", "members": {"authorizationId": {"shape": "string", "location": "uri", "locationName": "authorizationId", "sdkName": "AuthorizationId"}, "policyUri": {"shape": "string", "location": "querystring", "locationName": "policyUri", "sdkName": "PolicyUri"}}},
+  "PolicyOverride": {"type": "structure", "members": {"policyUri": {"shape": "string", "sdkName": "PolicyUri"}, "policyDocument": {"shape": "Document", "sdkName": "PolicyDocument"}}},
+  "PolicyOverrideList": {"type": "list", "member": "PolicyOverride"},
+  "TestRequestAuthorizationPoliciesInput": {"type": "structure", "members": {"authorizationId": {"shape": "string", "location": "uri", "locationName": "authorizationId", "sdkName": "AuthorizationId"}, "policyOverrides": {"shape": "PolicyOverrideList", "sdkName": "PolicyOverrides"}}}
+ }
+}

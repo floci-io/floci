@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
@@ -16,12 +17,14 @@ import tools.jackson.databind.node.StringNode;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
@@ -61,6 +64,26 @@ public class CloudFormationTemplateEngine {
      */
     public static final String SERVICE_DISABLED_ATTR = "__FlociServiceDisabled";
 
+    /**
+     * The pseudo parameters CloudFormation documents, each with what a {@code Ref} to it resolves to;
+     * no other {@code AWS::} name can be read.
+     */
+    private static final Map<String, Function<CloudFormationTemplateEngine, String>> PSEUDO_PARAMETERS = Map.of(
+            "AWS::AccountId", engine -> engine.accountId,
+            "AWS::Region", engine -> engine.region,
+            "AWS::StackName", engine -> engine.stackName,
+            "AWS::StackId", engine -> engine.stackId,
+            "AWS::Partition", engine -> AwsRegions.partitionFor(engine.region),
+            "AWS::URLSuffix", engine -> AwsRegions.dnsSuffixFor(engine.region),
+            // Floci keeps no notification ARNs for a stack, so the list is empty.
+            "AWS::NotificationARNs", engine -> "",
+            "AWS::NoValue", engine -> "");
+
+    /** Whether {@code name} is a pseudo parameter a {@code Ref} or a {@code Fn::Sub} variable can read. */
+    static boolean isPseudoParameter(String name) {
+        return PSEUDO_PARAMETERS.containsKey(name);
+    }
+
     @FunctionalInterface
     public interface AttributeValueResolver {
         JsonNode resolve(String logicalId, String attributeName, String value);
@@ -81,6 +104,7 @@ public class CloudFormationTemplateEngine {
     private final StackOutputResolver stackOutputResolver;
     private final Map<String, String> parameterTypes;
     private final AttributeValueResolver attributeValueResolver;
+    private final Function<String, String> resourceTypeResolver;
     private final List<String> unresolvedIntrinsics = new ArrayList<>();
     /**
      * Above zero while an intrinsic-only property or {@code Fn::GetStackOutput}'s arguments resolve,
@@ -189,6 +213,28 @@ public class CloudFormationTemplateEngine {
                                  StackOutputResolver stackOutputResolver,
                                  Map<String, String> parameterTypes,
                                  AttributeValueResolver attributeValueResolver) {
+        this(accountId, region, stackName, stackId, parameters, physicalIds, resourceAttributes,
+                conditions, mappings, objectMapper, importValueResolver, dynamicReferenceResolver,
+                stackOutputResolver, parameterTypes, attributeValueResolver, logicalId -> null);
+    }
+
+    /**
+     * @param resourceTypeResolver a resource's {@code Type} by logical id, {@code null} for one the
+     *                             template does not have (see {@link #attributesOf})
+     */
+    CloudFormationTemplateEngine(String accountId, String region, String stackName, String stackId,
+                                 Map<String, String> parameters,
+                                 Map<String, String> physicalIds,
+                                 Map<String, Map<String, String>> resourceAttributes,
+                                 Map<String, Boolean> conditions,
+                                 Map<String, JsonNode> mappings,
+                                 ObjectMapper objectMapper,
+                                 Function<String, String> importValueResolver,
+                                 UnaryOperator<String> dynamicReferenceResolver,
+                                 StackOutputResolver stackOutputResolver,
+                                 Map<String, String> parameterTypes,
+                                 AttributeValueResolver attributeValueResolver,
+                                 Function<String, String> resourceTypeResolver) {
         this.accountId = accountId;
         this.region = region;
         this.stackName = stackName;
@@ -204,11 +250,34 @@ public class CloudFormationTemplateEngine {
         this.stackOutputResolver = stackOutputResolver;
         this.parameterTypes = parameterTypes;
         this.attributeValueResolver = attributeValueResolver;
+        this.resourceTypeResolver = resourceTypeResolver;
     }
 
     /** The id of the stack this engine resolves for, as {@code AWS::StackId} returns it. */
     public String stackId() {
         return stackId;
+    }
+
+    /** Whether any resource of the stack has this physical id. */
+    public boolean hasPhysicalId(String physicalId) {
+        return physicalIds.containsValue(physicalId);
+    }
+
+    /** The attributes of each of the stack's resources, with the records the stack keeps on them. */
+    public Collection<Map<String, String>> resourceAttributes() {
+        return Collections.unmodifiableCollection(resourceAttributes.values());
+    }
+
+    /**
+     * The attributes of the template's resource of this type with this physical id, empty when it has
+     * none. The type matters: a custom resource can return the id of anything as its own.
+     */
+    public Optional<Map<String, String>> attributesOf(String resourceType, String physicalId) {
+        return physicalIds.entrySet().stream()
+                .filter(resource -> physicalId.equals(resource.getValue())
+                        && resourceType.equals(resourceTypeResolver.apply(resource.getKey())))
+                .findFirst()
+                .map(resource -> resourceAttributes.getOrDefault(resource.getKey(), Map.of()));
     }
 
     /**
@@ -397,6 +466,17 @@ public class CloudFormationTemplateEngine {
         return resolveNode(omitNoValue(node));
     }
 
+    /** Returns null if a reference did not resolve and leaves the unresolved list as it was. */
+    JsonNode resolveKnownNode(JsonNode node) {
+        int before = unresolvedIntrinsics.size();
+        try {
+            JsonNode resolved = resolveNodeOmittingNoValue(node);
+            return unresolvedIntrinsics.size() == before ? resolved : null;
+        } finally {
+            unresolvedIntrinsics.subList(before, unresolvedIntrinsics.size()).clear();
+        }
+    }
+
     /**
      * The template node with every {@code AWS::NoValue} that stands for a member, a list item or an
      * {@code Fn::If} branch left out, and every {@code Fn::If} outside another function replaced by
@@ -516,29 +596,19 @@ public class CloudFormationTemplateEngine {
     }
 
     private String resolveRef(String name) {
-        // Pseudo-parameters
-        return switch (name) {
-            case "AWS::AccountId" -> accountId;
-            case "AWS::Region" -> region;
-            case "AWS::StackName" -> stackName;
-            case "AWS::StackId" -> stackId;
-            case "AWS::Partition" -> AwsRegions.partitionFor(region);
-            case "AWS::URLSuffix" -> AwsRegions.dnsSuffixFor(region);
-            // Floci keeps no notification ARNs for a stack, so the list is empty.
-            case "AWS::NotificationARNs" -> "";
-            case "AWS::NoValue" -> "";
-            default -> {
-                if (physicalIds.containsKey(name)) {
-                    yield physicalIds.get(name);
-                }
-                if (parameters.containsKey(name)) {
-                    yield parameters.get(name);
-                }
-                LOG.debugv("Unresolved Ref: {0}", name);
-                unresolvedIntrinsics.add("Ref " + name);
-                yield name;
-            }
-        };
+        Function<CloudFormationTemplateEngine, String> pseudoParameter = PSEUDO_PARAMETERS.get(name);
+        if (pseudoParameter != null) {
+            return pseudoParameter.apply(this);
+        }
+        if (physicalIds.containsKey(name)) {
+            return physicalIds.get(name);
+        }
+        if (parameters.containsKey(name)) {
+            return parameters.get(name);
+        }
+        LOG.debugv("Unresolved Ref: {0}", name);
+        unresolvedIntrinsics.add("Ref " + name);
+        return name;
     }
 
     private String resolveSub(JsonNode sub) {
@@ -1177,7 +1247,6 @@ public class CloudFormationTemplateEngine {
      * reference: the service's message followed by the SDK's description of the call.
      */
     static String sdkErrorMessage(String message, String service, int status, String errorCode) {
-        return message + " (Service: " + service + "; Status Code: " + status + "; Error Code: " + errorCode
-                + "; Request ID: " + UUID.randomUUID() + "; Proxy: null)";
+        return AwsErrorMessages.relayedBySdkV1(message, service, status, errorCode);
     }
 }

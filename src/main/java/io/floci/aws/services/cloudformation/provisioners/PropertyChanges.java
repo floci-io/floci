@@ -134,6 +134,17 @@ public record PropertyChanges(Map<String, PropertyChange> byName, boolean requir
         return before.equals(now);
     }
 
+    /**
+     * The same, with every unchanged property that is not create-only read as changed: for a resource whose live
+     * values may no longer be the prior ones, so none of them is a reason to skip a write.
+     */
+    public PropertyChanges rewritingUnchanged() {
+        Map<String, PropertyChange> changes = new LinkedHashMap<>(byName);
+        changes.replaceAll((name, change) -> change.kind() == Kind.UNCHANGED && !change.createOnly()
+                ? new PropertyChange(name, Kind.CHANGED, change.prior(), change.current(), false) : change);
+        return new PropertyChanges(changes, requiresReplacement);
+    }
+
     /** The kind of {@code name}, or null when it is in neither template. */
     public Kind kindOf(String name) {
         PropertyChange found = byName.get(name);

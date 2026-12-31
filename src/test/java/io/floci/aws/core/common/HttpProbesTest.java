@@ -1,7 +1,9 @@
 package io.floci.aws.core.common;
 
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsServer;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SelfSignedHttpsServers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
@@ -9,6 +11,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.security.GeneralSecurityException;
 import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -38,5 +41,20 @@ class HttpProbesTest {
         }
 
         assertNotNull(HttpProbes.unanswered(client, uri, TIMEOUT));
+    }
+
+    @Test
+    void aProbesClientTakesTheCertificateOfAServerAnsweringHttpsAsItIs() throws IOException, GeneralSecurityException {
+        // Self-signed, naming another host than the address the probe reaches it at.
+        HttpsServer server = SelfSignedHttpsServers.started("ip-10-0-0-1.ec2.internal", 404);
+        URI uri = URI.create("https://" + server.getAddress().getHostString() + ":" + server.getAddress().getPort()
+                + "/version");
+        try {
+            assertNull(HttpProbes.unanswered(HttpProbes.client(TIMEOUT), uri, TIMEOUT));
+            // A client that checks the certificate refuses it.
+            assertNotNull(HttpProbes.unanswered(client, uri, TIMEOUT));
+        } finally {
+            server.stop(0);
+        }
     }
 }

@@ -1,0 +1,85 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_sagemaker_runtime_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "InvokeEndpointAsync": "InvokeEndpointAsyncInput"
+  },
+  "shapes": {
+    "AsyncBodyBlob": {
+      "type": "blob",
+      "max": 128000,
+      "sensitive": true
+    },
+    "CustomAttributesHeader": {
+      "type": "string",
+      "max": 1024,
+      "pattern": "\\p{ASCII}*",
+      "sensitive": true
+    },
+    "EndpointName": {
+      "type": "string",
+      "max": 63,
+      "pattern": "^[a-zA-Z0-9](-*[a-zA-Z0-9])*"
+    },
+    "FilenameHeader": {
+      "type": "string",
+      "min": 1,
+      "max": 32,
+      "pattern": "^(?!.*\\..*\\.)[a-zA-Z0-9][a-zA-Z0-9-_\\.]*$"
+    },
+    "Header": {
+      "type": "string",
+      "max": 1024,
+      "pattern": "\\p{ASCII}*"
+    },
+    "InferenceId": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "\\A\\S[\\p{Print}]*\\z"
+    },
+    "InputLocationHeader": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": "^(https|s3)://([^/]+)/?(.*)$"
+    },
+    "InvocationTimeoutSecondsHeader": {
+      "type": "integer",
+      "min": 1,
+      "max": 3600
+    },
+    "InvokeEndpointAsyncInput": {
+      "type": "structure",
+      "required": [
+        "EndpointName"
+      ],
+      "members": {
+        "EndpointName": "EndpointName",
+        "ContentType": "Header",
+        "Accept": "Header",
+        "CustomAttributes": "CustomAttributesHeader",
+        "InferenceId": "InferenceId",
+        "InputLocation": "InputLocationHeader",
+        "S3OutputPathExtension": "S3OutputPathExtensionHeader",
+        "Filename": "FilenameHeader",
+        "RequestTTLSeconds": "RequestTTLSecondsHeader",
+        "InvocationTimeoutSeconds": "InvocationTimeoutSecondsHeader",
+        "Body": "AsyncBodyBlob"
+      }
+    },
+    "RequestTTLSecondsHeader": {
+      "type": "integer",
+      "min": 60,
+      "max": 21600
+    },
+    "S3OutputPathExtensionHeader": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "^(?!s3:|https:)[a-zA-Z0-9!_.*'()/-]+$"
+    }
+  }
+}

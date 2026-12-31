@@ -65,14 +65,16 @@ class SesContactMemberTypeIntegrationTest {
                 Arguments.of("stringTopicPreference", "\"TopicPreferences\": [\"news\"]", EXPECTED_NULL),
                 Arguments.of("numericSubscriptionStatus",
                         "\"TopicPreferences\": [{\"TopicName\": \"news\", \"SubscriptionStatus\": 1}]", NUMBER),
-                Arguments.of("objectAttributesData", "\"AttributesData\": {}", STRUCTURE));
+                Arguments.of("objectAttributesData", "\"AttributesData\": {}", STRUCTURE),
+                Arguments.of("numericDefaultSubscriptionStatus", "\"DefaultSubscriptionStatus\": 1", NUMBER));
     }
 
     static Stream<Arguments> updateContactCases() {
         return Stream.of(
                 Arguments.of("objectTopicPreferences", "\"TopicPreferences\": {}", STRUCTURE),
                 Arguments.of("arrayTopicName", "\"TopicPreferences\": [{\"TopicName\": []}]", LIST),
-                Arguments.of("arrayAttributesData", "\"AttributesData\": []", LIST));
+                Arguments.of("arrayAttributesData", "\"AttributesData\": []", LIST),
+                Arguments.of("arrayDefaultSubscriptionStatus", "\"DefaultSubscriptionStatus\": []", LIST));
     }
 
     static Stream<Arguments> listContactsCases() {

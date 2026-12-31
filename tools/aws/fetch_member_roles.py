@@ -84,7 +84,10 @@ reference cannot:
   service principals the trust policies on the guide's page of that role name ("Create the CodePipeline service role
   (CLI)", `"Service": "codepipeline.amazonaws.com"`), for a member the rule reads or one it does not (`namesRole` with
   the role's page), as an Automation runbook's assumeRole goes to the service its page's trust policy names ("Use the
-  following procedure to create a service role (or assume role) for Systems Manager Automation").
+  following procedure to create a service role (or assume role) for Systems Manager Automation"). A page describing
+  several roles gives each its trust policy in a section of its own (`roleSection`), as AppFlow's does, and a section
+  whose sentence names the service using the role gives that service: Security Lake's "a partition updater AWS Lambda
+  function".
 - A service the reference passes a namespace's roles to that serves its preview environment at an endpoint of its own
   (`previews`): "To create an instance in the Database Preview Environment using the RDS API or the AWS CLI, use the
   following endpoint. rds-preview.us-east-2.amazonaws.com". The endpoint is the service's name, a Region and
@@ -120,7 +123,6 @@ import html
 import json
 import re
 import sys
-import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -129,11 +131,21 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
+from fetch_aps_kms_permissions import section
 from fetch_batch_roles import SERVICE_RE, body, code, statements, text, trusted_by
+import vendored_sources
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SOURCES = REPO_ROOT / "tools/aws/sources"
 
+AMP = "https://docs.aws.amazon.com/prometheus/latest/APIReference/"
+APPFLOW = "https://docs.aws.amazon.com/appflow/1.0/APIReference/"
+APPFLOW_GUIDE = "https://docs.aws.amazon.com/appflow/latest/userguide/"
+PARTNER_CENTRAL = "https://docs.aws.amazon.com/partner-central/latest/APIReference/"
+QUICK_SETUP = "https://docs.aws.amazon.com/quick-setup/latest/APIReference/"
+SECURITY_LAKE = "https://docs.aws.amazon.com/security-lake/latest/APIReference/"
+SECURITY_LAKE_GUIDE = "https://docs.aws.amazon.com/security-lake/latest/userguide/"
+AMP_GUIDE = "https://docs.aws.amazon.com/prometheus/latest/userguide/"
 AUTOSCALING = "https://docs.aws.amazon.com/autoscaling/ec2/APIReference/"
 CLOUDFORMATION = "https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/"
 CLOUDFORMATION_GUIDE = "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/"
@@ -209,6 +221,67 @@ RUNBOOK = {"page": SSM_GUIDE + "automation-variables.html",
                      "says": r"The user attempting to start the automation doesn't have PassRole permission for the "
                              r"assume role\."}}
 DECLARATIONS: dict[str, tuple[dict, ...]] = {
+    "appflow": tuple(
+        {"type": "RedshiftConnectorProfileProperties", "member": member, "reads": "trustedBy",
+         "page": APPFLOW + "API_RedshiftConnectorProfileProperties.html",
+         "entry": f"appflow-Type-RedshiftConnectorProfileProperties-{member}", "says": says,
+         "rolePage": APPFLOW_GUIDE + "security_iam_service-role-policies.html", "roleSection": anchor}
+        for member, says, anchor in (
+            ("dataApiRoleArn", r"see Allow Amazon AppFlow to access Amazon Redshift databases with the Data API ?\.",
+             "access-redshift"),
+            ("roleArn", r"see Allow Amazon Redshift to access your Amazon AppFlow data in Amazon S3 ?\.",
+             "redshift-access-s3"))),
+    "partnercentral": (
+        {"operation": "PutSellingSystemSettings", "member": "ResourceSnapshotJobRoleIdentifier", "reads": "namesRole",
+         "page": PARTNER_CENTRAL + "API_PutSellingSystemSettings.html",
+         "entry": "AWSPartnerCentral-PutSellingSystemSettings-request-ResourceSnapshotJobRoleIdentifier",
+         "says": r"Specifies the ARN of the IAM Role used for resource snapshot job executions\."},
+    ),
+    "securitylake": (
+        {"type": "DataLakeReplicationConfiguration", "member": "roleArn", "reads": "trustedBy",
+         "page": SECURITY_LAKE + "API_DataLakeReplicationConfiguration.html",
+         "entry": "securitylake-Type-DataLakeReplicationConfiguration-roleArn",
+         "says": r"Replication settings for the Amazon S3 buckets\.",
+         "rolePage": SECURITY_LAKE_GUIDE + "add-rollup-region.html", "roleSection": "iam-role-replication"},
+        {"operation": "CreateDataLake", "member": "metaStoreManagerRoleArn", "reads": "trustedBy",
+         "page": SECURITY_LAKE + "API_CreateDataLake.html",
+         "entry": "securitylake-CreateDataLake-request-metaStoreManagerRoleArn",
+         "says": r"used to create and update the AWS Glue table\. This table contains partitions",
+         "rolePage": SECURITY_LAKE_GUIDE + "add-rollup-region.html", "roleSection": "iam-role-partitions",
+         "roleSays": r"This IAM role grants permissions for a partition updater AWS (?P<service>[A-Z][a-z]+) function "
+                     r"used by Security Lake to register AWS Glue partitions"},
+    ),
+    "ssm-quicksetup": tuple(
+        {**holder, "member": member, "entry": f"{entry}-{member}", **read}
+        for holder, entry in (
+            ({"type": "ConfigurationDefinitionInput", "page": QUICK_SETUP + "API_ConfigurationDefinitionInput.html"},
+             "quicksetup-Type-ConfigurationDefinitionInput"),
+            ({"operation": "UpdateConfigurationDefinition",
+              "page": QUICK_SETUP + "API_UpdateConfigurationDefinition.html"},
+             "quicksetup-UpdateConfigurationDefinition-request"))
+        for member, read in (
+            ("LocalDeploymentAdministrationRoleArn", {
+                "reads": "trustedBy",
+                "says": r"The ARN of the IAM role used to administrate local configuration deployments\.",
+                "rolePage": SSM_GUIDE + "quick-setup-getting-started.html",
+                "roleSection": "quick-setup-api-manual-onboarding",
+                "roleSays": r"Create the required IAM roles for CloudFormation StackSets to use\. You must create an "
+                            r"execution role and an administration role\."}),
+            # The administration role assumes it, as its trust policy has it, so the request passes it to no service.
+            ("LocalDeploymentExecutionRoleName", {
+                "reads": "passesNone",
+                "says": r"The name of the IAM role used to deploy local configurations\.",
+                "guide": {"page": SSM_GUIDE + "quick-setup-getting-started.html",
+                          "says": r"Create the execution role\. (?:(?!Create the administration role).)*"
+                                  r'"Principal": \{{ "AWS": "arn:aws:iam:: ?\d+ ?:role/ ?administration role name ?"'}}))),
+    "aps": (
+        {"type": "RoleConfiguration", "member": "targetRoleArn", "reads": "passesNone",
+         "page": AMP + "API_RoleConfiguration.html", "entry": "prometheus-Type-RoleConfiguration-targetRoleArn",
+         "says": r"The Amazon Resource Name \(ARN\) of the role used in the target account to enable cross-account "
+                 r"scraping\.",
+         "guide": {"page": AMP_GUIDE + "prom-opensearch-integration.html",
+                   "says": r"add the following trust policy, which allows the source role to assume it\."}},
+    ),
     "aws-marketplace": (
         # A single-AMI product's new version names the role AWS Marketplace reads each AMI with, deep in the details of
         # the change adding its delivery options, as the Catalog API's request example gives them, whether the change
@@ -657,8 +730,8 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
                  r"model versions created by a different SageMaker Canvas AWS account than the AWS account in which "
                  r"SageMaker model registry is set up\.",
          "guide": {"page": IAM_GUIDE + "id_roles_use_passrole.html",
-                   "says": r"You can only use the PassRole permission to pass an IAM role to a service that shares the "
-                           r"same AWS account\."}},
+                   "says": r"You can use the PassRole permission only to pass an IAM role to a service in the same AWS "
+                           r"account\."}},
     ),
     "servicecatalog": (
         {"operation": "CreateServiceAction", "member": "Definition", "key": "AssumeRole", "reads": "namesRole",
@@ -1077,15 +1150,27 @@ def read_member(declared: dict, fetch) -> dict:
         page = fetch(declared["rolePage"])
         title = re.search(r"<title>(?P<title>.*?)</title>", page, re.S)
         title = text(title.group("title")) if title else ""
-        services = trusted_by(page)
+        # A page describing several roles gives each one's trust policy in a section of its own.
+        described_in = section(page, declared["roleSection"], declared["rolePage"]) if "roleSection" in declared \
+            else body(page)
+        role = sentence(declared["roleSays"], text(described_in), declared["rolePage"]) if "roleSays" in declared \
+            else None
+        if role is not None and "service" in role.groupdict():
+            # The sentence itself names the service using the role, as Security Lake's "a partition updater AWS Lambda
+            # function".
+            services = {role.group("service").lower() + ".amazonaws.com"}
+        else:
+            services = trusted_by(described_in if "roleSection" in declared else page)
         if not services:
             raise ValueError(f"{declared['rolePage']} gives no trust policy naming a service: its layout changed")
         found.update({"rolePage": declared["rolePage"], "title": title})
+        if "roleSection" in declared:
+            found["roleSection"] = declared["roleSection"]
         if "roleTitle" in declared and not re.search(declared["roleTitle"], title):
             raise ValueError(f"{declared['rolePage']} is titled {title!r}, not {declared['roleTitle']!r}: its title "
                              f"changed")
-        if "roleSays" in declared:
-            found["roleSentence"] = sentence(declared["roleSays"], text(body(page)), declared["rolePage"]).group(0)
+        if role is not None:
+            found["roleSentence"] = role.group(0)
         found["trustedBy"] = sorted(services)
     if ("runbook" in declared) != (declared["reads"] == "namesRunbook"):
         raise ValueError(f"{declared['member']} names a runbook without the members beside it giving its version and "
@@ -1629,12 +1714,11 @@ def _shown(path: Path) -> Path:
 def fetch_url(url: str, attempts: int = 3) -> str:
     """The page, asked for again after a failure, as the documentation site now and then fails one request of the
     several hundred the runbook reference takes."""
-    for attempt in range(1, attempts):
-        try:
-            return _fetch_once(url)
-        except OSError:
-            time.sleep(2 ** attempt)
-    return _fetch_once(url)
+    return vendored_sources.fetch_bytes(url, attempts=attempts, retry=_any_failure, opener=_OPENER.open).decode("utf-8")
+
+
+def _any_failure(error: OSError) -> bool:
+    return True
 
 
 class _SameSiteRedirects(urllib.request.HTTPRedirectHandler):
@@ -1648,12 +1732,6 @@ class _SameSiteRedirects(urllib.request.HTTPRedirectHandler):
 
 
 _OPENER = urllib.request.build_opener(_SameSiteRedirects)
-
-
-def _fetch_once(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with _OPENER.open(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple:

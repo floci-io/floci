@@ -62,6 +62,11 @@ def source() -> dict:
                                     "regionCalled": "Use this key to compare the AWS Region that was called ..."},
             "aws:SecureTransport": {"section": "Properties of the request",
                                     "sentOverTls": "Use this key to check whether the request was sent using TLS."},
+            "aws:CalledVia": {"section": "Properties of the request", "dataType": "String (list)",
+                              "valueType": "Multivalued",
+                              "chainPosition": {"position": "chain", "sentence": "... an ordered list of each ..."}},
+            "aws:CalledViaLast": {"section": "Properties of the request", "dataType": "String",
+                                  "chainPosition": {"position": "last", "sentence": "... the last service ..."}},
             "aws:referer": {"section": "Properties of the request", "fromHeader": {"header": "Referer"}},
             "aws:UserAgent": {"section": "Properties of the request", "always": "This key is always included ...",
                               "fromHeader": {"sentence": "... provided by the caller in an HTTP header ..."}},
@@ -78,6 +83,15 @@ def source() -> dict:
                 "aws:username": "(not present)", "aws:userid": "anonymous", "aws:PrincipalType": "Anonymous"}}},
         "headerKeys": [{"key": "aws:UserAgent", "header": "User-Agent", "sentence": "If you match ...",
                         "headerSentence": "This release changes the driver User-Agent header ..."}],
+        "forwardedCallService": {"page": "https://docs.aws.amazon.com/fas.html",
+                                 "sentence": "When FAS requests are made, ...",
+                                 "keys": ["aws:CalledVia", "aws:CalledViaLast"]},
+        "keyNameCase": {"page": "https://docs.aws.amazon.com/condition.html",
+                        "sentence": "Context key names are not case-sensitive."},
+        "forwardedConnection": {"page": "https://docs.aws.amazon.com/fas.html",
+                                "notUsed": {"sentence": "When a FAS request is made after ...",
+                                            "keys": ["aws:SourceVpce"]},
+                                "same": {"sentence": "A FAS request can occur after ...", "keys": ["aws:SourceIP"]}},
         "calledInResourceRegion": {"s3": {"page": "https://docs.aws.amazon.com/s3.html", "sentence": "... 301 ..."}},
         "simulatorContext": {"page": "https://docs.aws.amazon.com/simulator.html", "sentence": "The simulator ...",
                              "contexts": {"Principal": ["aws:PrincipalAccount"],
@@ -126,6 +140,49 @@ def test_each_key_takes_what_its_entry_says_gives_its_value():
     assert built["calledInResourceRegion"] == ["s3"]
 
 
+def test_each_key_the_forward_access_sessions_page_names_holds_the_service_making_such_a_call():
+    keys = r.build(source(), "generator")["keys"]
+    assert keys["aws:CalledVia"] == {"section": "Properties of the request", "type": "String (list)",
+                                     "valueType": "Multivalued", "forwardedCallService": "chain"}
+    assert keys["aws:CalledViaLast"]["forwardedCallService"] == "last"
+    assert "forwardedCallService" not in keys["aws:ViaAWSService"]
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda s: s["forwardedCallService"]["keys"].append("aws:CalledViaFinal"), "has no entry for"),
+    (lambda s: s["forwardedCallService"].update(keys=[]), "names no key"),
+    (lambda s: s["forwardedCallService"]["keys"].append("aws:ViaAWSService"), "gives it true on one"),
+    (lambda s: s["keys"]["aws:CalledViaLast"].pop("chainPosition"), "does not say which of the services in the chain"),
+])
+def test_a_forward_access_sessions_key_the_page_contradicts_is_refused(change, message):
+    changed = source()
+    change(changed)
+    with pytest.raises(ValueError, match=message):
+        r.build(changed, "generator")
+
+
+def test_each_key_the_forward_access_sessions_page_says_a_call_carries_of_the_initial_request_is_marked():
+    keys = r.build(source(), "generator")["keys"]
+    # The page's aws:SourceIP is aws:SourceIp: the Condition element page says names match whatever their case.
+    assert keys["aws:SourceIp"]["forwardedCallConnection"] == "same"
+    assert keys["aws:SourceVpce"]["forwardedCallConnection"] == "notUsed"
+    assert "forwardedCallConnection" not in keys["aws:SourceVpcArn"]
+    assert "forwardedCallConnection" not in keys["aws:SecureTransport"]
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda s: s["forwardedConnection"]["same"]["keys"].append("aws:SourceIPv6"), "names aws:SourceIPv6, which"),
+    (lambda s: s["forwardedConnection"]["notUsed"]["keys"].append("aws:sourceip"), "both carries the initial "
+                                                                                   "request's aws:SourceIp and does"),
+    (lambda s: s.pop("keyNameCase"), "no longer says a key's name matches whatever its case"),
+])
+def test_what_a_forward_access_sessions_call_carries_that_the_pages_contradict_is_refused(change, message):
+    changed = source()
+    change(changed)
+    with pytest.raises(ValueError, match=message):
+        r.build(changed, "generator")
+
+
 def test_a_key_takes_its_value_from_the_principal_the_service_call_the_request_or_the_resource():
     keys = r.build(source(), "generator")["keys"]
     assert keys["aws:PrincipalArn"] == {"section": "Properties of the principal", "valueFrom": "principalArn"}
@@ -146,7 +203,7 @@ def test_each_key_says_whether_a_request_made_through_a_vpc_endpoint_carries_it_
     keys = r.build(source(), "generator")["keys"]
     assert keys["aws:SourceIp"]["throughEndpoint"] == "never"
     assert keys["aws:SourceVpce"] == {"section": "Properties of the network", "valueFrom": "endpointId",
-                                      "throughEndpoint": "only"}
+                                      "throughEndpoint": "only", "forwardedCallConnection": "notUsed"}
     assert keys["aws:SourceVpcArn"]["valueFrom"] == "endpointVpcArn"
     assert keys["aws:SourceVpcArn"]["supportedNamespaces"] == ["iam", "s3"]
     assert keys["aws:SourceVpcArn"]["exceptActions"] == ["iam:PassRole"]

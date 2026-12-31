@@ -172,7 +172,8 @@ class CloudFormationAccountOwnershipIntegrationTest {
     }
 
     private static void createExportingStack(String account, String region, String name) {
-        String template = "{\"Outputs\":{\"Exported\":{\"Value\":\"" + account
+        String template = "{\"Resources\":{\"Handle\":{\"Type\":\"AWS::CloudFormation::WaitConditionHandle\"}},"
+                + "\"Outputs\":{\"Exported\":{\"Value\":\"" + account
                 + "\",\"Export\":{\"Name\":\"cfn-shared-export\"}}}}";
         given().header("Authorization", auth(account, region))
                 .contentType("application/x-www-form-urlencoded")

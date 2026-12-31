@@ -12,6 +12,7 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.TransitGatewayVpcAttachment;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ram.RamService;
+import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 
 import java.time.Clock;
@@ -35,6 +36,14 @@ public final class Ec2ServiceFixtures {
 
     public static Ec2Service mockModeService() {
         return mockModeService(new InMemoryStorageFactory(ACCOUNT));
+    }
+
+    /** As {@link #mockModeService()}, its images from the real catalog, which gives each its root device. */
+    public static Ec2Service realCatalogService() {
+        Ec2ImageCatalog catalog = new Ec2ImageCatalog();
+        return new Ec2Service(mockModeConfig(), mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
+                new AmiImageResolver(catalog), catalog, new Ec2InstanceTypeCatalog(),
+                new InMemoryStorageFactory(ACCOUNT));
     }
 
     /** Over {@code storage}, for a test that builds a second service on the same stores. */
@@ -62,6 +71,23 @@ public final class Ec2ServiceFixtures {
         return new Ec2Service(mockModeConfig(), mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
                 mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
                 storage, contexts, ramService);
+    }
+
+    /** A bean as CDI hands it out, resolving to {@code bean}. */
+    @SuppressWarnings("unchecked")
+    public static <T> Instance<T> resolving(T bean) {
+        Instance<T> beans = mock(Instance.class);
+        when(beans.isResolvable()).thenReturn(true);
+        when(beans.get()).thenReturn(bean);
+        return beans;
+    }
+
+    /** A request-scoped bean as CDI hands it out outside a request: none. */
+    @SuppressWarnings("unchecked")
+    public static <T> Instance<T> outsideRequest() {
+        Instance<T> beans = mock(Instance.class);
+        when(beans.get()).thenThrow(new ContextNotActiveException());
+        return beans;
     }
 
     /** The request-scoped {@link RequestContext} as CDI hands it out, resolving to {@code context}. */

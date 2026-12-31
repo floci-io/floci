@@ -200,9 +200,10 @@ class ResourcePolicyProvidersIntegrationTest {
                 Map.of("PolicyInJson", policy(sid, "glue:GetDatabase", arn)));
         assertSupplied(arn, sid);
         assertSupplied("arn:aws:glue:" + REGION + ":" + OWNER + ":database/" + name("db"), sid);
-        // A job is no Data Catalog resource, which the catalog's policy governs alone.
+        // A job is no Data Catalog resource, which the catalog's policy governs alone: it is its account's, with none.
         String job = "arn:aws:glue:" + REGION + ":" + OWNER + ":job/" + name("job");
-        assertTrue(ResourcePolicyProviders.policiesFor(providers, null, job).isEmpty(), job);
+        assertEquals(List.of(new ResourcePolicyProvider.ResourcePolicy(null, OWNER)),
+                ResourcePolicyProviders.policiesFor(providers, null, job), job);
     }
 
     @Test

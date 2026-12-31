@@ -99,8 +99,8 @@ public class GlueTriggerService {
                         "glue", "trigger_seen_runs.json", new TypeReference<>() {}),
                 // Every claimed run writes here, so under persistent mode the store is journaled rather
                 // than rewritten in full on each claim.
-                new RegionScopedStorage<>(storageFactory.create("glue", "trigger_chain_budgets.json",
-                        new TypeReference<>() {}, WriteProfile.APPEND_HEAVY), regionResolver),
+                new RegionScopedStorage<>(storageFactory, regionResolver, "glue", "trigger_chain_budgets.json",
+                        new TypeReference<>() {}, WriteProfile.APPEND_HEAVY),
                 new RegionScopedStorage<>(storageFactory, regionResolver,
                         "glue", "workflow_runs.json", new TypeReference<>() {}),
                 glueService, jobRunService, crawlerRunService);

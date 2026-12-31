@@ -2,6 +2,7 @@ package io.floci.aws.services.athena;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -28,7 +29,6 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -363,11 +363,7 @@ class AthenaNamedQueryIntegrationTest {
     }
 
     private ValidatableResponse rawRequest(String action, String body) {
-        return given().header("X-Amz-Target", "AmazonAthena." + action)
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + account + "/20261111/" + REGION
-                        + "/athena/aws4_request, SignedHeaders=host, Signature=test")
-                .contentType("application/x-amz-json-1.1").body(body)
-                .when().post("/").then();
+        return AthenaRequests.json(EnforcementFixtures.auth(account, REGION, "athena"), action, body);
     }
 
     private void withIsolatedClients(Consumer<List<AthenaClient>> assertions) {

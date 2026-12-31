@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="{lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style nonce="{nonce}">
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #16191f; background: #f2f3f3; }
+  main { box-sizing: border-box; width: min(24rem, 100% - 2rem); margin: 4rem auto; padding: 2rem; background: #fff;
+    border: 1px solid #d5dbdb; border-radius: 8px; }
+  h1 { margin: 0 0 1rem; font-size: 1.4rem; }
+  form, section { display: grid; gap: .75rem; margin: 0 0 1rem; }
+  label { display: grid; gap: .25rem; font-size: .9rem; }
+  input, button { box-sizing: border-box; width: 100%; padding: .6rem; font: inherit; border: 1px solid #687078;
+    border-radius: 4px; }
+  button { cursor: pointer; background: #fff; }
+  button.main { color: #fff; background: #0b5cad; border-color: #0b5cad; }
+  button:disabled { opacity: .6; cursor: default; }
+  a { color: #0b5cad; }
+  [role=alert] { color: #b00020; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #eaeded; background: #0f1b2a; }
+    main { background: #16202d; border-color: #414d5c; }
+    input, button { color: inherit; background: #0f1b2a; }
+    a { color: #89bdee; }
+    [role=alert] { color: #ff9592; }
+  }
+</style>
+</head>
+<body>
+<main></main>
+<script type="application/json" id="config">{config}</script>
+<script nonce="{nonce}">
+'use strict';
+const TEXTS = {
+  en: { signIn: 'Sign in to', signUp: 'Sign up for', email: 'Email', password: 'Password', name: 'Name',
+    doSignIn: 'Sign in', doSignUp: 'Create account', forgot: 'Forgot your password?', noAccount: 'Create an account',
+    haveAccount: 'Sign in instead', with: 'Continue with', passkey: 'Sign in with a passkey',
+    sendCode: 'Email me a code', sendLink: 'Email me a link', code: 'Code', verify: 'Continue',
+    reset: 'Reset your password', sendReset: 'Send the email', newPassword: 'New password', setPassword: 'Set password',
+    second: 'Two-step verification', app: 'Code from your authenticator app', backup: 'Backup code',
+    useBackup: 'Use a backup code', useApp: 'Use your authenticator app', emailed: 'Code from the email',
+    sent: 'Check your inbox. If the address can be used, an email is on its way.',
+    changed: 'Your password is set. Sign in with it.', invalid: 'The email or the password is wrong.',
+    wrongCode: 'The code is wrong or has expired.', locked: 'Too many wrong codes. Try again later.',
+    exists: 'There is an account with this email already.', failed: 'That did not work. Try again.',
+    unverified: 'Open the link in the email we sent you first.', again: 'The sign-in has expired. Start again.',
+    withPassword: 'This account uses two-step verification. Sign in with your password.',
+    redirect: 'The app cannot be returned to: its exact address is not trusted (INVALID_REDIRECT_URI).',
+    device: 'The device did not check who you are. Sign in another way.' },
+  es: { signIn: 'Inicia sesión en', signUp: 'Regístrate en', email: 'Correo electrónico', password: 'Contraseña',
+    name: 'Nombre', doSignIn: 'Iniciar sesión', doSignUp: 'Crear cuenta', forgot: '¿Olvidaste tu contraseña?',
+    noAccount: 'Crear una cuenta', haveAccount: 'Ya tengo una cuenta', with: 'Continuar con',
+    passkey: 'Iniciar sesión con una clave de acceso', sendCode: 'Enviarme un código', sendLink: 'Enviarme un enlace',
+    code: 'Código', verify: 'Continuar', reset: 'Restablece tu contraseña', sendReset: 'Enviar el correo',
+    newPassword: 'Contraseña nueva', setPassword: 'Guardar contraseña', second: 'Verificación en dos pasos',
+    app: 'Código de tu aplicación de autenticación', backup: 'Código de respaldo',
+    useBackup: 'Usar un código de respaldo',
+    useApp: 'Usar la aplicación de autenticación', emailed: 'Código del correo',
+    sent: 'Revisa tu correo. Si la dirección es válida, recibirás un mensaje.',
+    changed: 'Tu contraseña está guardada. Inicia sesión con ella.',
+    invalid: 'El correo o la contraseña no es correcto.',
+    wrongCode: 'El código no es correcto o ha caducado.',
+    locked: 'Demasiados códigos incorrectos. Inténtalo más tarde.',
+    exists: 'Ya hay una cuenta con este correo.', failed: 'No ha funcionado. Inténtalo de nuevo.',
+    unverified: 'Abre primero el enlace del correo que te enviamos.',
+    again: 'El inicio de sesión ha caducado. Empieza de nuevo.',
+    withPassword: 'Esta cuenta usa la verificación en dos pasos. Inicia sesión con tu contraseña.',
+    redirect: 'No se puede volver a la aplicación: su dirección exacta no es de confianza (INVALID_REDIRECT_URI).',
+    device: 'El dispositivo no comprobó quién eres. Inicia sesión de otra forma.' },
+  zh: { signIn: '登录', signUp: '注册', email: '电子邮件', password: '密码', name: '姓名', doSignIn: '登录',
+    doSignUp: '创建账户', forgot: '忘记密码？', noAccount: '创建账户', haveAccount: '已有账户，去登录', with: '继续使用',
+    passkey: '使用通行密钥登录', sendCode: '通过邮件发送验证码', sendLink: '通过邮件发送登录链接', code: '验证码',
+    verify: '继续', reset: '重置密码', sendReset: '发送邮件', newPassword: '新密码', setPassword: '设置密码',
+    second: '两步验证', app: '身份验证器应用中的验证码', backup: '备用码', useBackup: '使用备用码',
+    useApp: '使用身份验证器应用', emailed: '邮件中的验证码', sent: '请查看收件箱。如果该地址可用，邮件即将送达。',
+    changed: '密码已设置，请用新密码登录。', invalid: '电子邮件或密码不正确。', wrongCode: '验证码不正确或已过期。',
+    locked: '错误次数过多，请稍后再试。', exists: '该电子邮件已有账户。', failed: '操作失败，请重试。',
+    unverified: '请先打开我们发送给您的邮件中的链接。', again: '登录已过期，请重新开始。',
+    withPassword: '此账户已启用两步验证，请使用密码登录。',
+    redirect: '无法返回应用：其确切地址不受信任 (INVALID_REDIRECT_URI)。', device: '设备未验证您的身份，请使用其他方式登录。' },
+};
+const ERRORS = { INVALID_EMAIL_OR_PASSWORD: 'invalid', INVALID_OTP: 'wrongCode', INVALID_CODE: 'wrongCode',
+  OTP_EXPIRED: 'wrongCode', OTP_HAS_EXPIRED: 'wrongCode', INVALID_BACKUP_CODE: 'wrongCode',
+  TOO_MANY_ATTEMPTS: 'wrongCode', TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE: 'wrongCode', ACCOUNT_TEMPORARILY_LOCKED: 'locked',
+  USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL: 'exists', EMAIL_NOT_VERIFIED: 'unverified', INVALID_TWO_FACTOR_COOKIE: 'again',
+  TWO_FACTOR_REQUIRES_PASSWORD: 'withPassword', INVALID_REDIRECT_URI: 'redirect',
+  PASSKEY_USER_VERIFICATION_REQUIRED: 'device' };
+
+const config = JSON.parse(document.getElementById('config').textContent);
+const { methods } = config;
+const text = TEXTS[config.lang];
+const main = document.querySelector('main');
+const query = new URLSearchParams(location.search);
+
+/** The address of another page of these, which goes on to the same app. */
+function page(name) {
+  const params = new URLSearchParams({ key: config.key, to: config.to });
+  if (query.has('lang')) {
+    params.set('lang', config.lang);
+  }
+  return `${location.origin}/auth/ui/${name}?${params}`;
+}
+
+function element(tag, properties = {}, ...children) {
+  const made = Object.assign(document.createElement(tag), properties);
+  made.append(...children);
+  return made;
+}
+
+function field(label, properties) {
+  return element('label', {}, label, element('input', { required: true, ...properties }));
+}
+
+function linkTo(label, name) {
+  return element('a', { href: page(name) }, label);
+}
+
+function show(title, ...children) {
+  document.title = title;
+  main.replaceChildren(element('h1', {}, title), element('p', { id: 'message', hidden: true }), ...children);
+}
+
+function say(message, alert) {
+  const line = document.getElementById('message');
+  line.textContent = message;
+  line.hidden = !message;
+  line.toggleAttribute('role', alert);
+  if (alert) {
+    line.setAttribute('role', 'alert');
+  }
+}
+
+async function call(method, path, body) {
+  const response = await fetch(`/auth${path}`, { method, headers: { apikey: config.key,
+    'x-amplifygen3-locale': config.lang, ...(body ? { 'content-type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}) });
+  const answer = await response.json().catch(() => null) ?? {};
+  if (!response.ok) {
+    throw Object.assign(new Error(answer.message), { code: answer.code });
+  }
+  return answer;
+}
+
+/** Runs what a button does, with all of them off meanwhile. */
+async function run(action) {
+  const buttons = [...main.querySelectorAll('button')];
+  buttons.forEach((button) => { button.disabled = true; });
+  say('');
+  try {
+    await action();
+  } catch (error) {
+    say(text[ERRORS[error.code]] ?? (error.code && error.message) ?? text.failed, true);
+  } finally {
+    buttons.forEach((button) => { button.disabled = false; });
+  }
+}
+
+function button(label, action, main) {
+  return element('button', { type: 'button', className: main ? 'main' : '', onclick: () => run(action) }, label);
+}
+
+function form(label, fields, action) {
+  return element('form', { onsubmit: (event) => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.target));
+    run(() => action(values));
+  } }, ...fields, element('button', { className: 'main' }, label));
+}
+
+/** Goes back to the app, unless there is a second step to take. */
+function finish(answer) {
+  if (answer.twoFactorRedirect) {
+    secondStep(answer.twoFactorMethods);
+  } else {
+    location.assign(page('return'));
+  }
+}
+
+function codeField(label, properties) {
+  return field(label, { name: 'code', autocomplete: 'one-time-code', autofocus: true, ...properties });
+}
+
+function secondStep(ways) {
+  const verify = (path) => async ({ code }) => finish(await call('POST', `/two-factor/${path}`, { code: code.trim() }));
+  const views = {
+    totp: () => [codeField(text.app, { inputMode: 'numeric' }), 'verify-totp'],
+    otp: () => [codeField(text.emailed, { inputMode: 'numeric' }), 'verify-otp'],
+    backup: () => [codeField(text.backup), 'verify-backup-code'],
+  };
+  const open = (way) => {
+    const [input, path] = views[way]();
+    show(text.second, form(text.verify, [input], verify(path)), element('section', {},
+      ...(ways.includes('totp') && way !== 'totp' ? [button(text.useApp, () => open('totp'))] : []),
+      ...(ways.includes('totp') && way !== 'backup' ? [button(text.useBackup, () => open('backup'))] : []),
+      ...(ways.includes('otp') ? [button(text.sendCode, async () => {
+        await call('POST', '/two-factor/send-otp', {});
+        open('otp');
+        say(text.sent);
+      })] : [])));
+  };
+  open(ways.includes('totp') ? 'totp' : 'otp');
+}
+
+async function withPasskey() {
+  const options = await call('GET', '/passkey/generate-authenticate-options');
+  const used = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
+  finish(await call('POST', '/passkey/verify-authentication', { response: used.toJSON() }));
+}
+
+function emailMe() {
+  const input = field(text.email, { name: 'email', type: 'email', autocomplete: 'email' });
+  const email = () => (input.lastChild.reportValidity() ? input.lastChild.value : null);
+  const sending = (send) => async () => {
+    const address = email();
+    if (address) {
+      await send(address);
+      say(text.sent);
+    }
+  };
+  return element('section', {}, input,
+    ...(methods.emailOtp ? [button(text.sendCode, sending(async (address) => {
+      await call('POST', '/email-otp/send-verification-otp', { email: address, type: 'sign-in' });
+      show(`${text.signIn} ${config.appName}`, form(text.verify, [codeField(text.code, { inputMode: 'numeric' })],
+        async ({ code }) => finish(await call('POST', '/sign-in/email-otp', { email: address, otp: code.trim() }))),
+        linkTo(text.haveAccount, 'sign-in'));
+    }))] : []),
+    ...(methods.magicLink ? [button(text.sendLink, sending((address) => call('POST', '/sign-in/magic-link',
+      { email: address, callbackURL: page('return') })))] : []));
+}
+
+function signIn() {
+  const parts = [];
+  if (methods.emailAndPassword.enabled) {
+    parts.push(form(text.doSignIn, [
+      field(text.email, { name: 'email', type: 'email', autocomplete: 'username' }),
+      field(text.password, { name: 'password', type: 'password', autocomplete: 'current-password' }),
+    ], async (values) => finish(await call('POST', '/sign-in/email', { ...values, callbackURL: page('return') }))));
+    parts.push(element('p', {}, linkTo(text.forgot, 'forgot-password')));
+  }
+  if (methods.emailOtp || methods.magicLink) {
+    parts.push(emailMe());
+  }
+  parts.push(element('section', {},
+    ...(config.passkey && window.PublicKeyCredential?.parseRequestOptionsFromJSON
+      ? [button(text.passkey, withPasskey)] : []),
+    ...[...methods.social, ...methods.oauth].map(({ id, name }) => button(`${text.with} ${name}`, async () => {
+      const { url } = await call('POST', '/sign-in/social', { provider: id, callbackURL: page('return'),
+        errorCallbackURL: page('return') });
+      location.assign(url);
+    }))));
+  if (methods.emailAndPassword.signUp) {
+    parts.push(element('p', {}, linkTo(text.noAccount, 'sign-up')));
+  }
+  show(`${text.signIn} ${config.appName}`, ...parts);
+}
+
+function newPassword(label) {
+  const { minPasswordLength, maxPasswordLength } = methods.emailAndPassword;
+  return field(label, { name: 'password', type: 'password', autocomplete: 'new-password',
+    minLength: minPasswordLength, maxLength: maxPasswordLength });
+}
+
+const PAGES = {
+  'sign-in': () => {
+    const error = query.get('error');
+    const ways = (query.get('two_factor_methods') ?? '').split(',').filter(Boolean);
+    if (error === 'TWO_FACTOR_REQUIRED' && ways.length) {
+      return secondStep(ways);
+    }
+    signIn();
+    if (error) {
+      say(error === 'TWO_FACTOR_REQUIRED' ? text.withPassword : text[ERRORS[error]] ?? text.failed, true);
+    } else if (query.has('changed')) {
+      say(text.changed);
+    }
+  },
+  'sign-up': () => (methods.emailAndPassword.signUp ? show(`${text.signUp} ${config.appName}`, form(text.doSignUp, [
+    field(text.name, { name: 'name', autocomplete: 'name' }),
+    field(text.email, { name: 'email', type: 'email', autocomplete: 'username' }),
+    newPassword(text.password),
+  ], async (values) => {
+    const { token } = await call('POST', '/sign-up/email', { ...values, callbackURL: page('return') });
+    if (token) {
+      finish({});
+    } else {
+      say(text.sent);
+    }
+  }), element('p', {}, linkTo(text.haveAccount, 'sign-in'))) : signIn()),
+  'forgot-password': () => show(text.reset, form(text.sendReset, [
+    field(text.email, { name: 'email', type: 'email', autocomplete: 'username' })], async ({ email }) => {
+    await call('POST', '/request-password-reset', { email, redirectTo: page('reset-password') });
+    say(text.sent);
+  }), element('p', {}, linkTo(text.haveAccount, 'sign-in'))),
+  'reset-password': () => show(text.reset, form(text.setPassword, [newPassword(text.newPassword)],
+    async ({ password }) => {
+      await call('POST', '/reset-password', { newPassword: password, token: query.get('token') });
+      location.assign(`${page('sign-in')}&changed=1`);
+    })),
+};
+PAGES[config.page]();
+</script>
+</body>
+</html>

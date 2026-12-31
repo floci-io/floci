@@ -121,6 +121,9 @@ public class SqsJsonHandler {
         if (msg.getAwsTraceHeader() != null && (all || requested.contains("AWSTraceHeader"))) {
             attrs.put("AWSTraceHeader", msg.getAwsTraceHeader());
         }
+        if (msg.getDeadLetterQueueSourceArn() != null && (all || requested.contains("DeadLetterQueueSourceArn"))) {
+            attrs.put("DeadLetterQueueSourceArn", msg.getDeadLetterQueueSourceArn());
+        }
         if (!attrs.isEmpty()) {
             msgNode.set("Attributes", attrs);
         }
@@ -393,6 +396,7 @@ public class SqsJsonHandler {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
         JsonNode entries = requireBatchEntries(request);
         sqsService.validateBatchEntryCount("DeleteMessageBatchRequestEntry", entries.size());
+        sqsService.validateBatchEntryIds(batchEntryIds(entries));
 
         ArrayNode successful = objectMapper.createArrayNode();
         ArrayNode failed = objectMapper.createArrayNode();
@@ -433,6 +437,7 @@ public class SqsJsonHandler {
             }
         }
         sqsService.validateBatchEntryCount("SendMessageBatchRequestEntry", entries.size());
+        sqsService.validateBatchEntryIds(batchEntryIds(entries));
 
         ArrayNode successful = objectMapper.createArrayNode();
         ArrayNode failed = objectMapper.createArrayNode();
@@ -443,6 +448,7 @@ public class SqsJsonHandler {
 
         List<ParsedEntry> parsedEntries = new ArrayList<>();
         List<Integer> entryDelays = new ArrayList<>();
+        List<SqsService.FifoIds> entryIds = new ArrayList<>();
         int totalSize = 0;
         int systemTotal = 0;
         int position = 0;
@@ -455,6 +461,7 @@ public class SqsJsonHandler {
             entryDelays.add(delaySeconds);
             String messageGroupId = JsonNodes.asText(entry.path("MessageGroupId"), null);
             String messageDeduplicationId = JsonNodes.asText(entry.path("MessageDeduplicationId"), null);
+            entryIds.add(new SqsService.FifoIds(messageGroupId, messageDeduplicationId));
 
             JsonNode attrsNode = entry.path("MessageAttributes");
             totalSize += SqsService.computeMessageSize(messageBody, null) + messageAttributesSize(attrsNode);
@@ -487,6 +494,7 @@ public class SqsJsonHandler {
         sqsService.validateBatchPayloadSize(queueUrl, region, totalSize);
         SqsSystemAttributes.checkBatchSize(systemTotal);
         sqsService.validateBatchDelaySeconds(queueUrl, region, entryDelays);
+        sqsService.validateBatchFifoIds(queueUrl, region, entryIds);
 
         String senderId = sqsService.resolveCallerSenderId(queueUrl);
         for (ParsedEntry parsed : parsedEntries) {
@@ -523,7 +531,7 @@ public class SqsJsonHandler {
         ObjectNode fail = objectMapper.createObjectNode();
         fail.put("Id", id);
         fail.put("Code", e.getErrorCode());
-        fail.put("Message", e.getMessage());
+        fail.put("Message", SqsService.batchFailureMessage(e));
         fail.put("SenderFault", true);
         return fail;
     }
@@ -600,6 +608,7 @@ public class SqsJsonHandler {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
         JsonNode entries = requireBatchEntries(request);
         sqsService.validateBatchEntryCount("ChangeMessageVisibilityBatchRequestEntry", entries.size());
+        sqsService.validateBatchEntryIds(batchEntryIds(entries));
 
         List<SqsService.ChangeVisibilityBatchEntry> batchEntries = new ArrayList<>();
         for (JsonNode entry : entries) {
@@ -700,6 +709,14 @@ public class SqsJsonHandler {
                     "Value for parameter " + paramName + " is invalid. Reason: Must be an integer.", 400);
         }
         return JsonNodes.asInt(node, 0);
+    }
+
+    private static List<String> batchEntryIds(JsonNode entries) {
+        List<String> ids = new ArrayList<>();
+        for (JsonNode entry : entries) {
+            ids.add(JsonNodes.asText(entry.path("Id"), null));
+        }
+        return ids;
     }
 
     private JsonNode requireBatchEntries(JsonNode request) {

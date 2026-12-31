@@ -54,17 +54,17 @@ is what a minimum asks for.
 same bounds and the same patterns, and what moves there is that an access key ID breaking both its
 length and its pattern is answered for both where the check it replaces stopped at the first.
 
-A pattern is read in the dialect the model writes it in rather than in Java's, which is one
-thing on one shape. `arnType`'s pattern ends in a five-digit escape, the U+10000 to U+10FFFF range,
-where Java reads a backslash-u escape as exactly four digits and takes the rest as literals:
-compiled as written, that range became the character U+1000, a literal zero, a hyphen, U+10FF and
-two literal Fs, so the class gained a range from `0` to U+10FF. It refused every supplementary
-character the model admits and admitted the C1 controls it excludes, U+0081 among them, on every
-member the shape resolves to: `RoleArn` on the three assume-role operations, `PrincipalArn` on the
-SAML one, each entry of `PolicyArns` on those three and on `GetFederationToken`, `TaskPolicyArn` on
-`AssumeRoot` and the provided-context ARN on `AssumeRole`. Each such escape is read as the code
-point it spells now, for every vendored pattern on both protocols, and `arnType` is the only shape
-in any vendored file that carries one.
+A pattern is compiled as the model writes it, which is how STS reads it. `arnType`'s pattern ends
+in the U+10000 to U+10FFFF range written as escapes of five and six hex digits, which are read as
+four digits and the rest as literals, so the class runs from `0` to U+10FF: it takes in DEL and the
+C1 controls, and holds no character above U+FFFF. AWS's evaluation suite records STS reading it so:
+an entry of `PolicyArns` ending in U+0084 passes the character check and is refused as naming no
+policy, a `TaskPolicyArn` holding DEL passes the pattern, and a `PrincipalArn` ending in DEL is
+refused as an invalid principal rather than for the pattern. That holds on every member the shape
+resolves to: `RoleArn` on the three assume-role operations, `PrincipalArn` on the SAML one, each
+entry of `PolicyArns` on those three and on `GetFederationToken`, `TaskPolicyArn` on `AssumeRoot`
+and the provided-context ARN on `AssumeRole`. `arnType` is the only shape in any vendored file that
+carries such an escape.
 
 The model says nothing about what counts as a number, so a `DurationSeconds` or a
 `MinimumSessionTokenSize` that is no number at all stays `InvalidParameterValue`, answered before
@@ -95,6 +95,9 @@ length at all, so a request sending it empty is a request that carries it: it re
 and is answered `ExpiredTradeInTokenException`, the refusal any token that cannot be redeemed gets,
 where the check it replaces called it absent. Nothing published says what AWS answers an empty
 trade-in token, and the model is what is in hand, so the blank is read as the value it is.
+
+`AssumeRoleWithSAML` is refused with `AccessDenied` on a role IAM Identity Center manages, one whose name starts
+with `AWSReservedSSO_`, whatever its trust policy says.
 
 SAML role sessions reject `DurationSeconds` above the target role maximum. Accepted requests retain the shorter assertion expiration.
 
@@ -302,7 +305,7 @@ each call and without secrets. See [CloudTrail STS coverage](cloudtrail.md#sts-c
 
 | Variable | Default | Description |
 |---|---|---|
-| `FLOCI_SERVICES_STS_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_IAM_ENABLED` | `true` | Enable or disable IAM and STS together; STS has no switch of its own |
 
 ## Session Token and Federation Token Permissions
 
@@ -318,18 +321,52 @@ are evaluated as the identity whose long-term key signed the call, as on AWS:
   still bounded by the account's service control policies. Whatever those allow, they reach no IAM operation unless an
   MFA device minted the session, and no STS operation but `AssumeRole`, `GetCallerIdentity`, `GetScopedCredentials`,
   `GetWebIdentityToken` and `GetDelegatedAccessToken`; see [MFA](#mfa).
-- `GetFederationToken` credentials have no permissions without a session policy (`Policy`). With one, they have the
-  intersection of that policy and the permissions of the IAM user that minted them, never those of a role that shares
-  the federated user's name. A resource policy naming the federated user's ARN can grant access on its own, but not
-  past an explicit `Deny` in the user's policies or permissions boundary. Whatever their policies allow, they cannot
-  call any IAM operation, nor any STS operation except `GetCallerIdentity`, `GetScopedCredentials` and
+- `GetFederationToken` credentials have no permissions without a session policy (`Policy` or `PolicyArns`). With one,
+  they have the intersection of that policy and the permissions of the IAM user that minted them, never those of a role
+  that shares the federated user's name. A resource policy naming the federated user's ARN can grant access on its own,
+  but not past an explicit `Deny` in the user's policies or permissions boundary. Whatever their policies allow, they
+  cannot call any IAM operation, nor any STS operation except `GetCallerIdentity`, `GetScopedCredentials` and
   `GetDelegatedAccessToken`. These limit API operations alone, the ones botocore's IAM and STS models define, so an
   action that is no operation, as `iam:PassRole` or the `sts:GetServiceBearerToken` a CodeArtifact token needs, is
   decided by the session's policies.
-  Managed session policies (`PolicyArns`) are not supported yet.
 
 Both lists of STS operations come from the API reference pages of `GetSessionToken` and `GetFederationToken`, through
 `tools/aws/fetch_sts_session_limits.py` and `tools/aws/regen_sts_shapes.py` into `sts-request-shapes.json`.
+
+The managed policies that `AssumeRole`, `AssumeRoleWithSAML`, `AssumeRoleWithWebIdentity` and `GetFederationToken` name
+in `PolicyArns` restrict the session together with its inline `Policy`: "The resulting session's permissions are the
+intersection of the role's identity-based policy and the session policies"
+([AssumeRole](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html)). One of the session policies
+has to allow a request, and a `Deny` in any of them refuses it. Each is a policy managed by AWS or one of the account
+of the role or user: "The policies must exist in the same account as the role."
+
+What STS answers a request naming them wrongly is what AWS's evaluation suite records it answering, vendored by
+`tools/aws/fetch_sts_policy_arn_answers.py` into `sts-policy-arn-answers.json`, each refusal a `ValidationError` 400:
+
+- more ARNs than the ten botocore documents for the member, on `AssumeRole` and `AssumeRoleWithWebIdentity`: "The limit
+  of ARNs for the PolicyArns parameter was exceeded. 10 ARNs can be requested at most in an API request."
+- an ARN that the Service Reference's format for a managed policy does not describe, on `AssumeRole` and
+  `AssumeRoleWithSAML`: "At least one ARN in the request is not an IAM Managed Policy ARN."
+- a policy ARN whose path or name is longer than `CreatePolicy` lets a policy's be, 512 and 128 characters, so that no
+  policy could have it: "PolicyDescriptorType(arn=<arn>) is not a valid ARN" on `AssumeRole`, and "The specified ARN
+  in the PolicyArns parameter is not valid: <arn>." on `AssumeRoleWithSAML`.
+- an ARN of no policy, on `AssumeRole`: "At least one Policy ARN in the PolicyArns parameter does not match an existing
+  IAM Managed Policy ARN."
+
+`AssumeRoleWithSAML` answers these before it looks for its SAML provider, as the suite records it doing. Nothing else is
+recorded, in the suite's STS checks and recordings and its IAM recordings, the API reference and user guides, AWS's
+emulator's code, tests and issues, or a code search for each message, and the two operations recorded word the same
+refusal differently. So `AssumeRoleWithSAML` takes an ARN of no policy and more than ten ARNs,
+`AssumeRoleWithWebIdentity` takes any ARN within the count, and `GetFederationToken` takes all of them: each such ARN
+allows the session nothing, also once a policy is created under it. Where one request breaks several of these, which is
+answered first is not recorded either. The count is answered first, then the form of every ARN, the form of an ARN
+coming before a lookup as it does on `AssumeRoleWithSAML`. Whether a policy exists is answered last, once the role's
+trust policy allows the caller the session, so a caller the role does not trust is refused alike whatever policies its
+account holds; the suite records it of a role that trusts the caller, so this order is not recorded either.
+
+A policy is read at its default version when a request is made, so a change to it holds for a session made before, and
+one deleted since allows nothing, also once another policy is created under its ARN. That is Floci's own reading: AWS's
+documentation does not say what a session does when one of its policies changes or is deleted.
 
 A session minted with another session's temporary credentials, which AWS does not accept here, with an inactive access
 key or one that belongs to another account, or by an IAM user since deleted and recreated under the same name, is not
@@ -436,6 +473,11 @@ lists them among the condition keys of `AssumeRole`, so an identity policy can r
 `"sts:RoleSessionName": "${aws:username}"`, or an external ID, and a `Deny` conditioned on any of them applies only
 when it matches.
 
+The trust policy reads the [global condition keys](iam.md#condition-keys-floci-populates) of the request as
+well, `aws:SourceIp`, `aws:SecureTransport`, `aws:RequestedRegion` and `aws:CurrentTime` among them. The trust
+policy of `AssumeRoleWithSAML` and `AssumeRoleWithWebIdentity` reads them too, with enforcement off as with it
+on. No AWS credentials sign these two, so they carry no key of a signer, such as `aws:PrincipalIsAWSService`.
+
 The trust policy is the role's resource-based policy, and IAM enforcement evaluates it as it does a bucket or a
 queue policy, with the role as its resource, since a trust policy names no `Resource`. Within the role's account, an
 `Allow` that names the caller grants the call without an identity policy of the caller's: the
@@ -465,8 +507,9 @@ names its session ARN or its role's ARN, path included.
 request context holds `sts:RoleSessionName`, `sts:ExternalId` when the caller passes `ExternalId`,
 `sts:TransitiveTagKeys` when it names transitive tag keys (none for a request naming none, which a `Null` condition
 tells apart), `aws:PrincipalArn` (for a caller using assumed-role credentials, the role's ARN with its path, as on AWS),
-`aws:PrincipalAccount`, `aws:ResourceAccount`, `aws:RequestedRegion` and
-`aws:PrincipalIsAWSService`. A trust policy that requires `sts:ExternalId`, the confused-deputy
+`aws:PrincipalAccount`, `aws:ResourceAccount`, `aws:RequestedRegion`,
+`aws:PrincipalIsAWSService` and the request's other global keys, `aws:SourceIp`, `aws:SecureTransport`,
+`aws:UserAgent` and `aws:CurrentTime` among them. A trust policy that requires `sts:ExternalId`, the confused-deputy
 guard, refuses a call that omits it or passes another value, and a conditional `Deny` applies only
 when its condition matches.
 
@@ -529,8 +572,10 @@ A federated trust policy's `Condition` is read by the condition engine every oth
 does not carry. Its context holds the assertion's claims under the Service Authorization Reference's
 `saml:` keys (`saml:aud`, `saml:sub`, `saml:iss`, `saml:namequalifier`), or the token's under its
 issuer's prefix, each read under that prefix alone, `sts:RoleSessionName`, the role's tags, the
-request tags and the source identity. The token's keys are those the IAM User Guide's Default mapping
-gives, which it says to "use ... if your IdP is not listed in the tab options": `<issuer>:sub`,
+request tags, the source identity, and the request's global keys, those of its connection among them
+(`aws:SourceIp`, `aws:SecureTransport`, `aws:UserAgent`, `aws:referer`) and those of a signer left out.
+The token's keys are those the IAM User Guide's Default mapping gives, which it says to "use ... if
+your IdP is not listed in the tab options": `<issuer>:sub`,
 `<issuer>:aud`, `<issuer>:oaud`, `<issuer>:amr` and `<issuer>:email`, each read from the claim the
 guide names, and absent where the token sets none. `<issuer>:aud` is the one audience the token was
 accepted for, the one the response returns as `Audience`: its `azp` where it sets one, as "AWS STS
@@ -756,24 +801,41 @@ AssumeRoleWithSAML does not require the use of AWS security credentials", and so
   `SourceIdentity` attribute carrying several values or one outside botocore's type, and a token's
   `source_identity` claim that is not one such string, answer `InvalidIdentityToken` with a sentence
   of Floci's own: nothing published says what AWS answers.
-- **A token's claims are read by the Default mapping alone, and for the trust policy alone.** The
+- **A token's claims are read by the Default mapping alone.** The
   IAM User Guide gives some identity providers a mapping of their own, GitHub's
-  `token.actions.githubusercontent.com:repository` or Amazon Cognito's `aud` read without `azp`
-  among them, which Floci does not read yet. The keys the guide marks available in session are not
-  carried into the session's later requests.
+  `token.actions.githubusercontent.com:repository` among them, which Floci does not read yet. Amazon
+  Cognito's gives an identity pool's token the same keys. Those the guide marks available in session,
+  `amr`, `aud` and `sub`, are in the context of the session's requests too, so a policy can name
+  `${cognito-identity.amazonaws.com:sub}`. A session assumed from that one does not have them.
 
 ## Web Identity Validation (IRSA)
 
-`AssumeRoleWithWebIdentity` validates tokens minted by an OIDC issuer Floci hosts - currently an EKS cluster's IRSA provider.
+`AssumeRoleWithWebIdentity` validates tokens minted by an OIDC issuer Floci hosts: an EKS cluster's IRSA
+provider, or a Cognito identity pool.
 
 When the token's `iss` names a known Floci issuer, all of the following are enforced:
 
-- the RS256 signature, against the issuer's public key
+- the RSA signature (RS256, RS384 or RS512), against the issuer's public key
 - `iss` matches that issuer exactly
 - `aud` contains `sts.amazonaws.com`, or `azp` is `sts.amazonaws.com` where the token sets one
 - a token whose `aud` lists more than one audience and that sets no `azp` is refused before its audiences are compared, with `InvalidIdentityToken` (400) and "Token audience contains more than one audience while authorized party is not present", as "AWS doesn't support JWT tokens with multiple audiences" ([AWS Knowledge Center](https://repost.aws/knowledge-center/iam-oidc-idp-federation)); an `aud` array holding one audience is read as that audience
 - `exp` / `nbf`, with 60s of clock-skew tolerance
 - the role's trust policy: `Principal.Federated` plus the `Condition` block, comparing the token's claims under the keys described above (`<oidcProvider>:sub`, `<oidcProvider>:aud` and the rest of the IAM User Guide's Default mapping) and `sts:RoleSessionName` (the session's name, as described below) with exact, **case-sensitive** equality (`StringEquals`, `StringNotEquals`, `StringLike`, and `StringNotLike` are supported)
+
+An identity pool's token (`GetOpenIdToken`, `GetOpenIdTokenForDeveloperIdentity`) differs in three ways, with IAM
+enforcement on or off:
+
+- its `aud` is the pool's id, and the trust policy decides which pools it admits
+- `Principal.Federated` and the condition keys take the issuer's name, `cognito-identity.amazonaws.com`, or
+  `cognito-identity.<region>.amazonaws.com` in a Region with an issuer of its own; there is no OIDC provider to create
+- a role in another account than the pool's needs a condition on the token's `aud` in the statement that admits it, as
+  the Cognito guide says: "The assume-role call fails if no such condition is present in the role trust policy". The key
+  comes from the IAM User Guide's table of shared OIDC providers, vendored by
+  `tools/aws/fetch_iam_shared_oidc_providers.py` (`sharedOidcProviders` in `iam-authorized-actions.json`)
+
+The pool is found by the token's `aud`, so a token that claims a pool Floci has always needs that pool's signature.
+
+The token of a deleted pool is still taken until it expires, as on AWS.
 
 The response carries the token's real claims in `SubjectFromWebIdentityToken`, `Provider`, and `Audience`. A bad token returns `InvalidIdentityToken` (400), an expired one returns `ExpiredTokenException` (400), and a role that does not exist or a trust policy that does not permit the subject returns `AccessDenied` (403).
 

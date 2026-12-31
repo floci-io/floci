@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.LogsRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
@@ -18,6 +19,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * End-to-end check that CloudFormation provisions an AWS::Logs::LogGroup for real (into
@@ -598,6 +600,116 @@ class CloudFormationLogsIntegrationTest {
         assertEquals(List.of(), logGroups(oldName));
     }
 
+    @Test
+    void kmsKeyIdIsCreatedChangedAndDroppedOnUpdate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/test/kms-" + suffix;
+        String stackName = "cfn-logs-kms-stack-" + suffix;
+        String firstKey = "arn:aws:kms:us-east-1:000000000000:key/11111111-1111-1111-1111-111111111111";
+        String secondKey = "arn:aws:kms:us-east-1:000000000000:key/22222222-2222-2222-2222-222222222222";
+
+        stackAction("CreateStack", stackName, kmsTemplate(logGroupName, firstKey));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+        assertEquals(firstKey, logGroup(logGroupName).get("kmsKeyId"));
+
+        stackAction("UpdateStack", stackName, kmsTemplate(logGroupName, secondKey));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        assertEquals(secondKey, logGroup(logGroupName).get("kmsKeyId"));
+
+        stackAction("UpdateStack", stackName, logGroupTemplate(logGroupName, 7));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        assertNull(logGroup(logGroupName).get("kmsKeyId"));
+    }
+
+    @Test
+    void deletionProtectionIsCreatedChangedAndDroppedOnUpdate() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/protected-" + suffix;
+        String stackName = "cfn-logs-protection-" + suffix;
+        String enabled = logGroupTemplate(logGroupName, 7, ", \"DeletionProtectionEnabled\": true");
+        String disabled = logGroupTemplate(logGroupName, 7, ", \"DeletionProtectionEnabled\": \"false\"");
+
+        stackAction("CreateStack", stackName, enabled);
+        try {
+            CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+            assertEquals(true, logGroup(logGroupName).get("deletionProtectionEnabled"));
+
+            updateAndExpectProtection(stackName, disabled, logGroupName, false);
+            updateAndExpectProtection(stackName, enabled, logGroupName, true);
+            updateAndExpectProtection(stackName, logGroupTemplate(logGroupName, 7, ""), logGroupName, false);
+        } finally {
+            turnProtectionOff(logGroupName);
+            CfnStackWaits.deleteStack(stackName);
+        }
+    }
+
+    @Test
+    void aFailedUpdatePutsTheLogGroupBack() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String logGroupName = "/cfn/restored-" + suffix;
+        String stackName = "cfn-logs-restored-" + suffix;
+        String firstKey = "arn:aws:kms:us-east-1:000000000000:key/11111111-1111-1111-1111-111111111111";
+        String secondKey = "arn:aws:kms:us-east-1:000000000000:key/22222222-2222-2222-2222-222222222222";
+
+        stackAction("CreateStack", stackName,
+                everyValueTemplate(logGroupName, 7, firstKey, true, "before", ""));
+        try {
+            CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
+
+            stackAction("UpdateStack", stackName,
+                    everyValueTemplate(logGroupName, 14, secondKey, false, "after",
+                            CfnStackWaits.failingResourceAfter("LogGroup")));
+
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE", CFN_AUTH);
+            Map<String, Object> group = logGroup(logGroupName);
+            assertEquals(7, group.get("retentionInDays"));
+            assertEquals(firstKey, group.get("kmsKeyId"));
+            assertEquals(true, group.get("deletionProtectionEnabled"));
+            assertEquals(Map.of("before", "1"), LogsRequests.logs("ListTagsLogGroup",
+                    Map.of("logGroupName", logGroupName)).jsonPath().getMap("tags"));
+        } finally {
+            turnProtectionOff(logGroupName);
+            CfnStackWaits.deleteStack(stackName);
+        }
+    }
+
+    /** Lets the stack be deleted when the test failed while its group was protected. */
+    private static void turnProtectionOff(String logGroupName) {
+        LogsRequests.logs("PutLogGroupDeletionProtection",
+                Map.of("logGroupIdentifier", logGroupName, "deletionProtectionEnabled", false));
+    }
+
+    private static void updateAndExpectProtection(String stackName, String template, String logGroupName,
+                                                  boolean expected) {
+        stackAction("UpdateStack", stackName, template);
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        assertEquals(expected, logGroup(logGroupName).get("deletionProtectionEnabled"));
+    }
+
+    private static String everyValueTemplate(String logGroupName, int retentionInDays, String kmsKeyId,
+                                             boolean protection, String tagKey, String laterResource) {
+        return """
+                {
+                  "Resources": {
+                    "LogGroup": {
+                      "Type": "AWS::Logs::LogGroup",
+                      "Properties": {
+                        "LogGroupName": "%s",
+                        "RetentionInDays": %d,
+                        "KmsKeyId": "%s",
+                        "DeletionProtectionEnabled": %s,
+                        "Tags": [{"Key": "%s", "Value": "1"}]
+                      }
+                    }%s
+                  }
+                }
+                """.formatted(logGroupName, retentionInDays, kmsKeyId, protection, tagKey, laterResource);
+    }
+
+    private static String kmsTemplate(String logGroupName, String kmsKeyId) {
+        return logGroupTemplate(logGroupName, 7, ", \"KmsKeyId\": \"" + kmsKeyId + "\"");
+    }
+
     private static void stackAction(String action, String stackName, String template) {
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -654,6 +766,10 @@ class CloudFormationLogsIntegrationTest {
     }
 
     private static String logGroupTemplate(String logGroupName, int retentionInDays) {
+        return logGroupTemplate(logGroupName, retentionInDays, "");
+    }
+
+    private static String logGroupTemplate(String logGroupName, int retentionInDays, String extraProperties) {
         return """
                 {
                   "Resources": {
@@ -661,7 +777,7 @@ class CloudFormationLogsIntegrationTest {
                       "Type": "AWS::Logs::LogGroup",
                       "Properties": {
                         "LogGroupName": "%s",
-                        "RetentionInDays": %d
+                        "RetentionInDays": %d%s
                       }
                     }
                   },
@@ -669,6 +785,6 @@ class CloudFormationLogsIntegrationTest {
                     "GroupArn": {"Value": {"Fn::GetAtt": ["LogGroup", "Arn"]}}
                   }
                 }
-                """.formatted(logGroupName, retentionInDays);
+                """.formatted(logGroupName, retentionInDays, extraProperties);
     }
 }

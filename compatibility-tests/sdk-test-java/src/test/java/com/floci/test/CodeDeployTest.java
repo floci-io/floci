@@ -474,7 +474,7 @@ class CodeDeployTest {
                 .targetIds(targetIds));
         assertThat(resp.deploymentTargets()).hasSize(1);
         assertThat(resp.deploymentTargets().get(0).deploymentTargetTypeAsString())
-                .isEqualTo("LambdaFunction");
+                .isEqualTo("LambdaTarget");
         assertThat(resp.deploymentTargets().get(0).lambdaTarget()).isNotNull();
         assertThat(resp.deploymentTargets().get(0).lambdaTarget().statusAsString())
                 .isEqualTo("Succeeded");
