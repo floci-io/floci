@@ -296,7 +296,8 @@ final class DynamoDbUpdateTableChecks {
         }
     }
 
-    private static AwsException unsupportedWithStrongConsistency(String feature) {
+    // AWS documents these limits but not their messages.
+    static AwsException unsupportedWithStrongConsistency(String feature) {
         return invalidReplicaUpdate("Unsupported " + feature
                 + " for global tables with MultiRegionConsistency set to STRONG.");
     }
