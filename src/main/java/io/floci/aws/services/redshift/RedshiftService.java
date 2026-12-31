@@ -147,6 +147,7 @@ public class RedshiftService implements ManagedSecretRotator {
     private final ConcurrentHashMap<String, ResourceKey> managedRotationReservations = new ConcurrentHashMap<>();
     private final List<BiConsumer<String, String>> clusterRemovalListeners = new CopyOnWriteArrayList<>();
     private final Map<String, TagStore> tagStores = new ConcurrentSkipListMap<>();
+    private volatile Predicate<String> scheduledActionExists = name -> false;
 
     /**
      * The tags of one resource type that another service stores, which CreateTags, DeleteTags and
@@ -1365,6 +1366,11 @@ public class RedshiftService implements ManagedSecretRotator {
     /** Registers the store of the resources whose ARN carries {@code resourceType}, such as {@code usagelimit}. */
     public void registerTagStore(String resourceType, TagStore store) {
         tagStores.put(resourceType, store);
+    }
+
+    /** Registers the check for a scheduled action in the request's account and region, which another service stores. */
+    public void registerScheduledActionLookup(Predicate<String> exists) {
+        scheduledActionExists = exists;
     }
 
     public boolean clusterExists(String accountId, String identifier) {
@@ -3494,13 +3500,14 @@ public class RedshiftService implements ManagedSecretRotator {
                         + "' from snapshot '" + snapshotIdentifier + "' failed at " + eventTime() + ".");
     }
 
-    /** Whether the named source exists; Floci does not model cluster security groups or scheduled actions. */
+    /** Whether the named source exists; Floci does not model cluster security groups. */
     private boolean eventSourceExists(String sourceType, String sourceIdentifier) {
         return switch (sourceType) {
             case RedshiftEventCatalog.CLUSTER -> regionalCluster(sourceIdentifier).isPresent();
             case RedshiftEventCatalog.PARAMETER_GROUP -> DEFAULT_PARAMETER_GROUP_NAME.equals(sourceIdentifier)
                     || parameterGroups.get(regionalKey(sourceIdentifier)).isPresent();
             case RedshiftEventCatalog.SNAPSHOT -> findSnapshot(sourceIdentifier).isPresent();
+            case RedshiftEventCatalog.SCHEDULED_ACTION -> scheduledActionExists.test(sourceIdentifier);
             default -> false;
         };
     }
