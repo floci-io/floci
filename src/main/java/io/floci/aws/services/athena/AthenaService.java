@@ -9,6 +9,7 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -37,7 +38,7 @@ import io.floci.aws.services.glue.PartitionProjection;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Table;
-import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.s3.S3Requests;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.storage.StorageBackend;
@@ -93,8 +94,8 @@ public class AthenaService {
     private static final String DEFAULT_WORKGROUP = "primary";
     /** The page size of a list request without MaxResults, for which AWS documents no default. */
     static final int DEFAULT_PAGE_SIZE = 50;
-    private static final String START_QUERY_EXECUTION = "athena:StartQueryExecution";
-    private static final String PUT_OBJECT = IamAuthorizedActions.actionFor("s3", "PutObject");
+    /** Athena's IAM namespace, whose StartQueryExecution runs the statements of a query as the caller. */
+    private static final String SERVICE = "athena";
     private static final String DEFAULT_ENGINE_VERSION = "Athena engine version 3";
     /** The engine version a workgroup selects when its request names none: AWS picks the version. */
     private static final String AUTO_ENGINE_VERSION = "AUTO";
@@ -379,8 +380,8 @@ public class AthenaService {
                 requireResultWrite(configuredLocation, reportedLocation);
                 if (createTableAs.properties().location() != null) {
                     // What the location holds decides whether the statement runs, so the caller needs to list it.
-                    requireS3Permission(IamAuthorizedActions.actionFor("s3", "ListObjectsV2"),
-                            TableLocation.of(createTableAs.properties().location()).bucket());
+                    String bucket = TableLocation.of(createTableAs.properties().location()).bucket();
+                    requireS3Permission(S3Requests.action(S3Requests.listing(bucket, null)), bucket);
                 }
             }
         } catch (AwsException e) {
@@ -1260,8 +1261,8 @@ public class AthenaService {
     }
 
     private void requireGluePermissions(String statement, Map<String, String> names, boolean partitioned) {
-        String refusal = iamEnforcementFilter.statementRefusal(START_QUERY_EXECUTION, statement, names, partitioned)
-                .orElse(null);
+        String refusal = iamEnforcementFilter.statementRefusal(RequestResources.statementOperation(SERVICE), statement,
+                names, partitioned).orElse(null);
         if (refusal != null) {
             throw insufficientPermissions(refusal);
         }
@@ -1275,7 +1276,9 @@ public class AthenaService {
         if (configuredLocation == null) {
             return;
         }
-        requireS3Permission(PUT_OBJECT, extractBucket(location) + "/" + extractKey(location));
+        String bucket = extractBucket(location);
+        String key = extractKey(location);
+        requireS3Permission(S3Requests.action(S3Requests.objectWrite(bucket, key)), bucket + "/" + key);
     }
 
     /**
@@ -1288,7 +1291,8 @@ public class AthenaService {
             return null;
         }
         BiFunction<String, String, Optional<String>> check = iamEnforcementFilter.serviceRequestCheck();
-        return (bucket, key) -> check.apply(PUT_OBJECT, regionResolver.buildGlobalArn("s3", "", bucket + "/" + key))
+        return (bucket, key) -> check.apply(S3Requests.action(S3Requests.objectWrite(bucket, key)),
+                        regionResolver.buildGlobalArn("s3", "", bucket + "/" + key))
                 .ifPresent(refusal -> {
                     throw insufficientPermissions(refusal);
                 });

@@ -918,6 +918,37 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * The operation of {@code namespace} botocore does not model whose request members the request condition key
+     * table reads, as {@code <namespace>:<Operation>}, as its vendored source names it: EC2 Instance Connect's
+     * OpenTunnel, the operation the AWS CLI presigns its WebSocket URL for. Empty for a namespace the table gives none.
+     */
+    public static Optional<String> parameterOperation(String namespace) {
+        return Optional.ofNullable(RequestConditionKeys.parameterOperation(namespace));
+    }
+
+    /**
+     * The one operation of {@code namespace} AWS does not model that its vendored source says is authorized as an
+     * action, as {@code <namespace>:<Operation>}: Amazon MWAA's CheckAuthorization, which the MWAA user guide's
+     * CloudTrail records show for an authorization check.
+     *
+     * @throws IllegalStateException where the table gives the namespace no such operation, or several
+     */
+    public static String authorizedOperation(String namespace) {
+        return RequestConditionKeys.authorizedOperation(namespace);
+    }
+
+    /**
+     * The request member of {@code operation}, one AWS does not model, that holds the IAM Identity Center groups of
+     * the user the request is made for, as its vendored source says of the member's key: MWAA's {@code TeamNames}
+     * ("The list of IAM Identity Center groups the user belongs to").
+     *
+     * @throws IllegalStateException where the table gives the operation none
+     */
+    public static String identityCenterGroupsMember(String operation) {
+        return RequestConditionKeys.identityCenterGroups(operation);
+    }
+
+    /**
      * The resource type of {@code namespace} whose ARN format {@code resource} fits, the longest format where several
      * do (a type whose ARN extends another's is its own); null when it fits none.
      */
@@ -1202,6 +1233,27 @@ public class IamConditionContextResolver {
     public static List<String> taggingActions(String operation) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         return entry == null ? List.of() : entry.tagging();
+    }
+
+    /**
+     * A top-level list of tags a request passes, named as the model names it, with the fields naming each tag's key and
+     * its value: AssumeRole's {@code Tags}, each a {@code Key} and a {@code Value}.
+     */
+    public record TagFields(String list, String key, String value) {
+    }
+
+    /**
+     * The top-level lists of tags the generated tag-on-create table gives {@code operation}'s request, each with the
+     * fields naming a tag's key and its value; none for an operation it gives none, or whose tags are passed otherwise.
+     */
+    public static List<TagFields> tagFields(String operation) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        return entry == null ? List.of() : entry.members().stream()
+                .filter(member -> member.modelSteps().size() == 1
+                        && member.modelSteps().getFirst().into() == PassedRoleMembers.Into.LIST
+                        && member.key() != null && member.value() != null)
+                .map(member -> new TagFields(member.modelSteps().getFirst().name(), member.key(), member.value()))
+                .toList();
     }
 
     /**

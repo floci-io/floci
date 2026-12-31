@@ -84,16 +84,19 @@ class RedshiftServerlessSnapshotSharingIamEnforcementIntegrationTest {
                 {"Statement":[{"Effect":"Allow","Action":["redshift-serverless:GetSnapshot",
                  "redshift-serverless:ListSnapshots"],"Resource":"*"}]}
                 """);
+        // The snapshot is shared, and so listed, by the action botocore's example of a share allows; a read of it by
+        // name is checked for its own.
         String allow = """
                 {"Statement":{"Effect":"Allow","Principal":{"AWS":"%s"},
-                 "Action":"redshift-serverless:GetSnapshot"}}
+                 "Action":["redshift-serverless:GetSnapshot","redshift-serverless:RestoreFromSnapshot"]}}
                 """.formatted(CALLER);
         String deny = """
                 {"Statement":[
                   {"Effect":"Allow","Principal":{"AWS":"%s"},
-                   "Action":"redshift-serverless:GetSnapshot","Resource":"*"},
+                   "Action":["redshift-serverless:GetSnapshot","redshift-serverless:RestoreFromSnapshot"],
+                   "Resource":"*"},
                   {"Effect":"Deny","Principal":{"AWS":"%s"},
-                   "Action":"redshift-serverless:GetSnapshot"}
+                   "Action":["redshift-serverless:GetSnapshot","redshift-serverless:RestoreFromSnapshot"]}
                 ]}
                 """.formatted(CALLER, CALLER);
         createNamespace(OWNER, namespace, Map.of());

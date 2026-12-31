@@ -11,11 +11,18 @@ import jakarta.inject.Inject;
 
 /**
  * Whether Auto Scaling may publish to a topic. It publishes as the group's service-linked role, whose policy allows
- * {@code sns:Publish}, so a topic of another account needs a policy that lets that role in. Everything is allowed
- * while IAM enforcement is off.
+ * the action the generated table gives ({@code sns:Publish}), so a topic of another account needs a policy that lets
+ * that role in. Everything is allowed while IAM enforcement is off.
  */
 @ApplicationScoped
 public class AutoScalingTopicAccess {
+
+    private static final String PRINCIPAL = ServicePrincipals.of("autoscaling");
+    /** The action the service-linked role publishes a group's notifications with, as the generated table gives it. */
+    private static final String PUBLISH = IamAuthorizedActions.serviceRoleNotification(PRINCIPAL)
+            .orElseThrow(() -> new IllegalStateException("The generated table gives " + PRINCIPAL
+                    + " no action its service-linked role publishes notifications with"))
+            .action();
 
     private final EmulatorConfig config;
     private final IamService iam;
@@ -39,8 +46,8 @@ public class AutoScalingTopicAccess {
             return true;
         }
         String roleArn = serviceLinkedRoleArn != null ? serviceLinkedRoleArn
-                : iam.ensureServiceLinkedRole(ServicePrincipals.of("autoscaling"), null, null).getArn();
-        return roleAccess.resourceRefusal(roleArn, IamAuthorizedActions.actionFor("sns", "Publish"), topicArn,
+                : iam.ensureServiceLinkedRole(PRINCIPAL, null, null).getArn();
+        return roleAccess.resourceRefusal(roleArn, PUBLISH, topicArn,
                 AwsArnUtils.parse(topicArn).region()).isEmpty();
     }
 }

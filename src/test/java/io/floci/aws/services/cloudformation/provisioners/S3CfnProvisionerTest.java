@@ -1148,7 +1148,7 @@ class S3CfnProvisionerTest {
 
         provisioner.provision(resource("Policy", "AWS::S3::BucketPolicy"), properties, ctx);
 
-        verify(s3).putBucketPolicy("b", resolved);
+        verify(s3).putBucketPolicy("s3:PutBucketPolicy", "b", resolved);
     }
 
     /**

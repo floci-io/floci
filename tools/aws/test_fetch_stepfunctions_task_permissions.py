@@ -214,10 +214,33 @@ MAP = """# IAM policies for using Distributed Map states
  "Resource": ["arn:aws:kms:us-east-1:123456789012:key/111aa2bb"]}}
 ```
 """
+# Two pages of the guide as its table of contents lists them, naming the resources a state calls.
+TOC = json.dumps({"contents": [{"title": "Amazon SQS", "href": "connect-sqs.html"},
+                               {"title": "ItemReader", "href": "input-output-itemreader.html"},
+                               {"title": "AWS Lambda", "href": "connect-lambda.html"}]})
+DIRECT = ('Alternatively, you can invoke a Lambda function by specifying a function ARN directly in the "Resource" '
+          'field.')
+LAMBDA_PAGE = f"""<div id="main-col-body"><h2 id="connect-lambda-direct">Directly specified function resource</h2>
+<p>Use <code>arn:aws:states:::lambda:invoke</code>.</p>
+<p>{DIRECT} When you invoke a Lambda function in this way, you can't specify a task token.</p>
+<awsdocs-copyright></awsdocs-copyright></div>"""
+SQS_PAGE = """<div id="main-col-body"><h2 id="connect-sqs-api">Optimized Amazon SQS APIs</h2>
+<p>Even if the native service API is in camelCase, for example the API action <code>startSyncExecution</code>.</p>
+<pre class="programlisting">{"Resource": "arn:aws:states:::sqs:sendMessage.waitForTaskToken"}</pre>
+<pre class="programlisting">{"Resource": "arn:aws:states:::sqs:sendMessage", \
+"Other": "arn:aws:states:::aws-sdk:sqs:sendMessage"}</pre>
+<awsdocs-copyright></awsdocs-copyright></div>"""
+READER_PAGE = """<div id="main-col-body"><h2 id="itemreader">ItemReader</h2>
+<p>Use the <code>arn:aws:states:::s3:listObjectsV2</code> resource to list a bucket, and
+<code>arn:aws:states:::s3:getObject</code> to read an object.</p>
+<pre class="programlisting">{"Resource": "arn:${AWS::Partition}:states:::s3:getObject"}</pre>
+<awsdocs-copyright></awsdocs-copyright></div>"""
 PAGES = {f.INTEGRATION_PAGES[0]: EMR, f.INTEGRATION_PAGES[1]: SERVERLESS, f.HTTP_PAGE: HTTP,
          f.ROLE_PAGES[0]: TRUST, f.ROLE_PAGES[1]: "Set the role up.\n\n" + TRUST, f.OPTIMIZED_PAGE: OPTIMIZED,
          f.SYNC_PAGE: SYNC_GUIDE, f.GUIDE + "connect-ecs.md": ECS_SYNC, f.GUIDE + "connect-emr.md": EMR_SYNC,
-         f.GUIDE + "connect-emr-eks.md": EMR_EKS_SYNC, f.MAP_PAGE: MAP}
+         f.GUIDE + "connect-emr-eks.md": EMR_EKS_SYNC, f.MAP_PAGE: MAP, f.TOC: TOC,
+         f.GUIDE + "connect-sqs.html": SQS_PAGE, f.GUIDE + "input-output-itemreader.html": READER_PAGE,
+         f.GUIDE + "connect-lambda.html": LAMBDA_PAGE}
 
 
 def with_page(url: str, page: str) -> dict:
@@ -309,6 +332,48 @@ def test_each_distributed_map_policy_is_copied_with_its_headings():
         ("Example of IAM policy for writing data to an Amazon S3 bucket",
          "IAM permissions for AWS KMS key encrypted Amazon S3 bucket",
          [{"actions": ["kms:Decrypt"], "resources": ["arn:aws:kms:us-east-1:123456789012:key/111aa2bb"]}])]
+
+
+def test_the_whole_guide_is_read_as_the_corpus_gives_it():
+    corpus = f.build(PAGES.__getitem__)["corpus"]
+    assert [(block["page"], block["text"]) for block in corpus["blocks"]] == [
+        (f.GUIDE + "connect-sqs.html", '{"Resource": "arn:aws:states:::sqs:sendMessage.waitForTaskToken"}'),
+        (f.GUIDE + "connect-sqs.html",
+         '{"Resource": "arn:aws:states:::sqs:sendMessage", "Other": "arn:aws:states:::aws-sdk:sqs:sendMessage"}'),
+        (f.GUIDE + "input-output-itemreader.html", '{"Resource": "arn:${AWS::Partition}:states:::s3:getObject"}')]
+
+
+def test_each_resource_a_state_calls_is_copied_with_its_suffixes_and_pages_an_sdk_integrations_aside():
+    assert f.build(PAGES.__getitem__)["resources"] == [
+        {"resource": "lambda:invoke", "service": "lambda", "api": "invoke", "suffixes": [],
+         "pages": [f.GUIDE + "connect-lambda.html"]},
+        {"resource": "s3:getObject", "service": "s3", "api": "getObject", "suffixes": [],
+         "pages": [f.GUIDE + "input-output-itemreader.html"]},
+        {"resource": "s3:listObjectsV2", "service": "s3", "api": "listObjectsV2", "suffixes": [],
+         "pages": [f.GUIDE + "input-output-itemreader.html"]},
+        {"resource": "sqs:sendMessage", "service": "sqs", "api": "sendMessage", "suffixes": [".waitForTaskToken"],
+         "pages": [f.GUIDE + "connect-sqs.html"]}]
+
+
+def test_each_thing_a_state_calls_by_its_arn_named_directly_is_copied_with_the_resource_naming_its_api():
+    assert f.build(PAGES.__getitem__)["directResources"] == [
+        {"resource": "lambda:invoke", "type": "function", "page": f.GUIDE + "connect-lambda.html", "sentence": DIRECT}]
+
+
+@pytest.mark.parametrize("page", [
+    # The sentence reworded, or on a page naming no resource of its API.
+    LAMBDA_PAGE.replace("Alternatively, you can invoke", "You can also invoke"),
+    LAMBDA_PAGE.replace("lambda:invoke", "lambda:call"),
+])
+def test_a_direct_resource_reworded_or_unpaired_fails_rather_than_dropping_a_check(page):
+    with pytest.raises(ValueError):
+        with_page(f.GUIDE + "connect-lambda.html", page)
+
+
+def test_a_guide_naming_no_resource_fails_rather_than_dropping_a_check():
+    with pytest.raises(ValueError):
+        f.build({**PAGES, f.TOC: json.dumps({"contents": [{"title": "Other", "href": "other.html"}]}),
+                 f.GUIDE + "other.html": "<p>Nothing here.</p>"}.__getitem__)
 
 
 def test_every_page_the_table_names_is_read():

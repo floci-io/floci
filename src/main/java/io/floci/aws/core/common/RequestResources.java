@@ -436,6 +436,14 @@ public final class RequestResources {
     }
 
     /**
+     * Whether {@code action} is the one call AWS's emulator says a Cloud Control create handler makes, which makes the
+     * resource its request names ({@code createCalls}): {@code s3:CreateBucket}, for a bucket.
+     */
+    public static boolean createCall(String action) {
+        return action != null && RequestResourceMembers.table().createCalls().contains(action);
+    }
+
+    /**
      * What the handler of {@code stored}'s service says a request of the operation whose own parameters are
      * {@code request} makes and uses ({@link StoredResourceArns#planned}), for an operation whose request botocore
      * gives a {@code DryRun} ({@code dryRuns}), which the handler serves storing nothing; nothing for any other
@@ -1206,6 +1214,23 @@ public final class RequestResources {
     }
 
     /**
+     * The operation of {@code namespace} whose request carries the statements the table's {@code statements} give
+     * requests of, as the table keys them: athena:StartQueryExecution, the one request of Athena botocore documents a
+     * member of as "The SQL query statements to be executed."
+     *
+     * @throws IllegalStateException where the table keys no operation of the namespace, or several
+     */
+    public static String statementOperation(String namespace) {
+        List<String> found = RequestResourceMembers.table().statements().keySet().stream()
+                .filter(operation -> operation.startsWith(namespace + ":")).sorted().toList();
+        if (found.size() != 1) {
+            throw new IllegalStateException("The generated request-resources table gives statements of " + found
+                    + " of " + namespace + ", not of one operation");
+        }
+        return found.getFirst();
+    }
+
+    /**
      * The requests the operation's service makes to another service as the caller to run {@code statement}, as the
      * table's {@code statements} give them, from the page of AWS's documentation vendored for them: each action on
      * each of its resources, in the request's partition, Region and account, a variable taking what {@code names}
@@ -1366,6 +1391,30 @@ public final class RequestResources {
         RequestResourceMembers.ArnFormat format = RequestResourceMembers.table().formats()
                 .getOrDefault(namespace, Map.of()).get(type);
         return format != null && arn != null && format.pattern().matcher(arn).matches();
+    }
+
+    /**
+     * The one action the request-resources table checks requests of {@code namespace} as on a resource {@code arn}
+     * names, by the types its format makes it of: {@code lambda:GetLayerVersion} on a layer version, which
+     * CreateFunction and UpdateFunctionConfiguration are checked as on each layer their {@code Layers} give, as
+     * Lambda's guide says ("Make sure that you have permission to call the GetLayerVersion API on the layer version").
+     * Empty where the table checks none of the namespace's requests as an action on such a resource, or checks them as
+     * several.
+     */
+    public static Optional<String> actionCheckedOn(String namespace, String arn) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Set<String> found = new HashSet<>();
+        table.checkedAs().forEach((operation, actions) -> {
+            if (operation.startsWith(namespace + ":") && readable(table, operation)) {
+                actions.forEach((action, resources) -> {
+                    if (resources.stream().anyMatch(resource -> resource.types().stream()
+                            .anyMatch(type -> isOfType(namespace, type, arn)))) {
+                        found.add(action);
+                    }
+                });
+            }
+        });
+        return found.size() == 1 ? Optional.of(found.iterator().next()) : Optional.empty();
     }
 
     /**
@@ -3386,6 +3435,23 @@ public final class RequestResources {
             List<String> own = variables.keySet().stream().filter(variable -> !PLACED.contains(variable)).toList();
             return own.size() == 1 ? Optional.ofNullable(variables.get(own.getFirst())) : Optional.empty();
         });
+    }
+
+    /**
+     * The ARN of the resource of {@code namespace}'s {@code type} whose id is {@code id}, in the partition, Region and
+     * account given: the type's generated format with its one variable past its partition, Region and account taking
+     * the id, as {@link #idOf} reads it back. Empty for a type of no format, or of another number of such variables.
+     */
+    public static Optional<String> arnOf(String namespace, String type, String id, String partition, String region,
+                                         String accountId) {
+        String format = typeFormats(namespace).get(type);
+        if (format == null) {
+            return Optional.empty();
+        }
+        List<String> own = VARIABLE.matcher(format).results().map(match -> match.group(1))
+                .filter(variable -> !PLACED.contains(variable)).distinct().toList();
+        return own.size() == 1 ? namedArn(format, Map.of(own.getFirst(), id), partition, region, accountId)
+                : Optional.empty();
     }
 
     /**

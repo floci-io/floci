@@ -90,7 +90,7 @@ public final class RedshiftRoleChainFixture {
 
     /** Replaces the policy of {@code accountId}'s bucket with one that lets {@code roleArn} list and read it. */
     public void allowReadAs(String accountId, String bucket, String roleArn) {
-        RequestScopes.runAs(accountId, () -> s3.putBucketPolicy(bucket, """
+        RequestScopes.runAs(accountId, () -> s3.putBucketPolicy("s3:PutBucketPolicy", bucket, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
                 "Action":["s3:ListBucket","s3:GetObject"],
                 "Resource":["arn:aws:s3:::%s","arn:aws:s3:::%s/*"]}]}""".formatted(roleArn, bucket, bucket)));

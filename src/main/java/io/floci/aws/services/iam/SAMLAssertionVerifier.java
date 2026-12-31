@@ -40,12 +40,13 @@ final class SAMLAssertionVerifier {
     static final String SIGNATURE_INVALID = "Response signature invalid";
     private static final String ROLE_SESSION_NAME = "https://aws.amazon.com/SAML/Attributes/RoleSessionName";
     /**
-     * What an attribute carrying a session tag is named, the tag's key following it: the attribute the generated
-     * {@code iam-authorized-actions.json} gives AssumeRoleWithSAML's session tags, from the IAM user guide's "include
-     * the Attribute element with the Name attribute set to https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}".
-     * None where the file gives no such companion, and then no attribute is a session tag.
+     * What an attribute carrying a session tag is named, the tag's key following it: the assertion attribute the
+     * generated {@code iam-authorized-actions.json} gives session tags by (AssumeRoleWithSAML's), from the IAM user
+     * guide's "include the Attribute element with the Name attribute set to
+     * https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}". None where the file gives no such companion, and
+     * then no attribute is a session tag.
      */
-    private static final String PRINCIPAL_TAG = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithSAML")
+    private static final String PRINCIPAL_TAG = IamAuthorizedActions.assertionSessionTags()
             .map(IamAuthorizedActions.Companion::carrier).orElse(null);
     /** What a session tag attribute naming no key is refused with, this package's own wording. */
     static final String TAG_KEY_MISSING =

@@ -11,6 +11,7 @@ import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.SimulationDecision;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleTrustPolicies;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -31,7 +32,8 @@ import java.util.Optional;
 @ApplicationScoped
 public class GetStackOutputRoleAuthorizer {
 
-    private static final String DESCRIBE_STACKS = IamAuthorizedActions.actionFor("cloudformation", "DescribeStacks");
+    /** What the role must be allowed on the stack, as the Template Reference's page on the function says. */
+    private static final String DESCRIBE_STACKS = IamAuthorizedActions.getStackOutputRoleAction();
     private static final String SESSION_NAME = "GetStackOutput";
 
     private final IamService iamService;
@@ -62,7 +64,7 @@ public class GetStackOutputRoleAuthorizer {
             throw new AwsException("AccessDenied", CloudFormationTemplateEngine.sdkErrorMessage(
                     AccessDeniedMessages.notAuthorized(
                             AwsArnUtils.Arn.global(partition, "iam", consumerAccount, "root").toString(),
-                            IamAuthorizedActions.actionFor("sts", "AssumeRole"), roleArn, null),
+                            RoleTrustPolicies.principalAssumeAction(), roleArn, null),
                     "AWSSecurityTokenService", 403, "AccessDenied"), 403);
         }
         return AwsArnUtils.parse(roleArn).accountId();

@@ -220,7 +220,7 @@ public class Ec2QueryHandler {
             return switch (action) {
                 // Instances
                 case "RunInstances" -> handleRunInstances(params, region);
-                case "CreateFleet" -> handleCreateFleet(params, region);
+                case "CreateFleet" -> handleCreateFleet(NAMESPACE + ":" + action, params, region);
                 case "DescribeInstances" -> handleDescribeInstances(params, region);
                 case "DescribeIamInstanceProfileAssociations" ->
                         handleDescribeIamInstanceProfileAssociations(params, region);
@@ -1253,13 +1253,38 @@ public class Ec2QueryHandler {
 
     private LaunchTemplateData resolveRunInstancesLaunchTemplateData(MultivaluedMap<String, String> p, String region,
                                                                      boolean decodeUserData) {
+        RunInstancesTemplate template = runInstancesTemplate(p);
+        if (template == null) {
+            return null;
+        }
+        return service.resolveLaunchTemplateData(region, template.id(), template.name(), template.version(),
+                decodeUserData);
+    }
+
+    /**
+     * What a RunInstances request {@code p} takes from the version of the launch template it names beside its own
+     * parameters ({@link Ec2LaunchTemplateInputs#taken}), as the launch then applies it, read without changing the
+     * template ({@link Ec2Service#heldLaunchTemplateData}); empty for a request naming no template, or one the caller
+     * does not hold.
+     */
+    Optional<LaunchTemplateData> runInstancesTemplateTaken(MultivaluedMap<String, String> p, String region) {
+        RunInstancesTemplate template = runInstancesTemplate(p);
+        return template == null ? Optional.empty()
+                : service.heldLaunchTemplateData(region, template.id(), template.name(), template.version())
+                        .map(data -> Ec2LaunchTemplateInputs.taken(data, p));
+    }
+
+    /** The launch template a RunInstances request names, by its id or its name, and the version; null for none. */
+    private static RunInstancesTemplate runInstancesTemplate(MultivaluedMap<String, String> p) {
         String id = p.getFirst("LaunchTemplate.LaunchTemplateId");
         String name = p.getFirst("LaunchTemplate.LaunchTemplateName");
-        String version = p.getFirst("LaunchTemplate.Version");
         if ((id == null || id.isBlank()) && (name == null || name.isBlank())) {
             return null;
         }
-        return service.resolveLaunchTemplateData(region, id, name, version, decodeUserData);
+        return new RunInstancesTemplate(id, name, p.getFirst("LaunchTemplate.Version"));
+    }
+
+    private record RunInstancesTemplate(String id, String name, String version) {
     }
 
     /**
@@ -1275,7 +1300,7 @@ public class Ec2QueryHandler {
      * so a fleet launches from no template, and takes nothing from one, its authorization has
      * not read.</p>
      */
-    private Response handleCreateFleet(MultivaluedMap<String, String> p, String region) {
+    private Response handleCreateFleet(String operation, MultivaluedMap<String, String> p, String region) {
         String fleetType = firstNonBlank(p.getFirst("Type"), "instant");
         if (!"instant".equals(fleetType)) {
             throw new AwsException("InvalidParameterValue",
@@ -1294,7 +1319,7 @@ public class Ec2QueryHandler {
                     "The request must contain the parameter TargetCapacitySpecification.TotalTargetCapacity.", 400);
         }
 
-        List<FleetLaunch> launches = parseFleetLaunches(p, region);
+        List<FleetLaunch> launches = parseFleetLaunches(operation, p, region);
         if (launches.isEmpty()) {
             throw new AwsException("MissingParameter",
                     "The request must contain the parameter LaunchTemplateConfigs.", 400);
@@ -1448,10 +1473,10 @@ public class Ec2QueryHandler {
         }
     }
 
-    private List<FleetLaunch> parseFleetLaunches(MultivaluedMap<String, String> p, String region) {
+    private List<FleetLaunch> parseFleetLaunches(String operation, MultivaluedMap<String, String> p, String region) {
         List<FleetLaunch> launches = new ArrayList<>();
         List<Tag> fleetInstanceTags = parseTagsForResource(p, "instance");
-        for (Ec2LaunchTemplateInputs.FleetConfig config : Ec2LaunchTemplateInputs.fleetConfigs(p)) {
+        for (Ec2LaunchTemplateInputs.FleetConfig config : Ec2LaunchTemplateInputs.fleetConfigs(operation, p)) {
             LaunchTemplateData template = service.resolveLaunchTemplateData(
                     region, config.launchTemplateId(), config.launchTemplateName(), config.version());
             for (Ec2LaunchTemplateInputs.FleetOverride override : config.launches()) {
@@ -4664,6 +4689,10 @@ public class Ec2QueryHandler {
         return xmlResponse(xml.build());
     }
 
+    /** The namespace of the requests this handler serves, an operation of one named {@code <namespace>:<Action>}. */
+    private static final String NAMESPACE = "ec2";
+    /** The botocore client EC2's API is modeled as, which its responses are written by. */
+    static final String CLIENT = "ec2";
     /** Stands in for a {@code *} when turning a lookup pattern into a concrete name. */
     private static final String SYNTH_WILDCARD_TOKEN = "20260101";
 

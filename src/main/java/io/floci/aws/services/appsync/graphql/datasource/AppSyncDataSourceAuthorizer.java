@@ -30,6 +30,9 @@ import java.util.Optional;
 @ApplicationScoped
 public class AppSyncDataSourceAuthorizer {
 
+    /** The namespace of AppSync, whose guide gives the policies of the role a data source is accessed as. */
+    private static final String SERVICE = "appsync";
+
     private final IamService iamService;
     private final AssumeRolePolicyEvaluator trustEvaluator;
     private final IamPolicyEvaluator policyEvaluator;
@@ -151,7 +154,7 @@ public class AppSyncDataSourceAuthorizer {
         if (!roleArn.equals(role.get().getArn())) {
             throw denied(dataSource, "service role does not exist");
         }
-        String servicePrincipal = ServicePrincipals.of("appsync");
+        String servicePrincipal = ServicePrincipals.of(SERVICE);
         if (!trustEvaluator.allowsService(role.get(), servicePrincipal, sourceArn, sourceAccount)) {
             throw denied(dataSource, "service role does not trust " + servicePrincipal);
         }
@@ -169,8 +172,7 @@ public class AppSyncDataSourceAuthorizer {
 
     private List<Permission> lambdaPermissions(DataSource dataSource) {
         String functionArn = text(dataSource.getLambdaConfig(), "lambdaFunctionArn");
-        return functionArn == null ? List.of()
-                : List.of(new Permission(IamAuthorizedActions.actionFor("lambda", "Invoke"), functionArn));
+        return functionArn == null ? List.of() : List.of(new Permission(roleAction(functionArn), functionArn));
     }
 
     private List<Permission> relationalPermissions(DataSource dataSource, String region) {
@@ -189,9 +191,19 @@ public class AppSyncDataSourceAuthorizer {
                 : AwsArnUtils.Arn.of("rds", endpointRegion == null ? region : endpointRegion,
                         regionResolver.getAccountId(), "cluster:" + cluster).toString();
         List<Permission> permissions = new ArrayList<>();
-        permissions.add(new Permission(IamAuthorizedActions.actionFor("rds-data", "ExecuteStatement"), clusterArn));
-        permissions.add(new Permission(IamAuthorizedActions.actionFor("secretsmanager", "GetSecretValue"), secret));
+        permissions.add(new Permission(roleAction(clusterArn), clusterArn));
+        permissions.add(new Permission(roleAction(secret), secret));
         return permissions;
+    }
+
+    /**
+     * The action the data source's role needs on {@code arn}: the one the AppSync guide's data source role policies
+     * allow on a resource of the service the ARN names, as the generated table gives it.
+     */
+    private static String roleAction(String arn) {
+        String service = AwsArnUtils.parse(arn).service();
+        return IamAuthorizedActions.dataSourceRoleAction(SERVICE, service).orElseThrow(() -> new IllegalStateException(
+                "The generated table gives AppSync's data source role no action on a resource of " + service));
     }
 
     private static String text(Map<?, ?> values, String key) {

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -39,14 +40,14 @@ public class LambdaLayerPolicyService {
 
     private static final Logger LOG = Logger.getLogger(LambdaLayerPolicyService.class);
 
-    /** The botocore model's constraints on the request members, which the service checks in member order. */
-    private static final String STATEMENT_ID_PATTERN = "([a-zA-Z0-9-_]+)";
-    private static final int STATEMENT_ID_MAX_LENGTH = 100;
-    private static final String ACTION_PATTERN = "lambda:GetLayerVersion";
-    private static final int ACTION_MAX_LENGTH = 22;
-    private static final String PRINCIPAL_PATTERN = "\\d{12}|\\*|arn:(aws[a-zA-Z-]*):iam::\\d{12}:root";
-    private static final String ORGANIZATION_ID_PATTERN = "o-[a-z0-9]{10,32}";
-    private static final int ORGANIZATION_ID_MAX_LENGTH = 34;
+    /**
+     * The botocore model's constraints on the request's body members, the one action a layer version's permission may
+     * grant among them, vendored by {@code tools/aws/regen_lambda_request_shapes.py}, which the service checks in
+     * member order.
+     */
+    private static final RequestConstraintCheck SHAPES = RequestConstraintCheck.load("aws/lambda-request-shapes.json",
+            "Lambda request shapes", RequestConstraintCheck.standardMessages("ValidationException"));
+    private static final String ADD_PERMISSION = "AddLayerVersionPermission";
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
     /** The size a layer version's policy may reach, as AWS's PolicyLengthExceededException names it. */
     static final int POLICY_SIZE_LIMIT = 20480;
@@ -83,12 +84,7 @@ public class LambdaLayerPolicyService {
         String action = text(request, "Action");
         String principal = text(request, "Principal");
         String organizationId = text(request, "OrganizationId");
-        List<String> violations = new ArrayList<>();
-        violation(violations, "statementId", statementId, STATEMENT_ID_PATTERN, STATEMENT_ID_MAX_LENGTH, true);
-        violation(violations, "action", action, ACTION_PATTERN, ACTION_MAX_LENGTH, true);
-        violation(violations, "principal", principal, PRINCIPAL_PATTERN, Integer.MAX_VALUE, true);
-        violation(violations, "organizationId", organizationId, ORGANIZATION_ID_PATTERN,
-                ORGANIZATION_ID_MAX_LENGTH, false);
+        List<String> violations = SHAPES.violations(ADD_PERMISSION, objectMapper.valueToTree(request));
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
         }
@@ -259,21 +255,5 @@ public class LambdaLayerPolicyService {
     private static String text(Map<String, Object> request, String member) {
         Object value = request == null ? null : request.get(member);
         return value instanceof String s ? s : null;
-    }
-
-    private static void violation(List<String> violations, String path, String value, String pattern, int maxLength,
-                                  boolean required) {
-        if (value == null) {
-            if (required) {
-                violations.add(SmithyValidationErrors.notNull(path));
-            }
-            return;
-        }
-        if (value.length() > maxLength) {
-            violations.add(SmithyValidationErrors.lengthOutOfRange(path, value, 1, maxLength));
-        }
-        if (!Pattern.compile(pattern).matcher(value).matches()) {
-            violations.add(SmithyValidationErrors.pattern(path, value, pattern));
-        }
     }
 }

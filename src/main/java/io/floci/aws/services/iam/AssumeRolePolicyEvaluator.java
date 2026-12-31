@@ -49,7 +49,10 @@ import java.util.regex.Pattern;
 public class AssumeRolePolicyEvaluator {
 
     private static final Logger LOG = Logger.getLogger(AssumeRolePolicyEvaluator.class);
-    static final String ASSUME_ROLE_ACTION = IamAuthorizedActions.actionFor("sts", "AssumeRole");
+    /** The action an AWS principal assumes a role as, as the trust policies AWS writes for one grant it. */
+    private static final String PRINCIPAL_ASSUME_ACTION = RoleTrustPolicies.principalAssumeAction();
+    /** The action a service principal assumes a role as, as the trust policy AWS writes for a service-linked role. */
+    private static final String SERVICE_ASSUME_ACTION = RoleTrustPolicies.serviceAssumeAction();
     private static final Pattern ACCOUNT_ROOT_ARN =
             Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}):root$");
 
@@ -99,10 +102,11 @@ public class AssumeRolePolicyEvaluator {
     }
 
     /**
-     * Whether the trust policy lets this caller perform {@code action} on the role beside the assume: an action a
-     * generated table gives the assume for a value it sets, {@code sts:SetSourceIdentity} from
-     * {@code iam-authorized-actions.json} or {@code sts:TagSession} from {@code iam-tag-on-create.json}, read on the
-     * same document, with the same principals and the same conditions as the assume itself.
+     * Whether the trust policy lets this caller perform {@code action} on the role: the assume a request is, as the
+     * action its dispatch checks it as, or an action a generated table gives the assume for a value it sets,
+     * {@code sts:SetSourceIdentity} from {@code iam-authorized-actions.json} or {@code sts:TagSession} from
+     * {@code iam-tag-on-create.json}, read on the same document, with the same principals and the same conditions as
+     * the assume itself.
      */
     public boolean allowsCompanion(String action, String trustPolicyDocument, IamService.CallerArns caller,
                                    String callerAccount, Map<String, List<String>> requestContext) {
@@ -165,7 +169,7 @@ public class AssumeRolePolicyEvaluator {
         }
         Iterable<JsonNode> statementList = statements.isArray() ? statements : List.of(statements);
         for (JsonNode stmt : statementList) {
-            if (effectOf(stmt) != Match.ALLOW || !actionApplies(stmt, ASSUME_ROLE_ACTION)) {
+            if (effectOf(stmt) != Match.ALLOW || !actionApplies(stmt, PRINCIPAL_ASSUME_ACTION)) {
                 continue;
             }
             JsonNode aws = stmt.path("Principal").path("AWS");
@@ -210,7 +214,7 @@ public class AssumeRolePolicyEvaluator {
      */
     public TrustDecision decide(String trustPolicyDocument, IamService.CallerArns caller,
                                 String callerAccount, Map<String, List<String>> requestContext) {
-        return decide(ASSUME_ROLE_ACTION, trustPolicyDocument, caller, callerAccount, requestContext);
+        return decide(PRINCIPAL_ASSUME_ACTION, trustPolicyDocument, caller, callerAccount, requestContext);
     }
 
     /** The same, for one of the two actions a trust policy is read for. */
@@ -260,7 +264,7 @@ public class AssumeRolePolicyEvaluator {
      */
     public boolean allowsService(String trustPolicyDocument, String servicePrincipal,
                                  String sourceArn, String sourceAccount) {
-        return allowsService(ASSUME_ROLE_ACTION, trustPolicyDocument,
+        return allowsService(SERVICE_ASSUME_ACTION, trustPolicyDocument,
                 ServiceCaller.of(servicePrincipal, sourceArn, sourceAccount), null);
     }
 
@@ -279,7 +283,7 @@ public class AssumeRolePolicyEvaluator {
      * or whose request carries keys of its own: the policy has to allow one of its principals and deny none.
      */
     public boolean allowsService(IamRole role, ServiceCaller caller) {
-        return allowsServiceCompanion(ASSUME_ROLE_ACTION, role, caller);
+        return allowsServiceCompanion(SERVICE_ASSUME_ACTION, role, caller);
     }
 
     /**

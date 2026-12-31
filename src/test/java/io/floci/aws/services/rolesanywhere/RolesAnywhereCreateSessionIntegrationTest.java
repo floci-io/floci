@@ -38,7 +38,6 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -129,7 +128,8 @@ class RolesAnywhereCreateSessionIntegrationTest {
         assertEquals(1, created.getList("credentialSet").size());
         assertEquals(sessionArn, created.getString("credentialSet[0].assumedRoleUser.arn"));
         assertEquals(roleArn, created.getString("credentialSet[0].roleArn"));
-        assertNull(created.getString("credentialSet[0].sourceIdentity"));
+        // The guide: the session's source identity is the certificate subject's Common Name.
+        assertEquals("CN=alice", created.getString("credentialSet[0].sourceIdentity"));
         assertTrue(created.getInt("credentialSet[0].packedPolicySize") > 0);
         assertTrue(Instant.parse(created.getString("credentialSet[0].credentials.expiration"))
                 .isAfter(clock.instant()));

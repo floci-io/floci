@@ -304,15 +304,15 @@ public final class Ec2LaunchTemplateInputs {
     }
 
     /**
-     * The configs of a CreateFleet request, under the wire name the generated IAM table reads them by, as the fleet
-     * launches them: numbered from 1 to the first the request sends nothing of, each with its overrides numbered from
-     * 1 to the first giving none of an instance type, an image, a subnet, an availability zone and a block device
-     * mapping.
+     * The configs of a request of {@code operation} (CreateFleet's), under the wire name the generated IAM table reads
+     * them by, as the fleet launches them: numbered from 1 to the first the request sends nothing of, each with its
+     * overrides numbered from 1 to the first giving none of an instance type, an image, a subnet, an availability zone
+     * and a block device mapping.
      */
-    static List<FleetConfig> fleetConfigs(MultivaluedMap<String, String> p) {
-        String configs = RequestResources.ec2WireName("ec2:CreateFleet", "LaunchTemplateConfigs")
-                .orElseThrow(() -> new IllegalStateException(
-                        "The IAM request resources table gives CreateFleet's LaunchTemplateConfigs no wire name"));
+    static List<FleetConfig> fleetConfigs(String operation, MultivaluedMap<String, String> p) {
+        String configs = RequestResources.ec2WireName(operation, "LaunchTemplateConfigs")
+                .orElseThrow(() -> new IllegalStateException("The IAM request resources table gives " + operation
+                        + "'s LaunchTemplateConfigs no wire name"));
         List<FleetConfig> found = new ArrayList<>();
         for (int i = 1; anyParamStartsWith(p, configs + "." + i + "."); i++) {
             String base = configs + "." + i;

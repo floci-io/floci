@@ -64,8 +64,13 @@ public class DsqlService implements Resettable {
     static final String PENDING_DELETE = "PENDING_DELETE";
 
     private static final int MAX_RESULTS = 100;
-    private static final String PUT_POLICY = IamAuthorizedActions.actionFor("dsql", "PutClusterPolicy");
-    private static final String DELETE_POLICY = IamAuthorizedActions.actionFor("dsql", "DeleteClusterPolicy");
+    /**
+     * The actions a cluster's policy may not deny its caller all of, as the user guide's requirements of a policy being
+     * attached say: "It doesn't deny you both dsql:PutClusterPolicy and dsql:DeleteClusterPolicy."
+     */
+    private static final List<String> LOCKOUT_ACTIONS = IamAuthorizedActions.policyLockout("dsql")
+            .orElseThrow(() -> new IllegalStateException("The generated table gives dsql no policy lockout"))
+            .actions();
     private static final String INVALID_PAGE_TOKEN = "Invalid pagination token. Request a new token and try again.";
     static final String LOCKOUT = "The new policy would result in the calling principal being unable to further"
             + " update and delete this cluster's policy. Set the 'bypassPolicyLockoutSafetyCheck' parameter to"
@@ -364,9 +369,8 @@ public class DsqlService implements Resettable {
         if (DsqlClusterPolicies.grantsPublicAccess(objectMapper, kept)) {
             throw new AwsException("ValidationException", DsqlClusterPolicies.PUBLIC, 400);
         }
-        if (!bypassPolicyLockoutSafetyCheck && deniesCaller(kept, clusterArn, region, PUT_POLICY)
-                && deniesCaller(kept, clusterArn, region, DELETE_POLICY)) {
-            // Measured: refused only when the caller could neither replace nor delete the policy.
+        if (!bypassPolicyLockoutSafetyCheck
+                && LOCKOUT_ACTIONS.stream().allMatch(action -> deniesCaller(kept, clusterArn, region, action))) {
             throw new AwsException("ValidationException", LOCKOUT, 400);
         }
         return kept;

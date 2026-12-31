@@ -125,18 +125,21 @@ public class EmrTaskInvoker {
      * best-effort attempt to cancel the task", and addStep's IAM policy grants it CancelSteps. A cluster
      * is left running, since "Step Functions does not terminate an Amazon EMR cluster automatically if
      * execution is stopped." A CancelSteps {@code cancels} refuses is not made, and the step runs on.
+     *
+     * @param cancel the operation cancelling the step, the one the guide's policy for the task grants
+     *               ({@link TaskPermissions#cancelOperation})
      */
-    void abandon(Job job, String region, AslExecutor.CancelGuard cancels) {
+    void abandon(Job job, String region, String cancel, AslExecutor.CancelGuard cancels) {
         if (!"addStep".equals(job.api())) {
             return;
         }
         ObjectNode request = clusterRequest(job.clusterId());
         request.putArray("StepIds").add(job.stepId());
-        if (!cancels.allows("CancelSteps", request)) {
+        if (!cancels.allows(request)) {
             return;
         }
         try {
-            call("CancelSteps", request, region);
+            call(cancel, request, region);
         } catch (AslExecutor.FailStateException e) {
             // EMR's InvalidRequestException says the cluster is gone or its release cannot cancel steps (a step it
             // will not cancel comes back FAILED in an answer that succeeds). Being best effort, either leaves the Task

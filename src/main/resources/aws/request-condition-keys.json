@@ -27750,6 +27750,9 @@
   "operationActions": {
     "airflow:CheckAuthorization": "airflow:AccessAirflowResource"
   },
+  "identityCenterGroups": {
+    "airflow:CheckAuthorization": "TeamNames"
+  },
   "arnKeyResources": {
     "bedrock:Converse": {
       "bedrock:GuardrailIdentifier": {
@@ -28788,5 +28791,9 @@
         ]
       }
     }
+  },
+  "parameterOperations": {
+    "airflow": "airflow:AccessAirflowResource",
+    "ec2-instance-connect": "ec2-instance-connect:OpenTunnel"
   }
 }

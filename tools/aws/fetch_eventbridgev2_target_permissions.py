@@ -76,6 +76,13 @@ NEEDS_RE = re.compile(r"\bneeds\b")
 CALL_RE = re.compile(f"^(?:EventBridge calls {OPEN}(?P<calls>[A-Z][A-Za-z0-9]*){CLOSE}[ ,]"
                      f"|One {OPEN}(?P<carries>[A-Z][A-Za-z0-9]*){CLOSE} carries )")
 DEAD_LETTER_RE = re.compile(r"\bthe dead-letter queue\b")
+# A sentence saying which action the role needs on a destination bus by how each event was sent ("The role needs
+# events:PutEvents on the destination bus for events that carry a PutEvents envelope, and events:PutRawEvents for events
+# published with PutRawEvents.").
+BY_EVENT_RE = re.compile(r"^The role needs (?P<carrying>[a-z0-9-]+:[A-Za-z0-9]+) on the destination bus for events "
+                         r"that carry an? (?P<carries>[A-Z][A-Za-z0-9]*) envelope, and "
+                         r"(?P<publishing>[a-z0-9-]+:[A-Za-z0-9]+) "
+                         r"for events published with (?P<published>[A-Z][A-Za-z0-9]*)\s*\.")
 
 
 def body(page: str) -> str:
@@ -109,15 +116,19 @@ def target(url: str, page: str) -> dict:
     title = TITLE_RE.search(page)
     if title is None:
         raise ValueError(f"{url} has no title: its layout changed")
-    grants, calls = [], []
+    grants, calls, by_event = [], [], []
     for sentence in sentences(body(page)):
         if NEEDS_RE.search(sentence) and actions(sentence):
             grants.append({"sentence": plain(sentence), "actions": actions(sentence)})
+        event = BY_EVENT_RE.match(plain(sentence))
+        if event is not None:
+            by_event += [{"carries": event.group("carries"), "action": event.group("carrying")},
+                         {"publishedWith": event.group("published"), "action": event.group("publishing")}]
         call = CALL_RE.match(sentence)
         if call is not None:
             calls.append({"sentence": plain(sentence), "operation": call.group("calls") or call.group("carries")})
     return {"page": url, "title": " ".join(html.unescape(title.group("title")).split()), "grants": grants,
-            "calls": calls}
+            "calls": calls, **({"byEvent": by_event} if by_event else {})}
 
 
 def dead_letter(page: str) -> list[dict]:
@@ -181,7 +192,8 @@ def build(fetch: Callable[[str], str]) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each page the EventBridge user guide's targets page links, with its title, every sentence saying "
                     "what is needed that names an IAM action, with those actions, and every sentence naming the call "
-                    "a delivery makes, with the operation; and every sentence of the subscribers page naming an "
+                    "a delivery makes, with the operation, and the action a bus needs by how each event was sent; "
+                    "and every sentence of the subscribers page naming an "
                     "action on the dead-letter queue; and each kind of schema registry the page on open formats "
                     "has a heading for, with the statements of the policy the publishing identity needs.",
         },

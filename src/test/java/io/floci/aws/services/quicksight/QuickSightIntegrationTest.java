@@ -43,6 +43,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -53,6 +54,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class QuickSightIntegrationTest {
+
+    /** What the Amazon Quick Sight developer guide's UpdateDashboardPermissions grants a user on a dashboard. */
+    private static final List<String> VIEWER_ACTIONS = List.of("quicksight:DescribeDashboard",
+            "quicksight:QueryDashboard", "quicksight:ListDashboardVersions");
+    private static final String VIEWER_JSON = VIEWER_ACTIONS.stream().map(action -> "\"" + action + "\"")
+            .collect(Collectors.joining(",", "[", "]"));
     private static final String ACCOUNT = "000000000000";
     @TestHTTPResource
     URI endpoint;
@@ -67,7 +74,8 @@ class QuickSightIntegrationTest {
             try {
                 client.createDashboard(request -> request.awsAccountId(account).dashboardId(id).name("Other account")
                         .definition(definition -> definition.sheets(List.of()))
-                        .permissions(ResourcePermission.builder().principal(principal).actions("quicksight:DescribeDashboard").build()));
+                        .permissions(ResourcePermission.builder().principal(principal).actions(VIEWER_ACTIONS)
+                                .build()));
                 String url = client.generateEmbedUrlForRegisteredUser(request -> request.awsAccountId(account).userArn(principal)
                         .experienceConfiguration(experience -> experience.dashboard(dashboard -> dashboard.initialDashboardId(id)))).embedUrl();
                 URI generated = URI.create(url);
@@ -120,7 +128,7 @@ class QuickSightIntegrationTest {
             for (String dashboard : List.of(id + "-a", id + "-b")) {
                 client.createDashboard(request -> request.awsAccountId(ACCOUNT).dashboardId(dashboard).name("Shared")
                         .definition(definition -> definition.sheets(List.of()))
-                        .permissions(ResourcePermission.builder().principal(user).actions("quicksight:DescribeDashboard").build()));
+                        .permissions(ResourcePermission.builder().principal(user).actions(VIEWER_ACTIONS).build()));
             }
             client.createDashboard(request -> request.awsAccountId(ACCOUNT).dashboardId(id).name("Private")
                     .definition(definition -> definition.sheets(List.of()))
@@ -166,7 +174,7 @@ class QuickSightIntegrationTest {
             String user = register(client, ACCOUNT, id);
             client.createDashboard(request -> request.awsAccountId(ACCOUNT).dashboardId(id).name("<script>bad()</script> & metadata")
                     .definition(definition -> definition.sheets(List.of()))
-                    .permissions(ResourcePermission.builder().principal(user).actions("quicksight:DescribeDashboard").build()));
+                    .permissions(ResourcePermission.builder().principal(user).actions(VIEWER_ACTIONS).build()));
             try {
                 URI generated = URI.create(client.generateEmbedUrlForRegisteredUser(request -> request.awsAccountId(ACCOUNT).userArn(user)
                         .allowedDomains("https://APP.example.com:443", "https://PORTAL.example.com:443")
@@ -444,7 +452,8 @@ class QuickSightIntegrationTest {
             assertEquals(sourceArn, client.describeDataSource(request -> request.awsAccountId(ACCOUNT).dataSourceId(source)).dataSource().arn());
             assertEquals(dataSetArn, client.describeDataSet(request -> request.awsAccountId(ACCOUNT).dataSetId(dataSet)).dataSet().arn());
             assertNotNull(client.listIngestions(request -> request.awsAccountId(ACCOUNT).dataSetId(dataSet)).ingestions().getFirst().createdTime());
-            List<ResourcePermission> permissions = List.of(ResourcePermission.builder().principal(principal).actions("quicksight:DescribeDashboard").build());
+            List<ResourcePermission> permissions = List.of(ResourcePermission.builder().principal(principal)
+                    .actions(VIEWER_ACTIONS).build());
             for (String id : List.of(first, second)) {
                 client.createDashboard(request -> request.awsAccountId(ACCOUNT).dashboardId(id).name("Dashboard " + id).permissions(permissions)
                         .definition(definition -> definition.dataSetIdentifierDeclarations(declaration -> declaration.identifier("reporting").dataSetArn(dataSetArn))));
@@ -511,7 +520,7 @@ class QuickSightIntegrationTest {
         assertEquals(List.of("Arn", "CreationStatus", "DashboardId", "RequestId", "VersionArn"), members(SignedRestRequests.send(
                 endpoint, signer, "POST", "/accounts/" + ACCOUNT + "/dashboards/" + id,
                 "{\"Name\":\"Wire\",\"Definition\":{\"Sheets\":[]},\"Permissions\":[{\"Principal\":\"" + principal
-                        + "\",\"Actions\":[\"quicksight:DescribeDashboard\"]}]}", "application/json")));
+                        + "\",\"Actions\":" + VIEWER_JSON + "}]}", "application/json")));
         Response described = SignedRestRequests.send(endpoint, signer, "GET",
                 "/accounts/" + ACCOUNT + "/dashboards/" + id, null, null);
         assertEquals(200, described.statusCode());

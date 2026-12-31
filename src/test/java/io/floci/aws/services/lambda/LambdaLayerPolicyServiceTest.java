@@ -19,6 +19,7 @@ import java.util.function.Supplier;
 import static io.floci.aws.services.lambda.LambdaLayerFixtures.layer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -96,6 +97,23 @@ class LambdaLayerPolicyServiceTest {
         LambdaLayerPolicyService.Policy read = assertInstanceOf(LambdaLayerPolicyService.Policy.class, outcome.get());
         assertEquals(latest, read.revisionId());
         assertTrue(read.policy().contains("\"second\""), read.policy());
+    }
+
+    @Test
+    void aPermissionIsCheckedAgainstTheModelsConstraintsOnItsMembersInMemberOrder() {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> policies.addLayerVersionPermission(REGION, NAME, 1,
+                        Map.of("StatementId", "bad id", "Action", "lambda:InvokeFunction", "Principal", "nobody"),
+                        null));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("3 validation errors detected: "
+                + "Value 'bad id' at 'statementId' failed to satisfy constraint: Member must satisfy regular "
+                + "expression pattern: ([a-zA-Z0-9-_]+); "
+                + "Value 'lambda:InvokeFunction' at 'action' failed to satisfy constraint: Member must satisfy regular "
+                + "expression pattern: lambda:GetLayerVersion; "
+                + "Value 'nobody' at 'principal' failed to satisfy constraint: Member must satisfy regular expression "
+                + "pattern: \\d{12}|\\*|arn:(aws[a-zA-Z-]*):iam::\\d{12}:root", refused.getMessage());
     }
 
     private static Map<String, Object> grant(String statementId) {

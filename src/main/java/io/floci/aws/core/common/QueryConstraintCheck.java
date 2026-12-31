@@ -384,6 +384,20 @@ public final class QueryConstraintCheck {
     }
 
     /**
+     * The violations {@code value} carries as the field {@code field} of an element of {@code operation}'s top-level
+     * list {@code list}, held to what the model declares for that field's shape: a tag a service passes into a request
+     * it makes itself, held to the shape a tag's key or value has there. None for a list the operation does not
+     * declare, or whose elements have no such field.
+     */
+    public List<String> elementViolations(String operation, String list, String field, String value) {
+        JsonNode listShape = shapes.path(JsonNodes.asText(
+                shapes.path(JsonNodes.asText(operations.path(operation))).path("members").path(list)));
+        JsonNode shapeName = shapes.path(JsonNodes.asText(listShape.path("member"))).path("members").path(field);
+        return shapeName.isString() ? violations(JsonNodes.asText(shapeName), value, VendoredShapes.memberName(field))
+                : List.of();
+    }
+
+    /**
      * The violations the members of {@code structure} carry, in the order the model lists them.
      * {@code prefix} is what the request names them under and {@code path} what a message calls
      * them: both are empty at the top level, and name the member above inside a structure or inside

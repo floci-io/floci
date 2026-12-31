@@ -16,6 +16,7 @@ import io.floci.aws.services.iam.RoleAssumptionAuthorizer;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.s3.S3ConditionKeys;
+import io.floci.aws.services.s3.S3Requests;
 import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 
@@ -465,15 +466,15 @@ public final class RedshiftRoleAccess {
     }
 
     /**
-     * Authorizes {@code s3:ListBucket} as the role's signed session: the identity policy first, then
-     * the bucket policy through the signed-request path COPY uses, so a bucket-policy deny applies
-     * even when the identity policy allows the action. {@code prefix} feeds the {@code s3:prefix}
-     * condition key an identity policy may use to constrain the listing.
+     * Authorizes the listing of {@code bucket} ({@link S3Requests#listing}) as the role's signed session: the
+     * identity policy first, then the bucket policy through the signed-request path COPY uses, so a bucket-policy deny
+     * applies even when the identity policy allows the action. {@code prefix} feeds the {@code s3:prefix} condition
+     * key an identity policy may use to constrain the listing.
      */
     public static void authorizeRoleList(S3Service s3, IamService iamService, RoleSession roleSession,
                                          String roleArn, String bucket, String prefix) {
-        authorizeRoleAction(s3, iamService, roleArn, IamAuthorizedActions.actionFor("s3", "ListObjectsV2"),
-                bucketArn(roleArn, bucket), S3ConditionKeys.listing(prefix));
+        authorizeRoleAction(s3, iamService, roleArn, S3Requests.action(S3Requests.listing(bucket, prefix)),
+                bucketArn(roleArn, bucket), S3ConditionKeys.listing(bucket, prefix));
         try {
             s3.authorizeSignedListBucket(roleSession.accessKeyId(), roleSession.sessionToken(), bucket, prefix);
         } catch (AwsException e) {
@@ -481,10 +482,10 @@ public final class RedshiftRoleAccess {
         }
     }
 
-    /** {@code s3:GetObject} counterpart of {@link #authorizeRoleList}. */
+    /** The read of the object ({@link S3Requests#objectRead}) counterpart of {@link #authorizeRoleList}. */
     public static void authorizeRoleRead(S3Service s3, IamService iamService, RoleSession roleSession,
                                          String roleArn, String bucket, String key) {
-        authorizeRoleAction(s3, iamService, roleArn, IamAuthorizedActions.actionFor("s3", "GetObject"),
+        authorizeRoleAction(s3, iamService, roleArn, S3Requests.action(S3Requests.objectRead(bucket, key)),
                 objectArn(roleArn, bucket, key));
         try {
             s3.authorizeSignedGetObject(roleSession.accessKeyId(), roleSession.sessionToken(), bucket, key);

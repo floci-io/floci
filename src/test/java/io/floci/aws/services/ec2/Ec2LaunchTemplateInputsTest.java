@@ -19,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class Ec2LaunchTemplateInputsTest {
 
+    private static final String CREATE_FLEET = "ec2:CreateFleet";
+
     private static LaunchTemplateData template() {
         LaunchTemplateData template = new LaunchTemplateData();
         template.setImageId("ami-template");
@@ -205,7 +207,7 @@ class Ec2LaunchTemplateInputsTest {
      */
     @Test
     void aFleetsConfigsAndOverridesAreReadAsTheFleetLaunchesThem() {
-        List<Ec2LaunchTemplateInputs.FleetConfig> configs = Ec2LaunchTemplateInputs.fleetConfigs(params(
+        List<Ec2LaunchTemplateInputs.FleetConfig> configs = Ec2LaunchTemplateInputs.fleetConfigs(CREATE_FLEET, params(
                 "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", "lt-1",
                 "LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version", "2",
                 "LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro",
@@ -223,18 +225,18 @@ class Ec2LaunchTemplateInputsTest {
         assertEquals("web", configs.getLast().launchTemplateName());
         assertEquals(List.of(Ec2LaunchTemplateInputs.FleetOverride.NONE), configs.getLast().launches());
         // ModifyFleet's name for its list is not CreateFleet's.
-        assertTrue(Ec2LaunchTemplateInputs.fleetConfigs(params(
+        assertTrue(Ec2LaunchTemplateInputs.fleetConfigs(CREATE_FLEET, params(
                 "LaunchTemplateConfig.1.LaunchTemplateSpecification.LaunchTemplateId", "lt-1")).isEmpty());
     }
 
     /** An override's block device mappings are read with it, as the fleet merges them over its template's. */
     @Test
     void aFleetOverridesBlockDeviceMappingsAreReadWithIt() {
-        List<Ec2LaunchTemplateInputs.FleetOverride> launches = Ec2LaunchTemplateInputs.fleetConfigs(params(
-                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", "lt-1",
-                "LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro",
-                "LaunchTemplateConfigs.1.Overrides.2.BlockDeviceMapping.1.DeviceName", "/dev/sdf",
-                "LaunchTemplateConfigs.1.Overrides.2.BlockDeviceMapping.1.Ebs.VolumeSize", "200"))
+        List<Ec2LaunchTemplateInputs.FleetOverride> launches = Ec2LaunchTemplateInputs.fleetConfigs(CREATE_FLEET,
+                params("LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId", "lt-1",
+                        "LaunchTemplateConfigs.1.Overrides.1.InstanceType", "t3.micro",
+                        "LaunchTemplateConfigs.1.Overrides.2.BlockDeviceMapping.1.DeviceName", "/dev/sdf",
+                        "LaunchTemplateConfigs.1.Overrides.2.BlockDeviceMapping.1.Ebs.VolumeSize", "200"))
                 .getFirst().launches();
         // An override giving only mappings is one too.
         assertEquals(2, launches.size());

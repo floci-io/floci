@@ -35,6 +35,22 @@ class RecordMembersTest {
                         "Blank", "Absent", "Missing", "Placement.Missing", "Placement")));
     }
 
+    record Member(String instanceIdentifier, boolean writer) {}
+
+    record Cluster(List<Member> members) {}
+
+    /**
+     * A member of the structures a list holds is read in each of them, in the list's order, as a list of what each
+     * holds there; one none holds is null.
+     */
+    @Test
+    void aMemberOfEachStructureAListHoldsIsReadInEachInItsOrder() {
+        Cluster cluster = new Cluster(List.of(new Member("writer", true), new Member("reader", false)));
+        assertEquals(Map.of("Members.InstanceIdentifier", List.of("writer", "reader")),
+                RecordMembers.values(cluster, List.of("Members.InstanceIdentifier", "Members.Missing")));
+        assertNull(RecordMembers.member(RecordMembers.tree(new Cluster(List.of())), "Members.InstanceIdentifier"));
+    }
+
     @Test
     void aMemberTheRecordDoesNotHoldIsNull() {
         assertEquals("us-east-1a",

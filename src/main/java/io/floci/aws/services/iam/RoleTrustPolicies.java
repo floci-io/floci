@@ -27,6 +27,9 @@ public final class RoleTrustPolicies {
                         throw new IllegalStateException("Malformed role trust policy table: no " + policy);
                     }
                 }
+                for (String policy : List.of("serviceLinked", "managementAccount")) {
+                    onlyAction(document.path("policies").path(policy), policy);
+                }
                 if (!document.path("audiences").path("aws").isString()
                         || !document.path("identityCenterProvider").isString()
                         || !document.path("identityCenterRolePrefix").isString()) {
@@ -67,6 +70,23 @@ public final class RoleTrustPolicies {
                 "{audience}", url.replace("{region}", region)));
     }
 
+    /**
+     * The one action the trust policy AWS writes for a service-linked role lets its service assume the role with, as
+     * the AWS CLI reference prints it ({@code sts:AssumeRole}): the action a service principal assumes a role as.
+     */
+    public static String serviceAssumeAction() {
+        return onlyAction(TABLE.path("policies").path("serviceLinked"), "serviceLinked");
+    }
+
+    /**
+     * The one action the trust policy of a role trusting another account's principal lets that principal assume it
+     * with, as the AWS Control Tower guide prints it for a member account's role ({@code sts:AssumeRole}): the action
+     * an AWS principal assumes a role as.
+     */
+    public static String principalAssumeAction() {
+        return onlyAction(TABLE.path("policies").path("managementAccount"), "managementAccount");
+    }
+
     /** How the name of every role IAM Identity Center creates starts. */
     public static String identityCenterRolePrefix() {
         return TABLE.path("identityCenterRolePrefix").asString();
@@ -79,6 +99,20 @@ public final class RoleTrustPolicies {
         }
         return AwsRegionFacts.samlRegionalSignInUrl(partition).or(() -> AwsRegionFacts.samlSignOnUrl(partition))
                 .orElseGet(() -> TABLE.path("audiences").path("aws").asString());
+    }
+
+    /**
+     * The one action {@code policy}'s one statement names, a string or a list of one; a table naming more is refused.
+     */
+    private static String onlyAction(JsonNode policy, String name) {
+        JsonNode statements = policy.path("Statement");
+        JsonNode statement = statements.isArray() && statements.size() == 1 ? statements.get(0) : statements;
+        JsonNode action = statement.path("Action");
+        JsonNode only = action.isArray() && action.size() == 1 ? action.get(0) : action;
+        if (!statement.isObject() || !only.isString()) {
+            throw new IllegalStateException("Malformed role trust policy table: " + name + " names no one action");
+        }
+        return only.asString();
     }
 
     private static String policy(String name, Map<String, String> values) {

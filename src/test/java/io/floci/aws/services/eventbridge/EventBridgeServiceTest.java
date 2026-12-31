@@ -378,6 +378,19 @@ class EventBridgeServiceTest {
     }
 
     @Test
+    void putPermissionNamingNeitherAPolicyNorAnActionIsRefusedLeavingThePolicyAlone() {
+        service.createEventBus("orders", null, null, REGION);
+        service.putPermission("orders", "events:PutEvents", "111122223333", "keep", null, null, REGION);
+        String before = service.describeEventBus("orders", REGION).getPolicy();
+
+        AwsException error = assertThrows(AwsException.class, () ->
+                service.putPermission("orders", null, "111122223333", "other", null, null, REGION));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals("Parameter(s) Action must be specified.", error.getMessage());
+        assertEquals(before, service.describeEventBus("orders", REGION).getPolicy());
+    }
+
+    @Test
     void putPermissionOnALongPartnerBusNameReportsOnlyThePattern() {
         String name = "aws.partner/example.com/" + "o".repeat(200);
         service.createEventBus(name, name, null, null, REGION);

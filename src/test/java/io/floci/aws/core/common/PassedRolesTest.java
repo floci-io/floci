@@ -175,6 +175,14 @@ class PassedRolesTest {
     };
 
     @Test
+    void theOperationsImportingAnOpenApiDefinitionAreThoseTheTableReadsARoleOfOneFrom() {
+        assertTrue(PassedRoleLookups.importsOpenApi("apigateway:ImportRestApi"));
+        assertTrue(PassedRoleLookups.importsOpenApi("apigateway:ReimportApi"));
+        assertFalse(PassedRoleLookups.importsOpenApi("apigateway:CreateIntegration"));
+        assertFalse(PassedRoleLookups.importsOpenApi("sqs:CreateQueue"));
+    }
+
+    @Test
     void aTaskDefinitionPassesItsTaskAndExecutionRolesToEcsTasksByNameOrArn() {
         assertEquals(List.of(passed("exec", ECS_TASKS), passed("app", ECS_TASKS)),
                 PassedRoles.of("ecs:RegisterTaskDefinition",

@@ -31,6 +31,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class QuickSightIamEnforcementIntegrationTest {
+
+    /** What the Amazon Quick Sight developer guide's UpdateDashboardPermissions grants a user on a dashboard. */
+    private static final List<String> VIEWER_ACTIONS = List.of("quicksight:DescribeDashboard",
+            "quicksight:QueryDashboard", "quicksight:ListDashboardVersions");
     private static final String ACCOUNT = "111122223333";
     private static final Region REGION = Region.EU_WEST_2;
 
@@ -135,7 +139,7 @@ class QuickSightIamEnforcementIntegrationTest {
                     .namespace("default").userName(name + "-removed")));
             root.createDashboard(request -> request.awsAccountId(ACCOUNT).dashboardId(name).name("Shared")
                     .definition(definition -> definition.sheets(List.of()))
-                    .permissions(ResourcePermission.builder().principal(principal).actions("quicksight:DescribeDashboard").build()));
+                    .permissions(ResourcePermission.builder().principal(principal).actions(VIEWER_ACTIONS).build()));
             cleanup.register(() -> rootDeleteDashboard(name));
             policy(name, "quicksight:GenerateEmbedUrlForRegisteredUser", principal);
             user.generateEmbedUrlForRegisteredUser(request -> request.awsAccountId(ACCOUNT).userArn(principal)

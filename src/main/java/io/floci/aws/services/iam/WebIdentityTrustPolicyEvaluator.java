@@ -31,7 +31,6 @@ import java.util.Map;
 public class WebIdentityTrustPolicyEvaluator {
 
     private static final Logger LOG = Logger.getLogger(WebIdentityTrustPolicyEvaluator.class);
-    private static final String WEB_IDENTITY_ACTION = IamAuthorizedActions.actionFor("sts", "AssumeRoleWithWebIdentity");
 
     private final ObjectMapper objectMapper;
     private final IamPolicyEvaluator policyEvaluator;
@@ -45,7 +44,10 @@ public class WebIdentityTrustPolicyEvaluator {
     /**
      * Returns true if {@code trustPolicyDocument} allows a web-identity token of
      * {@code federatedPrincipal}, the OIDC provider's ARN or an identity pool's issuer name, with the given
-     * claim context to assume the role.
+     * claim context to perform {@code action} on the role: the assume the request is, as the action STS's dispatch
+     * checks it as, or an action the generated {@code iam-authorized-actions.json} gives it beside the assume for a
+     * value the token sets ({@code sts:SetSourceIdentity}, {@code sts:TagSession}), read on the same document with the
+     * same principal and the same conditions.
      *
      * <p>{@code claims} holds the OIDC condition context keyed <em>without</em> the provider
      * prefix — {@code sub}, {@code aud} — which this evaluator resolves against policy keys of the
@@ -60,38 +62,18 @@ public class WebIdentityTrustPolicyEvaluator {
      * {@code sts:RoleAuthorizedByIdp}. An explicit {@code Deny} wins over any {@code Allow}, per AWS
      * precedence.
      */
-    public boolean allows(String trustPolicyDocument, String federatedPrincipal, String issuerKeyPrefix,
-                          Map<String, List<String>> claims, String roleSessionName,
+    public boolean allows(String action, String trustPolicyDocument, String federatedPrincipal,
+                          String issuerKeyPrefix, Map<String, List<String>> claims, String roleSessionName,
                           Map<String, List<String>> requestKeys) {
-        return allows(trustPolicyDocument, federatedPrincipal, issuerKeyPrefix, claims, roleSessionName, requestKeys,
-                List.of());
-    }
-
-    /** As above, by a statement that has a condition on one of {@code requiredKeys}, where there are any. */
-    public boolean allows(String trustPolicyDocument, String federatedPrincipal, String issuerKeyPrefix,
-                          Map<String, List<String>> claims, String roleSessionName,
-                          Map<String, List<String>> requestKeys, List<String> requiredKeys) {
-        return allows(WEB_IDENTITY_ACTION, trustPolicyDocument, federatedPrincipal, issuerKeyPrefix, claims,
-                roleSessionName, requestKeys, requiredKeys);
-    }
-
-    /**
-     * Whether the trust policy lets this token's holder perform {@code action} beside the assume, an action
-     * the generated {@code iam-authorized-actions.json} gives it for a value the token sets
-     * ({@code sts:SetSourceIdentity}, {@code sts:TagSession}), read on the same document with the same principal
-     * and the same conditions as the assume itself.
-     */
-    public boolean allowsCompanion(String action, String trustPolicyDocument, String federatedPrincipal,
-                                   String issuerKeyPrefix, Map<String, List<String>> claims, String roleSessionName,
-                                   Map<String, List<String>> requestKeys) {
         return allows(action, trustPolicyDocument, federatedPrincipal, issuerKeyPrefix, claims, roleSessionName,
                 requestKeys, List.of());
     }
 
-    private boolean allows(String action, String trustPolicyDocument, String federatedPrincipal,
-                           String issuerKeyPrefix, Map<String, List<String>> claims,
-                           String roleSessionName, Map<String, List<String>> requestKeys,
-                           List<String> requiredKeys) {
+    /** As above, by a statement that has a condition on one of {@code requiredKeys}, where there are any. */
+    public boolean allows(String action, String trustPolicyDocument, String federatedPrincipal,
+                          String issuerKeyPrefix, Map<String, List<String>> claims,
+                          String roleSessionName, Map<String, List<String>> requestKeys,
+                          List<String> requiredKeys) {
         if (trustPolicyDocument == null || trustPolicyDocument.isBlank()) {
             return false;
         }

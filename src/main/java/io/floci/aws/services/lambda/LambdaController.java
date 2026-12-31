@@ -46,6 +46,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 import static io.floci.aws.core.common.Strings.blankToNull;
 
@@ -158,24 +159,27 @@ public class LambdaController {
             root.putObject("Concurrency").put("ReservedConcurrentExecutions", reservedConcurrency);
         }
 
-        withoutUnallowedMembers(root, "lambda:GetFunction", fn.getFunctionArn(),
+        withoutUnallowedMembers(root, fn.getFunctionArn(),
                 IamEnforcementFilter.requestAuthorization(headers.getHeaderString(HttpHeaders.AUTHORIZATION),
                         uriInfo.getQueryParameters()));
         return Response.ok(root).build();
     }
 
     /**
-     * Leaves out of {@code response} each member the authorized-actions table says {@code operation} returns only to
-     * a caller allowed an action ({@link IamAuthorizedActions#returnedOnlyIf}), where the caller is not allowed it on
-     * {@code resource}: "Lambda returns tag data only if you have explicit allow permissions for lambda:ListTags", so a
-     * GetFunction by a caller not allowed {@code lambda:ListTags} on the function carries no {@code Tags}. Nothing is
-     * left out with IAM enforcement off or for a request carrying no caller credential.
+     * Leaves out of {@code response} each member the authorized-actions table says the operation being served
+     * ({@link IamEnforcementFilter#servedOperation}) returns only to a caller allowed an action
+     * ({@link IamAuthorizedActions#returnedOnlyIf}), where the caller is not allowed it on {@code resource}: "Lambda
+     * returns tag data only if you have explicit allow permissions for lambda:ListTags", so a GetFunction by a caller
+     * not allowed {@code lambda:ListTags} on the function carries no {@code Tags}. Nothing is left out with IAM
+     * enforcement off or for a request carrying no caller credential, which the filter resolves no operation for.
      */
-    private void withoutUnallowedMembers(ObjectNode response, String operation, String resource,
-                                         String authorization) {
-        if (iamEnforcementFilter == null) {
+    private void withoutUnallowedMembers(ObjectNode response, String resource, String authorization) {
+        Optional<String> served = iamEnforcementFilter == null ? Optional.empty()
+                : iamEnforcementFilter.servedOperation();
+        if (served.isEmpty()) {
             return;
         }
+        String operation = served.get();
         for (IamAuthorizedActions.ReturnedOnlyIf gate : IamAuthorizedActions.returnedOnlyIf(operation)) {
             if (!response.has(gate.member())) {
                 continue;

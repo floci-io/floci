@@ -162,13 +162,10 @@ public class EmrServerlessTaskInvoker {
      * {@code cancels} refuses is not made, and the application or the job run is left as it is.
      */
     void abandon(Job job, String region, AslExecutor.CancelGuard cancels) {
-        Undo undo = switch (job.api()) {
-            case "createApplication" -> new Undo("DeleteApplication",
-                    () -> emrServerless.deleteApplication(job.applicationId()));
-            case "startApplication" -> new Undo("StopApplication",
-                    () -> emrServerless.stopApplication(job.applicationId()));
-            case "startJobRun" -> new Undo("CancelJobRun",
-                    () -> emrServerless.cancelJobRun(job.applicationId(), job.jobRunId(), null));
+        Supplier<Object> undo = switch (job.api()) {
+            case "createApplication" -> () -> emrServerless.deleteApplication(job.applicationId());
+            case "startApplication" -> () -> emrServerless.stopApplication(job.applicationId());
+            case "startJobRun" -> () -> emrServerless.cancelJobRun(job.applicationId(), job.jobRunId(), null);
             default -> null;
         };
         if (undo == null) {
@@ -178,11 +175,11 @@ public class EmrServerlessTaskInvoker {
         if (job.jobRunId() != null) {
             request.put("jobRunId", job.jobRunId());
         }
-        if (!cancels.allows(undo.operation(), request)) {
+        if (!cancels.allows(request)) {
             return;
         }
         try {
-            call(region, undo.call());
+            call(region, undo);
         } catch (AslExecutor.FailStateException e) {
             // Being best effort, nothing left to undo leaves the Task ending as it was. Any other answer, like
             // any other failure, is a fault and is raised.
@@ -194,9 +191,6 @@ public class EmrServerlessTaskInvoker {
         }
     }
 
-    /** The call undoing a job, the operation it is and the call itself. */
-    private record Undo(String operation, Supplier<Object> call) {
-    }
 
     private Job createApplication(JsonNode request, String region) {
         CreateApplicationRequest create = read(request, "CreateApplicationRequest", CreateApplicationRequest.class);
