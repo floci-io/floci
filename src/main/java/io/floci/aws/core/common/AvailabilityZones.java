@@ -59,9 +59,13 @@ public final class AvailabilityZones {
         return first(region);
     }
 
-    private static boolean isZoneOf(String zone, String region) {
-        return zone != null && region != null && zone.length() == region.length() + 1
-                && zone.startsWith(region) && Character.isLowerCase(zone.charAt(zone.length() - 1));
+    /** Whether {@code zone} has the shape of one of {@code region}'s zone names: the Region id and an ASCII letter. */
+    public static boolean isZoneOf(String zone, String region) {
+        if (zone == null || region == null || zone.length() != region.length() + 1 || !zone.startsWith(region)) {
+            return false;
+        }
+        char letter = zone.charAt(zone.length() - 1);
+        return letter >= 'a' && letter <= 'z';
     }
 
     /** {@link #defaultFor(String, String, String)} with the deployment's configured Region and zone. */

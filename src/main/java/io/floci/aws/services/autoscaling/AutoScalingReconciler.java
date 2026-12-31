@@ -42,11 +42,13 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -164,6 +166,8 @@ public class AutoScalingReconciler {
             removeStaleInstances(asg);
             replaceMarkedUnhealthy(asg);
             promoteReadyInstances(asg);
+            linkReplacedInstances(asg);
+            retireReplacedInstances(asg);
             reconcileRefreshReplacements(asg);
             InstanceRefresh refresh = asgService.activeInstanceRefresh(asg);
             if (refresh != null && "Cancelling".equals(refresh.getStatus())) {
@@ -171,11 +175,16 @@ public class AutoScalingReconciler {
                 asgService.completeInstanceRefreshIfSettled(asg.getRegion(), asg.getAutoScalingGroupName());
             }
 
-            long activeCapacity = activeCapacity(asg);
+            long activeCapacity = lastingCapacity(asg);
             long reservedCapacity = reservedRefreshCapacity(asg);
             int desired = asg.getDesiredCapacity();
             if (activeCapacity + reservedCapacity < desired && !asg.getSuspendedProcesses().contains("Launch")) {
-                if (!scaleOut(asg, (int) (desired - activeCapacity - reservedCapacity))) {
+                long launches = desired - activeCapacity - reservedCapacity;
+                int surplus = asgService.replacementSurplus(asg);
+                if (surplus > 0) {
+                    launches = Math.min(launches, desired + surplus - activeCapacity(asg));
+                }
+                if (launches > 0 && !scaleOut(asg, (int) launches)) {
                     return;
                 }
             } else if (activeCapacity > desired && !asg.getSuspendedProcesses().contains("Terminate")) {
@@ -193,11 +202,42 @@ public class AutoScalingReconciler {
                 || asg.getSuspendedProcesses().contains("Terminate");
     }
 
+    // A refresh being cancelled starts no launch, so there is nothing of it to pause.
+    private static boolean refreshHeld(AutoScalingGroup asg, InstanceRefresh refresh) {
+        return !"Cancelling".equals(refresh.getStatus()) && refreshPaused(asg);
+    }
+
     private boolean pausedRefreshOwns(AutoScalingGroup asg, String instanceId) {
         InstanceRefresh refresh = asgService.activeInstanceRefresh(asg);
-        return refreshPaused(asg) && refresh != null && refresh.getReplacements() != null
+        boolean terminateSuspended = asg.getSuspendedProcesses().contains("Terminate");
+        return refresh != null && (terminateSuspended || refreshHeld(asg, refresh)) && refresh.getReplacements() != null
                 && refresh.getReplacements().stream()
                 .anyMatch(replacement -> instanceId.equals(replacement.getOriginalInstanceId()));
+    }
+
+    /**
+     * The active capacity without the instances that go once what replaces them is in service: those of a refresh
+     * whose replacement is launched, and the unhealthy ones of a group that launches before it terminates.
+     */
+    private long lastingCapacity(AutoScalingGroup asg) {
+        Set<String> leaving = new HashSet<>();
+        asg.getInstances().stream()
+                .filter(instance -> isActiveLifecycleState(instance.getLifecycleState()))
+                .filter(instance -> AutoScalingService.isActiveMember(asg, instance.getReplacedBy()))
+                .forEach(instance -> leaving.add(instance.getInstanceId()));
+        InstanceRefresh refresh = asgService.activeInstanceRefresh(asg);
+        if (refresh != null && refresh.isLaunchBeforeTerminate()) {
+            refresh.getReplacements().stream()
+                    .filter(replacement -> AutoScalingService.isActiveMember(asg,
+                            replacement.getReplacementInstanceId()))
+                    .map(InstanceRefreshReplacement::getOriginalInstanceId)
+                    .filter(original -> AutoScalingService.isActiveMember(asg, original))
+                    .forEach(leaving::add);
+        }
+        if (asgService.replacementSurplus(asg) > 0) {
+            markedUnhealthy(asg).forEach(instance -> leaving.add(instance.getInstanceId()));
+        }
+        return activeCapacity(asg) - leaving.size();
     }
 
     private long reservedRefreshCapacity(AutoScalingGroup asg) {
@@ -207,6 +247,7 @@ public class AutoScalingReconciler {
         }
         return refresh.getReplacements().stream()
                 .filter(replacement -> !replacement.isComplete())
+                .filter(replacement -> !AutoScalingService.isActiveMember(asg, replacement.getOriginalInstanceId()))
                 .filter(replacement -> asg.getInstances().stream().noneMatch(instance ->
                         instance.getInstanceId().equals(replacement.getReplacementInstanceId())
                                 && isActiveLifecycleState(instance.getLifecycleState())))
@@ -215,11 +256,10 @@ public class AutoScalingReconciler {
 
     private void reconcileRefreshReplacements(AutoScalingGroup asg) {
         InstanceRefresh refresh = asgService.activeInstanceRefresh(asg);
-        // A refresh being cancelled starts no launch, so there is nothing of it to pause.
-        boolean cancelling = refresh != null && "Cancelling".equals(refresh.getStatus());
-        if (refresh == null || refresh.getReplacements() == null || !cancelling && refreshPaused(asg)) {
+        if (refresh == null || refresh.getReplacements() == null || refreshHeld(asg, refresh)) {
             return;
         }
+        boolean cancelling = "Cancelling".equals(refresh.getStatus());
         Map<String, List<Instance>> acceptedLaunches = null;
         for (InstanceRefreshReplacement replacement : refresh.getReplacements()) {
             if (replacement.isComplete()) {
@@ -229,28 +269,105 @@ public class AutoScalingReconciler {
                     .filter(instance -> instance.getInstanceId().equals(replacement.getReplacementInstanceId()))
                     .findFirst().orElse(null);
             if (launchedInstance != null) {
-                if ("InService".equals(launchedInstance.getLifecycleState())) {
+                if ("InService".equals(launchedInstance.getLifecycleState())
+                        && !AutoScalingService.awaitsRetirement(asg, replacement)) {
                     replacement.setPhase("Complete");
                     asgService.saveInstanceRefresh(refresh);
                 }
                 continue;
             }
-            if (asg.getInstances().stream().anyMatch(instance ->
-                    instance.getInstanceId().equals(replacement.getOriginalInstanceId()))) {
+            AsgInstance original = originalOf(asg, replacement);
+            boolean inStandby = original != null
+                    && AutoScalingService.STANDBY_STATES.contains(original.getLifecycleState());
+            if (original != null && !inStandby && (cancelling || !hasRoomToReplace(asg, refresh, replacement))) {
                 continue;
             }
             if (acceptedLaunches == null) {
                 acceptedLaunches = acceptedLaunches(asg);
             }
-            List<Instance> existing = acceptedLaunches.getOrDefault(replacement.getLaunchClientToken(), List.of());
+            List<Instance> accepted = acceptedLaunches.getOrDefault(replacement.getLaunchClientToken(), List.of());
+            List<Instance> existing = accepted.stream().filter(instance -> isLive(instance.getInstanceId())).toList();
             // Once cancelled, what the refresh has not launched is left to the group's desired capacity.
-            if (existing.isEmpty() && (cancelling || activeCapacity(asg) >= asg.getDesiredCapacity())) {
+            if (existing.isEmpty() && (inStandby || original == null
+                    && (cancelling || lastingCapacity(asg) >= asg.getDesiredCapacity()))) {
                 replacement.setPhase("NoLongerRequired");
                 asgService.saveInstanceRefresh(refresh);
                 continue;
             }
+            if (existing.isEmpty() && !accepted.isEmpty()) {
+                // EC2 would answer the same token with the instance that no longer runs.
+                replacement.setLaunchClientToken(UUID.randomUUID().toString());
+            }
             launchReplacement(asg, refresh, replacement, existing, acceptedLaunches);
         }
+    }
+
+    private static AsgInstance originalOf(AutoScalingGroup asg, InstanceRefreshReplacement replacement) {
+        return asg.getInstances().stream()
+                .filter(instance -> instance.getInstanceId().equals(replacement.getOriginalInstanceId()))
+                .findFirst().orElse(null);
+    }
+
+    private boolean isLive(String instanceId) {
+        return ec2Service.instanceContainerLiveness(instanceId) != ContainerLiveness.NOT_RUNNING;
+    }
+
+    /** Whether the replacement of an instance that stays in service meanwhile can be launched now. */
+    private boolean hasRoomToReplace(AutoScalingGroup asg, InstanceRefresh refresh,
+                                     InstanceRefreshReplacement replacement) {
+        // A refresh that started this way goes on, one instance at a time if nothing asks for it any more.
+        int surplus = Math.max(1, asgService.refreshSurplus(asg, refresh));
+        return refresh.isLaunchBeforeTerminate()
+                && AutoScalingService.isActiveMember(asg, replacement.getOriginalInstanceId())
+                && activeCapacity(asg) < asg.getDesiredCapacity() + surplus;
+    }
+
+    /** Notes on each original of the group's refresh the replacement that is in service for it. */
+    private void linkReplacedInstances(AutoScalingGroup asg) {
+        InstanceRefresh refresh = asgService.activeInstanceRefresh(asg);
+        if (refresh == null || !refresh.isLaunchBeforeTerminate() || refreshHeld(asg, refresh)) {
+            return;
+        }
+        for (InstanceRefreshReplacement replacement : refresh.getReplacements()) {
+            AsgInstance original = originalOf(asg, replacement);
+            if (original != null && isInService(asg, replacement.getReplacementInstanceId())) {
+                original.setReplacedBy(replacement.getReplacementInstanceId());
+            }
+        }
+    }
+
+    /**
+     * Has each instance leave whose replacement is in service and running. One whose replacement has gone, or that has
+     * moved to standby, stays.
+     */
+    private void retireReplacedInstances(AutoScalingGroup asg) {
+        if (asg.getSuspendedProcesses().contains("Terminate")) {
+            return;
+        }
+        boolean retired = false;
+        for (AsgInstance instance : asg.getInstances()) {
+            String successor = instance.getReplacedBy();
+            if (successor == null || "Terminating".equals(instance.getLifecycleState())) {
+                continue;
+            }
+            if (!isActiveLifecycleState(instance.getLifecycleState())
+                    || !AutoScalingService.isActiveMember(asg, successor)) {
+                instance.setReplacedBy(null);
+            } else if (isInService(asg, successor) && isLive(successor)) {
+                instance.setLifecycleState("Terminating");
+                retired = true;
+            }
+        }
+        if (retired) {
+            // Saved first, so that a stop in between still has them leave.
+            asgService.saveAutoScalingGroupIfPresent(asg);
+            removeTerminatingInstances(asg);
+        }
+    }
+
+    private static boolean isInService(AutoScalingGroup asg, String instanceId) {
+        return asg.getInstances().stream().anyMatch(instance -> instance.getInstanceId().equals(instanceId)
+                && "InService".equals(instance.getLifecycleState()));
     }
 
     private void launchReplacement(AutoScalingGroup asg, InstanceRefresh refresh,
@@ -281,7 +398,8 @@ public class AutoScalingReconciler {
                         .collect(Collectors.toSet());
                 List<InstanceRefreshReplacement> unrecorded = refresh.getReplacements().stream()
                         .filter(replacement -> !replacement.isComplete())
-                        .filter(replacement -> !members.contains(replacement.getOriginalInstanceId()))
+                        .filter(replacement -> refresh.isLaunchBeforeTerminate()
+                                || !members.contains(replacement.getOriginalInstanceId()))
                         .filter(replacement -> replacement.getReplacementInstanceId() == null
                                 || !members.contains(replacement.getReplacementInstanceId()))
                         .toList();
@@ -443,20 +561,32 @@ public class AutoScalingReconciler {
     /**
      * The ReplaceUnhealthy process, for InService members marked with SetInstanceHealth. It is inactive while it or
      * Terminate is suspended. Scale-in protection and a suspended HealthCheck have no say in it: AWS keeps acting on
-     * custom health checks in both cases.
+     * custom health checks in both cases. A group that launches before it terminates keeps each until it has enough
+     * healthy members in service without it.
      */
     private void replaceMarkedUnhealthy(AutoScalingGroup asg) {
-        if (asg.getSuspendedProcesses().contains("ReplaceUnhealthy")
-                || asg.getSuspendedProcesses().contains("Terminate")) {
-            return;
+        List<AsgInstance> marked = markedUnhealthy(asg);
+        if (asgService.replacementSurplus(asg) > 0) {
+            long inService = asg.getInstances().stream()
+                    .filter(instance -> "InService".equals(instance.getLifecycleState())).count();
+            long spare = Math.max(0, inService - asg.getDesiredCapacity());
+            marked = marked.stream().limit(spare).toList();
         }
-        List<AsgInstance> marked = asg.getInstances().stream()
-                .filter(instance -> "InService".equals(instance.getLifecycleState()))
-                .filter(instance -> "Unhealthy".equals(instance.getHealthStatus()))
-                .toList();
         if (!marked.isEmpty()) {
             replaceUnhealthy(asg, marked, "a user health-check");
         }
+    }
+
+    /** The members the ReplaceUnhealthy process is to replace: none while it, or Terminate, is suspended. */
+    private static List<AsgInstance> markedUnhealthy(AutoScalingGroup asg) {
+        if (asg.getSuspendedProcesses().contains("ReplaceUnhealthy")
+                || asg.getSuspendedProcesses().contains("Terminate")) {
+            return List.of();
+        }
+        return asg.getInstances().stream()
+                .filter(instance -> "InService".equals(instance.getLifecycleState()))
+                .filter(instance -> "Unhealthy".equals(instance.getHealthStatus()))
+                .toList();
     }
 
     /**

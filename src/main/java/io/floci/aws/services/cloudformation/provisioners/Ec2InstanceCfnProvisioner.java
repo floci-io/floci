@@ -136,7 +136,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             instanceType = "t3.micro";
         }
         String subnetId = ctx.resolveOptional(props, "SubnetId");
-        List<String> securityGroupIds = resolveSecurityGroupIds(props, engine);
+        List<String> securityGroupIds = ctx.resolveStringList(props, "SecurityGroupIds");
         String privateIpAddress = ctx.resolveOptional(props, "PrivateIpAddress");
         String availabilityZone = ctx.resolveOptional(props, "AvailabilityZone");
         String userData = ctx.resolveOptional(props, "UserData");
@@ -220,14 +220,25 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // As in RunInstances, supplying interfaces replaces the template's placement.
         LaunchTemplateData.NetworkInterface templatePrimary = suppliedInterfaces || ltData == null
                 ? null : ltData.primaryNetworkInterface();
+        Ec2LaunchTemplateInputs.validateInstancePlacement(subnetId, privateIpAddress,
+                suppliedInterfaces || ltData != null && !ltData.getNetworkInterfaces().isEmpty());
+        String launchIp = templatePrimary == null ? ctx.resolveOptionalWritten(primary, "PrivateIpAddress")
+                : templatePrimary.getPrivateIpAddress();
+        String networkInterfaceId = templatePrimary == null ? ctx.resolveOptionalWritten(primary, "NetworkInterfaceId")
+                : templatePrimary.getNetworkInterfaceId();
+        // A new interface conflicts only when the instance declares it: SecurityGroupIds override the template's groups.
+        List<String> interfaceGroups = ctx.resolveStringList(primary, "GroupSet");
+        Ec2LaunchTemplateInputs.validateInstanceGroups(!securityGroupIds.isEmpty(),
+                suppliedInterfaces || networkInterfaceId != null && !networkInterfaceId.isBlank());
+        Boolean deleteOnTermination = templatePrimary == null ? ctx.resolveOptionalBoolean(primary, "DeleteOnTermination")
+                : templatePrimary.getDeleteOnTermination();
+        Ec2LaunchTemplateInputs.validateInterfaceDeletion(networkInterfaceId, deleteOnTermination);
         if (subnetId == null) {
             subnetId = templatePrimary == null ? ctx.resolveOptional(primary, "SubnetId") : templatePrimary.getSubnetId();
         }
-        if (props != null && !props.has("SecurityGroupIds")) {
-            securityGroupIds = ctx.resolveStringList(primary, "GroupSet");
-            if (securityGroupIds.isEmpty() && ltData != null) {
-                securityGroupIds = ltData.effectiveSecurityGroupIds();
-            }
+        if (securityGroupIds.isEmpty()) {
+            securityGroupIds = interfaceGroups.isEmpty() && ltData != null
+                    ? ltData.effectiveSecurityGroupIds() : interfaceGroups;
         }
         String assocRaw = ctx.resolveOptional(primary, "AssociatePublicIpAddress");
         Boolean associatePublicIp = templatePrimary == null ? null : templatePrimary.getAssociatePublicIpAddress();
@@ -246,8 +257,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 : Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8));
         Reservation reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
                 securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
-                associatePublicIp, null, 0, null, metadataOptions, null, encodedUserData, false, null, null,
-                mappings, false, privateIpAddress);
+                associatePublicIp, networkInterfaceId, 0, null, metadataOptions, null, encodedUserData, false, null, null,
+                mappings, false, launchIp != null ? launchIp : privateIpAddress);
         Instance instance = reservation.getInstances().get(0);
         r.setPhysicalId(instance.getInstanceId());
         r.getAttributes().put("InstanceId", instance.getInstanceId());
@@ -402,16 +413,6 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return null;
-    }
-
-    private List<String> resolveSecurityGroupIds(JsonNode props, CloudFormationTemplateEngine engine) {
-        List<String> securityGroupIds = new ArrayList<>();
-        if (props != null && props.has("SecurityGroupIds") && props.get("SecurityGroupIds").isArray()) {
-            for (JsonNode sg : props.get("SecurityGroupIds")) {
-                securityGroupIds.add(engine.resolve(sg));
-            }
-        }
-        return securityGroupIds;
     }
 
     /**

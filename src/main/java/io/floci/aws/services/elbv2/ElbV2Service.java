@@ -61,6 +61,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class ElbV2Service implements ResourceProvider, ServerCertificateReferenceProvider, VpcDependencyProvider {
@@ -69,6 +70,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private static final String ONE_CERTIFICATE_REQUIRED = "You must provide exactly one certificate.";
     private static final String DEFAULT_SSL_POLICY = "ELBSecurityPolicy-2016-08";
     private static final String DEFAULT_GRPC_MATCHER = "12";
+    private static final String DEFAULT_GRPC_HEALTH_CHECK_PATH = "/AWS.ALB/healthcheck";
     private static final Pattern GRPC_MATCHER = Pattern.compile("[0-9]{1,2}(?:-[0-9]{1,2})?(?:,[0-9]{1,2}(?:-[0-9]{1,2})?)*");
     /** {@code targetgroup/<name>/<id>}. */
     private static final Pattern TARGET_GROUP_RESOURCE = Pattern.compile("targetgroup/[^/]+/[^/]+");
@@ -640,6 +642,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         requireValidAttributeValue(newAttrs, ElbV2ForwardedHeaders.XFF_MODE_ATTRIBUTE, ElbV2ForwardedHeaders.XFF_MODES);
         requireBooleanAttribute(newAttrs, ElbV2ForwardedHeaders.XFF_CLIENT_PORT_ATTRIBUTE);
         requireBooleanAttribute(newAttrs, ElbV2AccessLogs.ENABLED_ATTRIBUTE);
+        requireBooleanAttribute(newAttrs, ElbV2DataPlane.HTTP2_ENABLED_ATTRIBUTE);
         requireDeliverableAccessLogs(region, lb, newAttrs);
         lb.getAttributes().putAll(newAttrs);
         persistRegion(loadBalancers, region);
@@ -846,13 +849,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         tg.setHealthCheckEnabled(healthCheckEnabled != null ? healthCheckEnabled : !"lambda".equals(groupTargetType));
         tg.setHealthCheckProtocol(checkProtocol);
         tg.setHealthCheckPort(healthCheckPort != null ? healthCheckPort : "traffic-port");
-        tg.setHealthCheckPath(layer7Check ? (healthCheckPath != null ? healthCheckPath : "/") : null);
+        tg.setHealthCheckPath(!layer7Check ? null : healthCheckPath != null ? healthCheckPath
+                : ElbV2ProtocolVersions.servesGrpc(tg) ? DEFAULT_GRPC_HEALTH_CHECK_PATH : "/");
         tg.setHealthCheckIntervalSeconds(healthCheckInterval != null ? healthCheckInterval : 30);
         tg.setHealthCheckTimeoutSeconds(healthCheckTimeout != null ? healthCheckTimeout : 5);
         tg.setHealthyThresholdCount(healthyThreshold != null ? healthyThreshold : 5);
         tg.setUnhealthyThresholdCount(unhealthyThreshold != null ? unhealthyThreshold : 2);
         tg.setMatcher(layer7Check ? (matcher != null ? matcher : "200") : null);
-        if (usesGrpcMatcher(tg)) {
+        if (ElbV2ProtocolVersions.servesGrpc(tg)) {
             tg.setGrpcMatcher(grpcMatcher);
         }
 
@@ -966,7 +970,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (healthyThreshold != null)    tg.setHealthyThresholdCount(healthyThreshold);
         if (unhealthyThreshold != null)  tg.setUnhealthyThresholdCount(unhealthyThreshold);
         if (matcher != null)             tg.setMatcher(matcher);
-        if (grpcMatcher != null && usesGrpcMatcher(tg)) {
+        if (grpcMatcher != null && ElbV2ProtocolVersions.servesGrpc(tg)) {
             tg.setGrpcMatcher(grpcMatcher);
         }
         persistRegion(targetGroups, region);
@@ -982,17 +986,13 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      */
     public void restoreHealthCheck(String region, String arn, TargetGroup prior) {
         boolean layer7Check = isHttpProtocol(prior.getHealthCheckProtocol());
-        String grpcMatcher = layer7Check && usesGrpcMatcher(requireTargetGroup(region, arn))
+        String grpcMatcher = layer7Check && ElbV2ProtocolVersions.servesGrpc(requireTargetGroup(region, arn))
                 ? effectiveGrpcMatcher(prior) : null;
         modifyTargetGroup(region, arn, prior.getHealthCheckProtocol(), prior.getHealthCheckPort(),
                 prior.getHealthCheckEnabled(), layer7Check ? prior.getHealthCheckPath() : null,
                 prior.getHealthCheckIntervalSeconds(), prior.getHealthCheckTimeoutSeconds(),
                 prior.getHealthyThresholdCount(), prior.getUnhealthyThresholdCount(),
                 layer7Check ? prior.getMatcher() : null, grpcMatcher, false);
-    }
-
-    static boolean usesGrpcMatcher(TargetGroup group) {
-        return isHttpProtocol(group.getProtocol()) && "GRPC".equals(group.getProtocolVersion());
     }
 
     static String effectiveGrpcMatcher(TargetGroup group) {
@@ -1106,6 +1106,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         requireOneDefaultCertificate(certificates);
         requireGatewayListenerSettings(requireLoadBalancer(region, lbArn), protocol, port);
         requireForwardTargetGroups(region, defaultActions);
+        requireListenerProtocolVersion(region, protocol, defaultActions);
 
         Map<String, Listener> regionListeners = listeners.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
 
@@ -1316,6 +1317,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                         requireCertificateQuota(region, expected, prospective.getDefaultCertificate(),
                                 prospective.getCertificateList());
                     }
+                    requireListenerProtocolVersions(region, listener, protocol, defaultActions);
                     linkForwardTargetGroups(region, defaultActions, listener.getLoadBalancerArn());
                     if (port != null) {
                         listener.setPort(port);
@@ -1381,7 +1383,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     public Rule createRule(String region, String listenerArn, List<RuleCondition> conditions,
                             int priority, List<Action> actions, Map<String, String> initialTags) {
-        requireListener(region, listenerArn);
+        Listener listener = requireListener(region, listenerArn);
         if (priority < 1 || priority > 50000) {
             throw new AwsException("ValidationError", "Priority must be between 1 and 50000.", 400);
         }
@@ -1399,7 +1401,6 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                     "The specified priority is already in use.", 400);
         }
 
-        Listener listener = requireListener(region, listenerArn);
         LoadBalancer lb = requireLoadBalancer(region, listener.getLoadBalancerArn());
         String lbType = lb.getType() != null ? lb.getType() : "application";
         String typePrefix = lbTypePrefix(lbType);
@@ -1417,6 +1418,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         rule.setDefault(false);
 
         synchronized (lb) {
+            requireListenerProtocolVersion(region, listener.getProtocol(), rule.getActions());
             linkForwardTargetGroups(region, rule.getActions(), listener.getLoadBalancerArn());
             regionRules.put(ruleArn, rule);
             rules.put(region, regionRules);
@@ -1480,6 +1482,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         Listener listener = listeners.getOrDefault(region, Map.of()).get(listenerArn);
         underLoadBalancerLock(loadBalancerOf(region, listener), () -> {
             if (listener != null) {
+                requireListenerProtocolVersion(region, listener.getProtocol(), actions);
                 linkForwardTargetGroups(region, actions, listener.getLoadBalancerArn());
             }
             if (conditions != null) {
@@ -2260,6 +2263,50 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 }
                 requireTargetGroup(region, arn);
             }
+        }
+    }
+
+    /**
+     * An HTTP listener cannot forward to a target group whose protocol version is HTTP2 or GRPC: "The only supported
+     * listener protocol is HTTPS".
+     */
+    private void requireListenerProtocolVersion(String region, String protocol, List<Action> actions) {
+        if (actions == null || (protocol != null && !"HTTP".equalsIgnoreCase(protocol))) {
+            return;
+        }
+        for (Action action : actions) {
+            Stream.concat(Stream.ofNullable(action.getTargetGroupArn()),
+                            action.getTargetGroups().stream().map(Action.TargetGroupTuple::getTargetGroupArn))
+                    .map(arn -> getTargetGroup(region, arn))
+                    .filter(group -> group != null && ElbV2ProtocolVersions.sendsHttp2(group))
+                    .findFirst()
+                    .ifPresent(group -> {
+                        throw new AwsException("InvalidLoadBalancerAction", "Listener protocol 'HTTP' is not supported "
+                                + "with a target group with the protocol-version '" + group.getProtocolVersion() + "'",
+                                400);
+                    });
+        }
+    }
+
+    /**
+     * What a change to {@code listener} would leave it forwarding to must suit its protocol after the change: its
+     * default actions and, when the protocol changes, each of its rules. Runs under the load balancer's monitor, as
+     * the same check of CreateRule and ModifyRule does, so neither misses what the other is changing. AWS documents
+     * the refusal for the actions a call gives; that it holds for the rules a listener already has is Floci's reading.
+     */
+    private void requireListenerProtocolVersions(String region, Listener listener, String protocol,
+                                                 List<Action> defaultActions) {
+        boolean changesProtocol = protocol != null && !protocol.equals(listener.getProtocol());
+        String effective = protocol != null ? protocol : listener.getProtocol();
+        if (defaultActions != null || changesProtocol) {
+            requireListenerProtocolVersion(region, effective,
+                    defaultActions != null ? defaultActions : listener.getDefaultActions());
+        }
+        if (changesProtocol) {
+            listenerToRules.getOrDefault(listener.getListenerArn(), List.of()).stream()
+                    .map(arn -> rules.getOrDefault(region, Map.of()).get(arn))
+                    .filter(rule -> rule != null && !rule.isDefault())
+                    .forEach(rule -> requireListenerProtocolVersion(region, effective, rule.getActions()));
         }
     }
 

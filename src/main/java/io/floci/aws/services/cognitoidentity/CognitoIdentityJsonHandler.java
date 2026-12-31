@@ -202,15 +202,22 @@ public class CognitoIdentityJsonHandler {
             }
 
             case "UnlinkIdentity" -> {
-                CognitoIdentityRequestShapes.checkUnlinkIdentity(request);
+                CognitoIdentityRequestShapes.checkWithLogins(action, request, List.of("IdentityId"),
+                        List.of("LoginsToRemove"));
                 cognitoIdentityService.unlinkIdentity(text(request, "IdentityId"),
                         strictStringMap(request.get("Logins"), "Logins"), stringList(request.get("LoginsToRemove")),
                         region);
                 yield Response.ok().build();
             }
 
+            case "GetOpenIdToken" -> {
+                CognitoIdentityRequestShapes.checkWithLogins(action, request, List.of("IdentityId"), List.of());
+                yield Response.ok(openIdTokenNode(cognitoIdentityService.getOpenIdToken(text(request, "IdentityId"),
+                        strictStringMap(request.get("Logins"), "Logins"), region))).build();
+            }
+
             case "GetOpenIdTokenForDeveloperIdentity" -> {
-                CognitoIdentityService.DeveloperOpenIdToken result =
+                CognitoIdentityService.OpenIdToken result =
                         cognitoIdentityService.getOpenIdTokenForDeveloperIdentity(
                                 text(request, "IdentityPoolId"),
                                 text(request, "IdentityId"),
@@ -218,15 +225,19 @@ public class CognitoIdentityJsonHandler {
                                 strictStringMap(request.get("PrincipalTags"), "PrincipalTags"),
                                 longValue(request, "TokenDuration"),
                                 region);
-                ObjectNode response = objectMapper.createObjectNode();
-                response.put("IdentityId", result.identityId());
-                response.put("Token", result.token());
-                yield Response.ok(response).build();
+                yield Response.ok(openIdTokenNode(result)).build();
             }
 
             default -> throw new AwsException("UnknownOperationException",
                     "Operation " + action + " is not supported by floci", 400);
         };
+    }
+
+    private ObjectNode openIdTokenNode(CognitoIdentityService.OpenIdToken result) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("IdentityId", result.identityId());
+        response.put("Token", result.token());
+        return response;
     }
 
     private static void putIdentity(ObjectNode node, PooledIdentity identity) {
@@ -244,7 +255,8 @@ public class CognitoIdentityJsonHandler {
         pool.setIdentityPoolId(text(request, "IdentityPoolId"));
         pool.setIdentityPoolName(text(request, "IdentityPoolName"));
         pool.setAllowUnauthenticatedIdentities(requiredBool(request, "AllowUnauthenticatedIdentities"));
-        pool.setAllowClassicFlow(JsonNodes.asBoolean(request.path("AllowClassicFlow"), false));
+        JsonNode allowClassicFlow = request.path("AllowClassicFlow");
+        pool.setAllowClassicFlow(allowClassicFlow.isBoolean() ? allowClassicFlow.booleanValue() : null);
         pool.setSupportedLoginProviders(stringMap(request.get("SupportedLoginProviders")));
         pool.setDeveloperProviderName(text(request, "DeveloperProviderName"));
         pool.setOpenIdConnectProviderArns(stringList(request.get("OpenIdConnectProviderARNs")));
@@ -271,7 +283,9 @@ public class CognitoIdentityJsonHandler {
         node.put("IdentityPoolId", pool.getIdentityPoolId());
         node.put("IdentityPoolName", pool.getIdentityPoolName());
         node.put("AllowUnauthenticatedIdentities", pool.isAllowUnauthenticatedIdentities());
-        node.put("AllowClassicFlow", pool.isAllowClassicFlow());
+        if (pool.getAllowClassicFlow() != null) {
+            node.put("AllowClassicFlow", pool.getAllowClassicFlow());
+        }
         node.set("SupportedLoginProviders", objectMapper.valueToTree(pool.getSupportedLoginProviders()));
         if (pool.getDeveloperProviderName() != null) {
             node.put("DeveloperProviderName", pool.getDeveloperProviderName());

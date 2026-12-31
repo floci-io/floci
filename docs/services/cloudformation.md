@@ -635,6 +635,21 @@ list-typed `Paths` holds a single entry; read it with `Fn::Select` as you would 
 Deleting the stack removes the resources in dependency order and finally the organization itself.
 Deleting a resource that is already gone is tolerated.
 
+## EC2 primary network interface
+
+When CloudFormation launches an `AWS::EC2::Instance`, it uses the interface at
+`DeviceIndex` 0. The instance's `NetworkInterfaces` replace the launch template's list.
+Set `PrivateIpAddress` on that interface to request an address in its subnet.
+To attach an existing interface, specify its `NetworkInterfaceId` instead.
+Specify the subnet on the interface. An existing interface supplies its own
+security groups. Stack deletion and rollback detach it and preserve its address.
+The launch fails with `InvalidParameterCombination` when the instance sets
+`SecurityGroupIds` beside its own `NetworkInterfaces`, where `GroupSet` takes the
+groups, or beside an existing interface from its launch template. `SecurityGroupIds`
+override the groups a launch template puts on a new interface.
+Floci reads these settings only when it launches an instance. It does not attach
+secondary interfaces or apply the `PrivateIpAddresses` list on this path.
+
 ## EC2 instance block devices
 
 When CloudFormation launches an `AWS::EC2::Instance`, it passes `BlockDeviceMappings`
@@ -1011,6 +1026,23 @@ select a simple prefix or a date-partitioned prefix.
 Updates apply in place. Removing a previously declared configuration disables logging.
 If the template has never declared the property, an update preserves settings applied
 directly through S3. A failed stack update restores the previous logging configuration.
+
+## S3 website configuration
+
+`AWS::S3::Bucket.WebsiteConfiguration` makes the bucket a website, as `PutBucketWebsite` does:
+`IndexDocument`, `ErrorDocument`, `RedirectAllRequestsTo` and `RoutingRules`. See
+[Website Hosting](s3.md#website-hosting) for what the website endpoint serves.
+
+- Updates apply in place. Removing the property from a template that declared it deletes the
+  configuration. One set directly through S3 is left alone while the template never declared the
+  property. A failed stack update restores the previous configuration.
+- An invalid configuration fails the resource before the bucket is created or changed. What the
+  resource schema refuses, such as a `Protocol` other than `http` or `https`, a missing
+  `RedirectRule` or an unknown key, is reported as
+  `Model validation failed (#/WebsiteConfiguration...: <reason>)`, and what S3 refuses, such as a
+  configuration without an `IndexDocument`, with the message of `PutBucketWebsite`.
+- Floci runs no [pre-deployment validation](#pre-deployment-validation), so a template AWS refuses
+  before it provisions anything fails here at the bucket.
 
 ## S3 ownership controls
 
@@ -1469,6 +1501,26 @@ template. A resource declared under that name in the input template takes preced
 If two APIs generate the same SAM stage logical ID and the input template declares no
 resource under that ID, using it in `DependsOn` returns `ValidationError`.
 [AWS SAM generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-api.html)
+
+## SAM HTTP API stages
+
+The `StageName` of an `AWS::Serverless::HttpApi` names the stage SAM generates, so `StageName: prod`
+serves the API under `/prod`. Without one the stage is `$default`, served at the root. As in SAM,
+`StageName` is not accepted in `Globals.HttpApi`.
+
+`!Ref MyHttpApi.Stage` returns the stage name. `DependsOn` accepts the logical ID SAM gives the stage:
+`MyHttpApiApiGatewayDefaultStage` for `$default`, `MyHttpApiProdStage` for an alphanumeric literal such
+as `Prod`, and `MyHttpApiStage` for an intrinsic. Floci resolves each to `MyHttpApiApiDefaultStage`, the
+logical ID in its processed template, whatever the stage is named.
+[AWS SAM generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-httpapi.html)
+
+An update that changes the `StageName` of an `AWS::ApiGatewayV2::Stage`, declared or generated, creates
+the new stage and deletes the old one once the update commits. A name the API already has fails the update.
+So does a new `ApiId` under the same name.
+
+A new stage whose `StageName` resolves to `AWS::NoValue` fails, on an HTTP API as well: SAM passes an
+intrinsic on without reading it, and `AWS::ApiGatewayV2::Stage` requires the name. Use `$default` instead
+of `AWS::NoValue` in the condition.
 
 ## Explicit SAM REST API authentication
 

@@ -26,10 +26,13 @@ OPERATIONS = (
     "DescribeInboundCrossClusterSearchConnections",
     "DescribeOutboundCrossClusterSearchConnections",
     "DescribePackages",
+    "DescribeReservedElasticsearchInstanceOfferings",
+    "DescribeReservedElasticsearchInstances",
     "DissociatePackage",
     "GetPackageVersionHistory",
     "ListDomainsForPackage",
     "ListPackagesForDomain",
+    "PurchaseReservedElasticsearchInstanceOffering",
     "UpdatePackage",
 )
 

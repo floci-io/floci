@@ -5,9 +5,8 @@
 
 Cognito Identity is the federated identity pool API, distinct from the Cognito user pool
 API (`cognito-idp`, documented in [Cognito](cognito.md)). Floci emulates the identity pool
-management plane, its identities (`GetId`, `ListIdentities`) with the logins linked to them, and
-developer-authenticated OpenID token issuance
-(`GetOpenIdTokenForDeveloperIdentity`).
+management plane, its identities (`GetId`, `ListIdentities`) with the logins linked to them, and their
+OpenID tokens (`GetOpenIdToken`, `GetOpenIdTokenForDeveloperIdentity`).
 
 ## Supported Actions
 
@@ -34,6 +33,7 @@ developer-authenticated OpenID token issuance
 | `MergeDeveloperIdentities` | Move the logins of one developer user's identity to another's and disable it |
 | `UnlinkDeveloperIdentity` | Unlink a developer user from its identity |
 | `UnlinkIdentity` | Unlink the logins of public providers from an identity |
+| `GetOpenIdToken` | Issue a 10-minute OpenID token to a guest, or to a member that presents one of its logins |
 | `GetOpenIdTokenForDeveloperIdentity` | Mint or reuse an identity id and return an RS512-signed OIDC JWT for a developer identity |
 <!-- floci:actions:end -->
 
@@ -61,6 +61,16 @@ the `(DeveloperProviderName, developerUserIdentifier)` pair (or reuses an explic
 parties can fetch the AWS-shaped OIDC discovery document and public signing keys from
 `/.well-known/openid-configuration` and `/.well-known/jwks_uri`.
 
+`GetOpenIdToken` is the basic (classic) flow. It returns a 10-minute token of the same kind, `amr` saying whether
+the caller signed in and with which providers, and needs no AWS credentials. A guest gets one by its id alone, and a
+member has to present one of its logins, with the same token checks as `GetId`. A login no identity holds is linked to
+the identity. A guest presented with another identity's login is taken over by that identity, whose id is returned,
+and a member takes over the identities that hold the other logins presented with its own. As on AWS, the call is
+refused with `InvalidParameterException` in a pool with `AllowClassicFlow` set to false or with role mappings; a pool
+that leaves `AllowClassicFlow` out allows it. A pool created before this was served has it stored as false and needs
+an `UpdateIdentityPool`. `AssumeRoleWithWebIdentity` verifies these tokens and checks them
+against the role's trust policy.
+
 `GetId` returns the identity the logins resolve to, linking any login presented with it
 that no identity holds yet, or mints a `{region}:{uuid}` identity holding them all. With no
 login it mints a new unauthenticated identity on every call, and only in a pool with
@@ -83,7 +93,19 @@ AWS makes those token checks whatever `ServerSideTokenCheck` says. A user pool p
 with it set also asks the user pool about the token on every call, and a token whose user has
 been signed out globally since it was issued, or disabled, or deleted, is refused with
 `NotAuthorizedException` (`Token is inactive`). The keys of an OpenID Connect provider are on
-that provider's servers, which Floci does not ask, so its tokens' signatures go unchecked.
+that provider's servers, which Floci asks only when IAM enforcement is on. Otherwise its tokens'
+signatures go unchecked, a login of a social provider in `SupportedLoginProviders` is not checked at
+all, and the `amr` of a token that `GetOpenIdToken` issues for either says `authenticated` all the same.
+
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` an identity's token opens a role, so `GetId`,
+`GetOpenIdToken` and `UnlinkIdentity` hold a login to its provider and answer `NotAuthorizedException`:
+
+- a login of an OpenID Connect provider needs the provider registered in IAM with the token's
+  `azp`, or its `aud` where it sets no `azp`, among its client IDs (`Incorrect token audience`), and a signature of the keys the issuer publishes;
+- a social login that is an OpenID Connect token, such as Google's, needs the issuer its provider name
+  says, with or without `https://`, the app id the pool has for it as its `aud`, and a signature of the issuer's keys;
+- any other login, such as a Facebook access token or a SAML assertion, still resolves to its identity
+  in `GetId`, and `GetOpenIdToken` issues no token for it, as Floci cannot confirm whose it is.
 
 A user pool's login may be keyed by the provider name AWS documents,
 `cognito-idp.<region>.amazonaws.com/<user pool id>`, or by the `iss` of a Floci token without
@@ -124,14 +146,9 @@ a provider that is not linked is passed over. `GetOpenIdTokenForDeveloperIdentit
 
 ## Not implemented
 
-The remaining credential-vending operations are absent and return
-`UnknownOperationException`:
-
-`GetCredentialsForIdentity` and `GetOpenIdToken`.
-
-They mint real STS session credentials and signed
-OIDC tokens against a pool's configured providers, so an identity id from `GetId` cannot be
-exchanged for either yet.
+`GetCredentialsForIdentity`, the enhanced flow, is absent and returns `UnknownOperationException`. In the basic
+(classic) flow an identity gets AWS credentials by passing the token of `GetOpenIdToken` to STS
+[`AssumeRoleWithWebIdentity`](sts.md#web-identity-validation-irsa).
 
 ## Configuration
 

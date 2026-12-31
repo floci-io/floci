@@ -880,6 +880,7 @@
     "AWS::Kinesis::StreamConsumer tagging": "its schema says its tags are not updated",
     "AWS::SSM::Parameter tagging tag": "makes ssm:AddTagsToResource, which names its resource by ResourceId",
     "AWS::SSM::Parameter tagging untag": "makes ssm:RemoveTagsFromResource, which names its resource by ResourceId",
+    "provider cloudformation_hooks.rs HookProvider": "names its resource type by no constant",
     "provider queue_policies.rs QueuePolicyProvider": "names its resource type by no constant"
   },
   "refusals": {

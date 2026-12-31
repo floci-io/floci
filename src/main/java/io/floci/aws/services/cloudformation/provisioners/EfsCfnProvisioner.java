@@ -378,7 +378,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private PosixUser posixUser(JsonNode props, ProvisionContext ctx) {
-        JsonNode node = resolvedProperty(props, "PosixUser", ctx);
+        JsonNode node = ctx.resolvedProperty(props, "PosixUser");
         if (node == null) {
             return null;
         }
@@ -396,7 +396,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private RootDirectory rootDirectory(JsonNode props, ProvisionContext ctx) {
-        JsonNode node = resolvedProperty(props, "RootDirectory", ctx);
+        JsonNode node = ctx.resolvedProperty(props, "RootDirectory");
         if (node == null) {
             return null;
         }
@@ -497,7 +497,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
 
-        JsonNode backup = resolvedProperty(props, "BackupPolicy", ctx);
+        JsonNode backup = ctx.resolvedProperty(props, "BackupPolicy");
         String backupStatus = backup == null ? null : blankToNull(JsonNodes.asText(backup.path("Status"), null));
         if (backupStatus != null) {
             backupStatus = backupStatus.toUpperCase();
@@ -506,7 +506,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         }
 
         List<LifecyclePolicy> lifecyclePolicies = null;
-        JsonNode lifecycle = resolvedProperty(props, "LifecyclePolicies", ctx);
+        JsonNode lifecycle = ctx.resolvedProperty(props, "LifecyclePolicies");
         if (lifecycle != null && lifecycle.isArray()) {
             lifecyclePolicies = new ArrayList<>();
             for (JsonNode item : lifecycle) {
@@ -533,7 +533,7 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         }
 
         ReplicationOverwriteProtection protection = null;
-        JsonNode protectionNode = resolvedProperty(props, "FileSystemProtection", ctx);
+        JsonNode protectionNode = ctx.resolvedProperty(props, "FileSystemProtection");
         if (protectionNode != null) {
             protection = parseEnum(ReplicationOverwriteProtection.class,
                     JsonNodes.asText(protectionNode.path("ReplicationOverwriteProtection"), null),
@@ -545,15 +545,6 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
 
         return new Desired(throughputMode, provisionedThroughput, backupStatus, lifecyclePolicies, policy,
                 protection, ctx.resolveTags(props, "FileSystemTags"));
-    }
-
-    /** The property resolved through the template, or null when it is absent, null or AWS::NoValue. */
-    private static JsonNode resolvedProperty(JsonNode props, String name, ProvisionContext ctx) {
-        if (props == null || !props.hasNonNull(name)) {
-            return null;
-        }
-        JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
-        return resolved == null || resolved.isMissingNode() || resolved.isNull() ? null : resolved;
     }
 
     private FileSystem findFileSystem(String fileSystemId, String region) {

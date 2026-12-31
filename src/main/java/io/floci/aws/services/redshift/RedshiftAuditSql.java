@@ -249,7 +249,7 @@ public final class RedshiftAuditSql {
         return tokens(sql, false);
     }
 
-    private static List<Token> tokens(String sql, boolean ordinaryStringEscapes) {
+    public static List<Token> tokens(String sql, boolean ordinaryStringEscapes) {
         List<Token> tokens = new ArrayList<>();
         int i = 0;
         while (i < sql.length()) {

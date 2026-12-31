@@ -92,7 +92,7 @@ public class ElasticsearchConnectionController {
         OpenSearchRequestShapes.checkLegacy("DescribeInboundCrossClusterSearchConnections", request);
         return page(connections.inbound(
                 OpenSearchConnectionJson.filters(request, ElasticsearchConnectionController::filterName),
-                OpenSearchConnectionJson.maxResults(request), OpenSearchConnectionJson.nextToken(request),
+                OpenSearchPaging.maxResults(request), OpenSearchConnectionJson.nextToken(request),
                 regionResolver.resolveRegion(headers)), this::inbound);
     }
 
@@ -103,7 +103,7 @@ public class ElasticsearchConnectionController {
         OpenSearchRequestShapes.checkLegacy("DescribeOutboundCrossClusterSearchConnections", request);
         return page(connections.outbound(
                 OpenSearchConnectionJson.filters(request, ElasticsearchConnectionController::filterName),
-                OpenSearchConnectionJson.maxResults(request), OpenSearchConnectionJson.nextToken(request),
+                OpenSearchPaging.maxResults(request), OpenSearchConnectionJson.nextToken(request),
                 regionResolver.resolveRegion(headers)), this::outbound);
     }
 
@@ -113,7 +113,7 @@ public class ElasticsearchConnectionController {
 
     private Response page(PaginatedResult<CrossClusterConnection> page,
                           Function<CrossClusterConnection, ObjectNode> node) {
-        return OpenSearchConnectionJson.page(objectMapper, "CrossClusterSearchConnections", page, node);
+        return Response.ok(OpenSearchPaging.node(objectMapper, "CrossClusterSearchConnections", page, node)).build();
     }
 
     private static RequestedPeer peer(JsonNode request, String member, String path) {

@@ -6426,11 +6426,38 @@ def test_an_id_beside_the_name_filling_a_type_of_no_id_finds_it_when_the_name_is
     assert r.with_id_beside_name([given], formats, models, "TerminateEnvironment") == [given]
     ids = {"environment": "arn:${Partition}:svc:${Region}:${Account}:environment/${EnvironmentId}"}
     assert r.with_id_beside_name([resource], ids, models, "TerminateEnvironment") == [resource]
-    # An id named as another member is (`DestinationEnvironmentId`) is not the one beside it.
-    swapped = {"SourceEnvironmentName": docs["EnvironmentName"], "DestinationEnvironmentId": docs["EnvironmentId"]}
+    # An id named as another member is and documented as of another thing (`DestinationEnvironmentId`, "The ID of the
+    # destination environment") is not the one beside it.
+    swapped = {"SourceEnvironmentName": "<p>The name of the source environment.</p>",
+               "DestinationEnvironmentId": "<p>The ID of the destination environment.</p>"}
     source = {"type": "environment", "fill": {"EnvironmentName": "SourceEnvironmentName"}}
     assert r.with_id_beside_name([source], formats, cluster_model("TerminateEnvironment", swapped),
                                  "TerminateEnvironment") == [source]
+
+
+def test_an_id_documented_as_of_what_the_name_filling_a_type_names_finds_it_when_the_name_is_left_out():
+    # RDS's RestoreDBInstanceToPointInTime: `SourceDbiResourceId`, "The resource ID of the source DB instance from which
+    # to restore", names what `SourceDBInstanceIdentifier`, "The identifier of the source DB instance from which to
+    # restore", does, though the two are named apart.
+    formats = {"db": "arn:${Partition}:svc:${Region}:${Account}:db:${DbInstanceName}"}
+    operation = "RestoreDBInstanceToPointInTime"
+    docs = {"SourceDBInstanceIdentifier": "<p>The identifier of the source DB instance from which to restore.</p>",
+            "SourceDbiResourceId": "<p>The resource ID of the source DB instance from which to restore.</p>"}
+    resource = {"type": "db", "fill": {"DbInstanceName": "SourceDBInstanceIdentifier"}}
+    found = {"type": "db", "fill": {}, "find": ["SourceDbiResourceId"],
+             "when": {"SourceDBInstanceIdentifier": [None]}}
+    assert r.ids_documented_beside(cluster_model(operation, docs), operation, "SourceDBInstanceIdentifier") == [
+        "SourceDbiResourceId"]
+    assert r.with_id_beside_name([resource], formats, cluster_model(operation, docs), operation) == [resource, found]
+    # Not an id documented as of another thing, nor one documented as no id, nor beside a name documented as of
+    # nothing, nor a required one.
+    for changed in ({"SourceDbiResourceId": "<p>The resource ID of the source DB cluster from which to restore.</p>"},
+                    {"SourceDbiResourceId": "<p>The engine of the source DB instance from which to restore.</p>"},
+                    {"SourceDBInstanceIdentifier": "<p>The identifier.</p>"}):
+        assert r.with_id_beside_name([resource], formats, cluster_model(operation, {**docs, **changed}),
+                                     operation) == [resource]
+    assert r.with_id_beside_name([resource], formats, cluster_model(operation, docs, ("SourceDbiResourceId",)),
+                                 operation) == [resource]
 
 
 def template_model(operation: str, name_doc: str, *, listed: bool = False,

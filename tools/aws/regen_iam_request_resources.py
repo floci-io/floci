@@ -10016,12 +10016,10 @@ def with_minted_names(operation: str, resources: list[dict], formats: dict[str, 
 
 
 
-def ids_beside(models: dict[str, dict], operation: str, member: str) -> list[str]:
-    """The optional top-level string members of the operation's request named as `member`, an optional top-level
-    string member holding a name, is but as an id, whose documentation calls them an ID: Elastic Beanstalk's
-    `EnvironmentId` beside `EnvironmentName`, "The ID of the environment to terminate"; none documented as anything
-    else, Kinesis's `StreamId` beside `StreamName`, "Not Implemented. Reserved for future use"."""
-    found: set[str] = set()
+def _optional_strings_beside(models: dict[str, dict], operation: str, member: str):
+    """Each optional top-level string member of the operation's request beside `member`, an optional top-level string
+    member, with both their documentations: `(other, its documentation, member's documentation)`, from each client
+    whose protocol the rules read."""
     for model in models.values():
         spec = model["operations"].get(operation)
         if spec is None or "input" not in spec or not READ_PROTOCOLS & _protocols(model):
@@ -10032,10 +10030,33 @@ def ids_beside(models: dict[str, dict], operation: str, member: str) -> list[str
         required = set(root.get("required", []))
         if member not in members or member in required or shapes[members[member]["shape"]].get("type") != "string":
             continue
-        found |= {other for other, ref in members.items()
-                  if other != member and other not in required and shapes[ref["shape"]].get("type") == "string"
-                  and kind_of(other) == "id" and stem(other) == stem(member)
-                  and re.search(r"\b(?:id|identifier)\b", _lead_text(ref.get("documentation")))}
+        for other, ref in members.items():
+            if other != member and other not in required and shapes[ref["shape"]].get("type") == "string":
+                yield other, ref.get("documentation"), members[member].get("documentation")
+
+
+def ids_beside(models: dict[str, dict], operation: str, member: str) -> list[str]:
+    """The optional top-level string members of the operation's request named as `member`, an optional top-level
+    string member holding a name, is but as an id, whose documentation calls them an ID: Elastic Beanstalk's
+    `EnvironmentId` beside `EnvironmentName`, "The ID of the environment to terminate"; none documented as anything
+    else, Kinesis's `StreamId` beside `StreamName`, "Not Implemented. Reserved for future use"."""
+    return sorted({other for other, documentation, _ in _optional_strings_beside(models, operation, member)
+                   if kind_of(other) == "id" and stem(other) == stem(member)
+                   and re.search(r"\b(?:id|identifier)\b", _lead_text(documentation))})
+
+
+def ids_documented_beside(models: dict[str, dict], operation: str, member: str) -> list[str]:
+    """The optional top-level string members of the operation's request whose documentation calls them an ID of what
+    the documentation of `member`, an optional top-level string member holding a name, says it is of, word for word:
+    RDS's `SourceDbiResourceId`, "The resource ID of the source DB instance from which to restore", beside
+    `SourceDBInstanceIdentifier`, "The identifier of the source DB instance from which to restore"
+    (`RestoreDBInstanceToPointInTime`). None where `member`'s documentation names nothing it is of."""
+    found: set[str] = set()
+    for other, documentation, named in _optional_strings_beside(models, operation, member):
+        head, of = doc_head(_lead(documentation))
+        _, its = doc_head(_lead(named))
+        if its and of == its and kind_of(other) == "id" and re.search(r"\b(?:id|identifier)$", head):
+            found.add(other)
     return sorted(found)
 
 
@@ -10045,7 +10066,10 @@ def with_id_beside_name(resources: list[dict], formats: dict[str, str], models: 
     service by the one member beside it that names it by its id (`ids_beside`) when the request leaves the name out:
     Elastic Beanstalk's `TerminateEnvironment` names its `environment/${ApplicationName}/${EnvironmentName}` by
     `EnvironmentName`, or by `EnvironmentId`, "The ID of the environment to terminate. Condition: You must specify
-    either this or an EnvironmentName, or both". Not on a create, nor for a row read only when its member is given."""
+    either this or an EnvironmentName, or both"; or by the one its documentation says is an ID of what the name's names
+    (`ids_documented_beside`): RDS's `RestoreDBInstanceToPointInTime` names its source `db:${DbInstanceName}` by
+    `SourceDBInstanceIdentifier`, or by `SourceDbiResourceId`, "The resource ID of the source DB instance from which to
+    restore". Not on a create, nor for a row read only when its member is given."""
     added = []
     for resource in resources:
         kind = resource.get("type")
@@ -10059,8 +10083,9 @@ def with_id_beside_name(resources: list[dict], formats: dict[str, str], models: 
         for variable, path in sorted(resource["fill"].items()):
             if kind_of(variable) != "name" or not re.fullmatch(r"\w+", path):
                 continue
-            ids = [given for given in ids_beside(models, operation, path)
-                   if any(related(stem(given), known) for known in stems)]
+            ids = sorted({given for given in ids_beside(models, operation, path)
+                          if any(related(stem(given), known) for known in stems)}
+                         | set(ids_documented_beside(models, operation, path)))
             if len(ids) == 1:
                 added.append({"type": kind, "fill": {}, "find": ids, "when": {path: [None]}})
     return resources + [resource for resource in added if resource not in resources]

@@ -32,6 +32,8 @@ public class SdkActionCaller {
     public record Caller(String roleArn, String sessionName) {
     }
 
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
+
     private final IamService iam;
     private final HttpServer httpServer;
     private final ObjectMapper mapper;
@@ -57,7 +59,8 @@ public class SdkActionCaller {
 
     private static Optional<JsonNode> written(String service, String action) {
         return SdkModels.service(service).filter(model -> SdkJsonRequest.writes(model, action)
-                || SdkRestRequest.writes(model, action) || SdkQueryRequest.writes(model, action));
+                || SdkRestRequest.writes(model, action) || SdkQueryRequest.writes(model, action)
+                || SdkCborRequest.writes(model, action));
     }
 
     /**
@@ -83,6 +86,10 @@ public class SdkActionCaller {
             SdkQueryRequest call = SdkQueryRequest.of(model, action, request);
             response = send("POST", listener.resolve("/"), call.body(), call.headers(), region, call.signingName(),
                     caller);
+        } else if (SdkCborRequest.writes(model, action)) {
+            SdkCborRequest call = SdkCborRequest.of(model, action, request);
+            response = send("POST", listener.resolve(call.target()), CBOR_MAPPER.writeValueAsBytes(call.body()),
+                    call.headers(), region, call.signingName(), caller);
         } else {
             SdkRestRequest call = SdkRestRequest.of(model, action, request);
             response = send(call.method(), listener.resolve(call.target()), call.body(), call.headers(), region,
@@ -122,8 +129,10 @@ public class SdkActionCaller {
         if (body[0] == '<') {
             return response.statusCode() < 300 ? mapper.createObjectNode() : xmlError(body);
         }
+        boolean cbor = response.headers().firstValue("content-type")
+                .filter(CborErrorResponses.GENERIC_CBOR_MEDIA_TYPE::equals).isPresent();
         try {
-            return mapper.readTree(body);
+            return (cbor ? CBOR_MAPPER : mapper).readTree(body);
         } catch (JacksonException e) {
             return mapper.createObjectNode().put("message", new String(body, StandardCharsets.UTF_8));
         }
