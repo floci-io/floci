@@ -6,6 +6,7 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBParameterGroup;
+import software.amazon.awssdk.services.rds.model.DescribeDbParameterGroupsResponse;
 import software.amazon.awssdk.services.rds.model.Parameter;
 import software.amazon.awssdk.services.rds.model.RdsException;
 
@@ -367,10 +368,10 @@ class RdsDefaultDbParameterGroupIntegrationTest {
     @Test
     void listIsPagedByMaxRecordsAndMarker() {
         try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
-            var first = client.describeDBParameterGroups(r -> r.maxRecords(20));
+            DescribeDbParameterGroupsResponse first = client.describeDBParameterGroups(r -> r.maxRecords(20));
             assertEquals(20, first.dbParameterGroups().size());
             assertTrue(first.marker() != null);
-            var second = client.describeDBParameterGroups(r -> r.maxRecords(20).marker(first.marker()));
+            DescribeDbParameterGroupsResponse second = client.describeDBParameterGroups(r -> r.maxRecords(20).marker(first.marker()));
             assertTrue(second.dbParameterGroups().stream().map(DBParameterGroup::dbParameterGroupName)
                     .noneMatch(first.dbParameterGroups().stream().map(DBParameterGroup::dbParameterGroupName)
                             .toList()::contains));
