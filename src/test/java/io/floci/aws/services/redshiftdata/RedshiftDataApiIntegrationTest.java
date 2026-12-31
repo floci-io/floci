@@ -349,6 +349,52 @@ class RedshiftDataApiIntegrationTest {
     }
 
     @Test
+    void aSuperResultColumnFinishesAndIsReportedAsSuper() {
+        executeAndWait("CREATE TABLE sup (id int, doc SUPER)");
+        executeAndWait("INSERT INTO sup VALUES (1, JSON_PARSE('{\"a\":[1,2]}')), (2, NULL), (3, JSON_PARSE('null'))");
+
+        String selectId = executeAndWait("SELECT id, doc FROM sup ORDER BY id");
+        ExtractableResponse<Response> result = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
+                "{\"Id\":\"" + selectId + "\"}").then().statusCode(200).extract();
+        assertEquals("super", result.path("ColumnMetadata[1].typeName"));
+        assertEquals("{\"a\": [1, 2]}", result.path("Records[0][1].stringValue"));
+        Boolean sqlNull = result.path("Records[1][1].isNull");
+        assertTrue(sqlNull);
+        assertEquals("null", result.path("Records[2][1].stringValue"));
+
+        executeAndWait("SELECT * FROM sup");
+        executeAndWait("SELECT JSON_PARSE('[1]')");
+
+        String target = "\"ClusterIdentifier\": \"" + clusterId + "\", \"DbUser\": \"admin\", \"Database\": \"dev\"";
+        RestAssuredJsonUtils.awsAction("RedshiftData", "DescribeTable", "{" + target + ", \"Table\": \"sup\"}")
+                .then().statusCode(200).body("ColumnList.typeName", contains("integer", "super"));
+    }
+
+    @Test
+    void aSuperColumnComesBackInABatchAndInCsvRecords() {
+        executeAndWait("CREATE TABLE sup_csv (doc SUPER)");
+        executeAndWait("INSERT INTO sup_csv VALUES (JSON_PARSE('{\"a\":[1,2]}'))");
+
+        String batchId = RestAssuredJsonUtils.awsAction("RedshiftData", "BatchExecuteStatement", """
+                {"Sqls": ["SELECT doc FROM sup_csv"],
+                 "ClusterIdentifier": "%s", "DbUser": "admin", "Database": "dev"}
+                """.formatted(clusterId)).then().statusCode(200).extract().path("Id");
+        awaitFinished(batchId);
+        assertEquals("{\"a\": [1, 2]}", RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
+                "{\"Id\":\"" + batchId + "\"}").then().statusCode(200).extract().path("Records[0][0].stringValue"));
+
+        String csvId = RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
+                {"Sql": "SELECT doc FROM sup_csv", "ResultFormat": "CSV",
+                 "ClusterIdentifier": "%s", "DbUser": "admin", "Database": "dev"}
+                """.formatted(clusterId)).then().statusCode(200).extract().path("Id");
+        awaitFinished(csvId);
+        RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResultV2", "{\"Id\":\"" + csvId + "\"}")
+                .then().statusCode(200)
+                .body("ResultFormat", is("CSV"))
+                .body("Records[0].CSVRecords", is("\"{\"\"a\"\": [1, 2]}\""));
+    }
+
+    @Test
     void workgroupNameIsRejected() {
         RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement",
                 "{\"Sql\": \"SELECT 1\", \"WorkgroupName\": \"wg\", \"Database\": \"dev\"}")
