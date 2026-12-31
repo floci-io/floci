@@ -519,7 +519,9 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().remove("Arn");
         }
         if (ctx.isUpdate() && !change.replaces()) {
-            snapshotParameterGroup(r, elastiCacheService.requireParameterGroup(name));
+            CacheParameterGroup prior = elastiCacheService.requireParameterGroup(name);
+            snapshotBeforeUpdate(r, PARAMETER_GROUP_UPDATE_SNAPSHOT_ATTR, new ParameterGroupSnapshot(
+                    prior.getName(), prior.getDescription(), prior.getParameters(), prior.getTags()));
         } else {
             elastiCacheService.createCacheParameterGroup(name, family, description, tags);
         }
@@ -528,13 +530,13 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("CacheParameterGroupName", name);
     }
 
-    private static void snapshotParameterGroup(StackResource r, CacheParameterGroup group) {
-        ParameterGroupSnapshot snapshot = new ParameterGroupSnapshot(group.getName(), group.getDescription(),
-                group.getParameters(), group.getTags());
+    /** Keeps what the resource was before an in-place update in {@code attribute}, for {@link #rollbackUpdate}. */
+    private static void snapshotBeforeUpdate(StackResource r, String attribute, Record snapshot) {
         try {
-            r.getAttributes().put(PARAMETER_GROUP_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
+            r.getAttributes().put(attribute, MAPPER.writeValueAsString(snapshot));
         } catch (JacksonException e) {
-            LOG.errorv("Could not snapshot parameter group {0} before update: {1}", group.getName(), e.getMessage());
+            LOG.errorv("Could not snapshot {0} {1} before update: {2}", r.getResourceType(), r.getLogicalId(),
+                    e.getMessage());
         }
     }
 
@@ -558,16 +560,11 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             List<CacheSubnetGroup> existing = elastiCacheService.describeCacheSubnetGroups(id);
             if (!existing.isEmpty()) {
                 CacheSubnetGroup prior = existing.getFirst();
-                SubnetGroupSnapshot snapshot = new SubnetGroupSnapshot(
+                snapshotBeforeUpdate(r, SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR, new SubnetGroupSnapshot(
                         prior.getName(),
                         prior.getDescription(),
                         new ArrayList<>(prior.getSubnetAvailabilityZones().keySet()),
-                        prior.getTags());
-                try {
-                    r.getAttributes().put(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
-                } catch (JacksonException e) {
-                    LOG.errorv("Could not snapshot subnet group {0} before update: {1}", id, e.getMessage());
-                }
+                        prior.getTags()));
             }
             group = elastiCacheService.modifyCacheSubnetGroup(id, description, subnetIds,
                     ctx.resolveTags(props, "Tags"));
@@ -603,17 +600,12 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             if (!userName.equals(existing.getUserName())) {
                 throw CfnExceptions.customNamedReplacement(userId);
             }
-            UserSnapshot snapshot = new UserSnapshot(
+            snapshotBeforeUpdate(r, USER_UPDATE_SNAPSHOT_ATTR, new UserSnapshot(
                     existing.getUserId(),
                     existing.getAuthMode(),
                     existing.getPasswords(),
                     existing.getAccessString(),
-                    existing.getEngine());
-            try {
-                r.getAttributes().put(USER_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
-            } catch (JacksonException e) {
-                LOG.errorv("Could not snapshot user {0} before update: {1}", userId, e.getMessage());
-            }
+                    existing.getEngine()));
             user = elastiCacheService.modifyUser(userId,
                     auth != null ? auth.mode() : null,
                     auth != null ? auth.passwords() : null,
@@ -651,15 +643,10 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         ElastiCacheUserGroup group;
         if (ctx.isUpdate() && !change.replaces()) {
             ElastiCacheUserGroup existing = elastiCacheService.getUserGroup(groupId);
-            UserGroupSnapshot snapshot = new UserGroupSnapshot(
+            snapshotBeforeUpdate(r, USER_GROUP_UPDATE_SNAPSHOT_ATTR, new UserGroupSnapshot(
                     existing.getUserGroupId(),
                     existing.getEngine(),
-                    new ArrayList<>(existing.getUserIds()));
-            try {
-                r.getAttributes().put(USER_GROUP_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
-            } catch (JacksonException e) {
-                LOG.errorv("Could not snapshot user group {0} before update: {1}", groupId, e.getMessage());
-            }
+                    new ArrayList<>(existing.getUserIds())));
             group = elastiCacheService.setUserGroupMembers(groupId, userIds, engine);
         } else {
             group = elastiCacheService.createUserGroup(groupId, engine, userIds, ctx.region());

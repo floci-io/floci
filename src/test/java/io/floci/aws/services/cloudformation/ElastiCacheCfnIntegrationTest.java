@@ -267,6 +267,37 @@ class ElastiCacheCfnIntegrationTest {
         }
     }
 
+    @Test
+    void aMemcachedClusterKeepsItsParameterGroupWhenAFamilyChangeReplacesIt() {
+        String stack = "elasticache-cfn-memcached-parameter-group-it";
+        String template = """
+            {"Resources": {
+              "Params": {"Type": "AWS::ElastiCache::ParameterGroup",
+                "Properties": {"CacheParameterGroupFamily": "@@FAMILY@@", "Description": "memcached"}},
+              "Cluster": {"Type": "AWS::ElastiCache::CacheCluster",
+                "Properties": {"ClusterName": "cfn-it-memcached-pg", "Engine": "memcached",
+                               "CacheNodeType": "cache.t3.micro", "NumCacheNodes": 1,
+                               "CacheParameterGroupName": {"Ref": "Params"}}}},
+             "Outputs": {"Ref": {"Value": {"Ref": "Params"}}}}
+            """;
+        cloudFormation(stack, "CreateStack", template.replace("@@FAMILY@@", "memcached1.5"));
+        String name = outputValue(describeStacks(stack, "CREATE_COMPLETE"), "Ref");
+
+        cloudFormation(stack, "UpdateStack", template.replace("@@FAMILY@@", "memcached1.6"));
+        assertNotEquals(name, outputValue(describeStacks(stack, "UPDATE_COMPLETE"), "Ref"));
+
+        try (ElastiCacheClient client = client()) {
+            assertEquals(name, client.describeCacheClusters(r -> r.cacheClusterId("cfn-it-memcached-pg"))
+                    .cacheClusters().getFirst().cacheParameterGroup().cacheParameterGroupName());
+            assertEquals("memcached1.5", client.describeCacheParameterGroups(r -> r.cacheParameterGroupName(name))
+                    .cacheParameterGroups().getFirst().cacheParameterGroupFamily());
+
+            cloudFormation(stack, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(stack);
+            client.deleteCacheParameterGroup(r -> r.cacheParameterGroupName(name));
+        }
+    }
+
     private static Map<String, String> userParameters(ElastiCacheClient client, String group) {
         return client.describeCacheParameters(r -> r.cacheParameterGroupName(group).source("user")).parameters()
                 .stream().collect(Collectors.toMap(Parameter::parameterName, Parameter::parameterValue));
