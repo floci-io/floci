@@ -66,6 +66,38 @@ class CopyEtlLoaderTest {
     }
 
     @Test
+    void truncatedJsonStringDoesNotConsumeNextObject() throws Exception {
+        for (String newline : List.of("\n", "\r\n")) {
+            String data = "{\"id\":1,\"name\":\"first\"}\n"
+                    + "{\"id\":2,\"name\":\"tru" + newline
+                    + "{\"id\":3,\"name\":\"third\"}\n";
+            for (String options : List.of(" MAXERROR 2", " IGNOREALLERRORS")) {
+                List<CopyLoadError> errors = new ArrayList<>();
+                ByteArrayOutputStream copied = loadJson(options, data, 2, false, errors);
+                assertEquals("1,first\n3,third\n", copied.toString(StandardCharsets.UTF_8));
+                assertEquals(1, errors.size());
+                assertEquals(2, errors.getFirst().lineNumber());
+            }
+        }
+    }
+
+    @Test
+    void truncatedNestedJsonStringDoesNotConsumeNextObject() throws Exception {
+        for (String newline : List.of("\n", "\r\n")) {
+            String data = "{\"id\":1,\"name\":\"first\"}\n"
+                    + "{\"id\":2,\"meta\":{\"k\":\"tru" + newline
+                    + "{\"id\":3,\"name\":\"third\"}\n";
+            for (String options : List.of(" MAXERROR 2", " IGNOREALLERRORS")) {
+                List<CopyLoadError> errors = new ArrayList<>();
+                ByteArrayOutputStream copied = loadJson(options, data, 2, false, errors);
+                assertEquals("1,first\n3,third\n", copied.toString(StandardCharsets.UTF_8));
+                assertEquals(1, errors.size());
+                assertEquals(2, errors.getFirst().lineNumber());
+            }
+        }
+    }
+
+    @Test
     void literalNewlineInJsonStringCountsAsOneRejectedObject() throws Exception {
         for (String newline : List.of("\n", "\r\n")) {
             String data = "{\"id\":1,\"name\":\"first\"}\n"

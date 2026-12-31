@@ -1698,8 +1698,9 @@ order) through its own S3 service and streams the rows into the backing PostgreS
   order are automatically discovered from the database catalog when the statement executes, through
   Simple Query, Extended Query and the Data API. Nested objects and arrays are serialized as JSON strings.
   With `MAXERROR` greater than 1 or `IGNOREALLERRORS`, multiline objects are still read as logical
-  JSON records. Malformed records can be skipped when the next boundary is unambiguous. If a new
-  object could be a legal nested value or a preceding string never closes, recovery may consume it
+  JSON records. Malformed records can be skipped when the next boundary is unambiguous. A new
+  object starting on a later physical line can be recovered after a truncated string, including
+  within a nested object. If a new object could be a legal nested value, recovery may consume it
   with the malformed record.
 - `MANIFEST` resolves file keys from a JSON manifest file (`{"entries": [{"url": "s3://...", "mandatory": boolean}]}`),
   compatible with output from `UNLOAD ... MANIFEST`. Missing files marked `mandatory: true` abort the load.

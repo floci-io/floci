@@ -149,7 +149,6 @@ final class CopyRecordReader {
         long lastContentLine = nextLine;
         int lastContentLength = 0;
         int previous = 0;
-        int lastContentByte = 0;
         int value;
         recordLine = nextLine;
         while ((value = readJsonByte()) != -1) {
@@ -159,11 +158,11 @@ final class CopyRecordReader {
                 recordLine = nextLine;
                 continue;
             }
-            if (recoverJson && inString && depth == 1 && value == '{'
-                    && nextLine > lastContentLine && lastContentByte == '}') {
-                // A broken string ending with an apparent object close can precede another
-                // object. Probe only the opening byte after '{' to avoid splitting a plain
-                // string continuation such as "{continuation".
+            if (recoverJson && inString && value == '{'
+                    && nextLine > lastContentLine) {
+                // A raw line break is invalid inside a JSON string. A new object may
+                // follow a truncated string. Probe only the byte after '{' to avoid
+                // splitting a plain string continuation such as "{continuation".
                 int following = input.read();
                 if (following != -1) {
                     input.unread(following);
@@ -186,7 +185,6 @@ final class CopyRecordReader {
             if (!whitespace) {
                 lastContentLine = nextLine;
                 lastContentLength = record.size() + 1;
-                lastContentByte = value;
             }
             append(record, value, memoryTracker, false);
             if (inString) {
