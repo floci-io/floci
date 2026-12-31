@@ -4378,7 +4378,8 @@ public class RdsQueryHandler {
         return engines;
     }
 
-    private static String clusterEngine(DbCluster c) {
+    /** The Engine DescribeDBClusters reports of a DB cluster. */
+    static String clusterEngine(DbCluster c) {
         String engine = c.getEngineIdentifier() != null
                 ? c.getEngineIdentifier()
                 : c.getEngine() != null ? c.getEngine().name() : "";
