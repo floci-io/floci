@@ -17,6 +17,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci/issues/12918">#12918</a>.
+ */
 @ApplicationScoped
 public class InitializationHooksRunner {
 

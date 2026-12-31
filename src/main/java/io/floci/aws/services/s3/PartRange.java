@@ -7,7 +7,6 @@ import io.floci.aws.services.s3.model.S3Object;
 import java.io.InputStream;
 import java.math.BigInteger;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -51,8 +50,8 @@ record PartRange(long first, long length, Part part) {
     }
 
     static AwsException invalidPartNumber(String value) {
-        return new AwsException("InvalidArgument", "Part number must be an integer between 1 and 10000, inclusive",
-                400, Map.of("ArgumentName", "partNumber", "ArgumentValue", value));
+        return S3ArgumentRefusals.invalidArgument("Part number must be an integer between 1 and 10000, inclusive",
+                "partNumber", value);
     }
 
     /** Part {@code partNumber} of {@code obj}, or empty when the object has no such part. */

@@ -53,10 +53,11 @@ import json
 import re
 import sys
 import urllib.parse
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 PERMISSIONS_PAGE = "https://docs.aws.amazon.com/kms/latest/developerguide/kms-api-permissions-reference.html"
 CONCEPTS_PAGE = "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html"
@@ -184,12 +185,6 @@ def build(permissions_page: str, reference_pages: dict[str, str], concepts_page:
         "fromMetadata": from_metadata,
         "identifiers": read_identifiers(concepts_page),
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple[str, dict[str, str], str]:

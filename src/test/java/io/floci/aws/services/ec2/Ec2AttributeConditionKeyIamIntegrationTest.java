@@ -7,11 +7,14 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.AttributeValue;
 import software.amazon.awssdk.services.ec2.model.InstanceAttributeName;
 import software.amazon.awssdk.services.ec2.model.InstanceType;
+import software.amazon.awssdk.services.ec2.model.ResourceType;
+import software.amazon.awssdk.services.ec2.model.VpcAttributeName;
 
 import java.net.URI;
 import java.time.Duration;
@@ -24,7 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * The EC2 user guide's {@code ec2:Attribute} condition keys: a request is checked on the attribute its
  * {@code Attribute} property names, and on the value of each property it sets under {@code ec2:Attribute/} the name it
- * is sent under, an object's {@code Value} for one holding only that; its own dry run is no attribute.
+ * is sent under, an object's {@code Value} for one holding only that; its own dry run is no attribute. Where AWS's
+ * managed policies compare {@code ec2:Attribute} to the names of an action's properties, it holds the name of each
+ * property the request sets.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -92,6 +97,86 @@ class Ec2AttributeConditionKeyIamIntegrationTest {
                 assertAwsError("DryRunOperation", 412, () -> caller.modifyInstanceAttribute(r -> r
                         .instanceId(instanceId).instanceType(AttributeValue.builder().value("t3.small").build())
                         .dryRun(true)));
+            } finally {
+                admin.terminateInstances(r -> r.instanceIds(instanceId));
+            }
+        }
+    }
+
+    /**
+     * AWS-SSM-RemediationAutomation-ExecutionRolePolicy's statement allowing ModifyVpcAttribute where
+     * {@code ec2:Attribute} is {@code EnableDnsSupport} or {@code EnableDnsHostnames}: a change of either goes through,
+     * and a change of another of the VPC's properties is refused.
+     */
+    @Test
+    void theRemediationPolicyLetsAVpcsDnsPropertiesChangeAndNoOther() throws Exception {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":["ec2:ModifyVpcAttribute"],"Resource":"*",
+                "Condition":{"StringEquals":{"ec2:Attribute":["EnableDnsSupport","EnableDnsHostnames"]}}}]}
+                """;
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint);
+                SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "vpc-dns-", "attribute", policy);
+                Ec2Client caller = AwsTestClients.create(Ec2Client.builder(), user.accessKeyId(),
+                        user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            String vpcId = admin.createVpc(r -> r.cidrBlock("10.43.0.0/16")).vpc().vpcId();
+            try {
+                caller.modifyVpcAttribute(r -> r.vpcId(vpcId).enableDnsSupport(v -> v.value(true)));
+                caller.modifyVpcAttribute(r -> r.vpcId(vpcId).enableDnsHostnames(v -> v.value(false)));
+                assertAwsError("UnauthorizedOperation", 403, () -> caller.modifyVpcAttribute(
+                        r -> r.vpcId(vpcId).enableNetworkAddressUsageMetrics(v -> v.value(true))));
+                // AWS refuses the two DNS properties in one request, so neither changes.
+                assertAwsError("InvalidParameterCombination", 400, () -> caller.modifyVpcAttribute(r -> r
+                        .vpcId(vpcId).enableDnsHostnames(v -> v.value(true)).enableDnsSupport(v -> v.value(false))));
+                assertEquals(Boolean.TRUE, admin.describeVpcAttribute(r -> r.vpcId(vpcId)
+                        .attribute(VpcAttributeName.ENABLE_DNS_SUPPORT)).enableDnsSupport().value());
+                assertEquals(Boolean.FALSE, admin.describeVpcAttribute(r -> r.vpcId(vpcId)
+                        .attribute(VpcAttributeName.ENABLE_DNS_HOSTNAMES)).enableDnsHostnames().value());
+            } finally {
+                admin.deleteVpc(r -> r.vpcId(vpcId));
+            }
+        }
+    }
+
+    /**
+     * AmazonRDSCustomServiceRolePolicy's statement allowing ModifyInstanceAttribute on an RDS Custom for SQL Server
+     * instance where {@code ec2:Attribute} is {@code InstanceType}: a change of the instance's type goes through, and
+     * one of another of its properties is refused.
+     */
+    @Test
+    void theRdsCustomPolicyLetsAnInstancesTypeChangeAndNoOtherProperty() throws Exception {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action":["ec2:ModifyInstanceAttribute"],"Resource":"*",
+                "Condition":{"StringEquals":{"aws:ResourceTag/AWSRDSCustom":["custom-sqlserver"],
+                "ec2:Attribute":"InstanceType"}}}]}
+                """;
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint);
+                SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "rds-custom-", "attribute", policy);
+                Ec2Client caller = AwsTestClients.create(Ec2Client.builder(), user.accessKeyId(),
+                        user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            String instanceId = admin.runInstances(r -> r.imageId("ami-1234567890abcdef0")
+                    .instanceType(InstanceType.T3_MICRO).minCount(1).maxCount(1)
+                    .tagSpecifications(t -> t.resourceType(ResourceType.INSTANCE)
+                            .tags(tag -> tag.key("AWSRDSCustom").value("custom-sqlserver"))))
+                    .instances().get(0).instanceId();
+            try {
+                await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100))
+                        .untilAsserted(() -> assertEquals("running", admin.describeInstances(
+                                r -> r.instanceIds(instanceId)).reservations().get(0).instances().get(0).state()
+                                .nameAsString()));
+                assertAwsError("DryRunOperation", 412, () -> caller.modifyInstanceAttribute(r -> r
+                        .instanceId(instanceId).instanceType(AttributeValue.builder().value("t3.small").build())
+                        .dryRun(true)));
+                assertAwsError("UnauthorizedOperation", 403, () -> caller.modifyInstanceAttribute(r -> r
+                        .instanceId(instanceId).disableApiTermination(v -> v.value(true)).dryRun(true)));
+                // The user data gives the key no name, so the check sees the type alone; AWS takes one attribute at a
+                // time, so the type beside the user data is refused, and neither changes.
+                assertAwsError("InvalidParameterCombination", 400, () -> caller.modifyInstanceAttribute(r -> r
+                        .instanceId(instanceId).instanceType(AttributeValue.builder().value("t3.small").build())
+                        .userData(v -> v.value(SdkBytes.fromUtf8String("echo changed")))));
+                assertEquals("t3.micro", admin.describeInstances(r -> r.instanceIds(instanceId)).reservations()
+                        .get(0).instances().get(0).instanceTypeAsString());
             } finally {
                 admin.terminateInstances(r -> r.instanceIds(instanceId));
             }

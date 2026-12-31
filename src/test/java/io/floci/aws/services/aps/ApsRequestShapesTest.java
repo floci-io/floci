@@ -5,6 +5,10 @@ import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
+import java.util.Map;
+
+import static io.floci.aws.services.aps.ApsValidationAssertions.assertInvalidField;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -53,6 +57,42 @@ class ApsRequestShapesTest {
         assertEquals("ValidationException", assertThrows(AwsException.class,
                 () -> check("DeleteResourcePolicy", "{\"workspaceId\":\"ws-1\",\"clientToken\":\"a b\"}"))
                 .getErrorCode());
+    }
+
+    // Catches: a member's violation without the member in fieldList, or named with the operation or a list's [].
+    @Test
+    void aViolationNamesItsMemberInTheFieldList() {
+        assertInvalidField("logGroupArn", assertThrows(AwsException.class, () -> check("CreateLoggingConfiguration",
+                "{\"workspaceId\":\"ws-1\",\"logGroupArn\":\"" + GROUP_ARN.replace(":*", "") + "\"}")));
+        assertInvalidField("destinations.filters.qspThreshold", assertThrows(AwsException.class,
+                () -> check("CreateQueryLoggingConfiguration", "{\"workspaceId\":\"ws-1\",\"destinations\":[{"
+                        + "\"cloudWatchLogs\":{\"logGroupArn\":\"" + GROUP_ARN + "\"},"
+                        + "\"filters\":{\"qspThreshold\":-1}}]}")));
+    }
+
+    // Catches: an entry of limitsPerLabelSet missing a member it requires refused as the list, not as that member.
+    @Test
+    void aLabelSetLimitMissingAMemberIsRefusedAsThatMember() {
+        assertInvalidField("limitsPerLabelSet.labelSet", assertThrows(AwsException.class,
+                () -> ApsRequestShapes.checkMember("UpdateWorkspaceConfiguration", "limitsPerLabelSet",
+                        JSON.readTree("[{\"limits\": {}}]"))));
+        assertInvalidField("limitsPerLabelSet.limits", assertThrows(AwsException.class,
+                () -> ApsRequestShapes.checkMember("UpdateWorkspaceConfiguration", "limitsPerLabelSet",
+                        JSON.readTree("[{\"labelSet\": {}}]"))));
+        assertDoesNotThrow(() -> ApsRequestShapes.checkMember("UpdateWorkspaceConfiguration", "limitsPerLabelSet",
+                JSON.readTree("[{\"limits\": {\"maxSeries\": 10}, \"labelSet\": {}}]")));
+    }
+
+    // Catches: a page size or token the pager refuses answered without the member it is.
+    @Test
+    void aPageSizeOrTokenThePagerRefusesIsRefusedAsItsMember() {
+        assertInvalidField("maxResults", assertThrows(AwsException.class, () -> ApsRequestShapes.maxResults("ten")));
+        assertInvalidField("maxResults", assertThrows(AwsException.class,
+                () -> ApsRequestShapes.page(List.of("a"), item -> item, 0, null, 100, 1000)));
+        assertInvalidField("nextToken", assertThrows(AwsException.class,
+                () -> ApsRequestShapes.page(List.of("a"), item -> item, null, "!", 100, 1000)));
+
+        assertEquals(List.of("a"), ApsRequestShapes.page(List.of("a", "b"), item -> item, 1, null, 100, 1000).items());
     }
 
     private static void check(String operation, String request) {

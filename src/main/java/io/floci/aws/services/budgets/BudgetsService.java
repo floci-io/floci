@@ -64,6 +64,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
     private final AccountAwareStorageBackend<BudgetActionRecord> actions;
     private final ObjectMapper objectMapper;
     private final RegionResolver regionResolver;
+    private final BudgetSpend budgetSpend;
 
     @Inject
     public BudgetsService(StorageFactory storageFactory, ObjectMapper objectMapper, RegionResolver regionResolver) {
@@ -80,6 +81,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         this.actions = actions;
         this.objectMapper = objectMapper;
         this.regionResolver = regionResolver;
+        this.budgetSpend = new BudgetSpend(objectMapper);
     }
 
     @Override
@@ -155,8 +157,44 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         }
     }
 
-    public BudgetRecord describeBudget(JsonNode request) {
-        return requireBudget(requireAccount(request), requireBudgetName(request));
+    public JsonNode describeBudget(JsonNode request) {
+        return budgetSpend.withSummary(requireBudget(requireAccount(request), requireBudgetName(request)).getBudget());
+    }
+
+    /** The spend of a budget in its current period, a page of rows in {@code SpendByGroup}. */
+    public ObjectNode describeBudgetSpend(JsonNode request) {
+        String name = requireBudgetName(request);
+        JsonNode budget = requireBudget(requireAccount(request), name).getBudget();
+        ObjectNode response = budgetSpend.describe(budget, request, Instant.now());
+        List<JsonNode> rows = new ArrayList<>();
+        budgetSpend.rows(budget, response, request).forEach(rows::add);
+        PaginatedResult<JsonNode> page = Pagination.paginate(rows, row -> row.path("Keys").toString(),
+                readMaxResults(request, 100, 1000), text(request, "NextToken"), "spend:" + name,
+                token -> invalidNextToken());
+        page.items().forEach(response.putArray("SpendByGroup")::add);
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
+        return response;
+    }
+
+    /** One principal's spend in each budget that counts the spend of its kind of principal. */
+    public PaginatedResult<JsonNode> describeBudgetSpendForPrincipal(JsonNode request) {
+        String accountId = requireAccount(request);
+        JsonNode principal = request.path("Principal");
+        String type = BudgetSpend.requirePrincipalType(principal);
+        String id = BudgetSpend.requirePrincipalId(principal, type);
+        Instant now = Instant.now();
+        List<JsonNode> items = new ArrayList<>();
+        for (BudgetRecord record : budgets.scanForAccount(accountId, key -> true)) {
+            JsonNode budget = record.getBudget();
+            if (BudgetSpend.isReported(budget) && type.equals(BudgetSpend.attribution(budget))) {
+                items.add(budgetSpend.describeForPrincipal(budget, id, now));
+            }
+        }
+        return Pagination.paginate(items, item -> JsonNodes.asText(item.path("BudgetName")),
+                readMaxResults(request, 100, 1000), text(request, "NextToken"), "principal:" + id,
+                token -> invalidNextToken());
     }
 
     public PaginatedResult<JsonNode> describeBudgets(JsonNode request) {
@@ -164,6 +202,7 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         List<JsonNode> items = budgets.scanForAccount(accountId, key -> true).stream()
                 .map(BudgetRecord::getBudget)
                 .filter(node -> node != null)
+                .map(budgetSpend::withSummary)
                 .sorted(Comparator.comparing(node -> JsonNodes.asText(node.path("BudgetName"))))
                 .toList();
         return Pagination.paginate(items, node -> JsonNodes.asText(node.path("BudgetName")), readMaxResults(request, 1000, 1000),
@@ -649,10 +688,12 @@ public class BudgetsService implements Resettable, StoredResourceArns {
                 && JsonNodes.asDouble(period.path("Start"), 0.0) >= JsonNodes.asDouble(period.path("End"), 0.0)) {
             throw invalid("TimePeriod Start must be before End.");
         }
+        BudgetSpend.validateBudget(budget);
     }
 
     private ObjectNode withBudgetResponseDefaults(JsonNode input) {
         ObjectNode result = (ObjectNode) input.deepCopy();
+        result.remove("SpendSummary");
         result.put("LastUpdatedTime", Instant.now().getEpochSecond());
         if (!result.has("CalculatedSpend")) {
             ObjectNode spend = result.putObject("CalculatedSpend");
@@ -667,6 +708,11 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         JsonNode limit = budget.get("BudgetLimit");
         if (limit != null && limit.isObject() && text(limit, "Unit") != null) {
             return text(limit, "Unit");
+        }
+        for (JsonNode planned : budget.path("PlannedBudgetLimits")) {
+            if (text(planned, "Unit") != null) {
+                return text(planned, "Unit");
+            }
         }
         return "USD";
     }
@@ -991,8 +1037,12 @@ public class BudgetsService implements Resettable, StoredResourceArns {
         }
     }
 
-    private static AwsException invalid(String message) {
+    static AwsException invalid(String message) {
         return new AwsException("InvalidParameterException", message, 400);
+    }
+
+    private static AwsException invalidNextToken() {
+        return new AwsException("InvalidNextTokenException", "The pagination token is invalid.", 400);
     }
 
     private static AwsException notFound(String message) {

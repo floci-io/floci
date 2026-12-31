@@ -7,6 +7,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.PublicKey;
 import java.security.Signature;
@@ -23,10 +24,7 @@ import java.util.regex.Pattern;
  * signature from the pool's own signing key, a {@code kid} that names that key, and the pool's
  * real issuer, on top of the existing expiry/audience checks.
  *
- * <p>The signing key is read directly off the {@link UserPool} model rather than fetched over
- * HTTP from the emulator's own {@code .well-known/jwks.json}: Floci's Cognito emulator and AppSync
- * run in the same process, so there is a real key to read in memory, and looping back over HTTP to
- * ourselves would only add a network dependency a unit test would otherwise need to fake.
+ * <p>Local pools own their IDs. Only a missing pool can use an operator-pinned issuer and keys.
  */
 @ApplicationScoped
 public class CognitoAuthValidator {
@@ -34,25 +32,25 @@ public class CognitoAuthValidator {
     private final JwtClaimsDecoder jwtClaimsDecoder;
     private final CognitoService cognitoService;
     private final Clock clock;
+    private final TrustedCognitoPools trustedPools;
 
     @Inject
-    public CognitoAuthValidator(JwtClaimsDecoder jwtClaimsDecoder, CognitoService cognitoService, Clock clock) {
+    public CognitoAuthValidator(JwtClaimsDecoder jwtClaimsDecoder, CognitoService cognitoService, Clock clock,
+                                TrustedCognitoPools trustedPools) {
         this.jwtClaimsDecoder = jwtClaimsDecoder;
         this.cognitoService = cognitoService;
         this.clock = clock;
+        this.trustedPools = trustedPools;
     }
 
     public Map<String, Object> validate(String authorization, Map<String, Object> userPoolConfig, List<String> sourceIp) {
         Map<String, Object> claims = jwtClaimsDecoder.decode(authorization)
                 .orElseThrow(AppSyncAuth::unauthorized);
-        verifySignature(authorization, userPoolConfig);
+        verifySignature(authorization, userPoolConfig, claims.get("iss") instanceof String issuer ? issuer : null);
         if (claims.get("sub") == null || String.valueOf(claims.get("sub")).isBlank()) {
             throw AppSyncAuth.unauthorized();
         }
         if (!unexpired(claims)) {
-            throw AppSyncAuth.unauthorized();
-        }
-        if (!issuerMatches(claims, userPoolConfig)) {
             throw AppSyncAuth.unauthorized();
         }
         if (!audienceMatches(claims, userPoolConfig)) {
@@ -62,21 +60,9 @@ public class CognitoAuthValidator {
         return IdentityBuilder.cognito(claims, sourceIp, defaultAction);
     }
 
-    /**
-     * Fails closed: a missing/blank pool id, a pool this emulator never issued
-     * ({@code AwsException} from {@code describeUserPool}), an unsupported {@code alg}, a {@code kid}
-     * that does not name the pool's current signing key, or a signature that does not verify are all
-     * treated as verification failure, never as "unverifiable, so allow."
-     */
-    private void verifySignature(String authorization, Map<String, Object> userPoolConfig) {
+    private void verifySignature(String authorization, Map<String, Object> userPoolConfig, String issuer) {
         String poolId = userPoolConfig == null ? null : coerceString(userPoolConfig.get("userPoolId"), null);
-        if (poolId == null) {
-            throw AppSyncAuth.unauthorized();
-        }
-        UserPool pool;
-        try {
-            pool = cognitoService.describeUserPool(poolId);
-        } catch (AwsException e) {
+        if (poolId == null || issuer == null) {
             throw AppSyncAuth.unauthorized();
         }
         Map<String, Object> header = jwtClaimsDecoder.decodeHeader(authorization)
@@ -84,35 +70,41 @@ public class CognitoAuthValidator {
         if (!"RS256".equals(header.get("alg"))) {
             throw AppSyncAuth.unauthorized();
         }
-        String kid = coerceString(header.get("kid"), null);
-        if (kid == null || !kid.equals(pool.getSigningKeyId())) {
+        if (!(header.get("kid") instanceof String kid) || kid.isBlank()) {
             throw AppSyncAuth.unauthorized();
         }
         String token = jwtClaimsDecoder.rawToken(authorization).orElseThrow(AppSyncAuth::unauthorized);
         int lastDot = token.lastIndexOf('.');
         String signingInput = token.substring(0, lastDot);
-        byte[] signature = Base64.getUrlDecoder().decode(pad(token.substring(lastDot + 1)));
-        if (!signatureValid(signingInput, signature, pool)) {
+        try {
+            PublicKey key = signingKey(poolId, userPoolConfig, issuer, kid);
+            Signature verifier = Signature.getInstance("SHA256withRSA");
+            verifier.initVerify(key);
+            verifier.update(signingInput.getBytes(StandardCharsets.UTF_8));
+            if (!verifier.verify(Base64.getUrlDecoder().decode(token.substring(lastDot + 1)))) {
+                throw AppSyncAuth.unauthorized();
+            }
+        } catch (GeneralSecurityException | IllegalArgumentException e) {
             throw AppSyncAuth.unauthorized();
         }
     }
 
-    private boolean signatureValid(String signingInput, byte[] signature, UserPool pool) {
-        try {
-            byte[] encodedKey = Base64.getDecoder().decode(pool.getSigningPublicKey());
-            PublicKey publicKey = KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(encodedKey));
-            Signature verifier = Signature.getInstance("SHA256withRSA");
-            verifier.initVerify(publicKey);
-            verifier.update(signingInput.getBytes(StandardCharsets.UTF_8));
-            return verifier.verify(signature);
-        } catch (Exception e) {
-            return false;
+    private PublicKey signingKey(String poolId, Map<String, Object> config, String issuer, String kid)
+            throws GeneralSecurityException {
+        UserPool pool = localPool(poolId);
+        if (pool == null) {
+            TrustedCognitoPools.Trust trust = trustedPools.find(config, issuer);
+            if (trust == null || !trust.keys().containsKey(kid)) {
+                throw AppSyncAuth.unauthorized();
+            }
+            return trust.keys().get(kid);
         }
-    }
-
-    private static String pad(String value) {
-        int rem = value.length() % 4;
-        return rem == 0 ? value : value + "=".repeat(4 - rem);
+        if (!issuer.equals(expectedIssuer(config)) || !kid.equals(pool.getSigningKeyId())
+                || pool.getSigningPublicKey() == null) {
+            throw AppSyncAuth.unauthorized();
+        }
+        byte[] encodedKey = Base64.getDecoder().decode(pool.getSigningPublicKey());
+        return KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(encodedKey));
     }
 
     boolean matchesProvider(Map<String, Object> claims, Map<String, Object> userPoolConfig) {
@@ -135,8 +127,22 @@ public class CognitoAuthValidator {
         if (iss == null) {
             return false;
         }
-        String expected = expectedIssuer(config);
-        return expected != null && expected.equals(iss);
+        if (iss.equals(expectedIssuer(config))) {
+            return true;
+        }
+        // A shadowed pin must not claim a token meant for another provider, such as OIDC.
+        return trustedPools.find(config, iss) != null && localPool((String) config.get("userPoolId")) == null;
+    }
+
+    private UserPool localPool(String poolId) {
+        try {
+            return cognitoService.describeUserPool(poolId);
+        } catch (AwsException e) {
+            if ("ResourceNotFoundException".equals(e.getErrorCode())) {
+                return null;
+            }
+            throw AppSyncAuth.unauthorized();
+        }
     }
 
     /**

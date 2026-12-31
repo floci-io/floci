@@ -163,8 +163,8 @@ class AthenaTest {
 
     @Test
     @Order(7)
-    @DisplayName("getTableMetadata must unmarshal timestamps successfully")
-    void getTableMetadataTimestampsCanBeUnmarshalledBySdk() {
+    @DisplayName("Table metadata unmarshals its timestamps, and AttributesToGet leaves the rest of it out")
+    void tableMetadataIsReadWholeOrByAttribute() {
         GlueClient glue = TestFixtures.glueClient();
         String dbName = "athena_ts_test_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
         String tableName = "orders";
@@ -198,6 +198,11 @@ class AthenaTest {
             assertThat(response.tableMetadata().lastAccessTime())
                     .as("lastAccessTime must be parseable by the AWS SDK")
                     .isNotNull();
+
+            assertThat(athena.listTableMetadata(r -> r.catalogName("AwsDataCatalog").databaseName(dbName)
+                    .attributesToGet(TableAttributes.NAME, TableAttributes.TABLE_TYPE)).tableMetadataList())
+                    .containsExactly(TableMetadata.builder()
+                            .name(tableName).tableType("EXTERNAL_TABLE").parameters(Map.of()).build());
         } finally {
             try {
                 glue.deleteTable(r -> r.databaseName(dbName).name(tableName));
@@ -221,7 +226,7 @@ class AthenaTest {
                 StartQueryExecutionResponse started = athena.startQueryExecution(
                         StartQueryExecutionRequest.builder()
                                 .queryString("CREATE DATABASE IF NOT EXISTS " + dbName
-                                        + " LOCATION '" + location + "'")
+                                        + " COMMENT 'Returned orders' LOCATION '" + location + "'")
                                 .workGroup("primary")
                                 .build());
 
@@ -244,6 +249,14 @@ class AthenaTest {
 
                 assertThat(glue.getDatabase(r -> r.name(dbName)).database().locationUri())
                         .isEqualTo(location);
+                Database database = athena.getDatabase(r -> r.catalogName("AwsDataCatalog").databaseName(dbName))
+                        .database();
+                assertThat(database.name()).isEqualTo(dbName);
+                assertThat(database.description()).isEqualTo("Returned orders");
+                assertThat(athena.listDatabasesPaginator(r -> r.catalogName("AwsDataCatalog").maxResults(1)).stream()
+                        .flatMap(page -> page.databaseList().stream()))
+                        .contains(database)
+                        .doesNotHaveDuplicates();
             } finally {
                 try {
                     glue.deleteDatabase(r -> r.name(dbName));
@@ -621,5 +634,73 @@ class AthenaTest {
 
         assertThatThrownBy(() -> athena.getDataCatalog(r -> r.name(name)))
                 .isInstanceOf(InvalidRequestException.class);
+    }
+
+    @Test
+    @Order(18)
+    @DisplayName("a query in a DuckDB work group runs as DuckDB SQL and returns DuckDB's names, types and values")
+    void aDuckDbWorkGroupRunsItsQueriesAsDuckDbSql() throws InterruptedException {
+        String groupName = TestFixtures.uniqueName("sdk-duckdb");
+        athena.createWorkGroup(r -> r.name(groupName)
+                .configuration(c -> c.engineVersion(v -> v.selectedEngineVersion("DuckDB"))));
+        try {
+            // Engine version 3 counts no whole day between the two values.
+            String id = athena.startQueryExecution(StartQueryExecutionRequest.builder()
+                    .queryString("SELECT date_diff('day', TIMESTAMP '2026-12-02 23:00:00', "
+                            + "TIMESTAMP '2026-12-03 01:00:00') AS d, TIMESTAMP '2026-12-02 10:00:00' AS ts, 1 + 1")
+                    .workGroup(groupName)
+                    .resultConfiguration(ResultConfiguration.builder()
+                            .outputLocation("s3://floci-athena-results/sdk-tests/")
+                            .build())
+                    .build()).queryExecutionId();
+
+            QueryExecutionStatus status = TestFixtures.awaitAthenaQueryTerminal(athena, id, Duration.ofSeconds(60));
+            assertThat(status.state())
+                    .as("Athena query did not succeed: %s", status.stateChangeReason())
+                    .isEqualTo(QueryExecutionState.SUCCEEDED);
+            EngineVersion engineVersion =
+                    athena.getQueryExecution(r -> r.queryExecutionId(id)).queryExecution().engineVersion();
+            assertThat(engineVersion.selectedEngineVersion()).isEqualTo("DuckDB");
+            assertThat(engineVersion.effectiveEngineVersion()).isEqualTo("DuckDB");
+
+            ResultSet results = athena.getQueryResults(r -> r.queryExecutionId(id)).resultSet();
+            assertThat(results.resultSetMetadata().columnInfo()).extracting(ColumnInfo::name)
+                    .containsExactly("d", "ts", "(1 + 1)");
+            assertThat(results.resultSetMetadata().columnInfo()).extracting(ColumnInfo::type)
+                    .containsExactly("BIGINT", "TIMESTAMP", "INTEGER");
+            assertThat(results.rows()).hasSize(2);
+            assertThat(results.rows().get(1).data()).extracting(Datum::varCharValue)
+                    .containsExactly("1", "2026-12-02 10:00:00", "2");
+        } finally {
+            athena.deleteWorkGroup(r -> r.workGroup(groupName).recursiveDeleteOption(true));
+        }
+    }
+
+    @Test
+    @Order(19)
+    @DisplayName("regexp_like selects a boolean and filters rows, and is NULL for a NULL argument")
+    void regexpLikeMatchesAnywhereInTheString() throws InterruptedException {
+        String id = athena.startQueryExecution(StartQueryExecutionRequest.builder()
+                .queryString("SELECT name, regexp_like(name, '^[a-z]+$') AS matches "
+                        + "FROM (VALUES (1, 'plan'), (2, 'plan 9'), (3, NULL), (4, 'order')) AS t (id, name) "
+                        + "WHERE name IS NULL OR regexp_like(name, 'la') ORDER BY id")
+                .workGroup("primary")
+                .resultConfiguration(ResultConfiguration.builder()
+                        .outputLocation("s3://floci-athena-results/sdk-tests/")
+                        .build())
+                .build()).queryExecutionId();
+
+        QueryExecutionStatus status = TestFixtures.awaitAthenaQueryTerminal(athena, id, Duration.ofSeconds(60));
+        assertThat(status.state())
+                .as("Athena query did not succeed: %s", status.stateChangeReason())
+                .isEqualTo(QueryExecutionState.SUCCEEDED);
+
+        ResultSet results = athena.getQueryResults(r -> r.queryExecutionId(id)).resultSet();
+        assertThat(results.resultSetMetadata().columnInfo()).extracting(ColumnInfo::type)
+                .containsExactly("varchar", "boolean");
+        assertThat(results.rows()).hasSize(4);
+        assertThat(results.rows().get(1).data()).extracting(Datum::varCharValue).containsExactly("plan", "true");
+        assertThat(results.rows().get(2).data()).extracting(Datum::varCharValue).containsExactly("plan 9", "false");
+        assertThat(results.rows().get(3).data()).extracting(Datum::varCharValue).containsExactly(null, null);
     }
 }

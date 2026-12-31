@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudtrail;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
@@ -51,6 +52,7 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 
 @ApplicationScoped
@@ -173,10 +175,6 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             throw new AwsException("InvalidCloudWatchLogsLogGroupArnException",
                     "You must specify a log group ARN when you specify a CloudWatch Logs role.", 400);
         }
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     public void deleteTrail(String region, String trailNameOrArn) {
@@ -553,6 +551,16 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                                     ObjectNode requestParameters, ObjectNode responseElements) {
             this(eventSource, eventName, region, accessKeyId, requestParameters, responseElements, false,
                     null, null, null, null, null);
+        }
+
+        /**
+         * This call as made by an AWS service: "For services in AWS, only the DNS name is displayed" as its
+         * {@code sourceIPAddress} (the CloudTrail User Guide's record contents), and AWS records the same user agent.
+         */
+        public ManagementEventInput from(String servicePrincipal) {
+            return new ManagementEventInput(eventSource, eventName, region, accessKeyId, requestParameters,
+                    responseElements, readOnly, servicePrincipal, servicePrincipal, requestId, errorCode,
+                    errorMessage, globalService, userIdentity, additionalEventData, resources);
         }
     }
 
@@ -1369,7 +1377,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             return null;
         }
         String issuerAccount = AwsArnUtils.accountOrDefault(origin.issuerArn(), regionResolver.getAccountId());
-        boolean root = "root".equals(AwsArnUtils.parse(origin.issuerArn()).resource());
+        AwsArnUtils.Arn issuerArn = AwsArnUtils.parse(origin.issuerArn());
+        boolean root = AwsArnShapes.isAccountRoot(issuerArn);
         ObjectNode issuer = mapper.createObjectNode();
         issuer.put("type", root ? "Root" : "IAMUser");
         if (origin.issuerId() != null) {
@@ -1380,7 +1389,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         if (root) {
             accountAlias(issuerAccount).ifPresent(alias -> issuer.put("userName", alias));
         } else {
-            issuer.put("userName", origin.issuerArn().substring(origin.issuerArn().lastIndexOf('/') + 1));
+            issuer.put("userName", issuerArn.resourceId());
         }
         return issuer;
     }

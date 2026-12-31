@@ -138,6 +138,22 @@ KEYS = ('<html><body><h2 id="condition-keys-principal-properties">Properties of 
         + entry("aws:SecureTransport", "securetransport",
                 "Use this key to check whether the request was sent using TLS. The request context returns true or "
                 "false.", availability="This key is always included in the request context.", data_type="Boolean")
+        + entry("aws:CalledVia", "calledvia", "Use this key to compare the services in the policy with the services "
+                "that made requests on behalf of the IAM principal (user or role). When the request is made using "
+                "forward access sessions (FAS), this key is set with the value of the service principal. The "
+                "aws:CalledVia key contains an ordered list of each service in the chain that made requests on the "
+                "principal's behalf.",
+                availability="This key is present in the request when a service that supports aws:CalledVia uses the "
+                             "credentials of an IAM principal to make a request to another service.",
+                data_type="String (list)")
+        + entry("aws:CalledViaFirst", "calledviafirst", "Use this key to compare the service in the policy with the "
+                "first service that made a request on behalf of the IAM principal (user or role).",
+                availability="This key is present in the request when a service uses the credentials of an IAM "
+                             "principal to make at least one other request to a different service.")
+        + entry("aws:CalledViaLast", "calledvialast", "Use this key to compare the service in the policy with the last "
+                "service that made a request on behalf of the IAM principal (user or role).",
+                availability="This key is present in the request when a service uses the credentials of an IAM "
+                             "principal to make at least one other request to a different service.")
         + entry("aws:referer", "referer", "The aws:referer request context value is provided by the caller in an "
                 "HTTP header. The Referer header is included in a web browser request when you select a link.",
                 availability="This key is included in the request context only if the request was invoked by "
@@ -187,6 +203,26 @@ ENDPOINT_ACCESS = ('<html><body><p>An endpoint policy does not override or repla
                    '"Resource": "*"\n    }\n  ]\n}</code></pre></body></html>')
 
 
+FAS = ('<html><body><p>For example, FAS is used by Amazon S3 to make calls to AWS Key Management Service to decrypt an '
+       'object when SSE-KMS was used to encrypt it.</p><h2 id="access_fas_policy_conditions">FAS Requests and IAM '
+       'policy conditions</h2><p>When FAS requests are made, <code class="code">aws:CalledVia</code>, <code '
+       'class="code">aws:CalledViaFirst</code>, and <code class="code">aws:CalledViaLast</code> condition keys are '
+       'populated with the service principal of the service that initiated the FAS call. The <code class="code">'
+       'aws:ViaAWSService</code> condition key value is set to <code class="code">true</code> whenever a FAS request '
+       'is made.</p><div class="awsdocs-note awsdocs-important"><div class="awsdocs-note-text"><p>When a FAS request '
+       'is made after an initial request is made through a VPC endpoint, the condition key values for <code '
+       'class="code">aws:SourceVpce</code>, <code class="code">aws:SourceVpc</code>, and <code class="code">'
+       'aws:VpcSourceIp</code> from the initial request are not used in FAS requests. When writing policies using '
+       '<code class="code">aws:VpcSourceIp</code> to conditionally grant access, you must also use <code '
+       'class="code">aws:ViaAWSService</code> to allow FAS requests. A FAS request can occur after\n an initial '
+       'request reaches a public AWS service endpoint. In this case, subsequent\n FAS requests use the same <code '
+       'class="code">aws:SourceIP</code> condition key value.</p></div></div></body></html>')
+
+CONDITION = ('<html><body><p>Context key names are not case-sensitive. For example, including the <code class="code">'
+             'aws:SourceIP</code> context key is equivalent to testing for <code class="code">AWS:SourceIp</code>.'
+             '</p></body></html>')
+
+
 SIMULATOR = ('<html><body><h6>Context that the simulator populates automatically</h6><p>The simulator populates the '
              'following principal and organization context keys for the\n        evaluation:</p><div><ul '
              'class="itemizedlist"><li class="listitem"><p>Principal context: <code class="code">aws:PrincipalAccount'
@@ -197,9 +233,10 @@ SIMULATOR = ('<html><body><h6>Context that the simulator populates automatically
 
 
 def fetcher(keys: str = KEYS, variables: str = VARIABLES, notes: str = NOTES, s3: str = S3_ENDPOINTS,
-            s3_gateway: str = S3_GATEWAY, access: str = ENDPOINT_ACCESS, simulator: str = SIMULATOR):
+            s3_gateway: str = S3_GATEWAY, access: str = ENDPOINT_ACCESS, simulator: str = SIMULATOR, fas: str = FAS,
+            condition: str = CONDITION):
     pages = {f.GLOBAL_KEYS_PAGE: keys, f.VARIABLES_PAGE: variables, f.HEADER_KEYS_PAGE: notes, S3_PAGE: s3,
-             f.SIMULATOR_PAGE: simulator,
+             f.SIMULATOR_PAGE: simulator, f.FAS_PAGE: fas, f.CONDITION_PAGE: condition,
              f.GATEWAY_ENDPOINT_PAGES[0]: s3_gateway, f.GATEWAY_ENDPOINT_PAGES[1]: DYNAMODB_GATEWAY,
              f.GATEWAY_ROUTING_PAGE: GATEWAY_ROUTING, f.ENDPOINT_POLICY_PAGE: access}
     return lambda url: pages[url]
@@ -224,6 +261,77 @@ def test_a_reworded_simulator_page_is_refused():
         f.build(fetcher(simulator=SIMULATOR.replace("Principal context:", "Organization context:")))
 
 
+def test_every_key_the_forward_access_sessions_page_says_holds_the_calling_service_is_copied():
+    built = f.build(fetcher())
+    assert built["forwardedCallService"] == {
+        "page": f.FAS_PAGE,
+        "sentence": "When FAS requests are made, aws:CalledVia, aws:CalledViaFirst, and aws:CalledViaLast condition "
+                    "keys are populated with the service principal of the service that initiated the FAS call.",
+        "keys": ["aws:CalledVia", "aws:CalledViaFirst", "aws:CalledViaLast"]}
+    assert f.FAS_PAGE in built["_source"]["pages"]
+
+
+def test_a_reworded_forward_access_sessions_page_or_a_key_the_keys_page_lacks_is_refused():
+    with pytest.raises(ValueError, match="no longer says which keys a forward access session's call holds"):
+        f.build(fetcher(fas=FAS.replace("initiated the FAS call", "made the FAS call")))
+    with pytest.raises(ValueError, match="names no key"):
+        f.build(fetcher(fas=FAS.replace('<code class="code">aws:CalledVia</code>, <code class="code">'
+                                        'aws:CalledViaFirst</code>, and <code class="code">aws:CalledViaLast</code>',
+                                        "the CalledVia keys")))
+    with pytest.raises(ValueError, match=r"\['aws:CalledViaLast'\], which .* does not describe"):
+        f.build(fetcher(keys=KEYS.replace('<h3 id="condition-keys-calledvialast">aws:CalledViaLast</h3>',
+                                          '<h3 id="condition-keys-calledvialast">aws:CalledViaFinal</h3>')))
+
+
+def test_the_keys_of_the_initial_request_a_forward_access_sessions_call_carries_are_copied():
+    built = f.build(fetcher())
+    assert built["forwardedConnection"] == {
+        "page": f.FAS_PAGE,
+        "notUsed": {"sentence": "When a FAS request is made after an initial request is made through a VPC endpoint, "
+                                "the condition key values for aws:SourceVpce, aws:SourceVpc, and aws:VpcSourceIp from "
+                                "the initial request are not used in FAS requests.",
+                    "keys": ["aws:SourceVpce", "aws:SourceVpc", "aws:VpcSourceIp"]},
+        # aws:SourceIP, as the page spells it, is the keys page's aws:SourceIp: names match whatever their case.
+        "same": {"sentence": "A FAS request can occur after an initial request reaches a public AWS service endpoint. "
+                             "In this case, subsequent FAS requests use the same aws:SourceIP condition key value.",
+                 "keys": ["aws:SourceIp"]}}
+    assert built["keyNameCase"] == {"page": f.CONDITION_PAGE, "sentence": "Context key names are not case-sensitive."}
+    assert f.CONDITION_PAGE in built["_source"]["pages"]
+
+
+def test_a_forward_access_sessions_page_no_longer_saying_which_keys_its_call_carries_is_refused():
+    with pytest.raises(ValueError, match="no longer says once which keys of the initial request"):
+        f.build(fetcher(fas=FAS.replace("are not used in FAS requests", "are dropped")))
+    with pytest.raises(ValueError, match="no longer says once which keys of the initial request"):
+        f.build(fetcher(fas=FAS.replace("reaches a public AWS service endpoint", "reaches an endpoint")))
+    with pytest.raises(ValueError, match=r"does not describe \['aws:SourceIPv6'\]"):
+        f.build(fetcher(fas=FAS.replace("aws:SourceIP</code>", "aws:SourceIPv6</code>")))
+    with pytest.raises(ValueError, match=r"both uses and does not use \['aws:SourceIp'\]"):
+        f.build(fetcher(fas=FAS.replace("aws:SourceVpc</code>, and", "aws:SourceIp</code>, and")))
+    with pytest.raises(ValueError, match="no longer says 'Context key names are not case-sensitive.'"):
+        f.build(fetcher(condition=CONDITION.replace("are not case-sensitive", "are case-insensitive")))
+
+
+def test_the_sentence_saying_which_services_of_the_chain_a_key_holds_is_copied():
+    keys = f.build(fetcher())["keys"]
+    assert keys["aws:CalledVia"]["chainPosition"] == {
+        "position": "chain", "sentence": "The aws:CalledVia key contains an ordered list of each service in the chain "
+                                         "that made requests on the principal's behalf."}
+    assert keys["aws:CalledViaFirst"]["chainPosition"]["position"] == "first"
+    assert keys["aws:CalledViaLast"]["chainPosition"]["position"] == "last"
+    assert "chainPosition" not in keys["aws:ViaAWSService"]
+
+
+def test_a_keys_page_no_longer_saying_where_in_the_chain_a_key_holds_its_services_is_refused():
+    with pytest.raises(ValueError, match="says of no key .*with the last service"):
+        f.build(fetcher(keys=KEYS.replace("with the last service that made", "with the final service that made")))
+    with pytest.raises(ValueError, match="holds both the first and the last"):
+        f.build(fetcher(keys=KEYS.replace("with the last service that made a request on behalf of the IAM principal",
+                                          "with the first service that made a request on behalf of the IAM principal, "
+                                          "and with the last service that made a request on behalf of the IAM "
+                                          "principal")))
+
+
 def test_every_entry_is_copied_with_the_sentence_stating_each_fact():
     built = f.build(fetcher())
     keys = built["keys"]
@@ -231,7 +339,8 @@ def test_every_entry_is_copied_with_the_sentence_stating_each_fact():
                           "aws:SourceIp", "aws:SourceVpc",
                           "aws:SourceVpcArn", "aws:SourceVpce", "aws:VpceAccount", "aws:VpceOrgID",
                           "aws:VpceOrgPaths", "aws:VpcSourceIp", "aws:ViaAWSService", "aws:RequestedRegion",
-                          "aws:SecureTransport", "aws:referer", "aws:UserAgent"]
+                          "aws:SecureTransport", "aws:CalledVia", "aws:CalledViaFirst", "aws:CalledViaLast",
+                          "aws:referer", "aws:UserAgent"]
     assert keys["aws:PrincipalAccount"]["section"] == "Properties of the principal"
     assert keys["aws:PrincipalAccount"]["anonymous"]["included"] is True
     assert keys["aws:PrincipalAccount"]["anonymousValue"] == {

@@ -1,10 +1,12 @@
 package io.floci.aws.core.common;
 
 import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * A tag set sent as a URL-encoded query string, {@code k=v&k=v}, in an {@code x-amz-tagging} header: S3 takes an
@@ -32,11 +34,23 @@ public final class UrlEncodedTags {
         if (value != null && value.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) {
             throw new AwsException("InvalidArgument", "The x-amz-tagging header exceeds the 8 KB limit.", 400);
         }
-        Map<String, String> tags = pairs(value);
+        return requireWithinLimit(pairs(value));
+    }
+
+    /** Refuses more than 10 tags as {@code BadRequest}; the tags otherwise. */
+    public static Map<String, String> requireWithinLimit(Map<String, String> tags) {
         if (tags.size() > MAX_TAGS) {
             throw new AwsException("BadRequest", "Object tags cannot be greater than " + MAX_TAGS, 400);
         }
         return tags;
+    }
+
+    /** The tags as the query string {@link #pairs} reads, each key and value percent-encoded. */
+    public static String encode(Map<String, String> tags) {
+        return tags.entrySet().stream()
+                .map(tag -> URLEncoder.encode(tag.getKey(), StandardCharsets.UTF_8) + "="
+                        + URLEncoder.encode(tag.getValue(), StandardCharsets.UTF_8))
+                .collect(Collectors.joining("&"));
     }
 
     /**

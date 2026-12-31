@@ -43,6 +43,22 @@ class Inspector2IntegrationTest {
     }
 
     @Test
+    void listDelegatedAdminAccountsPreservesPageSizeValidation() {
+        String management = "940000000091";
+        createOrganization(management, "940000000092");
+
+        for (String maxResults : new String[] {"null", "0", "6", "2147483648"}) {
+            given().contentType("application/json").header("Authorization", auth(management))
+                    .body("{\"maxResults\":" + maxResults + "}")
+                    .post("/delegatedadminaccounts/list").then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+        }
+        given().contentType("application/json").header("Authorization", auth(management))
+                .body("{\"maxResults\":5}")
+                .post("/delegatedadminaccounts/list").then().statusCode(200);
+    }
+
+    @Test
     void managementAuthorizationAndMembershipAreEnforced() {
         String management = "940000000011";
         String administrator = "940000000012";

@@ -75,6 +75,9 @@ import java.util.function.IntPredicate;
  *
  * <p>This bean is only active when {@code floci.tls.enabled=true}. When TLS is disabled,
  * Quarkus serves HTTP directly on port 4566 and this proxy is not started.
+ *
+ * <p>Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
  */
 @ApplicationScoped
 @Startup

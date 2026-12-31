@@ -44,7 +44,7 @@ def page(rows: str = ROWS) -> str:
 
 
 def section(key: str, operations: list[str], prose: str, policy: str = "Key policies and IAM policies",
-            sample: str | None = None) -> str:
+            sample: str | None = None, kind: str = "String") -> str:
     """A key's section of the guide, as the guide marks it up: a table, each operation in its own paragraph, then
     paragraphs and examples."""
     sample = f'{{"Condition": {{"Null": {{"{key}": true}}}}}}' if sample is None else sample
@@ -52,7 +52,7 @@ def section(key: str, operations: list[str], prose: str, policy: str = "Key poli
                     else f"<p>{name}</p>" for name in operations)
     return (f'<h2 id="conditions-kms-{key.split(":")[1].lower()}">{key}</h2><div><table><thead><tr><th>AWS KMS '
             f"condition keys</th><th>Condition type</th><th>Value type</th><th>API operations</th><th>Policy "
-            f'type</th></tr></thead><tr><td><p><code class="code">{key}</code></p></td><td><p>String</p></td>'
+            f'type</th></tr></thead><tr><td><p><code class="code">{key}</code></p></td><td><p>{kind}</p></td>'
             f"<td>Single-valued</td><td>{cells}</td><td><p>{policy}</p></td></tr></table></div>"
             f'{prose}<pre class="programlisting">{sample}</pre>')
 
@@ -153,6 +153,21 @@ SECTIONS = (
     + section("kms:MultiRegionKeyType", ["CreateKey", "KMS key resource operations"],
               "<p>The <code>kms:MultiRegionKeyType</code> condition key controls access based on the "
               "<code>MultiRegionKeyType</code> property of the KMS key.</p>")
+    # Keys that apply only to a call a service makes for a principal: a Boolean one, with the value its example allows
+    # the services with, and one the guide gives no value.
+    + section("kms:GrantIsForAWSResource", ["CreateGrant", "ListGrants", "RevokeGrant"],
+              "<p>Allows or denies permission for the <a>CreateGrant</a>, <a>ListGrants</a>, or <a>RevokeGrant</a> "
+              "operations only when an <a>AWS service integrated with AWS KMS</a> calls the operation on the user's "
+              "behalf. This condition key only applies for <a>Forward access sessions</a>.</p><p>The following "
+              "example key policy statement uses the <code>kms:GrantIsForAWSResource</code> condition key. It allows "
+              "AWS services that are integrated with AWS KMS, such as Amazon EBS, to create grants on this KMS key on "
+              "behalf of the specified principal. It doesn't allow the specified principal to create grants "
+              "directly.</p>",
+              sample='<code>{"Effect": "Allow", "Action": "kms:CreateGrant", "Condition": <span>{</span>"Bool": '
+                     '{<b>"kms:GrantIsForAWSResource": true</b>}}}</code>', kind="Boolean")
+    + section("kms:ViaService", ["KMS key resource operations"],
+              "<p>The <code>kms:ViaService</code> condition key limits use of an KMS key to requests from specified "
+              "AWS services. This condition key only applies for <a>Forward access sessions</a>.</p>")
     # The guide's section of a key the reference's rows already read is left to them.
     + section("kms:CallerAccount", ["Decrypt"],
               "<p>Filters access based on the value of the <code>Account</code> parameter in the request.</p>"
@@ -428,6 +443,47 @@ def test_a_page_whose_layout_or_wording_changed_is_refused():
             f.build(pages(sections=changed))
 
 
+def test_a_key_that_applies_only_for_forward_access_sessions_is_read_with_the_value_its_example_allows():
+    built = f.build(pages())
+    forwarded = {entry["key"]: entry for entry in built["forwarded"]}
+    assert forwarded["kms:GrantIsForAWSResource"] == {
+        "key": "kms:GrantIsForAWSResource", "conditionType": "Boolean",
+        "operations": ["CreateGrant", "ListGrants", "RevokeGrant"],
+        "operationsSentence": "Allows or denies permission for the CreateGrant, ListGrants, or RevokeGrant operations "
+                              "only when an AWS service integrated with AWS KMS calls the operation on the user's "
+                              "behalf.",
+        "sentence": "This condition key only applies for Forward access sessions.",
+        "value": "true",
+        "valueSentence": "It allows AWS services that are integrated with AWS KMS, such as Amazon EBS, to create "
+                         "grants on this KMS key on behalf of the specified principal."}
+    # One of another condition type is read with no value, and with no operation where its table names none.
+    assert forwarded["kms:ViaService"] == {
+        "key": "kms:ViaService", "conditionType": "String", "operations": [],
+        "operationsSentence": "The kms:ViaService condition key limits use of an KMS key to requests from specified "
+                              "AWS services.",
+        "sentence": "This condition key only applies for Forward access sessions."}
+    # Neither is read from a request member.
+    assert not set(forwarded) & {entry["key"] for entry in built["keys"]}
+
+
+def test_a_key_said_to_apply_for_forward_access_sessions_in_other_words_is_refused():
+    with pytest.raises(ValueError, match="kms:GrantIsForAWSResource's section in words it does not read"):
+        f.build(pages(sections=SECTIONS.replace("only applies for <a>Forward", "applies for <a>Forward", 1)))
+    with pytest.raises(ValueError, match="no allowing statement with a Bool condition on it"):
+        f.build(pages(sections=SECTIONS.replace('"Bool": ', '"Null": ')))
+    with pytest.raises(ValueError, match="no allowing statement with a Bool condition on it"):
+        f.build(pages(sections=SECTIONS.replace('"kms:GrantIsForAWSResource": true', '"kms:GrantIsForAWSResource": '
+                                                                                    '"true"')))
+    with pytest.raises(ValueError, match="1 examples and 0 sentences saying one allows the services"):
+        f.build(pages(sections=SECTIONS.replace("It allows AWS services", "It lets AWS services")))
+    with pytest.raises(ValueError, match="example as no JSON"):
+        f.build(pages(sections=SECTIONS.replace('"Effect": "Allow", "Action": "kms:CreateGrant"',
+                                                '"Effect": "Allow" "Action": "kms:CreateGrant"')))
+    with pytest.raises(ValueError, match="no key that only applies for forward access sessions"):
+        f.build(pages(sections=SECTIONS.replace(" This condition key only applies for <a>Forward access "
+                                                "sessions</a>.", "")))
+
+
 def test_a_key_of_what_is_associated_with_the_kms_key_is_read_from_its_row_and_its_section():
     built = f.build(pages())
     assert [{name: value for name, value in entry.items() if name not in ("row", "sentence", "policyType")}
@@ -562,3 +618,6 @@ def test_the_file_is_stale_when_a_page_says_something_else():
     assert f.stale(vendored, page(), guide(via=VIA.replace(" (EBS only)", "")), USAGE, CREATE_PRIMARY, abac(),
                    CONCEPTS)
     assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY, abac(), CONCEPTS.replace("aws/redshift", "aws/s3"))
+    assert f.stale(vendored, page(), guide(SECTIONS.replace('"kms:GrantIsForAWSResource": true',
+                                                            '"kms:GrantIsForAWSResource": false')), USAGE,
+                   CREATE_PRIMARY, abac(), CONCEPTS)

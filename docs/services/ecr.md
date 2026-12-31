@@ -38,6 +38,7 @@
 | `BatchGetRepositoryScanningConfiguration` | Report each repository's `scanOnPush` setting with a derived `scanFrequency` (`SCAN_ON_PUSH` or `MANUAL`); a missing repository fails the whole batch instead of appearing in `failures` |
 | `TagResource` / `UntagResource` / `ListTagsForResource` | Resource tagging |
 | `PutLifecyclePolicy` / `GetLifecyclePolicy` / `DeleteLifecyclePolicy` | Lifecycle policies, applied by a background sweep (see [Lifecycle policies](#lifecycle-policies)) |
+| `StartLifecyclePolicyPreview` / `GetLifecyclePolicyPreview` | Preview which images a lifecycle policy expires, without applying it (see [Lifecycle policy previews](#lifecycle-policy-previews)) |
 | `SetRepositoryPolicy` / `GetRepositoryPolicy` / `DeleteRepositoryPolicy` | Repository policy round-trip (stored, not enforced) |
 | `PutRegistryPolicy` / `GetRegistryPolicy` / `DeleteRegistryPolicy` | Registry policy round-trip (stored, not enforced) |
 | `PutReplicationConfiguration` / `DescribeRegistry` | Store the registry's replication rules and return them with the registry ID (stored, not acted on) |
@@ -83,6 +84,7 @@ returns with `imageStatus` `ACTIVE`, the status AWS gives an image in standard s
 
 - **Real OCI registry backing.** A single shared `registry:2` container per Floci instance stores all repositories. Floci proxies Docker Distribution traffic to it and starts it lazily on the first ECR API call. The container is reused across Floci restarts (`keep-running-on-shutdown: true` by default), so pushed image bytes survive restarts.
 - **TLS registry data plane.** Real AWS ECR is HTTPS-only. When TLS is enabled (`FLOCI_TLS_ENABLED=true`), Floci serves the registry data plane over TLS at `<account>.dkr.ecr.<region>.localhost.floci.io:<port>/<repo>`. The server certificate automatically includes regional wildcards `*.dkr.ecr.<region>.localhost.floci.io` for every advertised AWS region as Subject Alternative Names (SANs). Container runtimes and tools (Docker, containerd, nerdctl, podman) connect over HTTPS after trusting Floci's root CA certificate (`GET /_floci/ca.pem` or system trust store). The plain HTTP loopback path (`<account>.dkr.ecr.<region>.localhost:<port>`) remains fully supported without changes.
+- **AWS registry hosts.** With `FLOCI_DNS_SPOOF_AWS_ENDPOINTS=true`, the registry also answers at `<account>.dkr.ecr.<region>.amazonaws.com` (the region's own partition suffix), for clients that accept only AWS's host form, such as Flux with `provider: aws`. Use it together with `FLOCI_TLS_ENABLED=true` and trust Floci's root CA; see [Transparent endpoints](../configuration/environment-variables.md#transparent-endpoints).
 - **Advertise TLS addresses.** Set `FLOCI_SERVICES_ECR_TLS_URI=true` together with `FLOCI_TLS_ENABLED=true` to return the TLS hostname in `repositoryUri` and an HTTPS `proxyEndpoint` from `GetAuthorizationToken`. This opt-in defaults to `false`. With `uri-style: path`, the URI becomes `localhost.floci.io:<port>/<account>/<region>/<repo>` and the login endpoint is `https://localhost.floci.io:<port>`. Existing repository records acquire the current URI when described or returned by deletion. If global TLS is disabled, the option has no effect. Clients must trust the Floci CA, or the configured certificate must cover the advertised names.
 - **Storage cleanup.** `DeleteRepository --force` removes repository manifests, including untagged manifests. When it deletes the final repository, or when a non-retained runtime stops, Floci removes the named registry volume only in `memory` mode or when `prune-volumes-on-delete: true`.
 - **Loopback URI scheme.** Repository URIs follow `<account>.dkr.ecr.<region>.localhost:<flociPort>/<repoName>`. RFC 6761 reserves `*.localhost` to resolve to the loopback address, and a Docker daemon with the classic image store auto-trusts loopback as an insecure registry, so `docker push` and `docker pull` work without daemon configuration. A Linux daemon with the containerd image store, the default from Docker Engine 29, reaches only `localhost` and `127.0.0.1` over plain HTTP and takes `*.localhost` for an HTTPS registry: use the `path` URI style (`localhost:<flociPort>/<account>/<region>/<repo>`, `floci.services.ecr.uri-style: path`) there, as well as where `*.localhost` resolution misbehaves.
@@ -159,6 +161,30 @@ Blobs of expired images stay on disk until garbage collection runs; see
 [Troubleshooting](#troubleshooting). Set `FLOCI_SERVICES_ECR_LIFECYCLE_SWEEP_ENABLED=false` to keep
 policies without applying them.
 
+## Lifecycle policy previews
+
+`StartLifecyclePolicyPreview` evaluates the policy text it is given, or the repository's own policy
+when it is given none, against the repository's images by the same rules the sweep applies, and
+changes nothing. The text is checked as `PutLifecyclePolicy` checks it. With no text and no policy on
+the repository it answers `LifecyclePolicyNotFoundException`. The preview needs the backing
+registry, as `DescribeImages` does. Like the sweep, it reads the images without holding up pushes;
+when a write lands while it reads, it reads them again, so a preview never mixes two states of the
+repository.
+
+The evaluation finishes before `StartLifecyclePolicyPreview` answers. It answers `IN_PROGRESS`, as
+the AWS example does, and `GetLifecyclePolicyPreview` then answers `COMPLETE`, so the
+`LifecyclePolicyPreviewComplete` waiter returns on its first poll. A repository keeps its last
+preview, in memory, until the next one, its deletion, or a restart. `GetLifecyclePolicyPreview`
+before any preview answers `LifecyclePolicyPreviewNotFoundException`.
+
+- `previewResults` lists the images a rule expires, by digest, each with its tags, push time,
+  `EXPIRE` action, `appliedRulePriority` and `STANDARD` storage class. An artifact the sweep removes
+  only because the image it names is gone is not listed, as no rule applies to it.
+- `filter.tagStatus` and `imageIds` narrow the results. `maxResults` and `nextToken` page them, and
+  cannot be combined with `imageIds`. A `nextToken` belongs to the preview it came from: once a new
+  preview replaces it, the token is refused as invalid.
+- `summary.expiringImageTotalCount` counts the whole preview, whatever the request narrows.
+
 ## Pull-time update exclusions
 
 Exclusions are stored per account and Region, with up to 100 registered IAM role or
@@ -168,6 +194,28 @@ a duplicate is `ExclusionAlreadyExistsException`, and removing an unknown ARN is
 and returns a scoped `nextToken` when more results remain. Registry settings and
 exclusions survive storage reloads together. Floci records this metadata without
 changing image pull-time tracking.
+
+## CloudFormation
+
+`AWS::ECR::Repository` and three types for the registry itself are provisioned. As the settings are stored and
+not acted on, so are those that a stack makes: no image is replicated or scanned.
+
+| Type | `Ref` | `Fn::GetAtt` | Delete |
+|---|---|---|---|
+| `AWS::ECR::RegistryScanningConfiguration` | the registry ID | `RegistryId` | puts `BASIC` with no rules back |
+| `AWS::ECR::ReplicationConfiguration` | the registry ID | `RegistryId` | clears the rules |
+| `AWS::ECR::PullTimeUpdateExclusion` | the principal's ARN | none | removes the principal from the list |
+
+`RegistryId` is read-only: a template that sets it is refused before the registry changes.
+
+A registry has one scanning configuration and one replication configuration in each Region. As with AWS's resource
+handler, a stack that creates replication rules fails when the registry has some already, and an update fails when
+somebody removed them meanwhile. A scanning configuration takes the place of what the registry has. An update changes
+the setting in place. A create or an update that is rolled back puts back what the registry had. A scanning
+configuration under another logical ID stays: the last resource that declares it resets the registry. Replication rules
+under another logical ID fail the update, as the registry has some already. Another `PrincipalArn` replaces an
+exclusion, and a principal the registry excludes already fails the resource. AWS finds such a
+principal before it creates anything, in the validation of the stack; Floci finds it when the resource is created.
 
 ## Configuration
 

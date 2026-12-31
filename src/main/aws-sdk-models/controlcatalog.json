@@ -1,0 +1,34 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "controlcatalog", "signingName": "controlcatalog"},
+ "operations": {
+  "getControl": {"method": "POST", "uri": "/get-control", "input": "GetControlRequest"},
+  "listCommonControls": {"method": "POST", "uri": "/common-controls", "input": "ListCommonControlsRequest"},
+  "listControlMappings": {"method": "POST", "uri": "/list-control-mappings", "input": "ListControlMappingsRequest"},
+  "listControls": {"method": "POST", "uri": "/list-controls", "input": "ListControlsRequest"},
+  "listDomains": {"method": "POST", "uri": "/domains", "input": "ListDomainsRequest"},
+  "listObjectives": {"method": "POST", "uri": "/objectives", "input": "ListObjectivesRequest"}
+ },
+ "shapes": {
+  "CommonControlArnFilterList": {"type": "list", "member": "string"},
+  "CommonControlFilter": {"type": "structure", "members": {"Objectives": {"shape": "ObjectiveResourceFilterList"}}},
+  "ControlArnFilterList": {"type": "list", "member": "string"},
+  "ControlFilter": {"type": "structure", "members": {"Implementations": {"shape": "ImplementationFilter"}, "GovernedProviders": {"shape": "GovernedProviderFilterList"}}},
+  "ControlMappingFilter": {"type": "structure", "members": {"ControlArns": {"shape": "ControlArnFilterList"}, "CommonControlArns": {"shape": "CommonControlArnFilterList"}, "MappingTypes": {"shape": "MappingTypeFilterList"}}},
+  "DomainResourceFilter": {"type": "structure", "members": {"Arn": {"shape": "string"}}},
+  "DomainResourceFilterList": {"type": "list", "member": "DomainResourceFilter"},
+  "GetControlRequest": {"type": "structure", "members": {"ControlArn": {"shape": "string"}}},
+  "GovernedProviderFilterList": {"type": "list", "member": "string"},
+  "ImplementationFilter": {"type": "structure", "members": {"Types": {"shape": "ImplementationTypeFilterList"}, "Identifiers": {"shape": "ImplementationIdentifierFilterList"}}},
+  "ImplementationIdentifierFilterList": {"type": "list", "member": "string"},
+  "ImplementationTypeFilterList": {"type": "list", "member": "string"},
+  "ListCommonControlsRequest": {"type": "structure", "members": {"MaxResults": {"shape": "integer", "location": "querystring", "locationName": "maxResults"}, "NextToken": {"shape": "string", "location": "querystring", "locationName": "nextToken"}, "CommonControlFilter": {"shape": "CommonControlFilter"}}},
+  "ListControlMappingsRequest": {"type": "structure", "members": {"NextToken": {"shape": "string", "location": "querystring", "locationName": "nextToken"}, "MaxResults": {"shape": "integer", "location": "querystring", "locationName": "maxResults"}, "Filter": {"shape": "ControlMappingFilter"}}},
+  "ListControlsRequest": {"type": "structure", "members": {"NextToken": {"shape": "string", "location": "querystring", "locationName": "nextToken"}, "MaxResults": {"shape": "integer", "location": "querystring", "locationName": "maxResults"}, "Filter": {"shape": "ControlFilter"}}},
+  "ListDomainsRequest": {"type": "structure", "members": {"MaxResults": {"shape": "integer", "location": "querystring", "locationName": "maxResults"}, "NextToken": {"shape": "string", "location": "querystring", "locationName": "nextToken"}}},
+  "ListObjectivesRequest": {"type": "structure", "members": {"MaxResults": {"shape": "integer", "location": "querystring", "locationName": "maxResults"}, "NextToken": {"shape": "string", "location": "querystring", "locationName": "nextToken"}, "ObjectiveFilter": {"shape": "ObjectiveFilter"}}},
+  "MappingTypeFilterList": {"type": "list", "member": "string"},
+  "ObjectiveFilter": {"type": "structure", "members": {"Domains": {"shape": "DomainResourceFilterList"}}},
+  "ObjectiveResourceFilter": {"type": "structure", "members": {"Arn": {"shape": "string"}}},
+  "ObjectiveResourceFilterList": {"type": "list", "member": "ObjectiveResourceFilter"}
+ }
+}

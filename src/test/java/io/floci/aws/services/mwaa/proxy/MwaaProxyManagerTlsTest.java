@@ -1,9 +1,10 @@
 package io.floci.aws.services.mwaa.proxy;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.tls.CertificateUpdatedEvent;
 import io.quarkus.tls.TlsConfiguration;
 import io.quarkus.tls.TlsConfigurationRegistry;
@@ -12,6 +13,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.RequestOptions;
@@ -66,7 +68,8 @@ class MwaaProxyManagerTlsTest {
         int port = FreePorts.anyInterfacePort();
         manager.startProxy("env1", port, "127.0.0.1", backend.actualPort(),
                 (environmentName, token) -> false, command -> new ContainerExec.Result(0, "", "", false),
-                (environmentName, token) -> false, new MwaaWebProxy.AirflowAccount("admin", "pw", "2.10.5"));
+                (environmentName, token) -> Optional.empty(),
+                new MwaaWebProxy.AirflowAccount("admin", "pw", "2.10.5"), null);
         return port;
     }
 
@@ -75,8 +78,7 @@ class MwaaProxyManagerTlsTest {
                 .setVerifyHost(false));
         return client.request(new RequestOptions().setHost("127.0.0.1").setPort(port)
                         .setMethod(HttpMethod.GET).setURI("/home"))
-                .compose(request -> request.send())
-                .compose(response -> response.body())
+                .compose(request -> ClientAnswers.answer(request, HttpClientResponse::body))
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS).toString();
     }
 

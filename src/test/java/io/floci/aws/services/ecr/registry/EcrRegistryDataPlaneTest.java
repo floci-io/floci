@@ -3,6 +3,7 @@ package io.floci.aws.services.ecr.registry;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ecr.EcrService;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Context;
@@ -79,7 +80,7 @@ class EcrRegistryDataPlaneTest {
     void hostnameStyleManifestWriteUsesInternalRegistryNamespace() {
         EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor(
                 "000000000000.dkr.ecr.us-east-1.localhost:4566",
-                "/v2/platform/api/manifests/v1", null, "hostname").orElseThrow();
+                "/v2/platform/api/manifests/v1", null, "hostname", false).orElseThrow();
 
         assertEquals("000000000000", request.accountId());
         assertEquals("us-east-1", request.region());
@@ -94,7 +95,7 @@ class EcrRegistryDataPlaneTest {
         // Docker Desktop pulls the ECS, Lambda and EMR Serverless images Floci rewrites from this host in either URI style.
         EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor(
                 "000000000000.dkr.ecr.us-east-1.localhost:54321",
-                "/v2/platform/api/manifests/v1", null, "path").orElseThrow();
+                "/v2/platform/api/manifests/v1", null, "path", false).orElseThrow();
 
         assertEquals("000000000000/us-east-1/platform/api", request.storageRepositoryName());
         assertEquals("/v2/000000000000/us-east-1/platform/api/manifests/v1", request.backendUri());
@@ -104,7 +105,7 @@ class EcrRegistryDataPlaneTest {
     void hostnameStyleWithTlsDomainMatchesAndCapturesAccountAndRegion() {
         EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor(
                 "123456789012.dkr.ecr.eu-west-1.localhost.floci.io:4566",
-                "/v2/team/app/manifests/v2", null, "hostname").orElseThrow();
+                "/v2/team/app/manifests/v2", null, "hostname", false).orElseThrow();
 
         assertEquals("123456789012", request.accountId());
         assertEquals("eu-west-1", request.region());
@@ -115,7 +116,7 @@ class EcrRegistryDataPlaneTest {
 
         EcrRegistryDataPlane.RegistryRequest requestNoPort = EcrRegistryDataPlane.requestFor(
                 "123456789012.dkr.ecr.eu-west-1.localhost.floci.io",
-                "/v2/team/app/tags/list", null, "hostname").orElseThrow();
+                "/v2/team/app/tags/list", null, "hostname", false).orElseThrow();
 
         assertEquals("123456789012", requestNoPort.accountId());
         assertEquals("eu-west-1", requestNoPort.region());
@@ -125,7 +126,7 @@ class EcrRegistryDataPlaneTest {
     @Test
     void aMirrorRequestForAnAccountsAwsRegistryHostIsServedFromThatAccountsRepository() {
         EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor("172.17.0.1:4566",
-                "/v2/team/app/manifests/v1", "ns=111122223333.dkr.ecr.eu-west-1.amazonaws.com", "hostname").orElseThrow();
+                "/v2/team/app/manifests/v1", "ns=111122223333.dkr.ecr.eu-west-1.amazonaws.com", "hostname", false).orElseThrow();
 
         assertEquals("111122223333", request.accountId());
         assertEquals("eu-west-1", request.region());
@@ -135,7 +136,7 @@ class EcrRegistryDataPlaneTest {
         assertEquals("/v2/111122223333/eu-west-1/team/app/manifests/v1", request.backendUri());
 
         EcrRegistryDataPlane.RegistryRequest china = EcrRegistryDataPlane.requestFor("172.17.0.1:4566",
-                "/v2/app/blobs/sha256:abc", "ns=111122223333.dkr.ecr.cn-north-1.amazonaws.com.cn", "hostname").orElseThrow();
+                "/v2/app/blobs/sha256:abc", "ns=111122223333.dkr.ecr.cn-north-1.amazonaws.com.cn", "hostname", false).orElseThrow();
         assertEquals("cn-north-1", china.region());
         assertEquals("/v2/111122223333/cn-north-1/app/blobs/sha256:abc", china.backendUri());
     }
@@ -144,15 +145,38 @@ class EcrRegistryDataPlaneTest {
     void anAwsRegistryHostIsServedOnlyAsAMirrorRequestsNamespaceInItsRegionsPartition() {
         // A region under another partition's suffix names no registry.
         assertFalse(EcrRegistryDataPlane.requestFor("172.17.0.1:4566", "/v2/app/manifests/v1",
-                "ns=111122223333.dkr.ecr.cn-north-1.amazonaws.com", "hostname").isPresent());
+                "ns=111122223333.dkr.ecr.cn-north-1.amazonaws.com", "hostname", false).isPresent());
         assertFalse(EcrRegistryDataPlane.requestFor("172.17.0.1:4566", "/v2/app/manifests/v1",
-                "ns=111122223333.dkr.ecr.us-east-1.amazonaws.com.cn", "hostname").isPresent());
+                "ns=111122223333.dkr.ecr.us-east-1.amazonaws.com.cn", "hostname", false).isPresent());
         // Another registry's namespace, such as a public registry's, is not Floci's.
         assertFalse(EcrRegistryDataPlane.requestFor("172.17.0.1:4566", "/v2/library/nginx/manifests/1",
-                "ns=docker.io", "hostname").isPresent());
-        // A request sent to the AWS host itself is not a mirror request.
+                "ns=docker.io", "hostname", false).isPresent());
+        // A request sent to the AWS host itself is not a mirror request, and AWS names are not spoofed here.
         assertFalse(EcrRegistryDataPlane.requestFor("111122223333.dkr.ecr.us-east-1.amazonaws.com",
-                "/v2/app/manifests/v1", null, "hostname").isPresent());
+                "/v2/app/manifests/v1", null, "hostname", false).isPresent());
+    }
+
+    @Test
+    void anAwsRegistryHostIsServedAsTheHostWhileAwsEndpointsAreSpoofed() {
+        EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor(
+                "111122223333.dkr.ecr.eu-west-1.amazonaws.com", "/v2/team/app/manifests/v1", null, "hostname", true)
+                .orElseThrow();
+
+        assertEquals("111122223333", request.accountId());
+        assertEquals("eu-west-1", request.region());
+        assertEquals("team/app", request.repositoryName());
+        assertEquals("v1", request.tag());
+        assertEquals("/v2/111122223333/eu-west-1/team/app/manifests/v1", request.backendUri());
+
+        assertTrue(EcrRegistryDataPlane.requestFor("111122223333.dkr.ecr.eu-west-1.amazonaws.com",
+                "/v2/", null, "hostname", true).isPresent(), "a client's version check");
+        assertTrue(EcrRegistryDataPlane.requestFor("111122223333.dkr.ecr.cn-north-1.amazonaws.com.cn",
+                "/v2/app/manifests/v1", null, "hostname", true).isPresent());
+        // A region under another partition's suffix names no registry, and another AWS host is not a registry.
+        assertFalse(EcrRegistryDataPlane.requestFor("111122223333.dkr.ecr.cn-north-1.amazonaws.com",
+                "/v2/app/manifests/v1", null, "hostname", true).isPresent());
+        assertFalse(EcrRegistryDataPlane.requestFor("s3.eu-west-1.amazonaws.com",
+                "/v2/app/manifests/v1", null, "hostname", true).isPresent());
     }
 
     @Test
@@ -160,19 +184,19 @@ class EcrRegistryDataPlaneTest {
         // Less than 12 digits
         assertFalse(EcrRegistryDataPlane.requestFor(
                 "12345.dkr.ecr.us-east-1.localhost.floci.io:4566",
-                "/v2/repo/manifests/latest", null, "hostname").isPresent());
+                "/v2/repo/manifests/latest", null, "hostname", false).isPresent());
         // Non-numeric account
         assertFalse(EcrRegistryDataPlane.requestFor(
                 "abcdefghijkl.dkr.ecr.us-east-1.localhost.floci.io:4566",
-                "/v2/repo/manifests/latest", null, "hostname").isPresent());
+                "/v2/repo/manifests/latest", null, "hostname", false).isPresent());
         // Non-ECR subdomain
         assertFalse(EcrRegistryDataPlane.requestFor(
                 "s3.localhost.floci.io:4566",
-                "/v2/repo/manifests/latest", null, "hostname").isPresent());
+                "/v2/repo/manifests/latest", null, "hostname", false).isPresent());
         // Default host
         assertFalse(EcrRegistryDataPlane.requestFor(
                 "localhost.floci.io:4566",
-                "/v2/repo/manifests/latest", null, "hostname").isPresent());
+                "/v2/repo/manifests/latest", null, "hostname", false).isPresent());
     }
 
     @Test
@@ -180,7 +204,7 @@ class EcrRegistryDataPlaneTest {
         EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor(
                 "000000000000.dkr.ecr.us-east-1.localhost:4566",
                 "/v2/platform/api/manifests/sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                null, "hostname").orElseThrow();
+                null, "hostname", false).orElseThrow();
 
         assertNull(request.tag());
     }
@@ -188,7 +212,7 @@ class EcrRegistryDataPlaneTest {
     @Test
     void pathStyleRequestRetainsItsExistingInternalNamespace() {
         EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor("localhost:4566",
-                "/v2/000000000000/us-east-1/platform/api/blobs/uploads/", "mount=sha256:abc", "path").orElseThrow();
+                "/v2/000000000000/us-east-1/platform/api/blobs/uploads/", "mount=sha256:abc", "path", false).orElseThrow();
 
         assertEquals("platform/api", request.repositoryName());
         assertEquals("/v2/000000000000/us-east-1/platform/api/blobs/uploads/?mount=sha256:abc",
@@ -198,7 +222,7 @@ class EcrRegistryDataPlaneTest {
     @Test
     void mirrorNamespaceRoutesAnInNetworkK3sPullThroughTheSameDataPlane() {
         EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor("floci:4566", "/v2/platform/api/manifests/v1",
-                "ns=000000000000.dkr.ecr.us-east-1.localhost%3A4566", "hostname").orElseThrow();
+                "ns=000000000000.dkr.ecr.us-east-1.localhost%3A4566", "hostname", false).orElseThrow();
 
         assertEquals("000000000000", request.accountId());
         assertEquals("us-east-1", request.region());
@@ -214,7 +238,7 @@ class EcrRegistryDataPlaneTest {
     @Test
     void pathStyleOnALoopbackHostIsClaimedInHostnameStyle() {
         EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor("localhost:4566",
-                "/v2/000000000000/us-east-1/platform/api/manifests/v1", null, "hostname").orElseThrow();
+                "/v2/000000000000/us-east-1/platform/api/manifests/v1", null, "hostname", false).orElseThrow();
 
         assertEquals("000000000000", request.accountId());
         assertEquals("us-east-1", request.region());
@@ -222,32 +246,32 @@ class EcrRegistryDataPlaneTest {
         assertEquals("v1", request.tag());
         assertEquals("/v2/000000000000/us-east-1/platform/api/manifests/v1", request.backendUri());
         assertTrue(EcrRegistryDataPlane.requestFor("127.0.0.1:443",
-                "/v2/000000000000/us-east-1/platform/api/blobs/sha256:abc", null, "hostname").isPresent());
-        assertTrue(EcrRegistryDataPlane.requestFor("[::1]:4566", "/v2/", null, "hostname").isPresent());
-        assertTrue(EcrRegistryDataPlane.requestFor("localhost:4566", "/v2/", null, "hostname").isPresent());
+                "/v2/000000000000/us-east-1/platform/api/blobs/sha256:abc", null, "hostname", false).isPresent());
+        assertTrue(EcrRegistryDataPlane.requestFor("[::1]:4566", "/v2/", null, "hostname", false).isPresent());
+        assertTrue(EcrRegistryDataPlane.requestFor("localhost:4566", "/v2/", null, "hostname", false).isPresent());
     }
 
     @Test
     void pathStyleOnAnotherHostIsNotClaimedInHostnameStyle() {
         assertFalse(EcrRegistryDataPlane.requestFor("floci:4566",
-                "/v2/000000000000/us-east-1/platform/api/manifests/v1", null, "hostname").isPresent());
+                "/v2/000000000000/us-east-1/platform/api/manifests/v1", null, "hostname", false).isPresent());
         assertFalse(EcrRegistryDataPlane.requestFor("localhost.floci.io:4566",
-                "/v2/000000000000/us-east-1/platform/api/manifests/v1", null, "hostname").isPresent());
-        assertFalse(EcrRegistryDataPlane.requestFor("localhost:4566", "/v2/apis", null, "hostname").isPresent());
+                "/v2/000000000000/us-east-1/platform/api/manifests/v1", null, "hostname", false).isPresent());
+        assertFalse(EcrRegistryDataPlane.requestFor("localhost:4566", "/v2/apis", null, "hostname", false).isPresent());
     }
 
     @Test
     void unrelatedV2RouteDoesNotClaimTheRequest() {
-        assertFalse(EcrRegistryDataPlane.requestFor("localhost:4566", "/v2/apis", null, "hostname").isPresent());
+        assertFalse(EcrRegistryDataPlane.requestFor("localhost:4566", "/v2/apis", null, "hostname", false).isPresent());
         assertTrue(EcrRegistryDataPlane.requestFor("000000000000.dkr.ecr.us-east-1.localhost:4566", "/v2/", null,
-                "hostname").isPresent());
+                "hostname", false).isPresent());
     }
 
     @Test
     void tlsMirrorNamespacePreservesTheAccountAndRegion() {
         EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor(
                 "floci:4566", "/v2/team/app/manifests/v1",
-                "ns=123456789012.dkr.ecr.eu-west-1.localhost.floci.io%3A4566", "hostname").orElseThrow();
+                "ns=123456789012.dkr.ecr.eu-west-1.localhost.floci.io%3A4566", "hostname", false).orElseThrow();
 
         assertEquals("123456789012", request.accountId());
         assertEquals("eu-west-1", request.region());
@@ -258,7 +282,7 @@ class EcrRegistryDataPlaneTest {
     void tlsPathStyleMirrorPreservesTheRepositoryNamespace() {
         EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor(
                 "floci:4566", "/v2/123456789012/eu-west-1/team/app/manifests/v1",
-                "ns=localhost.floci.io%3A4566", "path").orElseThrow();
+                "ns=localhost.floci.io%3A4566", "path", false).orElseThrow();
 
         assertEquals("123456789012", request.accountId());
         assertEquals("eu-west-1", request.region());
@@ -269,8 +293,8 @@ class EcrRegistryDataPlaneTest {
     @Test
     void registryPingDoesNotAcquireARepositoryNamespace() {
         EcrRegistryDataPlane.RegistryRequest hostnameRequest = EcrRegistryDataPlane.requestFor(
-                "000000000000.dkr.ecr.us-east-1.localhost:4566", "/v2/", null, "hostname").orElseThrow();
-        EcrRegistryDataPlane.RegistryRequest pathRequest = EcrRegistryDataPlane.requestFor("localhost:4566", "/v2/", null, "path").orElseThrow();
+                "000000000000.dkr.ecr.us-east-1.localhost:4566", "/v2/", null, "hostname", false).orElseThrow();
+        EcrRegistryDataPlane.RegistryRequest pathRequest = EcrRegistryDataPlane.requestFor("localhost:4566", "/v2/", null, "path", false).orElseThrow();
 
         assertEquals("/v2/", hostnameRequest.backendUri());
         assertEquals("/v2/", pathRequest.backendUri());
@@ -280,7 +304,7 @@ class EcrRegistryDataPlaneTest {
     void uploadContinuationRetainsTheClientRepositoryNamespace() {
         EcrRegistryDataPlane.RegistryRequest request = EcrRegistryDataPlane.requestFor(
                 "000000000000.dkr.ecr.us-east-1.localhost:4566",
-                "/v2/platform/api/blobs/uploads/", null, "hostname").orElseThrow();
+                "/v2/platform/api/blobs/uploads/", null, "hostname", false).orElseThrow();
 
         assertEquals("/v2/platform/api/blobs/uploads/upload-id",
                 EcrRegistryDataPlane.externalLocation(
@@ -1351,13 +1375,9 @@ class EcrRegistryDataPlaneTest {
                 .compose(request -> {
                     request.putHeader("Host", host);
                     request.setChunked(true);
-                    return request.send(Buffer.buffer("{}"));
+                    return ClientAnswers.answer(request, "{}", response -> response.body()
+                            .map(body -> new ManifestResponse(response.statusCode(), body.toString())));
                 })
-                // Read the body inside the response's own future chain. A body() registered from
-                // the test thread after get() races the event loop, which may already have
-                // delivered the whole response, and then yields an empty buffer.
-                .compose(response -> response.body()
-                        .map(body -> new ManifestResponse(response.statusCode(), body.toString())))
                 .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
     }
 
@@ -1374,11 +1394,12 @@ class EcrRegistryDataPlaneTest {
                     if (authorization != null) {
                         request.putHeader("Authorization", authorization);
                     }
-                    return request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566").send();
+                    request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566");
+                    return ClientAnswers.answer(request, response -> response.body()
+                            .map(body -> new RegistryResponse(response.statusCode(),
+                                    response.getHeader("Content-Type"),
+                                    response.getHeader("Docker-Distribution-API-Version"), body.toString())));
                 })
-                .compose(response -> response.body().map(body -> new RegistryResponse(response.statusCode(),
-                        response.getHeader("Content-Type"), response.getHeader("Docker-Distribution-API-Version"),
-                        body.toString())))
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
 

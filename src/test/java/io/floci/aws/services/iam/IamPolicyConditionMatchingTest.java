@@ -30,7 +30,7 @@ class IamPolicyConditionMatchingTest {
 
     @ParameterizedTest
     @CsvSource({"StringEquals,true,true,false", "ForAllValues:StringLikeIfExists,true,true,false",
-            "BinaryEquals,true,false,false", "ForAnyValue:BinaryEqualsIfExists,true,false,false",
+            "BinaryEquals,true,true,false", "ForAnyValue:BinaryEqualsIfExists,true,true,false",
             "Null,true,true,false", "NullIfExists,true,false,true",
             "ForAllValues:NullIfExists,true,false,true", "ForAllValues:Null,true,false,false",
             "forallvalues:StringEquals,false,false,false", "ForAllValues:ForAnyValue:StringEquals,false,false,false",
@@ -42,9 +42,33 @@ class IamPolicyConditionMatchingTest {
         assertEquals(nullIfExists, IamPolicyEvaluator.isNullConditionOperatorWithIfExists(operator));
     }
 
-    @Test
-    void recognizingTheBinaryOperatorDoesNotMakeItsAllowStatementGrantPermission() {
-        assertEquals(Decision.DENY, decision("BinaryEquals", List.of("YQ=="), List.of("YQ==")));
+    /**
+     * The binary operator compares the bytes each side encodes: the same base64 matches, around spaces included, and a
+     * side that is no standard base64 encoding (unpadded, non-zero trailing bits, a policy variable, which this
+     * operator does not resolve) or encodes other bytes does not.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "QmluYXJ5VmFsdWVJbkJhc2U2NA==, QmluYXJ5VmFsdWVJbkJhc2U2NA==, ALLOW",
+            "QmluYXJ5VmFsdWVJbkJhc2U2NA==, ASIAIOSFODNN7EXAMPLE, DENY",
+            "'YQ==', ' YQ== ', ALLOW",
+            "'YQ==', YQ, DENY",
+            "YQ, YQ, DENY",
+            "'YQ==', 'YR==', DENY",
+            "'YWI=', 'YQ==', DENY",
+            "'${aws:username}', '${aws:username}', DENY"
+    })
+    void theBinaryOperatorComparesTheBytesEachSideEncodes(String stated, String reached, Decision expected) {
+        assertEquals(expected, decision("BinaryEquals", List.of(stated), List.of(reached)));
+    }
+
+    /** A Deny guarded by the binary operator applies to the bytes it names, and to no others. */
+    @ParameterizedTest
+    @CsvSource({"'YQ==', DENY", "'Yg==', ALLOW"})
+    void aDenyGuardedByTheBinaryOperatorAppliesToTheBytesItNames(String reached, Decision expected) {
+        Map<String, Object> allowAll = Map.of("Effect", "Allow", "Action", "kms:Encrypt", "Resource", "*");
+        assertEquals(expected, decision(List.of(allowAll, statement("Deny", "BinaryEquals", "YQ==")),
+                Map.of(STAGE_KEY, List.of(reached))));
     }
 
     @ParameterizedTest

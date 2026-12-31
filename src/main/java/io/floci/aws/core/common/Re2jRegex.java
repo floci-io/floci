@@ -124,6 +124,18 @@ public final class Re2jRegex {
         return total;
     }
 
+    /**
+     * The index after the escape, quoted block or character class that starts at {@code start}, inside which no
+     * character is an operator, or {@code start} when none starts there.
+     */
+    public static int literalOrClassEnd(String regex, int start) {
+        return switch (regex.charAt(start)) {
+            case '\\' -> escape(regex, start);
+            case '[' -> characterClass(regex, start);
+            default -> start;
+        };
+    }
+
     private static void checkSize(long[] frame, long maxSize) {
         if (frame[0] > maxSize) {
             throw new IllegalArgumentException("expression too large");

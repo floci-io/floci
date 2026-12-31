@@ -18,6 +18,9 @@ import java.util.LinkedHashMap;
  */
 public final class AwsEventStreamWriter {
 
+    /** The content type of a response made of the frames this class writes. */
+    public static final String MEDIA_TYPE = "application/vnd.amazon.eventstream";
+
     private AwsEventStreamWriter() {
     }
 
@@ -29,6 +32,11 @@ public final class AwsEventStreamWriter {
     /** Writes a normal event frame whose payload is JSON the caller has already serialized. */
     public static void writeEvent(OutputStream out, String eventType, byte[] jsonPayload) {
         writeFrame(out, "event", ":event-type", eventType, jsonPayload);
+    }
+
+    /** Writes a normal event frame whose payload is the bytes of a blob member, sent as they are. */
+    public static void writeBlobEvent(OutputStream out, String eventType, byte[] payload) {
+        writeFrame(out, "event", ":event-type", eventType, "application/octet-stream", payload);
     }
 
     /**
@@ -55,12 +63,17 @@ public final class AwsEventStreamWriter {
 
     private static void writeFrame(OutputStream out, String messageType, String typeHeaderName, String typeValue,
             byte[] json) {
+        writeFrame(out, messageType, typeHeaderName, typeValue, "application/json", json);
+    }
+
+    private static void writeFrame(OutputStream out, String messageType, String typeHeaderName, String typeValue,
+            String contentType, byte[] payload) {
         LinkedHashMap<String, String> headers = new LinkedHashMap<>();
         headers.put(":message-type", messageType);
         headers.put(typeHeaderName, typeValue);
-        headers.put(":content-type", "application/json");
+        headers.put(":content-type", contentType);
         try {
-            out.write(AwsEventStreamEncoder.encodeMessage(headers, json));
+            out.write(AwsEventStreamEncoder.encodeMessage(headers, payload));
             out.flush();
         } catch (IOException e) {
             throw new UncheckedIOException(e);

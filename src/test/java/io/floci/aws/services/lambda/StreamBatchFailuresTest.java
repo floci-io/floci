@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -37,6 +38,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -48,6 +50,7 @@ class StreamBatchFailuresTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String STREAM_ARN = "arn:aws:dynamodb:us-east-1:000000000000:table/t/stream/2026-08-01T00:00:00.000";
+    private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/failing-function";
     private static final String EVENT = "{\"Records\":[{\"eventSource\":\"aws:dynamodb\"}]}";
     /** Whole seconds: {@code ISO_INSTANT} would drop the fraction that AWS always writes. */
     private static final StreamBatchFailures.DiscardedBatch BATCH = batch(() -> EVENT);
@@ -55,6 +58,7 @@ class StreamBatchFailuresTest {
     private SqsService sqsService;
     private SnsService snsService;
     private S3Service s3Service;
+    private FailedBatchBucketAccess bucketAccess;
     private StreamBatchFailures failures;
 
     @BeforeEach
@@ -64,7 +68,8 @@ class StreamBatchFailuresTest {
         sqsService = mock(SqsService.class);
         snsService = mock(SnsService.class);
         s3Service = mock(S3Service.class);
-        failures = new StreamBatchFailures(sqsService, snsService, s3Service, MAPPER, config);
+        bucketAccess = mock(FailedBatchBucketAccess.class);
+        failures = new StreamBatchFailures(sqsService, snsService, s3Service, bucketAccess, MAPPER, config);
     }
 
     @Test
@@ -146,7 +151,7 @@ class StreamBatchFailuresTest {
             throw new AssertionError("only an S3 destination may build the event");
         });
 
-        failures.sendToOnFailureDestination(esm, batch, new InvokeResult(), 1,
+        failures.sendToOnFailureDestination(esm, ROLE_ARN, batch, new InvokeResult(), 1,
                 StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
@@ -171,7 +176,7 @@ class StreamBatchFailuresTest {
         EventSourceMapping esm = esm(0, null);
         esm.setDestinationConfig(destination("arn:aws:sqs:eu-west-2:000000000000:dlq"));
 
-        failures.sendToOnFailureDestination(esm, BATCH, new InvokeResult(), 1,
+        failures.sendToOnFailureDestination(esm, ROLE_ARN, BATCH, new InvokeResult(), 1,
                 StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         verify(sqsService, times(1)).sendMessage(eq("http://localhost:4566/000000000000/dlq"), anyString(),
@@ -184,7 +189,7 @@ class StreamBatchFailuresTest {
         esm.setDestinationConfig(destination("arn:aws:s3:::failures"));
         InvokeResult error = new InvokeResult(200, "Unhandled", new byte[0], null, "req-1");
 
-        failures.sendToOnFailureDestination(esm, BATCH, error, 1, StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED);
+        failures.sendToOnFailureDestination(esm, ROLE_ARN, BATCH, error, 1, StreamBatchFailures.MAXIMUM_RECORD_AGE_EXCEEDED);
 
         ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
@@ -201,6 +206,25 @@ class StreamBatchFailuresTest {
     }
 
     @Test
+    void s3RecordTheFunctionsRoleMayNotWriteIsLoggedAndNotStored() {
+        EventSourceMapping esm = esm(0, null);
+        esm.setDestinationConfig(destination("arn:aws:s3:::failures"));
+        when(bucketAccess.writeRefusal(eq(ROLE_ARN), eq("arn:aws:s3:::failures"), startsWith("aws/lambda/esm-1/"), eq("us-east-1")))
+                .thenReturn(Optional.of("not authorized to perform: s3:PutObject"));
+
+        List<LogRecord> records = LogCapture.capture(StreamBatchFailures.class, () ->
+                failures.sendToOnFailureDestination(esm, ROLE_ARN, BATCH, new InvokeResult(), 1,
+                        StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
+
+        verifyNoInteractions(s3Service);
+        AwsException refusal = records.stream().map(LogRecord::getThrown)
+                .filter(AwsException.class::isInstance).map(AwsException.class::cast)
+                .findFirst().orElseThrow(() -> new AssertionError("no refusal was logged: " + records));
+        assertEquals("AccessDenied", refusal.getErrorCode());
+        assertEquals("not authorized to perform: s3:PutObject", refusal.getMessage());
+    }
+
+    @Test
     void refusedSendIsLoggedWithItsCauseNotThrown() {
         EventSourceMapping esm = esm(0, null);
         esm.setDestinationConfig(destination("arn:aws:sqs:us-east-1:000000000000:gone"));
@@ -209,7 +233,7 @@ class StreamBatchFailuresTest {
         when(sqsService.sendMessage(anyString(), anyString(), any(), anyString())).thenThrow(refusal);
 
         List<LogRecord> records = LogCapture.capture(StreamBatchFailures.class, () ->
-                failures.sendToOnFailureDestination(esm, BATCH, new InvokeResult(), 1,
+                failures.sendToOnFailureDestination(esm, ROLE_ARN, BATCH, new InvokeResult(), 1,
                         StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED));
 
         LogRecord error = records.stream()
@@ -225,7 +249,7 @@ class StreamBatchFailuresTest {
         EventSourceMapping esm = esm(0, null);
         esm.setDestinationConfig(destination(destinationArn));
 
-        failures.sendToOnFailureDestination(esm, BATCH, new InvokeResult(), 1,
+        failures.sendToOnFailureDestination(esm, ROLE_ARN, BATCH, new InvokeResult(), 1,
                 StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         verifyNoInteractions(sqsService, snsService, s3Service);
@@ -233,7 +257,7 @@ class StreamBatchFailuresTest {
 
     @Test
     void mappingWithoutDestinationSendsNothing() {
-        failures.sendToOnFailureDestination(esm(0, null), BATCH, new InvokeResult(), 1,
+        failures.sendToOnFailureDestination(esm(0, null), ROLE_ARN, BATCH, new InvokeResult(), 1,
                 StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         verifyNoInteractions(sqsService, snsService, s3Service);

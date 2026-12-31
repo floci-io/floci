@@ -211,4 +211,5 @@ print(cluster["DBCluster"]["Endpoint"])
 - TLS / `--tls` enforced connections.
 - Automated snapshots, `CopyDBClusterSnapshot`, and restoring to a time other than the latest restorable time.
 - Global clusters, replicas, and read-scaling beyond a single MongoDB container per cluster.
-- Parameter groups, subnet groups, and maintenance windows.
+- Effects of parameter groups, subnet groups and maintenance windows: a cluster's references are checked, stored and
+  returned, but change nothing in the MongoDB container. The groups themselves are created through [RDS](rds.md).

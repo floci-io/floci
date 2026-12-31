@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.testing.ValidateSignaturesProfile;
 import io.floci.aws.testutil.AwsRequestSigner;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.aws.testutil.StsRequests.Credentials;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -10,6 +11,7 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -25,6 +27,7 @@ import java.util.UUID;
 import static io.floci.aws.testutil.StsRequests.request;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -99,6 +102,27 @@ class StsSessionTokenCallerIntegrationTest {
             }
             request(issued, "sts", "GetCallerIdentity", Map.of()).then().statusCode(200);
         }
+    }
+
+    /** A session's call to either token operation is logged, naming the user the session acts as. */
+    @Test
+    void aSessionCallersRefusalIsLoggedByTheUserItActsAs() throws Exception {
+        Credentials user = createUser();
+        String userArn = request(user, "sts", "GetCallerIdentity", Map.of()).xmlPath()
+                .getString("GetCallerIdentityResponse.GetCallerIdentityResult.Arn");
+        Credentials issued = credentials(request(user, "sts", "GetSessionToken", Map.of()), "GetSessionToken");
+
+        List<String> logged = LogCapture.formattedContaining(StsQueryHandler.class, userArn, () -> {
+            for (String action : new String[]{"GetSessionToken", "GetFederationToken"}) {
+                request(issued, "sts", action, issuanceParams(action)).then().statusCode(403);
+            }
+            return null;
+        });
+
+        assertEquals(List.of(
+                "STS DENY: caller=" + userArn + " action=sts:GetSessionToken, which a session credential cannot call",
+                "STS DENY: caller=" + userArn + " action=sts:GetFederationToken, which a session credential cannot"
+                        + " call"), logged);
     }
 
     @ParameterizedTest

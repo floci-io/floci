@@ -123,6 +123,22 @@ class BackupIntegrationTest {
     }
 
     @Test
+    @Order(16)
+    void listBackupVaultsRejectsOutOfRangePageSizes() {
+        for (int maxResults : new int[] {0, 1001}) {
+            given()
+                .header("Authorization", AUTH)
+                .queryParam("maxResults", maxResults)
+            .when()
+                .get("/backup-vaults/")
+            .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"))
+                .body("message", equalTo("maxResults must be between 1 and 1000"));
+        }
+    }
+
+    @Test
     @Order(13)
     void createVaultAlreadyExistsReturns400() {
         given()
@@ -720,9 +736,9 @@ class BackupIntegrationTest {
             .get("/supported-resource-types")
         .then()
             .statusCode(200)
-            .body("ResourceTypes", hasSize(greaterThan(0)))
-            .body("ResourceTypes", hasItem("S3"))
-            .body("ResourceTypes", hasItem("DynamoDB"));
+            .body("ResourceTypes", containsInAnyOrder("Aurora", "CloudFormation", "DSQL", "DocumentDB", "DynamoDB",
+                    "EBS", "EC2", "EFS", "EKS", "FSx", "Neptune", "RDS", "Redshift", "Redshift Serverless", "S3",
+                    "SAP HANA on Amazon EC2", "Storage Gateway", "Timestream", "VirtualMachine"));
     }
 
     // ── Teardown ───────────────────────────────────────────────────────────────

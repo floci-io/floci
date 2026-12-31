@@ -4,10 +4,14 @@ import io.floci.aws.services.iam.IamAuthorizedActions;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * What a JSON request needs from IAM, read as the enforcement filter reads the same request made directly, for a call
@@ -18,9 +22,18 @@ import java.util.Optional;
  * service's tagging action on what it creates, for each set of tags it carries ({@link TagOnCreate}). An operation AWS
  * authorizes by actions its request's parts each take is checked as each of them instead ({@link #partChecks}), and
  * each action the operation needs beside its own as the request sets it is checked too ({@link #companionChecks}). A
- * regeneration of any of those tables moves the call and the direct request together.
+ * Resource Groups Tagging API write is also checked, for each resource it names, as its handler checks it
+ * ({@link #taggingApiChecks}). A regeneration of any of those tables moves the call and the direct request together.
  */
 public final class RequestChecks {
+
+    /**
+     * The Resource Groups Tagging API's writes, with the sides of each resource's tagging each needs and the members of
+     * its request naming the resources and the tags, as the generated per-entry rows give them
+     * ({@link IamAuthorizedActions#taggingWrites}), the rows the writes' handler reads the sides from.
+     */
+    static final Map<String, List<IamAuthorizedActions.TaggingWrite>> TAGGING_API_WRITES =
+            IamAuthorizedActions.taggingWrites();
 
     /**
      * One action on one resource, with the condition keys the request gives it, and the part of the request it checks
@@ -107,7 +120,46 @@ public final class RequestChecks {
                     partition, region, accountId));
         }
         checks.addAll(companionChecks(operation, request, contexts, resources, partition, region, accountId));
+        checks.addAll(taggingApiChecks(operation, request));
         return List.copyOf(checks);
+    }
+
+    /** Whether {@code operation} is a Resource Groups Tagging API write, which {@link #taggingApiChecks} checks. */
+    public static boolean taggingApiWrite(String operation) {
+        return TAGGING_API_WRITES.containsKey(operation);
+    }
+
+    /**
+     * The checks a Resource Groups Tagging API write needs on each resource it names, beside its own action on
+     * {@code *}, as its handler makes them: the actions the authorized-actions table gives the operation on each entry,
+     * chosen by the resource's type from the tagging API action table
+     * ({@link IamAuthorizedActions.PerEntry#byResourceType}, {@link TaggingApiActions}), with the keys the request
+     * gives it, {@code aws:RequestTag/<key>} and {@code aws:TagKeys} for the tags it writes or {@code aws:TagKeys} for
+     * the keys it removes. The table names the members of the request holding each
+     * ({@link IamAuthorizedActions.TaggingWrite}). A resource the tables give no action for has no check beside the
+     * write's own. Where the handler answers a refused resource in its entry of {@code FailedResourcesMap} and writes
+     * the others, a call checked so is refused whole: no service calls the tagging API as a role yet, and the refusal
+     * never lets through what the direct request would refuse.
+     */
+    private static List<Check> taggingApiChecks(String operation, SentRequest request) {
+        List<Check> checks = new ArrayList<>();
+        for (IamAuthorizedActions.TaggingWrite write : TAGGING_API_WRITES.getOrDefault(operation, List.of())) {
+            // Read as the handler reads them (TaggingApiMembers); a member it would answer as missing names nothing.
+            Map<String, String> tags = TaggingApiMembers.tagsOrNull(member(request, write.tags()));
+            List<String> tagKeys = TaggingApiMembers.stringsOrNull(member(request, write.tagKeys()));
+            List<String> arns = TaggingApiMembers.stringsOrNull(member(request, write.resources()));
+            for (String arn : arns == null ? List.<String>of() : arns) {
+                TaggingApiActions.needed(arn, write.side()).forEach(needed -> checks.add(new Check(needed.action(),
+                        arn, Map.copyOf(needed.conditions(tags == null ? Map.of() : tags,
+                                tagKeys == null ? List.of() : tagKeys)))));
+            }
+        }
+        return checks;
+    }
+
+    /** The member of the request's body the table names, null where the table names none or the request has no body. */
+    private static JsonNode member(SentRequest request, String name) {
+        return name == null || request.body() == null ? null : request.body().get(name);
     }
 
     /**
@@ -154,9 +206,15 @@ public final class RequestChecks {
      * where it takes types of its own, and what the request names at its paths where it reads them, or where a key
      * reads its resource ({@link IamAuthorizedActions.Companion#keyResource}), none being none to check; with
      * {@code contexts}, the keys the request's tags give the operation's own action. One the table checks
-     * on {@code *} is so checked, with the keys the request gives it. A member sent in a header, a query parameter or a
+     * on {@code *} is so checked, with the keys the request gives it, and one checked in the Region a value names
+     * ({@link IamAuthorizedActions.Companion#regions}) on the operation's resource of its types in that Region, with
+     * them too: a CreateEmailIdentity replicating a parent identity's signing key needs
+     * {@code ses:ReplicateEmailIdentityDkimSigningKey} on the parent. A member sent in a header, a query parameter or a
      * label of a URI is none the request sets, and a value only a copy's source or the caller carries is none either,
-     * nor is one a resource's record holds ({@link IamAuthorizedActions.Companion#held}), which only the filter reads.
+     * nor is one a resource's record holds ({@link IamAuthorizedActions.Companion#held}), or what a companion's own
+     * service asks another for on what one holds ({@link IamAuthorizedActions.Companion#forwarded}), which only the
+     * filter reads. A companion that another action may stand in for ({@link IamAuthorizedActions.Companion#or}) gives
+     * a check of each, any one of which will do.
      */
     private static List<Check> companionChecks(String operation, SentRequest request,
                                                List<Map<String, List<String>>> contexts, List<String> resources,
@@ -172,19 +230,35 @@ public final class RequestChecks {
                 continue;
             }
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()
-                    || companion.held() != null || !setIn(companion, request)) {
+                    || companion.held() != null || !setIn(operation, companion, request)) {
                 continue;
             }
+            Map<String, List<String>> keys = new LinkedHashMap<>();
+            companion.keys().forEach((key, given) -> {
+                List<String> values = given.valuesFor(request::values, region);
+                if (!values.isEmpty()) {
+                    keys.put(key, values);
+                }
+            });
+            boolean oneOf = !companion.or().isEmpty();
+            List<String> actions = new ArrayList<>(List.of(companion.action()));
+            actions.addAll(companion.or());
             if (companion.anyResource()) {
-                Map<String, List<String>> keys = new LinkedHashMap<>();
-                companion.keys().forEach((key, given) -> {
-                    List<String> values = given.value() != null ? List.of(given.value())
-                            : request.values(given.member());
-                    if (!values.isEmpty()) {
-                        keys.put(key, values);
+                actions.forEach(action -> checks.add(new Check(action, "*", Map.copyOf(keys), null, oneOf)));
+                continue;
+            }
+            if (companion.checkedInRegions()) {
+                List<String> own = RequestResources.ofTypes(operation, companion.types(), resources, request,
+                        partition, region, accountId);
+                for (String where : companion.regionsNamed(request.values(companion.member()))) {
+                    for (String resource : RequestResources.inRegion(own, where, partition)) {
+                        contexts.forEach(context -> {
+                            Map<String, List<String>> keyed = new HashMap<>(context);
+                            keyed.putAll(keys);
+                            checks.add(new Check(companion.action(), resource, Map.copyOf(keyed)));
+                        });
                     }
-                });
-                checks.add(new Check(companion.action(), "*", Map.copyOf(keys)));
+                }
                 continue;
             }
             List<String> on = !companion.on().isEmpty()
@@ -193,7 +267,8 @@ public final class RequestChecks {
                     : RequestResources.ofTypes(operation, companion.types(), resources, request, partition,
                             region, accountId);
             for (String resource : on) {
-                contexts.forEach(context -> checks.add(new Check(companion.action(), resource, Map.copyOf(context))));
+                contexts.forEach(context -> actions.forEach(action ->
+                        checks.add(new Check(action, resource, Map.copyOf(context), null, oneOf))));
             }
         }
         return checks;
@@ -203,9 +278,13 @@ public final class RequestChecks {
      * Whether {@code request} sets what {@code companion} is needed for, as the filter reads a request; a member sent
      * in a header is no member of it.
      */
-    private static boolean setIn(IamAuthorizedActions.Companion companion, SentRequest request) {
+    private static boolean setIn(String operation, IamAuthorizedActions.Companion companion, SentRequest request) {
         if (companion.always()) {
             return true;
+        }
+        if (!companion.memberTypes().isEmpty()) {
+            return !RequestResources.namedIn(operation, companion.memberTypes(), List.of(companion.member()), request)
+                    .isEmpty();
         }
         return companion.readsPath() ? companion.givenIn(request.values(companion.member()))
                 : !companion.values().isEmpty() ? companion.setTo(request.values(companion.member()))
@@ -251,6 +330,20 @@ public final class RequestChecks {
                     Map.copyOf(check.context()))));
         }
         return checks;
+    }
+
+    /**
+     * The {@code iam:PassedToService} a role handed over by a caller allowed {@code actions} is decided with: the
+     * service every role the requests authorized as those actions pass goes to ({@link PassedRoles}), or none when
+     * they pass none, go to more than one or AWS does not name where one goes.
+     */
+    public static Map<String, List<String>> passedToContext(Collection<String> actions) {
+        Set<String> services = new HashSet<>();
+        for (String action : actions) {
+            services.addAll(PassedRoles.passedToServices(action));
+        }
+        return services.size() != 1 || services.contains(null) ? Map.of()
+                : Map.of(PassedRoles.passedToServiceKey(), List.copyOf(services));
     }
 
     /**

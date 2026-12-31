@@ -1,0 +1,144 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_cloudcontrol_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CancelResourceRequest": "CancelResourceRequestInput",
+    "GetResourceRequestStatus": "GetResourceRequestStatusInput",
+    "ListResourceRequests": "ListResourceRequestsInput",
+    "UpdateResource": "UpdateResourceInput"
+  },
+  "shapes": {
+    "CancelResourceRequestInput": {
+      "type": "structure",
+      "required": [
+        "RequestToken"
+      ],
+      "members": {
+        "RequestToken": "RequestToken"
+      }
+    },
+    "ClientToken": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[-A-Za-z0-9+/=]+"
+    },
+    "GetResourceRequestStatusInput": {
+      "type": "structure",
+      "required": [
+        "RequestToken"
+      ],
+      "members": {
+        "RequestToken": "RequestToken"
+      }
+    },
+    "Identifier": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": ".+"
+    },
+    "ListResourceRequestsInput": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken",
+        "ResourceRequestStatusFilter": "ResourceRequestStatusFilter"
+      }
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "NextToken": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "[-A-Za-z0-9+/=]+"
+    },
+    "Operation": {
+      "type": "string",
+      "enum": [
+        "UPDATE",
+        "DELETE",
+        "CREATE"
+      ]
+    },
+    "OperationStatus": {
+      "type": "string",
+      "enum": [
+        "CANCEL_IN_PROGRESS",
+        "SUCCESS",
+        "IN_PROGRESS",
+        "PENDING",
+        "FAILED",
+        "CANCEL_COMPLETE"
+      ]
+    },
+    "OperationStatuses": {
+      "type": "list",
+      "member": "OperationStatus"
+    },
+    "Operations": {
+      "type": "list",
+      "member": "Operation"
+    },
+    "PatchDocument": {
+      "type": "string",
+      "min": 1,
+      "max": 262144,
+      "pattern": "[\\s\\S]*",
+      "sensitive": true
+    },
+    "RequestToken": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[-A-Za-z0-9+/=]+"
+    },
+    "ResourceRequestStatusFilter": {
+      "type": "structure",
+      "members": {
+        "Operations": "Operations",
+        "OperationStatuses": "OperationStatuses"
+      }
+    },
+    "RoleArn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "arn:.+:iam::[0-9]{12}:role/.+"
+    },
+    "TypeName": {
+      "type": "string",
+      "min": 10,
+      "max": 196,
+      "pattern": "[A-Za-z0-9]{2,64}::[A-Za-z0-9]{2,64}::[A-Za-z0-9]{2,64}"
+    },
+    "TypeVersionId": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[A-Za-z0-9-]+"
+    },
+    "UpdateResourceInput": {
+      "type": "structure",
+      "required": [
+        "TypeName",
+        "Identifier",
+        "PatchDocument"
+      ],
+      "members": {
+        "TypeName": "TypeName",
+        "TypeVersionId": "TypeVersionId",
+        "RoleArn": "RoleArn",
+        "ClientToken": "ClientToken",
+        "Identifier": "Identifier",
+        "PatchDocument": "PatchDocument"
+      }
+    }
+  }
+}

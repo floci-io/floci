@@ -1,8 +1,14 @@
 package io.floci.aws.services.s3;
 
+import io.netty.handler.codec.http.QueryStringDecoder;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Tests for S3 tagging: service-layer behavior and {@link S3RequestParser} utility methods.
@@ -20,28 +26,28 @@ class S3ServiceTaggingTest {
 
     @Test
     void hasQueryParamReturnsTrueForExactParamName() {
-        assertTrue(S3RequestParser.hasQueryParamInString("tagging", "tagging"));
+        assertTrue(has("tagging", "tagging"));
     }
 
     @Test
     void hasQueryParamReturnsTrueForParamWithValue() {
-        assertTrue(S3RequestParser.hasQueryParamInString("tagging=", "tagging"));
+        assertTrue(has("tagging=", "tagging"));
     }
 
     @Test
     void hasQueryParamReturnsTrueForParamAmongOthers() {
-        assertTrue(S3RequestParser.hasQueryParamInString(
+        assertTrue(has(
                 "versionId=abc&tagging&acl", "tagging"));
     }
 
     @Test
     void hasQueryParamReturnsFalseForNullQuery() {
-        assertFalse(S3RequestParser.hasQueryParamInString(null, "tagging"));
+        assertFalse(has(null, "tagging"));
     }
 
     @Test
     void hasQueryParamReturnsFalseForEmptyQuery() {
-        assertFalse(S3RequestParser.hasQueryParamInString("", "tagging"));
+        assertFalse(has("", "tagging"));
     }
 
     @Test
@@ -49,48 +55,53 @@ class S3ServiceTaggingTest {
         // This is the actual #932 bug: X-Amz-SignedHeaders value contains "x-amz-tagging"
         // but there is no "tagging" query parameter. The old code would falsely match.
         String query = "X-Amz-SignedHeaders=host%3Bx-amz-tagging&X-Amz-Algorithm=AWS4-HMAC-SHA256";
-        assertFalse(S3RequestParser.hasQueryParamInString(query, "tagging"));
+        assertFalse(has(query, "tagging"));
     }
 
     @Test
     void hasQueryParamNoFalsePositiveOnPartialPrefix() {
         // "tagging" should not match "tag"
-        assertFalse(S3RequestParser.hasQueryParamInString("tagging", "tag"));
+        assertFalse(has("tagging", "tag"));
     }
 
     @Test
     void hasQueryParamDetectsParamValueContainsEquals() {
         // Param with = in value — only the first = is the delimiter
         String query = "X-Amz-Credential=test/2024/us-east-1/s3/aws4_request";
-        assertTrue(S3RequestParser.hasQueryParamInString(query, "X-Amz-Credential"));
+        assertTrue(has(query, "X-Amz-Credential"));
     }
 
     @Test
     void hasQueryParamNoFalsePositiveOnUnrelatedQuery() {
         String query = "versionId=abc&uploadId=xyz";
-        assertFalse(S3RequestParser.hasQueryParamInString(query, "tagging"));
-        assertFalse(S3RequestParser.hasQueryParamInString(query, "acl"));
+        assertFalse(has(query, "tagging"));
+        assertFalse(has(query, "acl"));
     }
 
     @Test
-    void hasQueryParamInString_encodedAmpersandInValue_isNoMatch() {
-        assertFalse(S3RequestParser.hasQueryParamInString("prefix=a%26tagging", "tagging"));
+    void hasQueryParam_encodedAmpersandInValue_isNoMatch() {
+        assertFalse(has("prefix=a%26tagging", "tagging"));
     }
 
     @Test
-    void hasQueryParamInString_caseVariantBeforeName_matchesOnlyExactCase() {
-        assertTrue(S3RequestParser.hasQueryParamInString("Tagging&tagging", "tagging"));
-        assertFalse(S3RequestParser.hasQueryParamInString("Tagging", "tagging"));
+    void hasQueryParam_caseVariantBeforeName_matchesOnlyExactCase() {
+        assertTrue(has("Tagging&tagging", "tagging"));
+        assertFalse(has("Tagging", "tagging"));
     }
 
     @Test
-    void hasQueryParamInString_encodedName_matches() {
-        assertTrue(S3RequestParser.hasQueryParamInString("%74agging", "tagging"));
+    void hasQueryParam_encodedName_matches() {
+        assertTrue(has("%74agging", "tagging"));
     }
 
-    @Test
-    void hasQueryParamInString_malformedEscape_isNoMatchAndDoesNotThrow() {
-        assertTrue(S3RequestParser.hasQueryParamInString("%zz&tagging", "tagging"));
-        assertFalse(S3RequestParser.hasQueryParamInString("%zz", "tagging"));
+    /** Asks about a query decoded as the server decodes it. */
+    private static boolean has(String query, String param) {
+        MultivaluedMap<String, String> decoded = new MultivaluedHashMap<>();
+        if (query != null) {
+            new QueryStringDecoder(query, false).parameters().forEach(decoded::put);
+        }
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getQueryParameters()).thenReturn(decoded);
+        return S3RequestParser.hasQueryParam(uriInfo, param);
     }
 }

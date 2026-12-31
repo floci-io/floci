@@ -18,16 +18,16 @@ final class ExtendedS3Exchange {
     static void execute(Socket client, Socket backend,
             PostgresWireDecoder.FrontendMessage executeFrame,
             CopyStatementParser.S3Statement statement, S3Service s3Service, IamService iamService,
-            String clusterAccountId, List<String> iamRoleArns, BackendResponseCoordinator coordinator,
+            RedshiftRoleCaller caller, BackendResponseCoordinator coordinator,
             BackendResponseCoordinator.Ticket ticket, CopyBackendSession copyBackend) throws IOException {
-        execute(client, backend, executeFrame, statement, s3Service, iamService, clusterAccountId, iamRoleArns,
+        execute(client, backend, executeFrame, statement, s3Service, iamService, caller,
                 coordinator, ticket, copyBackend, null);
     }
 
     static void execute(Socket client, Socket backend,
             PostgresWireDecoder.FrontendMessage executeFrame,
             CopyStatementParser.S3Statement statement, S3Service s3Service, IamService iamService,
-            String clusterAccountId, List<String> iamRoleArns, BackendResponseCoordinator coordinator,
+            RedshiftRoleCaller caller, BackendResponseCoordinator coordinator,
             BackendResponseCoordinator.Ticket ticket, CopyBackendSession copyBackend,
             RedshiftParquetWriter parquetWriter) throws IOException {
         BackendResponseCoordinator.GateResult gate;
@@ -45,11 +45,11 @@ final class ExtendedS3Exchange {
         try {
             failed = !switch (statement) {
                 case CopyStatementParser.S3CopyJobRun run -> runEtlCopy(client, backend, executeFrame, run,
-                        s3Service, iamService, clusterAccountId, iamRoleArns, coordinator, copyBackend, parquetWriter);
+                        s3Service, iamService, caller, coordinator, copyBackend, parquetWriter);
                 case CopyStatementParser.S3CopyFrom copy -> runEtlCopy(client, backend, executeFrame, copy,
-                        s3Service, iamService, clusterAccountId, iamRoleArns, coordinator, copyBackend, parquetWriter);
+                        s3Service, iamService, caller, coordinator, copyBackend, parquetWriter);
                 case CopyStatementParser.S3Unload unload -> runOwnedUnload(client, backend, executeFrame, unload,
-                        s3Service, iamService, clusterAccountId, iamRoleArns, coordinator, ticket, copyBackend, parquetWriter);
+                        s3Service, iamService, caller, coordinator, ticket, copyBackend, parquetWriter);
             };
         } catch (IOException | RuntimeException e) {
             closeQuietly(client);
@@ -62,7 +62,7 @@ final class ExtendedS3Exchange {
 
     private static boolean runOwnedUnload(Socket client, Socket backend,
             PostgresWireDecoder.FrontendMessage executeFrame, CopyStatementParser.S3Unload spec,
-            S3Service s3, IamService iam, String account, List<String> roles,
+            S3Service s3, IamService iam, RedshiftRoleCaller caller,
             BackendResponseCoordinator coordinator, BackendResponseCoordinator.Ticket ticket,
             CopyBackendSession copyBackend, RedshiftParquetWriter parquetWriter) throws IOException {
         OutputStream output = backend.getOutputStream();
@@ -108,7 +108,7 @@ final class ExtendedS3Exchange {
         S3CopySimulator.S3TransferException failure = null;
         try {
             try {
-                collector = S3CopySimulator.prepareUnload(spec, s3, iam, account, roles, parquetWriter);
+                collector = S3CopySimulator.prepareUnload(spec, s3, iam, caller, parquetWriter);
                 collector.columns(columns);
             } catch (S3CopySimulator.S3TransferException exception) {
                 failure = exception;
@@ -156,7 +156,7 @@ final class ExtendedS3Exchange {
 
     private static boolean runEtlCopy(Socket client, Socket backend,
             PostgresWireDecoder.FrontendMessage executeFrame, CopyStatementParser.S3Statement spec,
-            S3Service s3, IamService iam, String account, List<String> roles,
+            S3Service s3, IamService iam, RedshiftRoleCaller caller,
             BackendResponseCoordinator coordinator, CopyBackendSession copyBackend,
             RedshiftParquetWriter parquetWriter) throws IOException {
         OutputStream output = backend.getOutputStream();
@@ -174,7 +174,7 @@ final class ExtendedS3Exchange {
             throw unexpected(response, "COPY execution placeholder completion");
         }
         try {
-            long count = CopyEtlLoader.execute(copyBackend, spec, s3, iam, account, roles,
+            long count = CopyEtlLoader.execute(copyBackend, spec, s3, iam, caller,
                     coordinator.lastReadyStatus() != 'I', parquetWriter);
             forward(client, new PostgresWireDecoder.FrontendMessage('C',
                     ("COPY " + count + "\0").getBytes(StandardCharsets.UTF_8)));

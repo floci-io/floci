@@ -7,6 +7,9 @@ import io.floci.aws.core.common.PassedRoles.PassedRole;
 import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
@@ -206,9 +209,10 @@ class PassedRoleMembersTest {
     @TestFactory
     Stream<DynamicTest> everyMemberOfTheTableIsReadFromAJsonBody() {
         return PassedRoleMembers.table().members().entrySet().stream()
-                .flatMap(operation -> operation.getValue().stream().map(member -> DynamicTest.dynamicTest(
-                        operation.getKey() + " " + member.path(), () -> assertEquals(List.of(expected(member)),
-                                PassedRoles.of(operation.getKey(), json(body(member).toString()), LOOKUPS)))));
+                .flatMap(operation -> operation.getValue().stream().filter(member -> member.in() == null)
+                        .map(member -> DynamicTest.dynamicTest(operation.getKey() + " " + member.path(),
+                                () -> assertEquals(List.of(expected(member)), PassedRoles.of(operation.getKey(),
+                                        json(body(member).toString()), LOOKUPS)))));
     }
 
     @TestFactory
@@ -220,6 +224,49 @@ class PassedRoleMembersTest {
                                 () -> assertEquals(List.of(expected(member)),
                                         PassedRoles.of(operation.getKey(), form(formOf(member, value(member))),
                                                 LOOKUPS)))));
+    }
+
+    @TestFactory
+    Stream<DynamicTest> everyMemberOfTheTableCarriedOutsideTheBodyIsReadFromThereAlone() {
+        return PassedRoleMembers.table().members().entrySet().stream()
+                .flatMap(operation -> operation.getValue().stream().filter(member -> member.in() != null)
+                        .map(member -> DynamicTest.dynamicTest(operation.getKey() + " " + member.in(), () -> {
+                            assertEquals(List.of(expected(member)), located(member, value(member)));
+                            assertEquals(List.of(), located(member, "arn:aws:s3:::bucket"));
+                            // The body names no role of the operation's, whatever it holds under the member's name.
+                            assertEquals(List.of(), PassedRoles.of(operation.getKey(),
+                                    json(body(member).toString()), LOOKUPS));
+                        })));
+    }
+
+    @Test
+    void aRoleIsReadFromAHeaderAndAMalformedPlaceIsRefused() throws Exception {
+        Member header = locatedMember("^x-role-arn");
+        assertEquals(List.of(new PassedRole(ROLE, "svc.amazonaws.com")), located(header, ROLE));
+        assertThrows(IllegalStateException.class, () -> locatedMember("x-role-arn"));
+    }
+
+    private static Member locatedMember(String in) throws Exception {
+        return parse("{\"passing\":{\"action\":\"iam:PassRole\",\"serviceKey\":\"iam:PassedToService\"},"
+                + "\"operations\":{\"a:B\":{\"passedTo\":[\"svc\"],\"roles\":[{\"member\":\"RoleArn\",\"passedTo\":\"svc\","
+                + "\"in\":\"" + in + "\"}]}}}").members().get("a:B").getFirst();
+    }
+
+    /** The roles a request naming {@code value} where the member is carried, in its path, query or a header, passes. */
+    private static List<PassedRole> located(Member member, String value) {
+        String name = member.in().replaceAll("[{}?^]", "");
+        ContainerRequestContext request = json("{}");
+        UriInfo uri = mock(UriInfo.class);
+        MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
+        when(request.getUriInfo()).thenReturn(uri);
+        when(uri.getQueryParameters()).thenReturn(query);
+        if (member.in().startsWith("?")) {
+            query.putSingle(name, value);
+        } else if (member.in().startsWith("^")) {
+            when(request.getHeaderString(name)).thenReturn(value);
+        }
+        return PassedRoles.fromLocation(List.of(member), request,
+                member.in().startsWith("{") ? Map.of(name, value) : Map.of(), LOOKUPS);
     }
 
     @TestFactory

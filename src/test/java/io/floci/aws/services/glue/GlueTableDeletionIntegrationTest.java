@@ -1,5 +1,6 @@
 package io.floci.aws.services.glue;
 
+import io.floci.aws.testing.GlueCatalogFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -21,7 +22,7 @@ class GlueTableDeletionIntegrationTest {
 
     @Test
     void batchSizeValidationPrecedesDeletionAndAcceptsTheApiBoundaries() {
-        GlueCatalogPaginationTestSupport.withCatalog("814800000002", "batch_deletion_", (client, database) -> {
+        GlueCatalogFixtures.withCatalog("814800000002", "batch_deletion_", (client, database) -> {
             client.createTable(request -> request.databaseName(database).tableInput(input -> input.name("table_0")));
             List<String> oversized = IntStream.range(0, 101).mapToObj(index -> "table_" + index).toList();
 
@@ -53,7 +54,7 @@ class GlueTableDeletionIntegrationTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void deletionHidesArchivedVersionsAndAllowsFreshCreation(boolean batch) {
-        GlueCatalogPaginationTestSupport.withCatalog("814800000001", "table_deletion_", (client, database) -> {
+        GlueCatalogFixtures.withCatalog("814800000001", "table_deletion_", (client, database) -> {
             client.createTable(request -> request.databaseName(database)
                     .tableInput(input -> input.name("example").description("first")));
             client.updateTable(request -> request.databaseName(database)

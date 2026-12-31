@@ -45,6 +45,16 @@ class RequestEndpointsTest {
         verify(source).gatewayEndpoints(VPC, CLIENT, S3_GATEWAY);
     }
 
+    /** A request for no action, a CORS preflight, is routed as its service's: through the endpoint for it. */
+    @Test
+    void aRequestForNoActionIsRoutedThroughTheGatewayEndpointOfItsService() {
+        RequestEndpoints endpoints = endpoints(VPC, source(List.of(ENDPOINT)), null);
+
+        assertEquals(ENDPOINT, endpoints.routeTo(CONNECTION, "s3", "us-east-1").endpoint());
+        assertSame(CONNECTION, endpoints.routeTo(CONNECTION, null, "us-east-1"));
+        assertSame(CONNECTION, endpoints.route(CONNECTION, null, "us-east-1"));
+    }
+
     @Test
     void theEndpointsOwnerIsGivenItsOrganization() {
         RequestEndpoints endpoints = endpoints(VPC, source(List.of(ENDPOINT)),
@@ -90,14 +100,6 @@ class RequestEndpointsTest {
         GatewayEndpointSource source = source(List.of());
         assertSame(through, endpoints(VPC, source, null)
                 .route(through, "s3:GetObject", "us-east-1"));
-    }
-
-    @Test
-    void aClientIsInTheRegionOfItsVpcAndNoneOutsideOne() {
-        GatewayEndpointSource source = source(List.of());
-        assertEquals(Optional.of("us-east-1"), endpoints(VPC, source, null).clientRegion(CONNECTION));
-        assertEquals(Optional.empty(), endpoints(null, source, null).clientRegion(CONNECTION));
-        assertEquals(Optional.empty(), endpoints(VPC, source, null).clientRegion(null));
     }
 
     private static GatewayEndpointSource source(List<RequestEndpoint> found) {

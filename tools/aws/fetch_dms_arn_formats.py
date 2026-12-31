@@ -43,9 +43,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 PAGE = "https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Introduction.AWS.ARN.html"
 REFERENCE = "https://servicereference.us-east-1.amazonaws.com/v1/dms/dms.json"
@@ -235,12 +236,6 @@ def build(page: str, reference: str, examples: str = "", *recordings: str) -> di
         "arnFormats": arn_formats(said, document),
         "creates": create_answers(types, list(zip(wire_urls(), recordings)), (examples_url(), examples or "{}")),
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def examples_url() -> str:

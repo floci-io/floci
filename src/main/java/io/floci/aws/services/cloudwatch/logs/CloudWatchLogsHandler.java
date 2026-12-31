@@ -222,7 +222,10 @@ public class CloudWatchLogsHandler {
         if (!node.isArray() || StreamSupport.stream(node.spliterator(), false).anyMatch(n -> !n.isString())) {
             throw new AwsException("SerializationException", "logGroupIdentifiers must be a list of strings.", 400);
         }
-        String violation = SmithyValidationErrors.sizeOutOfRange("logGroupIdentifiers", node.size(), 1, 50);
+        CloudWatchLogsRequestShapes.LimitBounds bounds = CloudWatchLogsRequestShapes.memberBounds(
+                "DescribeLogGroups", "logGroupIdentifiers");
+        String violation = SmithyValidationErrors.sizeOutOfRange("logGroupIdentifiers", node.size(),
+                bounds.min(), bounds.max());
         if (violation != null) {
             throw SmithyValidationErrors.exception("InvalidParameterException", violation);
         }

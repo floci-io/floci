@@ -41,8 +41,7 @@ public class RekognitionStoredResourceArns implements StoredResourceArns {
     /**
      * {@inheritDoc}
      *
-     * <p>The tags of the caller's collection the ARN names, the ones it was created with; Rekognition keeps none on
-     * its other kinds.
+     * <p>The tags of the caller's collection the ARN names; Floci keeps none of Rekognition's other tagged kinds.
      */
     @Override
     public Map<String, String> storedTags(String arn) {

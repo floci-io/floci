@@ -1,0 +1,166 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_marketplace_discovery_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "BatchGetOffer": "BatchGetOfferInput",
+    "BatchGetProduct": "BatchGetProductInput",
+    "GetPrincipalOffer": "GetPrincipalOfferInput",
+    "GetPrincipalOfferTerms": "GetPrincipalOfferTermsInput",
+    "ListListingAttributes": "ListListingAttributesInput"
+  },
+  "shapes": {
+    "BatchGetOfferInput": {
+      "type": "structure",
+      "required": [
+        "requests"
+      ],
+      "members": {
+        "requests": "BatchGetOfferRequestEntryList"
+      }
+    },
+    "BatchGetOfferRequestEntry": {
+      "type": "structure",
+      "required": [
+        "offerId"
+      ],
+      "members": {
+        "locale": "Locale",
+        "offerId": "OfferId"
+      }
+    },
+    "BatchGetOfferRequestEntryList": {
+      "type": "list",
+      "min": 1,
+      "max": 25,
+      "member": "BatchGetOfferRequestEntry"
+    },
+    "BatchGetProductInput": {
+      "type": "structure",
+      "required": [
+        "requests"
+      ],
+      "members": {
+        "requests": "BatchGetProductRequestEntryList"
+      }
+    },
+    "BatchGetProductRequestEntry": {
+      "type": "structure",
+      "required": [
+        "productId"
+      ],
+      "members": {
+        "locale": "Locale",
+        "productId": "ProductId"
+      }
+    },
+    "BatchGetProductRequestEntryList": {
+      "type": "list",
+      "min": 1,
+      "max": 25,
+      "member": "BatchGetProductRequestEntry"
+    },
+    "GetPrincipalOfferInput": {
+      "type": "structure",
+      "required": [
+        "principalOfferId"
+      ],
+      "members": {
+        "locale": "Locale",
+        "principalOfferId": "PrincipalOfferId"
+      }
+    },
+    "GetPrincipalOfferTermsInput": {
+      "type": "structure",
+      "required": [
+        "principalOfferId"
+      ],
+      "members": {
+        "locale": "Locale",
+        "principalOfferId": "PrincipalOfferId",
+        "maxResults": "GetPrincipalOfferTermsInputMaxResultsInteger",
+        "nextToken": "NextToken"
+      }
+    },
+    "GetPrincipalOfferTermsInputMaxResultsInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 25
+    },
+    "ListListingAttributesInput": {
+      "type": "structure",
+      "required": [
+        "listingId",
+        "attributeTypes"
+      ],
+      "members": {
+        "locale": "Locale",
+        "listingId": "ListingId",
+        "attributeTypes": "ListingAttributeTypeList",
+        "maxResults": "MaxResults",
+        "nextToken": "NextToken"
+      }
+    },
+    "ListingAttributeType": {
+      "type": "string",
+      "enum": [
+        "CASE_STUDY",
+        "SPECIALIZATION_DETAIL",
+        "TRUST_CENTER_SOURCE",
+        "TRUST_CENTER_CERTIFICATION",
+        "TRUST_CENTER_DOCUMENT",
+        "TRUST_CENTER_CONTROL",
+        "TRUST_CENTER_FAQ",
+        "TRUST_CENTER_UPDATE"
+      ]
+    },
+    "ListingAttributeTypeList": {
+      "type": "list",
+      "min": 1,
+      "max": 10,
+      "member": "ListingAttributeType"
+    },
+    "ListingId": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[\\w\\-]+"
+    },
+    "Locale": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "[^;,]+(\\s*,\\s*[^;,]+){0,1}"
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "NextToken": {
+      "type": "string",
+      "min": 0,
+      "max": 8192,
+      "pattern": "[a-zA-Z0-9+/=]+"
+    },
+    "OfferId": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[\\w\\-]+"
+    },
+    "PrincipalOfferId": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[\\w\\-]+"
+    },
+    "ProductId": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[\\w\\-]+"
+    }
+  }
+}

@@ -5,9 +5,13 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.efs.model.CreateFileSystemRequest;
+import io.floci.aws.services.efs.model.CreateMountSessionRequest;
 import io.floci.aws.services.efs.model.CreateMountTargetRequest;
 import io.floci.aws.services.efs.model.IpAddressType;
+import io.floci.aws.services.efs.model.MountSession;
 import io.floci.aws.services.efs.model.MountTarget;
+import io.floci.aws.services.efs.model.PerformanceMode;
+import io.floci.aws.services.efs.model.PutAccountPreferencesRequest;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -272,5 +276,58 @@ class EfsServiceTest {
         // A stored mount target with no subnet would break the duplicate scan of the next create.
         service.createMountTarget(request("subnet-1", null), REGION);
         assertThrows(AwsException.class, () -> service.createMountTarget(request("subnet-1", null), REGION));
+    }
+
+    @Test
+    void aMountSessionIsInThePreferredZoneWhenTheFileSystemCanBe() {
+        assertEquals("use1-az2", sessionZone(fileSystemId, "use1-az2"));
+        assertEquals("use1-az1", sessionZone(fileSystemId, null));
+        // The preference is best effort: a zone EFS has no endpoint in gives one in another.
+        assertEquals("use1-az1", sessionZone(fileSystemId, "use1-az42"));
+
+        CreateFileSystemRequest oneZone = new CreateFileSystemRequest();
+        oneZone.setAvailabilityZoneName("us-east-1b");
+        String id = service.createFileSystem(oneZone, REGION).getFileSystemId();
+        assertEquals("use1-az2", sessionZone(id, "use1-az1"));
+    }
+
+    private String sessionZone(String id, String preferred) {
+        MountSession session = service.createMountSession(REGION, id, new CreateMountSessionRequest(preferred, null));
+        assertEquals(preferred, session.preferredAvailabilityZoneId());
+        return session.endpoints().getFirst().availabilityZoneId();
+    }
+
+    @Test
+    void aMountSessionIsRefusedWhereEfsOffersNone() {
+        assertSessionRefused("BadRequest", fileSystemId, new CreateMountSessionRequest(null, "EXTERNAL_NETWORK"));
+        assertSessionRefused("BadRequest", fileSystemId, new CreateMountSessionRequest("usw2-az1", null));
+        assertSessionRefused("FileSystemNotFound", "fs-00000000000000000", null);
+
+        CreateFileSystemRequest maxIo = new CreateFileSystemRequest();
+        maxIo.setPerformanceMode(PerformanceMode.maxIO);
+        assertSessionRefused("BadRequest", service.createFileSystem(maxIo, REGION).getFileSystemId(), null);
+
+        service.getFileSystem(REGION, fileSystemId).setLifeCycleState("updating");
+        assertSessionRefused("IncorrectFileSystemLifeCycleState", fileSystemId, null);
+    }
+
+    @Test
+    void aValueOutsideTheModelIsNamedInTheRefusal() {
+        assertEquals("1 validation error detected: Value 'other' at 'networkOrigin' failed to satisfy constraint: "
+                        + "Member must satisfy enum value set: [AWS_NETWORK, EXTERNAL_NETWORK]",
+                assertThrows(EfsException.class, () -> service.createMountSession(REGION, fileSystemId,
+                        new CreateMountSessionRequest(null, "other"))).getMessage());
+        assertEquals("1 validation error detected: Value 'other' at 'resourceIdType' failed to satisfy constraint: "
+                        + "Member must satisfy enum value set: [LONG_ID, SHORT_ID]",
+                assertThrows(EfsException.class, () -> service.putAccountPreferences(
+                        new PutAccountPreferencesRequest("other"))).getMessage());
+        assertEquals("1 validation error detected: Value null at 'resourceIdType' failed to satisfy constraint: "
+                        + "Member must not be null",
+                assertThrows(EfsException.class, () -> service.putAccountPreferences(null)).getMessage());
+    }
+
+    private void assertSessionRefused(String code, String id, CreateMountSessionRequest request) {
+        assertEquals(code, assertThrows(EfsException.class,
+                () -> service.createMountSession(REGION, id, request)).getErrorCode());
     }
 }

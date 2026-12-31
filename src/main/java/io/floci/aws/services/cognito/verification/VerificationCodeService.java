@@ -79,14 +79,25 @@ public final class VerificationCodeService {
     /** Issue a code with an identity that can safely withdraw only this issuance. */
     public IssuedCode issueTracked(String userPoolId, String username,
                                   VerificationCode.Purpose purpose, Duration ttl) {
+        return issueTracked(userPoolId, username, purpose, ttl, null);
+    }
+
+    /** Bind the recipient before the code becomes visible to a concurrent confirmation or resend. */
+    public String issueTo(String userPoolId, String username, VerificationCode.Purpose purpose, Duration ttl,
+                          String destination) {
+        return issueTracked(userPoolId, username, purpose, ttl, destination).code();
+    }
+
+    private IssuedCode issueTracked(String userPoolId, String username, VerificationCode.Purpose purpose,
+                                    Duration ttl, String destination) {
         String key = VerificationCode.storageKey(userPoolId, username, purpose);
         synchronized (lockFor(key)) {
-            return issueUnderLock(key, userPoolId, username, purpose, ttl);
+            return issueUnderLock(key, userPoolId, username, purpose, ttl, destination);
         }
     }
 
     private IssuedCode issueUnderLock(String key, String userPoolId, String username,
-                                      VerificationCode.Purpose purpose, Duration ttl) {
+                                      VerificationCode.Purpose purpose, Duration ttl, String destination) {
         Optional<VerificationCode> existing = store.get(key);
         if (existing.isPresent() && !existing.get().isConsumed()) {
             Duration since = Duration.between(existing.get().getIssuedAt(), clock.instant());
@@ -109,6 +120,7 @@ public final class VerificationCodeService {
         VerificationCode vc = new VerificationCode(
             userPoolId, username, purpose, hash, salt, now, now.plus(ttl), MAX_ATTEMPTS
         );
+        vc.setDestination(destination);
         store.put(key, vc);
         return new IssuedCode(code, hash);
     }
@@ -127,16 +139,30 @@ public final class VerificationCodeService {
      * <p>Concurrent calls for the same (poolId, username, purpose) key take turns, so a code
      * is redeemed once however many requests present it at the same moment, and every wrong
      * attempt counts.
+     *
+     * @return the destination recorded for the code, or null when it has none
      */
-    public void consume(String userPoolId, String username,
-                        VerificationCode.Purpose purpose, String code) {
+    public String consume(String userPoolId, String username,
+                          VerificationCode.Purpose purpose, String code) {
         String key = VerificationCode.storageKey(userPoolId, username, purpose);
         synchronized (lockFor(key)) {
-            consumeUnderLock(key, purpose, code);
+            return consumeUnderLock(key, purpose, code);
         }
     }
 
-    private void consumeUnderLock(String key, VerificationCode.Purpose purpose, String code) {
+    /** Records where the active code for the (pool, user, purpose) is being sent. */
+    public void bindDestination(String userPoolId, String username,
+                                VerificationCode.Purpose purpose, String destination) {
+        String key = VerificationCode.storageKey(userPoolId, username, purpose);
+        synchronized (lockFor(key)) {
+            store.get(key).ifPresent(code -> {
+                code.setDestination(destination);
+                store.put(key, code);
+            });
+        }
+    }
+
+    private String consumeUnderLock(String key, VerificationCode.Purpose purpose, String code) {
         VerificationCode vc = store.get(key).orElseThrow(() -> new VerificationCodeException(
             VerificationCodeException.Kind.NOT_FOUND,
             "Invalid verification code provided, please try again"));
@@ -180,6 +206,7 @@ public final class VerificationCodeService {
         } else {
             store.delete(key);
         }
+        return vc.getDestination();
     }
 
     private boolean retainsConsumedTombstone(VerificationCode.Purpose purpose) {

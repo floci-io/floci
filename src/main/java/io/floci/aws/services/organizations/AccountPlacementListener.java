@@ -18,4 +18,8 @@ public interface AccountPlacementListener {
      * closed account whose post-closure period has ended, in the sweep that removed it.
      */
     void accountPlacementChanged(String managementAccountId, String accountId);
+
+    /** {@code accountId} was created in the organization, after {@link #accountPlacementChanged} said so. */
+    default void accountCreated(String managementAccountId, String accountId) {
+    }
 }

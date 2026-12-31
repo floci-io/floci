@@ -24,8 +24,8 @@ import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.docker.RetryingTarCopier;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
@@ -98,8 +98,10 @@ class EmrReleaseImagesTest {
     private final HbaseDistribution hbase = mock(HbaseDistribution.class);
     private final PhoenixDistribution phoenix = mock(PhoenixDistribution.class);
     private final LivyDistribution livy = mock(LivyDistribution.class);
+    private final ZeppelinDistribution zeppelin = mock(ZeppelinDistribution.class);
+    private final OozieDistribution oozie = mock(OozieDistribution.class);
     private final EmrReleaseImages images = new EmrReleaseImages(lifecycle, containerBuilder, imageCache, config,
-            pig, sqoop, hbase, phoenix, livy);
+            pig, sqoop, hbase, phoenix, livy, zeppelin, oozie);
 
     @Test
     void aCopyPutsItsSourceUnderItsNameInItsFolderAndTezsGoodiesLinksLeadToTheHiveImagesCopy() throws IOException {
@@ -321,6 +323,111 @@ class EmrReleaseImagesTest {
         makesMissing("emr-spark-8.2.0", false, false, null, false, false, true);
 
         verifyNoInteractions(livy);
+    }
+
+    @Test
+    void anImageForAClusterWithZeppelinDownloadsZeppelinsServerWithFlocisCommand() throws IOException {
+        Path zeppelinDownload = emptyDownload("floci-zeppelin-");
+        when(zeppelin.identity()).thenReturn("zeppelin z");
+        when(zeppelin.download()).thenReturn(zeppelinDownload);
+        copiedInto = new ArrayList<>();
+
+        makesMissing("emr-7.5.0", ReleaseImages.Contents.HADOOP.withZeppelin(true));
+
+        verify(zeppelin).download();
+        // The download goes once the image is made of it.
+        assertFalse(Files.exists(zeppelinDownload));
+        // Floci's command for the server goes beside Zeppelin's launchers, and runs.
+        byte[] command = copiedInto.stream().filter(archive -> archive.getKey().equals(EmrZeppelin.COMMAND_FOLDER))
+                .findFirst().orElseThrow().getValue();
+        assertEquals(List.of(EmrZeppelin.COMMAND_NAME + " = " + EmrZeppelin.SERVER_COMMAND), entries(command));
+        try (TarArchiveInputStream in = new TarArchiveInputStream(new ByteArrayInputStream(command))) {
+            assertEquals(0755, in.getNextEntry().getMode() & 0777);
+        }
+        // An image with Zeppelin is another than one without.
+        ArgumentCaptor<String> tags = ArgumentCaptor.forClass(String.class);
+        images.image("emr-7.5.0", SPARK, HIVE, ReleaseImages.Contents.HADOOP);
+        verify(lifecycle, times(2)).commit(eq("target"), anyString(), tags.capture(), anyString(), any());
+        assertNotEquals(tags.getAllValues().get(0), tags.getAllValues().get(1));
+        verify(zeppelin).identity();
+    }
+
+    @Test
+    void zeppelinIsNotDownloadedForAReleaseOfTheRuntimeForApacheSpark() {
+        makesMissing("emr-spark-8.2.0", ReleaseImages.Contents.HADOOP.withZeppelin(true));
+
+        verifyNoInteractions(zeppelin);
+    }
+
+    @Test
+    void anImageForAClusterWithOozieConvertsBigtopsPackagesInTheReleasesImageAndAddsFlocisCommand()
+            throws IOException {
+        Path clientPackage = emptyDownload("floci-oozie-client-");
+        Path serverPackage = emptyDownload("floci-oozie-");
+        Path clientArchive = emptyDownload("floci-oozie-client-archive-");
+        Path serverArchive = emptyDownload("floci-oozie-archive-");
+        when(oozie.identity()).thenReturn("oozie o\noozie-client c");
+        when(oozie.downloadClient()).thenReturn(clientPackage);
+        when(oozie.downloadServer()).thenReturn(serverPackage);
+        // Each converted in a container of the release's EMR Serverless image, labelled as the image's own are.
+        when(oozie.convert(eq(lifecycle), eq("sha256:spark"), argThat(labels -> labels.containsValue("emr")),
+                eq(clientPackage))).thenReturn(clientArchive);
+        when(oozie.convert(eq(lifecycle), eq("sha256:spark"), argThat(labels -> labels.containsValue("emr")),
+                eq(serverPackage))).thenReturn(serverArchive);
+        copiedInto = new ArrayList<>();
+
+        makesMissing("emr-7.5.0", ReleaseImages.Contents.HADOOP.withOozie(true));
+
+        // The packages and their archives go once the image is made of them.
+        for (Path download : List.of(clientPackage, serverPackage, clientArchive, serverArchive)) {
+            assertFalse(Files.exists(download), download.toString());
+        }
+        // What Oozie runs from goes in at the image's root, with the link to the configuration its command writes.
+        byte[] root = copiedInto.stream().filter(archive -> archive.getKey().equals("/")).findFirst().orElseThrow()
+                .getValue();
+        assertEquals(List.of("etc/oozie/conf -> " + EmrOozie.CONF), entries(root));
+        // Floci's command for the server goes beside Oozie's launchers, and runs.
+        byte[] command = copiedInto.stream().filter(archive -> archive.getKey().equals(EmrOozie.COMMAND_FOLDER))
+                .findFirst().orElseThrow().getValue();
+        assertEquals(List.of(EmrOozie.COMMAND_NAME + " = " + EmrOozie.SERVER_COMMAND), entries(command));
+        try (TarArchiveInputStream in = new TarArchiveInputStream(new ByteArrayInputStream(command))) {
+            assertEquals(0755, in.getNextEntry().getMode() & 0777);
+        }
+        // An image with Oozie is another than one without.
+        ArgumentCaptor<String> tags = ArgumentCaptor.forClass(String.class);
+        images.image("emr-7.5.0", SPARK, HIVE, ReleaseImages.Contents.HADOOP);
+        verify(lifecycle, times(2)).commit(eq("target"), anyString(), tags.capture(), anyString(), any());
+        assertNotEquals(tags.getAllValues().get(0), tags.getAllValues().get(1));
+        verify(oozie).identity();
+    }
+
+    @Test
+    void oozieIsNotDownloadedForAReleaseOfTheRuntimeForApacheSpark() {
+        makesMissing("emr-spark-8.2.0", ReleaseImages.Contents.HADOOP.withOozie(true));
+
+        verifyNoInteractions(oozie);
+    }
+
+    @Test
+    void anOoziePackageTheImageCannotConvertTakesTheOtherDownloadsWithIt() throws IOException {
+        Path clientPackage = emptyDownload("floci-oozie-client-");
+        Path serverPackage = emptyDownload("floci-oozie-");
+        Path clientArchive = emptyDownload("floci-oozie-client-archive-");
+        when(oozie.identity()).thenReturn("oozie o\noozie-client c");
+        when(oozie.downloadClient()).thenReturn(clientPackage);
+        when(oozie.downloadServer()).thenReturn(serverPackage);
+        when(oozie.convert(any(), anyString(), any(), eq(clientPackage))).thenReturn(clientArchive);
+        when(oozie.convert(any(), anyString(), any(), eq(serverPackage)))
+                .thenThrow(new IOException("Could not convert oozie.rpm: rpm2cpio: not found"));
+
+        UncheckedIOException failed = assertThrows(UncheckedIOException.class,
+                () -> makesMissing("emr-7.5.0", ReleaseImages.Contents.HADOOP.withOozie(true)));
+
+        assertEquals("Could not convert oozie.rpm: rpm2cpio: not found", failed.getMessage());
+        for (Path download : List.of(clientPackage, serverPackage, clientArchive)) {
+            assertFalse(Files.exists(download), download.toString());
+        }
+        verify(lifecycle, never()).commit(anyString(), anyString(), anyString(), anyString(), any());
     }
 
     @Test
@@ -688,7 +795,8 @@ class EmrReleaseImagesTest {
         when(lifecycle.getDockerClient()).thenReturn(daemon);
         when(containerBuilder.resolveImage(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
         EmrReleaseImages cached = new EmrReleaseImages(lifecycle, containerBuilder,
-                new ImageCacheService(daemon, cacheConfig), config, pig, sqoop, hbase, phoenix, livy);
+                new ImageCacheService(daemon, cacheConfig), config, pig, sqoop, hbase, phoenix, livy,
+                zeppelin, oozie);
 
         cached.image("emr-7.5.0", SPARK, HIVE, true, false);
         tags.put(HIVE, "sha256:newer-hive");

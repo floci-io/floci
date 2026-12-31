@@ -42,6 +42,9 @@ class OrganizationsIntegrationTest {
 
     private static final String TAG_POLICY_CONTENT =
             "{\"tags\":{\"CostCenter\":{\"tag_key\":{\"@@assign\":\"CostCenter\"}}}}";
+    // The same policy as DescribeEffectivePolicy answers it: resolved, so without the inheritance operators.
+    private static final String EFFECTIVE_TAG_POLICY_CONTENT =
+            "{\"tags\":{\"CostCenter\":{\"tag_key\":\"CostCenter\"}}}";
     private static final String SCP_CONTENT =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":\"ec2:*\",\"Resource\":\"*\"}]}";
 
@@ -156,7 +159,9 @@ class OrganizationsIntegrationTest {
             .statusCode(200)
             .body("Policies.Id", hasItem("p-FullAWSAccess"))
             .body("Policies.find { it.Id == 'p-FullAWSAccess' }.AwsManaged", equalTo(true))
-            .body("Policies.find { it.Id == 'p-FullAWSAccess' }.Name", equalTo("FullAWSAccess"));
+            .body("Policies.find { it.Id == 'p-FullAWSAccess' }.Name", equalTo("FullAWSAccess"))
+            .body("Policies.find { it.Id == 'p-FullAWSAccess' }.Arn",
+                    equalTo(ManagedPolicyArns.FULL_AWS_ACCESS));
     }
 
     // ──────────────────────────── Organizational units ────────────────────────────
@@ -622,7 +627,7 @@ class OrganizationsIntegrationTest {
             .body("EffectivePolicy.PolicyType", equalTo("TAG_POLICY"))
             .body("EffectivePolicy.TargetId", equalTo(memberAccountId))
             .body("EffectivePolicy.LastUpdatedTimestamp", notNullValue())
-            .body("EffectivePolicy.PolicyContent", equalTo(TAG_POLICY_CONTENT));
+            .body("EffectivePolicy.PolicyContent", equalTo(EFFECTIVE_TAG_POLICY_CONTENT));
     }
 
     @Test

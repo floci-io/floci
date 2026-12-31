@@ -136,8 +136,10 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
         }
         Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
         JsonNode resolved = props == null ? MAPPER.createObjectNode() : ctx.engine().resolveNodeOmittingNoValue(props);
-        String application = required(resolved, "ApplicationName");
-        String serviceRole = required(resolved, "ServiceRoleArn");
+        String application = CfnPropertyTypes.requireText("ApplicationName",
+                JsonNodes.asText(resolved.path("ApplicationName"), null));
+        String serviceRole = CfnPropertyTypes.requireText("ServiceRoleArn",
+                JsonNodes.asText(resolved.path("ServiceRoleArn"), null));
         String configName = ctx.resolveOptionalWritten(resolved, "DeploymentConfigName");
         String explicitName = ctx.resolveOptionalWritten(resolved, "DeploymentGroupName");
         Map<String, Object> fields = fields(resolved);
@@ -214,9 +216,7 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
         codeDeployService.replaceDeploymentGroupSettings(region, application, name,
                 JsonNodes.asText(group.path("deploymentConfigName"), null),
                 JsonNodes.asText(group.path("serviceRoleArn"), null), fields);
-        List<String> touched = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
-        reconcileTags(codeDeployService.deploymentGroupArn(region, application, name), touched,
+        reconcileTags(codeDeployService.deploymentGroupArn(region, application, name), Ec2Tags.touchedKeys(snapshot),
                 CfnRollback.snapshotTags(snapshot));
     }
 
@@ -252,14 +252,6 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
             throw new IllegalStateException("Invalid stored " + APPLICATIONS_ATTR + " on " + resource.getLogicalId(), e);
         }
         return applications;
-    }
-
-    private static String required(JsonNode props, String name) {
-        JsonNode value = props.get(name);
-        if (value == null || value.isNull() || JsonNodes.asText(value).isBlank()) {
-            throw CfnPropertyTypes.modelValidation("#: required key [" + name + "] not found)");
-        }
-        return JsonNodes.asText(value);
     }
 
     private static Map<String, Object> fields(JsonNode props) {

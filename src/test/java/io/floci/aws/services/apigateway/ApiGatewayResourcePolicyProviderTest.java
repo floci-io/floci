@@ -109,11 +109,16 @@ class ApiGatewayResourcePolicyProviderTest {
                 statement.path("Resource").asString());
     }
 
+    /**
+     * An API that does not exist supplies nothing, and one without a policy supplies its owner with no document, so
+     * another account's call on it is judged across accounts, where nothing grants it.
+     */
     @Test
-    void anApiWithoutAPolicyOrThatDoesNotExistSuppliesNone() {
+    void anApiWithoutAPolicySuppliesItsOwnerAndOneThatDoesNotExistNothing() {
         assertTrue(provider.getResourcePolicies("execute-api", CALL).isEmpty());
         store(REGION, " ");
-        assertTrue(provider.getResourcePolicies("execute-api", CALL).isEmpty());
+        assertEquals(List.of(new ResourcePolicy(null, OWNER)),
+                provider.getResourcePolicies("execute-api", CALL));
     }
 
     @Test

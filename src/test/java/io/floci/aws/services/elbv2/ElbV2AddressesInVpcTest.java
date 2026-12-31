@@ -268,6 +268,27 @@ class ElbV2AddressesInVpcTest {
     }
 
     @Test
+    void replacingTheCertificateRestoresAnUnservedTlsListenerOnEachNode() {
+        LoadBalancer lb = createLoadBalancer("saved", "network");
+        Listener listener = service.createListener(REGION, lb.getLoadBalancerArn(), "TLS", 8443, null,
+                List.of("old"), List.of(), List.of(), Map.of());
+        String arn = listener.getListenerArn();
+        // Older versions could persist a TLS listener without a default certificate.
+        listener.setDefaultCertificate(null);
+        addresses.stopManagedContainers();
+        doAnswer(call -> listener.getDefaultCertificate() == null ? -1 : dedicatedPorts.get(arn))
+                .when(dataPlane).dedicatedPort(eq(arn), any());
+        service.restorePersistedRuntime();
+        assertEquals(List.of(), forwardsOf(lb, "subnet-a"));
+
+        service.modifyListener(REGION, arn, null, null, null, List.of("replacement"), null, null);
+
+        for (String subnet : SUBNETS) {
+            assertEquals(List.of(new VpcAddressRelays.Forward(8443, dedicatedPorts.get(arn))), forwardsOf(lb, subnet));
+        }
+    }
+
+    @Test
     void aRestartServesEachNodeAgainAtTheAddressItHad() {
         LoadBalancer lb = createLoadBalancer("web", "application");
         Listener listener = createListener(lb, "HTTP", 80);

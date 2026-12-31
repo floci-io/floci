@@ -1,9 +1,9 @@
 package io.floci.aws.testing;
 
 import com.github.dockerjava.api.DockerClient;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.eks.EksClusterManager;
 import io.floci.aws.services.eks.model.Cluster;
+import io.floci.core.docker.ContainerExec;
 
 import java.time.Duration;
 import java.time.Instant;

@@ -11,7 +11,6 @@ import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
@@ -20,11 +19,12 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ExecInput;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerExec;
+import io.floci.core.docker.RetryingTarCopier;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -1151,6 +1151,13 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * {@code EXECUTE} grants, and a renamed built-in called directly still runs PostgreSQL's own check against its
      * caller.
      *
+     * <p>While other sessions change the catalog, {@code pg_create_logical_replication_slot} can return with the
+     * transaction's resource owner current instead of its caller's, and a SQL function that called it then fails
+     * with "snapshot reference is not owned by resource owner TopTransaction". So the functions reach that
+     * built-in through {@code floci_guarded_pg_create_logical_replication_slot}, a PL/pgSQL function with the
+     * built-in's {@code EXECUTE} grants that calls it inside a subtransaction, which keeps its caller's resource
+     * owner. In a database an earlier Floci wrapped without it, the functions are changed to call it.
+     *
      * <p>Run as a superuser in one database; it does nothing where the built-ins are already wrapped, and two runs
      * in one database at once are serialized by a transaction-level advisory lock, waited for at most five seconds.
      */
@@ -1166,10 +1173,14 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                     physical text;
                     grantee oid;
                     grantable boolean;
+                    guarded text;
+                    definition text;
                 BEGIN
                     PERFORM pg_advisory_xact_lock(7380442993616419);
                     IF NOT EXISTS (SELECT FROM pg_proc WHERE proname = 'pg_create_logical_replication_slot'
-                            AND pronamespace = 'pg_catalog'::regnamespace AND prolang = 12) THEN
+                                AND pronamespace = 'pg_catalog'::regnamespace AND prolang = 12)
+                            AND EXISTS (SELECT FROM pg_proc WHERE pronamespace = 'pg_catalog'::regnamespace
+                                AND proname = 'floci_guarded_pg_create_logical_replication_slot') THEN
                         RETURN;
                     END IF;
                     CREATE OR REPLACE FUNCTION floci_slot_native() RETURNS boolean
@@ -1247,6 +1258,37 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                                     CASE WHEN grantable THEN ' WITH GRANT OPTION' ELSE '' END);
                             END LOOP;
                         END IF;
+                    END LOOP;
+                    SELECT p.pronargs, oidvectortypes(p.proargtypes) AS types,
+                            coalesce(p.proacl, acldefault('f', p.proowner)) AS acl
+                        INTO STRICT builtin FROM pg_proc p
+                        WHERE p.proname = 'floci_pg_create_logical_replication_slot'
+                          AND p.pronamespace = 'pg_catalog'::regnamespace AND p.prolang = 12;
+                    guarded := format('pg_catalog.floci_guarded_pg_create_logical_replication_slot(%s)', builtin.types);
+                    SELECT string_agg('$' || n, ', ' ORDER BY n) INTO arguments
+                        FROM generate_series(1, builtin.pronargs) n;
+                    EXECUTE format('CREATE FUNCTION %s RETURNS TABLE (slot_name name, lsn pg_lsn) LANGUAGE plpgsql'
+                            || ' SET search_path = pg_catalog, pg_temp AS %L', guarded,
+                        format('BEGIN RETURN QUERY SELECT * FROM floci_pg_create_logical_replication_slot(%s);'
+                            -- The handler is what gives the block its subtransaction.
+                            || ' EXCEPTION WHEN OTHERS THEN RAISE; END', arguments));
+                    EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', guarded);
+                    FOR grantee, grantable IN
+                        SELECT a.grantee, a.is_grantable FROM aclexplode(builtin.acl) a
+                        WHERE a.privilege_type = 'EXECUTE'
+                    LOOP
+                        EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %s%s', guarded,
+                            CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE grantee::regrole::text END,
+                            CASE WHEN grantable THEN ' WITH GRANT OPTION' ELSE '' END);
+                    END LOOP;
+                    -- Replacing a function keeps its grants.
+                    FOR definition IN
+                        SELECT replace(pg_get_functiondef(p.oid), ' floci_pg_create_logical_replication_slot(',
+                            ' floci_guarded_pg_create_logical_replication_slot(')
+                        FROM pg_proc p WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname IN (
+                            'pg_create_logical_replication_slot', 'floci_member_pg_create_logical_replication_slot')
+                    LOOP
+                        EXECUTE definition;
                     END LOOP;
                 END
                 $floci$;
@@ -2069,11 +2111,13 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 #!/bin/sh
                 # usage: floci-mysql-dump.sh <client> <dump> <user> <dump flags> <account clause> <role filter>
                 # The password arrives in MYSQL_PWD. Names are read one per line, so the client
-                # escapes a newline in one as \\n (batch mode without -r) and unesc restores it.
+                # escapes a newline in one as \\n (batch mode without -r) and unesc restores it. A statement
+                # carries names the instance's users chose, so the client reads it in binary mode, with its
+                # client commands off, as the restore does.
                 set -ef
                 C="$1"; D="$2"; U="$3"; FLAGS="$4"; ACCOUNT_CLAUSE="$5"; ROLE_FILTER="$6"
-                SQL() { "$C" -h127.0.0.1 --protocol=TCP -u"$U" -N -B -r -e "$1"; }
-                NAMES() { "$C" -h127.0.0.1 --protocol=TCP -u"$U" -N -B -e "$1"; }
+                SQL() { "$C" --binary-mode -h127.0.0.1 --protocol=TCP -u"$U" -N -B -r -e "$1"; }
+                NAMES() { "$C" --binary-mode -h127.0.0.1 --protocol=TCP -u"$U" -N -B -e "$1"; }
                 # Sets R to the name in $1 with its escapes undone; the dot keeps a trailing newline.
                 unesc() { R=$(printf '%b.' "$1"); R=${R%.}; }
                 # Exit 2: the server does not accept the master user over TCP yet. Past this point a
@@ -2134,7 +2178,12 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 # Exit 2 means the server is not up: the caller retries, and needs the dump.
                 trap 'rc=$?; [ "$rc" = 2 ] || rm -f /tmp/dump.sql' EXIT
                 "$C" -h127.0.0.1 --protocol=TCP -u"$U" -e "SELECT 1" >/dev/null 2>&1 || exit 2
-                "$C" -h127.0.0.1 --protocol=TCP -u"$U" < /tmp/dump.sql || exit 1
+                # The replay runs in binary mode, which every MySQL (5.6.3) and MariaDB (10.0) client has:
+                # for input it reads from a file or a pipe, every client command but DELIMITER and \\C (and
+                # MariaDB's \\-, which turns its sandbox on) is off, so a line such as \\! is refused as an
+                # unknown command, or sent to the server as SQL, rather than run in the container. A client
+                # without the option fails the restore here.
+                "$C" --binary-mode -h127.0.0.1 --protocol=TCP -u"$U" < /tmp/dump.sql || exit 1
                 """;
     }
 

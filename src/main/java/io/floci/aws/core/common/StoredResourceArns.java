@@ -85,7 +85,8 @@ import java.util.Optional;
  * name names, whose id it minted, and the tags of an event integration or a data integration; AWS IoT, for the tags
  * of a policy, a topic rule, an authorizer, a domain configuration, a package or a package version, and the domain
  * configuration a name names, whose id it minted; AWS Marketplace, for the tags of a catalog entity, a change set or
- * a deployment parameter); looked up lazily
+ * a deployment parameter; AWS Amplify, for the tags of an app, a branch or a webhook; Amplify Gen 3, for the tags of an
+ * app, an environment, a deployment, a domain, a network connector or an integration); looked up lazily
  * by {@code ResourceArnBuilder} and {@code IamConditionContextResolver} through {@code Instance<StoredResourceArns>}
  * for the namespace a request or an ARN is of, so IAM never depends on that service directly.</p>
  *
@@ -106,6 +107,16 @@ public interface StoredResourceArns {
      * type is not one it finds.
      */
     Optional<String> find(String type, List<String> names, String region);
+
+    /**
+     * Whether the service holds the resource of the type whose ARN gives its format's variables {@code values}, in the
+     * account and Region they name: of the ways an ARN of a type with two variables that may each hold a {@code /}
+     * splits (an Elastic Beanstalk application version's {@code applicationversion/a/b/c}), the one naming what the
+     * service holds. False by default, which leaves such an ARN unsplit.
+     */
+    default boolean holds(String type, Map<String, String> values) {
+        return false;
+    }
 
     /**
      * The resource resolved by an ARN in its own account and Region, without substituting the caller's
@@ -130,12 +141,31 @@ public interface StoredResourceArns {
     }
 
     /**
-     * The ARN the caller's thing named by {@code value} in {@code member}, as the table writes the member's path,
-     * records in {@code described}, as botocore names that member of the description an operation answers with of
-     * it (an SQS message move task, by its {@code TaskHandle}: its {@code SourceArn}, the queue it moves messages out
-     * of); empty when there is no such thing, it records nothing there, or the member is not one it reads.
+     * The ARN of the resource the caller's thing named by {@code value} in {@code member}, as the table writes the
+     * member's path, records in {@code described}, as botocore names that member of the description an operation
+     * answers with of it, holding the resource's ARN or naming it (an SQS message move task, by its
+     * {@code TaskHandle}: its {@code SourceArn}, the queue it moves messages out of; an EC2 peering connection, by its
+     * {@code VpcPeeringConnectionId}: its {@code AccepterVpcInfo}, the accepter VPC); empty when there is no such
+     * thing, it records nothing there, the request ({@code request}, its JSON body, null for a form) does not use it,
+     * or the member is not one it reads.
      */
-    default Optional<String> described(String member, String value, String described, String region) {
+    default Optional<String> described(String member, String value, String described, JsonNode request,
+                                       String region) {
+        return Optional.empty();
+    }
+
+    /**
+     * The ARN of the resource the caller's thing named by {@code value}, the value a request gives the condition key
+     * {@code key}, records in {@code described}, as botocore names that member of the description an operation
+     * answers with of it, which the request uses by default ({@link RequestResourceMembers.KeyDefault}): an SES
+     * sending identity, by the From address of a send naming no configuration set, records the default
+     * {@code ConfigurationSetName} the send uses, which a delegate sender's send, or one whose raw message names a set
+     * of its own, does not use. {@code request} holds only the request's members naming the thing instead, and the raw
+     * message whose headers stand in for them, as the table gives them for its operation. Empty when there is no such
+     * thing, it records nothing there, the request does not use it, or {@code described} is not a member it reads.
+     */
+    default Optional<String> describedByKey(String key, String value, String described, SentRequest request,
+                                            String region) {
         return Optional.empty();
     }
 
@@ -161,9 +191,33 @@ public interface StoredResourceArns {
     }
 
     /**
+     * The account holding the service's resource of {@code type} under {@code id} in the Region, which a request naming
+     * that resource by its id acts on whatever account the request claims (the accepter VPC of a peering connection,
+     * whatever {@code PeerOwnerId} says): the caller's where it holds one. Empty when no account holds it, or the
+     * service does not say.
+     */
+    default Optional<String> heldAccount(String type, String id, String region) {
+        return Optional.empty();
+    }
+
+    /**
+     * As {@link #recordedValues}, for the resource at {@code arn} this service found of {@code type} by the values
+     * {@code names} a request gives in {@code members} ({@link #findByMembers}): what the one it found records, where
+     * the ARN it answered with may name another as well (a DB instance found by its resource ID and kept only by the
+     * automated backup retained after its deletion, whose ARN a live instance of the same name may hold now). By
+     * default the record of {@code arn}.
+     */
+    default Map<String, List<String>> foundRecordedValues(String arn, String type, List<String> members,
+                                                          List<String> names, String region,
+                                                          Collection<String> recorded) {
+        return recordedValues(arn, recorded);
+    }
+
+    /**
      * As {@link #recorded}, for several members of one resource, each of which may hold a list of values (an EKS
      * access entry's {@code kubernetesGroups}): each value the resource records in each member, in its order, by
-     * member, a member it records nothing in left out. A service reads the resource once for all of them, so the
+     * member, a member it records nothing in left out, and one it records without knowing its value (a record kept
+     * before its service kept that member) holding none. A service reads the resource once for all of them, so the
      * values are of one version of it; by default each value {@link #heldRecord} holds in each member, as botocore
      * names it ({@link RecordMembers#values}), else what {@link #recorded} gives each member.
      */
@@ -195,66 +249,14 @@ public interface StoredResourceArns {
     }
 
     /**
-     * The launches a request of the operation makes from things of the type it names, where the table checks what
-     * they take from them as another action ({@code inheritedAs}: a fleet's, one for each override of each of its
-     * configs, or for the config where it has none), each with the values the request gives the members naming its
-     * thing, by each one's own name, as {@link #parameters} takes them, and what it takes from the caller's thing of
-     * that name in the Region beside the parameters the request gives it, as the service's handler applies both, as
-     * {@link #parameters} gives them; and the resources it uses and makes beside them, as {@link #used} and
-     * {@link #made} give a request's, as a request of the action it is checked as would. Read without changing what the
-     * service holds. A launch from a thing there is no such resource of is left out; none for another operation or
-     * type, or where the service does not say.
+     * What a request of the operation whose own parameters are {@code request} (its Query parameters, by name) makes
+     * and uses in the Region, as the service's handler says while serving it as a dry run ({@link PlannedResources}):
+     * each record it would store, as it would store it, each it holds that it would use, and each launch it makes
+     * from a thing it names. Read without storing what the request makes. {@link PlannedResources.Plan#NONE} where the
+     * service does not say.
      */
-    default List<Launch> launches(String operation, String type, Map<String, String> request, String region) {
-        return List.of();
-    }
-
-    /**
-     * A launch {@link #launches} gives: the values the request names its thing by, what it takes from that thing, and
-     * by type, the resources it uses beside those ({@code used}, as {@link #used} gives them: a fleet's launch's
-     * network interface, the {@code default} security group it takes, the volumes its image and its template give it)
-     * and those of them it makes, as the service will hold them ({@code made}, as {@link #made} gives them).
-     */
-    record Launch(Map<String, String> names, JsonNode parameters, Map<String, List<Used>> used,
-                  Map<String, List<Object>> made) {
-
-        /** A launch using nothing beside what it takes. */
-        public Launch(Map<String, String> names, JsonNode parameters) {
-            this(names, parameters, Map.of(), Map.of());
-        }
-    }
-
-    /**
-     * The caller's resources of the type in the Region that the operation uses for a request whose own parameters are
-     * {@code request} (its Query parameters, by name), as the service's handler applies it, where the table reads the
-     * type so ({@code used}): a type the Service Authorization Reference requires in one of the action's scenarios,
-     * which the request's shape decides. Each is given by its id, which the reader puts in the type's ARN format from
-     * the table, as {@link Used#made} for one the operation makes, whose id is open. Read without changing what the
-     * service holds. Empty where the operation uses none beyond those the request names, or the service does not say.
-     */
-    default List<Used> used(String operation, String type, Map<String, String> request, String region) {
-        return List.of();
-    }
-
-    /**
-     * A resource {@link #used} gives: the id its type's ARN format names it by, null for one the operation makes.
-     */
-    record Used(String id) {
-
-        /** A resource the operation makes, which has no id until it is made. */
-        public static Used made() {
-            return new Used(null);
-        }
-    }
-
-    /**
-     * The resources of the type the operation makes for a request whose own parameters are {@code request}, each as the
-     * service will hold it once made, so that a check on the type's ARN with its id open ({@code volume/*}) reads the
-     * resource keys each will hold, as it reads a held resource's. Read without changing what the service holds. Empty
-     * where the operation makes none of the type, or the service does not say.
-     */
-    default List<Object> made(String operation, String type, Map<String, String> request, String region) {
-        return List.of();
+    default PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
+        return PlannedResources.Plan.NONE;
     }
 
     /**
@@ -338,6 +340,23 @@ public interface StoredResourceArns {
      */
     default boolean usable(String arn) {
         return true;
+    }
+
+    /**
+     * The error the service refuses to act on the resource {@code arn} names with, one {@link #usable} is false for: a
+     * disabled KMS key's {@code DisabledException}. Empty for a usable resource, and where the service gives none.
+     */
+    default Optional<AwsException> unusableError(String arn) {
+        return Optional.empty();
+    }
+
+    /**
+     * The error the service answers a request on {@code name} with where {@link #findInAccount} finds no resource of
+     * {@code type} under it: KMS's {@code NotFoundException} for a key it has deleted. Empty where the service gives
+     * none.
+     */
+    default Optional<AwsException> missingError(String type, String name, String account, String region) {
+        return Optional.empty();
     }
 
     /**

@@ -182,11 +182,11 @@ final class SesServiceTestBuilder {
     }
 
     SesService build() {
-        contactService = new SesContactService(contactListStore, contactStore, clock);
-        suppressionService = new SesSuppressionService(suppressionStore, accountSuppressionStore,
-                new InMemoryStorage<>());
         configSetService = new SesConfigurationSetService(configSetStore, mock(SesEventPublisher.class),
                 new RegionResolver("us-east-1", "000000000000"));
+        contactService = new SesContactService(contactListStore, contactStore, configSetService, clock);
+        suppressionService = new SesSuppressionService(suppressionStore, accountSuppressionStore,
+                new InMemoryStorage<>());
         identityService = new SesIdentityService(identityStore, route53Service, clock);
         sentEmailService = new SesSentEmailService(emailStore);
         cvetService = new SesCvetService(cvetStore);
@@ -203,6 +203,7 @@ final class SesServiceTestBuilder {
                 new SesPolicyService(policyStore, objectMapper),
                 cvetService,
                 new SesTenantService(tenantStore, tenantAssociationStore, clock, new SecureRandom()),
+                new SesMultiRegionEndpointService(new InMemoryStorage<>(), clock, new SecureRandom()),
                 certificateService,
                 accountService,
                 smtpRelay);

@@ -152,6 +152,9 @@ from [floci-core](https://github.com/floci-io/floci-core), the library every Flo
 builds on. Fix a bug in those classes there, not with a local copy; floci-aws keeps only its own
 side (`core/storage/`: account and Region scoping, its settings and the factory producer).
 
+Before you write infrastructure code, look for it there. [AGENTS.md](AGENTS.md#shared-code-floci-core) says what to
+do when floci-core has it, will have it in its next release, or does not have it yet.
+
 ## Code Style
 
 [AGENTS.md](AGENTS.md#code-style) carries the full list. The rules worth knowing
@@ -188,7 +191,7 @@ you add or change; leave unrelated cleanups for their own PR.
 5. Register a `ServiceDescriptor` in `ResolvedServiceCatalog`. This is the only registration point: `ServiceRegistry` reads the catalog and has no registration API
 6. Add `floci.services.<key>.enabled` to both `src/main/resources/application.yml` and `src/test/resources/application.yml`
 7. Wire controller/handler dispatch for the service (JSON 1.1 handlers are injected into `AwsJson11Controller`)
-8. Obtain storage through `StorageFactory` and implement `Resettable`; list any static `Random` or `SecureRandom` field under `--initialize-at-run-time` in `application.yml`
+8. Obtain storage through `StorageFactory` and implement `Resettable`; list any static `Random` or `SecureRandom` field under `--initialize-at-run-time` in `application.yml`, and read no configuration in a static initializer
 9. Check every timestamp member you emit for a `TimestampFormatTrait` before reaching for the
    epoch-seconds idiom. It is the awsJson1.1 default, but a model can override it per member,
    and a mismatch is invisible to the AWS CLI because botocore coerces the value, while strict
@@ -265,8 +268,11 @@ service you need already has a `*CfnProvisioner`, add your type there; otherwise
     records, for each writable property it reads, what a drop does in `drop-policy.tsv` (same
     directory). A writable property the provisioner never reads goes in
     `src/main/resources/cloudformation/writable-property-gaps.tsv`, which Floci reads to name it in the
-    resource's stack event; start its reason with "rejected" only when the provisioner refuses it with
-    a ValidationError, which leaves it out of that.
+    resource's stack event. Never add or delete its row by hand: run `make cfn-property-gaps-sync`.
+    It writes a new row as `accepted and ignored` and keeps a reason changed afterwards: when the
+    provisioner refuses the property with a ValidationError, change the reason to one starting with
+    "rejected", which leaves the property out of the stack event. Check that the property of each row
+    it deletes is applied, as the scan counts any mention of the name in a read.
 
 `SqsCfnProvisioner` is the smallest reference implementation; `Ec2LaunchTemplateCfnProvisioner`
 shows update-in-place and replacement handling; `LogsCfnProvisioner` shows a full reconcile-vs-replace

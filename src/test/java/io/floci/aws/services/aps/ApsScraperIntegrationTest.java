@@ -3,11 +3,14 @@ package io.floci.aws.services.aps;
 import io.floci.aws.testing.LogsRequests;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ExtractableResponse;
+import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
@@ -16,6 +19,7 @@ import java.util.UUID;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.hasItem;
@@ -36,6 +40,7 @@ class ApsScraperIntegrationTest {
 
     private static final String JSON = "application/json";
     private static final String IAM_AUTH = "AWS4-HMAC-SHA256 Credential=test/20261219/us-east-1/iam/aws4_request";
+    private static final String KMS_AUTH = "AWS4-HMAC-SHA256 Credential=test/20261219/us-east-1/kms/aws4_request";
     private static final String CONFIGURATION = Base64.getEncoder().encodeToString(
             "global:\n  scrape_interval: 30s\nscrape_configs: []\n".getBytes(StandardCharsets.UTF_8));
 
@@ -135,17 +140,74 @@ class ApsScraperIntegrationTest {
     }
 
     @Test
-    void theScrapersServiceLinkedRoleIsCreatedInIam() {
+    void theScrapersServiceLinkedRoleIsCreatedInIamAndDeletedWithIt() {
         String scraperId = createScraper(clusterArn);
+        String role = roleName(scraperId);
 
-        given()
-                .header("Authorization", IAM_AUTH)
-                .formParam("Action", "GetRole")
-                .formParam("RoleName", "AWSServiceRoleForAmazonPrometheusScraper_" + scraperId.substring(2, 17))
-                .when().post("/")
-                .then().statusCode(200)
+        getRole(role).statusCode(200)
                 .body("GetRoleResponse.GetRoleResult.Role.Path",
                         equalTo("/aws-service-role/scraper.aps.amazonaws.com/"));
+
+        awaitStatus(scraperId, "ACTIVE");
+        given().when().delete("/scrapers/" + scraperId)
+                .then().statusCode(202);
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> describe(scraperId).statusCode(404));
+        getRole(role).statusCode(404)
+                .body("ErrorResponse.Error.Code", equalTo("NoSuchEntity"));
+    }
+
+    private ValidatableResponse getRole(String name) {
+        return given()
+                .header("Authorization", IAM_AUTH)
+                .formParam("Action", "GetRole")
+                .formParam("RoleName", name)
+                .when().post("/")
+                .then();
+    }
+
+    @Test
+    void aScraperOfAClusterWithAccessEntriesGivesItsRoleAnEntryThereUntilItIsDeleted() {
+        String cluster = "aps-access-it-" + UUID.randomUUID().toString().substring(0, 8);
+        String arn = given().contentType(JSON)
+                .body("{\"name\":\"" + cluster + "\",\"roleArn\":\"arn:aws:iam::000000000000:role/eks-role\","
+                        + "\"resourcesVpcConfig\":{\"subnetIds\":[\"" + subnetId + "\"]},\"accessConfig\":"
+                        + "{\"authenticationMode\":\"" + ScraperAccessEntries.authenticationModes().getFirst() + "\"}}")
+                .when().post("/clusters")
+                .then().statusCode(200)
+                .extract().path("cluster.arn");
+        String scraperId = null;
+        try {
+            scraperId = createScraper(arn);
+            String id = scraperId;
+            awaitStatus(id, "ACTIVE");
+            String name = roleName(id);
+            String role = "arn:aws:iam::000000000000:role/aws-service-role/scraper.aps.amazonaws.com/" + name;
+
+            given().when().get("/clusters/" + cluster + "/access-entries")
+                    .then().statusCode(200)
+                    .body("accessEntries", hasItem(role));
+            String entry = URLEncoder.encode(role, StandardCharsets.UTF_8);
+            given().urlEncodingEnabled(false)
+                    .when().get("/clusters/" + cluster + "/access-entries/" + entry)
+                    .then().statusCode(200)
+                    .body("accessEntry.type", equalTo("STANDARD"))
+                    .body("accessEntry.username", equalTo("arn:aws:sts::000000000000:assumed-role/" + name
+                            + "/{{SessionName}}"))
+                    .body("accessEntry.kubernetesGroups", empty());
+
+            given().when().delete("/scrapers/" + id)
+                    .then().statusCode(202);
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> describe(id).statusCode(404));
+            given().when().get("/clusters/" + cluster + "/access-entries")
+                    .then().statusCode(200)
+                    .body("accessEntries", not(hasItem(role)));
+        } finally {
+            if (scraperId != null) {
+                // Gone already when the test got that far: a second delete is ResourceNotFoundException.
+                given().when().delete("/scrapers/" + scraperId);
+            }
+            given().when().delete("/clusters/" + cluster).then().statusCode(200);
+        }
     }
 
     @Test
@@ -156,6 +218,66 @@ class ApsScraperIntegrationTest {
         awaitStatus(scraperId, "CREATION_FAILED");
         describe(scraperId).body("scraper.statusReason", equalTo("The Amazon EKS cluster " + missing
                 + " does not exist."));
+    }
+
+    // Catches: a scraper of a cluster in another Region failed as one that does not exist, where the user guide's
+    // limitation is that the cluster, the scraper and the workspace are all in one Region.
+    @Test
+    void aScraperOfAClusterInAnotherRegionFailsWithTheGuidesLimitation() {
+        // A short name, so the reason fits the status reason's 256 characters whole.
+        String elsewhere = "arn:aws:eks:eu-west-1:000000000000:cluster/elsewhere-"
+                + UUID.randomUUID().toString().substring(0, 8);
+        String scraperId = createScraper(elsewhere);
+        try {
+            awaitStatus(scraperId, "CREATION_FAILED");
+            describe(scraperId).body("scraper.statusReason", equalTo("Your EKS cluster, managed scraper, and Amazon "
+                    + "Managed Service for Prometheus workspace must all be in the same AWS Region. The Amazon EKS "
+                    + "cluster " + elsewhere + " is in another Region than the scraper."));
+        } finally {
+            // An account's scrapers in a Region are counted against the guide's maximum, so a failed check leaves none.
+            given().when().delete("/scrapers/" + scraperId);
+        }
+    }
+
+    // Catches: a scraper writing to a workspace created with a customer managed key ran as the collector AWS manages,
+    // which the user guide's encryption page says such a workspace cannot use.
+    @Test
+    void aWorkspaceWithACustomerManagedKeyFailsAScraperUntilItNamesASourceAndTargetRoleOfOneAccount() {
+        String key = kms("TrentService.CreateKey", "{}").extract().path("KeyMetadata.Arn");
+        String workspaceId = null;
+        String scraperId = null;
+        try {
+            ExtractableResponse<Response> created = given().contentType(JSON)
+                    .body("{\"alias\":\"scraper-it-cmk\",\"kmsKeyArn\":\"" + key + "\"}")
+                    .when().post("/workspaces")
+                    .then().statusCode(202)
+                    .extract();
+            workspaceId = created.path("workspaceId");
+            scraperId = given().contentType(JSON)
+                    .body(createRequest(clusterArn, null, null).replace(workspaceArn, created.path("arn")))
+                    .when().post("/scrapers")
+                    .then().statusCode(202)
+                    .extract().path("scraperId");
+            awaitStatus(scraperId, "CREATION_FAILED");
+            describe(scraperId).body("scraper.statusReason", equalTo("Workspaces created with customer managed keys"
+                    + " cannot use AWS managed collectors for ingestion: give the scraper a role configuration with"
+                    + " both the source and target set to the same account."));
+
+            given().contentType(JSON)
+                    .body("{\"roleConfiguration\":{\"sourceRoleArn\":\"arn:aws:iam::000000000000:role/Source\","
+                            + "\"targetRoleArn\":\"arn:aws:iam::000000000000:role/Target\"}}")
+                    .when().put("/scrapers/" + scraperId)
+                    .then().statusCode(202);
+            awaitStatus(scraperId, "ACTIVE");
+        } finally {
+            if (scraperId != null) {
+                given().when().delete("/scrapers/" + scraperId);
+            }
+            if (workspaceId != null) {
+                given().when().delete("/workspaces/" + workspaceId);
+            }
+            kms("TrentService.ScheduleKeyDeletion", "{\"KeyId\":\"" + key + "\",\"PendingWindowInDays\":7}");
+        }
     }
 
     @Test
@@ -276,6 +398,21 @@ class ApsScraperIntegrationTest {
                 + subnetId + "\"]}},"
                 + "\"destination\":{\"ampConfiguration\":{\"workspaceArn\":\"" + workspaceArn + "\"}},"
                 + "\"tags\":{\"team\":\"metrics\"}}";
+    }
+
+    /** The service-linked role a scraper's create gets: AMP's role name with the scraper's id as its suffix. */
+    private static String roleName(String scraperId) {
+        return "AWSServiceRoleForAmazonPrometheusScraper_" + scraperId.substring(2, 17);
+    }
+
+    private static ValidatableResponse kms(String target, String body) {
+        return given()
+                .header("X-Amz-Target", target)
+                .header("Authorization", KMS_AUTH)
+                .contentType("application/x-amz-json-1.1")
+                .body(body)
+                .when().post("/")
+                .then().statusCode(200);
     }
 
     private static ValidatableResponse describe(String scraperId) {

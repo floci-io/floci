@@ -16,6 +16,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -75,15 +76,26 @@ final class CloudWatchCollector {
      * The collector's configuration: the scraper's scrape configuration as its Prometheus receiver's, without the
      * {@code remote_write} and {@code remote_read} that "do not apply, because the collector handles delivery to
      * CloudWatch" (CloudWatch user guide, Scraper configuration), and every {@code $} in a value doubled, as the
-     * collector reads {@code $} as the start of a variable and {@code $$} as the character. For a scraper with a Kafka
-     * exporter, its {@value KafkaExporter#JOB} job is pointed at the exporter. Empty when the scrape configuration is
-     * no YAML mapping.
+     * collector reads {@code $} as the start of a variable and {@code $$} as the character. For a scraper with a
+     * managed exporter, the exporter's job is {@link ManagedExporter#pointJob pointed} at it first, so the values it
+     * writes are doubled too. Empty when the scrape configuration is no YAML mapping.
      *
      * @param accountId the scraper's account, which the metrics' {@code cloud.account.id} names
      * @param region    the scraper's Region, which the metrics' {@code cloud.region} names
      */
     static Optional<String> configuration(Scraper scraper, String datasetArn, String accountId, String region,
-                                          String flociBaseUrl, boolean kafkaExporter) {
+                                          String flociBaseUrl, ManagedExporter exporter) {
+        return configuration(scraper, datasetArn, accountId, region, flociBaseUrl, exporter, Map.of(), null);
+    }
+
+    /**
+     * As {@link #configuration(Scraper, String, String, String, String, ManagedExporter)}, the exporter's job keeping
+     * only the metrics naming what {@code kept} holds and reaching the exporter with {@code tls}, or none
+     * ({@link ManagedExporter#pointJob(MappingNode, Map, ExporterTls)}).
+     */
+    static Optional<String> configuration(Scraper scraper, String datasetArn, String accountId, String region,
+                                          String flociBaseUrl, ManagedExporter exporter, Map<String, String> kept,
+                                          ExporterTls tls) {
         Node root;
         try {
             root = CortexYaml.compose(Base64.getDecoder().decode(scraper.getConfigurationBlob()));
@@ -102,9 +114,10 @@ final class CloudWatchCollector {
             }
         }
         scrapeConfiguration.setValue(members);
-        if (kafkaExporter) {
-            KafkaExporter.pointJob(scrapeConfiguration);
+        if (exporter != null) {
+            exporter.pointJob(scrapeConfiguration, kept, tls);
         }
+        ScraperLimits.limitResponses(scrapeConfiguration);
         escapeValues(scrapeConfiguration, Collections.newSetFromMap(new IdentityHashMap<>()));
 
         MappingNode collector = (MappingNode) CortexYaml.compose("""

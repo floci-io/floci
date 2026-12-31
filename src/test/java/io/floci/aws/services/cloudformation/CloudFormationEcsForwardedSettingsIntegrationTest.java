@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -20,6 +21,8 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
@@ -120,6 +123,11 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
             + "{\"Fn::If\": [\"Never\", [{\"RegistryArn\": {\"Fn::GetAtt\": [\"Registry\", \"Arn\"]}}], {\"Ref\": \"AWS::NoValue\"}]}";
     private static final String NO_VALUE_STRATEGY_SETTING = "\"CapacityProviderStrategy\": "
             + "{\"Fn::If\": [\"Never\", [{\"CapacityProvider\": \"FARGATE\", \"Weight\": 2}], {\"Ref\": \"AWS::NoValue\"}]}";
+    private static final String TASK_SETTINGS = "\"EnableExecuteCommand\": \"true\", \"EnableECSManagedTags\": true, "
+            + "\"PropagateTags\": \"SERVICE\", \"HealthCheckGracePeriodSeconds\": \"30\"";
+    private static final String TEAM_AND_ENV_TAGS =
+            "\"Tags\": [{\"Key\": \"team\", \"Value\": \"core\"}, {\"Key\": \"env\", \"Value\": \"dev\"}]";
+    private static final String TEAM_TAG = "\"Tags\": [{\"Key\": \"team\", \"Value\": \"platform\"}]";
     private static final String OUTSIDE_REGISTRY_ARN = "arn:aws:servicediscovery:us-east-1:000000000000:service/srv-9";
 
     /** A service that declares only the settings spliced into %4$s, so a test controls which of the three it declares. */
@@ -338,6 +346,164 @@ class CloudFormationEcsForwardedSettingsIntegrationTest {
         describeService(name)
             .body("services[0].deploymentConfiguration.maximumPercent", equalTo(150))
             .body("services[0].deploymentConfiguration", not(hasKey("deploymentCircuitBreaker")));
+    }
+
+    @Test
+    void createStack_taskSettings_reachTheServiceAndItsTasks() {
+        String name = stackName();
+        createServiceStack(name, TASK_SETTINGS, TEAM_AND_ENV_TAGS);
+
+        describeService(name)
+            .body("services[0].enableExecuteCommand", equalTo(true))
+            .body("services[0].enableECSManagedTags", equalTo(true))
+            .body("services[0].propagateTags", equalTo("SERVICE"))
+            .body("services[0].healthCheckGracePeriodSeconds", equalTo(30));
+        String task = ecs("ListTasks", "{\"cluster\": \"%1$s\", \"serviceName\": \"%1$s-svc\"}".formatted(name))
+            .extract().path("taskArns[0]");
+        ecs("DescribeTasks", """
+                {"cluster": "%s", "tasks": ["%s"], "include": ["TAGS"]}
+                """.formatted(name, task))
+            .body("tasks[0].enableExecuteCommand", equalTo(true))
+            .body("tasks[0].tags", containsInAnyOrder(tag("team", "core"), tag("env", "dev"),
+                    tag("aws:ecs:clusterName", name), tag("aws:ecs:serviceName", name + "-svc")));
+    }
+
+    @Test
+    void updateStack_serviceTags_changeInPlaceKeepingTheOnesAddedOutside() {
+        String name = stackName();
+        createServiceStack(name, TEAM_AND_ENV_TAGS);
+        String arn = describeService(name).extract().path("services[0].serviceArn");
+        ecs("TagResource", """
+                {"resourceArn": "%s", "tags": [{"key": "owner", "value": "ops"}]}
+                """.formatted(arn));
+
+        updateServiceStack(name, 1, TEAM_TAG);
+        tagsOf(arn).body("tags", containsInAnyOrder(tag("team", "platform"), tag("owner", "ops")));
+
+        updateServiceStack(name, 1);
+        tagsOf(arn).body("tags", contains(tag("owner", "ops")));
+    }
+
+    @Test
+    void updateStack_taskDefinitionTags_changeInPlaceAndAnyOtherChangeRegistersATaggedRevision() {
+        String name = stackName();
+        submitTaskDefinition("CreateStack", name, "256", TEAM_AND_ENV_TAGS, "", "CREATE_COMPLETE");
+        String first = taskDefinitionArn(name);
+        tagsOf(first).body("tags", containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+        ecs("TagResource", """
+                {"resourceArn": "%s", "tags": [{"key": "owner", "value": "ops"}]}
+                """.formatted(first));
+
+        submitTaskDefinition("UpdateStack", name, "256", TEAM_TAG, "", "UPDATE_COMPLETE");
+        assertEquals(first, taskDefinitionArn(name));
+        tagsOf(first).body("tags", containsInAnyOrder(tag("team", "platform"), tag("owner", "ops")));
+
+        submitTaskDefinition("UpdateStack", name, "512", TEAM_TAG, "", "UPDATE_COMPLETE");
+        String second = taskDefinitionArn(name);
+        assertEquals(first.replaceAll(":1$", ":2"), second);
+        tagsOf(second).body("tags", contains(tag("team", "platform")));
+    }
+
+    @Test
+    void updateStack_thatFailsLater_putsTheTaskDefinitionTagsBack() {
+        String name = stackName();
+        submitTaskDefinition("CreateStack", name, "256", TEAM_AND_ENV_TAGS, "", "CREATE_COMPLETE");
+
+        submitTaskDefinition("UpdateStack", name, "256", TEAM_TAG, CfnStackWaits.failingResourceAfter("TaskDef"),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        tagsOf(taskDefinitionArn(name))
+            .body("tags", containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+    }
+
+    @Test
+    void updateStack_clusterTags_changeInPlaceKeepingTheOnesAddedOutside() {
+        String name = stackName();
+        submitCluster("CreateStack", name, TEAM_AND_ENV_TAGS, "", "CREATE_COMPLETE");
+        String arn = clusterArn(name);
+        tagsOf(arn).body("tags", containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+        ecs("TagResource", """
+                {"resourceArn": "%s", "tags": [{"key": "owner", "value": "ops"}]}
+                """.formatted(arn));
+
+        submitCluster("UpdateStack", name, TEAM_TAG, "", "UPDATE_COMPLETE");
+        tagsOf(arn).body("tags", containsInAnyOrder(tag("team", "platform"), tag("owner", "ops")));
+    }
+
+    @Test
+    void updateStack_thatFailsLater_putsTheClusterTagsBack() {
+        String name = stackName();
+        submitCluster("CreateStack", name, TEAM_AND_ENV_TAGS, "", "CREATE_COMPLETE");
+
+        submitCluster("UpdateStack", name, TEAM_TAG, CfnStackWaits.failingResourceAfter("Cluster"),
+                "UPDATE_ROLLBACK_COMPLETE");
+
+        tagsOf(clusterArn(name)).body("tags", containsInAnyOrder(tag("team", "core"), tag("env", "dev")));
+    }
+
+    @Test
+    void createStack_withAClusterNameThatIsTaken_failsAndLeavesTheClusterAlone() {
+        String name = stackName();
+        ecs("CreateCluster", """
+                {"clusterName": "%s", "tags": [{"key": "owner", "value": "ops"}]}
+                """.formatted(name));
+        cleanup.register(() -> ecs("DeleteCluster", "{\"cluster\": \"%s\"}".formatted(name)));
+
+        submitCluster("CreateStack", name, TEAM_TAG, "", "ROLLBACK_COMPLETE");
+
+        assertEquals("Resource of type 'AWS::ECS::Cluster' with identifier '%s' already exists.".formatted(name),
+                CfnStackWaits.failedResourceReason(name));
+        tagsOf(clusterArn(name)).body("tags", contains(tag("owner", "ops")));
+    }
+
+    private static void submitCluster(String action, String stackName, String tags, String later, String status) {
+        submitTemplate(action, stackName, """
+                {"Resources": {"Cluster": {"Type": "AWS::ECS::Cluster", "Properties": {
+                  "ClusterName": "%1$s", %2$s}}%3$s}}
+                """.formatted(stackName, tags, later));
+        assertEquals(status, CfnStackWaits.awaitTerminal(stackName).status());
+    }
+
+    private static String clusterArn(String name) {
+        return ecs("DescribeClusters", "{\"clusters\": [\"%s\"]}".formatted(name))
+                .extract().path("clusters[0].clusterArn");
+    }
+
+    private static void submitTaskDefinition(String action, String stackName, String cpu, String tags, String later,
+                                             String status) {
+        submitTemplate(action, stackName, """
+                {"Resources": {"TaskDef": {"Type": "AWS::ECS::TaskDefinition", "Properties": {
+                  "Family": "%s-td", "Cpu": "%s", "Memory": "1024", %s,
+                  "ContainerDefinitions": [{"Name": "app", "Image": "app:v1"}]
+                }}%s}}
+                """.formatted(stackName, cpu, tags, later));
+        assertEquals(status, CfnStackWaits.awaitTerminal(stackName).status());
+    }
+
+    private static String taskDefinitionArn(String stackName) {
+        return CfnRequests.physicalIdUnauthenticated(stackName, "TaskDef");
+    }
+
+    private static ValidatableResponse tagsOf(String arn) {
+        return ecs("ListTagsForResource", "{\"resourceArn\": \"%s\"}".formatted(arn));
+    }
+
+    private static Map<String, String> tag(String key, String value) {
+        return Map.of("key", key, "value", value);
+    }
+
+    @Test
+    void updateStack_taskSettings_areChangedInPlaceAndKeptWhenDropped() {
+        String name = stackName();
+        createServiceStack(name, TASK_SETTINGS);
+
+        updateServiceStack(name, 1, "\"EnableExecuteCommand\": false, \"PropagateTags\": \"TASK_DEFINITION\"");
+
+        describeService(name)
+            .body("services[0].enableExecuteCommand", equalTo(false))
+            .body("services[0].enableECSManagedTags", equalTo(true))
+            .body("services[0].propagateTags", equalTo("TASK_DEFINITION"))
+            .body("services[0].healthCheckGracePeriodSeconds", equalTo(30));
     }
 
     @Test

@@ -1,10 +1,11 @@
 package io.floci.aws.services.ssoadmin;
 
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleTrustPolicies;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.ssoadmin.model.CustomerManagedPolicyReference;
 import io.floci.aws.services.ssoadmin.model.PermissionSet;
@@ -17,6 +18,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /** IAM writes for a permission set run in the target account, not the administering account. */
@@ -52,28 +54,26 @@ public class SsoPermissionSetRoleProvisioner {
                 requirePartition(boundary, partition);
                 iam.getPolicy(boundary);
             }
-            IamRole role = previous != null && previous.roleArn() != null ? trackedRole(previous) : null;
+            IamRole role = previous != null && previous.roleArn() != null ? findRole(previous) : null;
             boolean created = role == null;
             if (created) {
-                String roleName = "AWSReservedSSO_" + permissionSet.name() + "_"
+                String nameSuffix = permissionSet.name() + "_"
                         + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-                String path = "/aws-reserved/" + ServicePrincipals.of("sso") + "/"
-                        + ("us-east-1".equals(instance.primaryRegion()) ? "" : instance.primaryRegion() + "/"); // partition-literal: AWS omits this region in Identity Center role paths.
-                // The local portal issues sessions after checking assignments. SAML federation is separate.
-                String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                        + "\"Principal\":{\"Service\":\"" + ServicePrincipals.of("sso")
-                        + "\"},\"Action\":\"sts:AssumeRole\"}]}";
-                role = iam.createRole(roleName, path, trust, null, 0, null);
+                String subPath = "us-east-1".equals(instance.primaryRegion()) ? "" : instance.primaryRegion() + "/"; // partition-literal: AWS omits this region in Identity Center role paths.
+                // The local portal issues sessions after checking assignments. The SAML provider is only named.
+                String trust = RoleTrustPolicies.identityCenter(instance.instanceArn(), instance.primaryRegion(),
+                        accountId);
+                role = iam.createIdentityCenterRole(nameSuffix, subPath, trust);
             }
             Map<String, String> inline = permissionSet.inlinePolicy() == null
                     ? Map.of() : Map.of("AwsSSOInlinePolicy", permissionSet.inlinePolicy());
             try {
-                iam.replaceRolePolicies(role.getRoleName(), role.getRoleId(), policies, inline, boundary,
+                iam.replaceRolePolicies(role.getRoleName(), policies, inline, boundary,
                         (int) Duration.parse(permissionSet.sessionDuration()).getSeconds());
             } catch (RuntimeException failure) {
                 if (created) {
                     try {
-                        iam.deleteRole(role.getRoleName(), role.getRoleId());
+                        iam.deleteIdentityCenterRole(role.getRoleName());
                     } catch (RuntimeException cleanupFailure) {
                         failure.addSuppressed(cleanupFailure);
                     }
@@ -99,48 +99,66 @@ public class SsoPermissionSetRoleProvisioner {
                 .getArn();
     }
 
-    private IamRole trackedRole(PermissionSetProvisioning provisioning) {
-        IamRole role = findRole(provisioning);
-        if (role != null && !ownsRole(provisioning, role)) {
-            throw new AwsException("ConflictException", "The provisioned IAM role identity has changed.", 400);
-        }
-        return role;
-    }
-
+    /**
+     * The role a provisioning made, by the name its ARN gives: IAM refuses the account any change to a role Identity
+     * Center made, so the role of that name marked as Identity Center's is the one it made, or none.
+     */
     private IamRole findRole(PermissionSetProvisioning provisioning) {
-        String resource = AwsArnUtils.parse(provisioning.roleArn()).resource();
-        String roleName = resource.substring(resource.lastIndexOf('/') + 1);
-        return iam.findRole(provisioning.accountId(), roleName).orElse(null);
+        return roleName(provisioning).flatMap(name -> iam.findRole(provisioning.accountId(), name))
+                .filter(IamRole::isIdentityCenterRole).orElse(null);
     }
 
-    private static boolean ownsRole(PermissionSetProvisioning provisioning, IamRole role) {
-        return role.getArn().equals(provisioning.roleArn()) && role.getRoleId().equals(provisioning.roleId());
+    private static Optional<String> roleName(PermissionSetProvisioning provisioning) {
+        return AwsArnShapes.roleName(AwsArnUtils.parse(provisioning.roleArn()));
     }
 
     public IamRole forPortal(PermissionSetProvisioning provisioning, String region) {
-        if (provisioning == null || provisioning.roleArn() == null || provisioning.roleId() == null) {
+        if (provisioning == null || provisioning.roleArn() == null) {
             throw new AwsException("ResourceNotFoundException", "Provision the permission set before requesting credentials.", 404);
         }
-        IamRole role = RequestScopes.callAs(provisioning.accountId(), region, () -> trackedRole(provisioning));
+        IamRole role = RequestScopes.callAs(provisioning.accountId(), region, () -> findRole(provisioning));
         if (role == null) {
             throw new AwsException("ResourceNotFoundException", "The provisioned IAM role no longer exists.", 404);
         }
         return role;
     }
 
+    /**
+     * Marks the role {@code provisioning} names as Identity Center's when it was stored before roles carried the mark:
+     * the role of the record's ARN, and of its role ID when the record still holds one. A record stored then held the
+     * ID too, as the provisioner told its role by both, but a build that no longer read it wrote the record back
+     * without it whenever it saved the store, so a record without one is taken by its ARN alone. A role the account
+     * made in the provisioning's role's place, on the same path with the same name, is told apart only while the ID
+     * is there. Without the mark the portal finds no role for the assignment and a later provisioning makes another.
+     *
+     * @return whether the role was marked
+     */
+    public boolean markLegacyRole(PermissionSetProvisioning provisioning, String region) {
+        if (provisioning.roleArn() == null) {
+            return false;
+        }
+        return roleName(provisioning).map(roleName -> RequestScopes.callAs(provisioning.accountId(), region,
+                () -> iam.findRole(provisioning.accountId(), roleName)
+                        .filter(role -> provisioning.roleArn().equals(role.getArn())
+                                && (provisioning.roleId() == null || provisioning.roleId().equals(role.getRoleId())))
+                        .map(role -> iam.markIdentityCenterRole(roleName))
+                        .orElse(false)))
+                .orElse(false);
+    }
+
     public void remove(PermissionSetProvisioning provisioning, String region) {
-        if (provisioning.roleArn() == null || provisioning.roleId() == null) {
+        if (provisioning.roleArn() == null) {
             return;
         }
         RequestScopes.runAs(provisioning.accountId(), region, () -> {
             IamRole role = findRole(provisioning);
-            if (role != null && ownsRole(provisioning, role)) {
+            if (role != null) {
                 // Asked before the policies go: a role an instance profile holds cannot be
                 // deleted, and emptying it first would leave the assignment's role in place
                 // with nothing on it.
                 iam.requireNotHeldByAnInstanceProfile(role.getRoleName());
-                iam.replaceRolePolicies(role.getRoleName(), role.getRoleId(), List.of(), Map.of(), null, 0);
-                iam.deleteRole(role.getRoleName(), role.getRoleId());
+                iam.replaceRolePolicies(role.getRoleName(), List.of(), Map.of(), null, 0);
+                iam.deleteIdentityCenterRole(role.getRoleName());
             }
         });
     }

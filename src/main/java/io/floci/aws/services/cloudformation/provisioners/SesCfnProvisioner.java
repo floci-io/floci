@@ -220,7 +220,7 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         List<Runnable> optionWrites = new ArrayList<>();
 
         if (applies("TrackingOptions", desired, dropped)
-                && !sameTree(current.getTrackingOptions(), desired.tracking())) {
+                && !sameTracking(current.getTrackingOptions(), desired.tracking())) {
             priorOptions.set("TrackingOptions", MAPPER.valueToTree(current.getTrackingOptions()));
             optionWrites.add(() -> sesService.setConfigurationSetTrackingOptions(name, desired.tracking(), region));
         }
@@ -328,6 +328,14 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         return MAPPER.valueToTree(left).equals(MAPPER.valueToTree(right));
     }
 
+    /** MessageThreading is not a CloudFormation property, and the service keeps the stored one. */
+    private boolean sameTracking(TrackingOptions stored, TrackingOptions wanted) {
+        TrackingOptions left = stored == null ? new TrackingOptions() : stored;
+        TrackingOptions right = wanted == null ? new TrackingOptions() : wanted;
+        return same(left.getCustomRedirectDomain(), right.getCustomRedirectDomain())
+                && same(left.getHttpsPolicy(), right.getHttpsPolicy());
+    }
+
     /** SharedPoolDeliveryMode is not a CloudFormation property, and the service keeps the stored one. */
     private boolean sameDelivery(DeliveryOptions stored, DeliveryOptions wanted) {
         DeliveryOptions left = stored == null ? new DeliveryOptions() : stored;
@@ -351,9 +359,10 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         String region = JsonNodes.asText(snapshot.path("region"));
         ConfigurationSet live = configurationSets.get(name, region);
         JsonNode options = snapshot.path("options");
+        TrackingOptions priorTracking = null;
         try {
             if (options.has("TrackingOptions")) {
-                live.setTrackingOptions(MAPPER.treeToValue(options.get("TrackingOptions"), TrackingOptions.class));
+                priorTracking = MAPPER.treeToValue(options.get("TrackingOptions"), TrackingOptions.class);
             }
             if (options.has("DeliveryOptions")) {
                 live.setDeliveryOptions(MAPPER.treeToValue(options.get("DeliveryOptions"), DeliveryOptions.class));
@@ -397,6 +406,9 @@ public class SesCfnProvisioner implements CfnResourceProvisioner {
         });
         live.setTags(toTagList(tags));
         configurationSets.save(live, region);
+        if (options.has("TrackingOptions")) {
+            configurationSets.replaceTrackingOptions(name, priorTracking, region);
+        }
         JsonNode tagKeys = snapshot.path("tagKeys");
         if (tagKeys.isString()) {
             resource.getAttributes().put(CONFIGURATION_SET_TAG_KEYS_ATTR, tagKeys.stringValue(null));

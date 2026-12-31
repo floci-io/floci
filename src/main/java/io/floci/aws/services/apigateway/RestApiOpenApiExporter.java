@@ -6,6 +6,8 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.DeploymentExportSnapshot;
+import io.floci.aws.services.apigateway.model.DocumentationPart;
+import io.floci.aws.services.apigateway.model.DocumentationVersion;
 import io.floci.aws.services.apigateway.model.GatewayResponse;
 import io.floci.aws.services.apigateway.model.Integration;
 import io.floci.aws.services.apigateway.model.IntegrationResponse;
@@ -19,6 +21,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Locale;
@@ -268,6 +271,19 @@ final class RestApiOpenApiExporter {
             put(definition, "contentHandling", response.contentHandling());
         }
         return node;
+    }
+
+    /** Adds a documentation version as the extension AWS exports it in, each part's properties as an object. */
+    static void addDocumentation(ObjectNode document, DocumentationVersion version) {
+        ObjectNode documentation = document.putObject("x-amazon-apigateway-documentation");
+        documentation.put("version", version.version());
+        documentation.put("createdDate", Instant.ofEpochSecond(version.createdDate()).toString());
+        ArrayNode parts = documentation.putArray("documentationParts");
+        for (DocumentationPart part : version.parts()) {
+            ObjectNode node = parts.addObject();
+            node.set("location", JSON.valueToTree(part.getLocation()));
+            node.set("properties", JSON.readTree(part.getProperties()));
+        }
     }
 
     private static void rewriteSchemaReferences(JsonNode node, boolean swagger) {

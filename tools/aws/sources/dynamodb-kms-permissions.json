@@ -1,0 +1,218 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.usagenotes.html",
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/encryption.tutorial.html"
+    ],
+    "fetcher": "tools/aws/fetch_dynamodb_kms_permissions.py",
+    "retrieved": "2026-12-26",
+    "note": "The encryption at rest usage notes' sentence on selecting a key, the permissions DynamoDB requires, the statements of its key policies conditioned on kms:ViaService, the encryption context, the requests and AWS CloudTrail events of what DynamoDB sends AWS KMS, and the managing page's AWS CLI examples naming a key, as they stand, with what each names."
+  },
+  "selection": {
+    "key": "customer managed key",
+    "sentence": "When you select a customer managed key to protect a DynamoDB table, DynamoDB gets permission to use the KMS key on behalf of the principal who makes the selection."
+  },
+  "minimum": {
+    "key": "customer managed key",
+    "sentence": "At a minimum, DynamoDB requires the following permissions on a customer managed key:",
+    "permissions": [
+      {
+        "action": "kms:Encrypt",
+        "covers": []
+      },
+      {
+        "action": "kms:Decrypt",
+        "covers": []
+      },
+      {
+        "action": "kms:ReEncrypt*",
+        "covers": [
+          "kms:ReEncryptFrom",
+          "kms:ReEncryptTo"
+        ]
+      },
+      {
+        "action": "kms:GenerateDataKey*",
+        "covers": [
+          "kms:GenerateDataKey",
+          "kms:GenerateDataKeyWithoutPlaintext"
+        ]
+      },
+      {
+        "action": "kms:DescribeKey",
+        "covers": []
+      },
+      {
+        "action": "kms:CreateGrant",
+        "covers": []
+      }
+    ]
+  },
+  "keyPolicies": {
+    "customerManaged": {
+      "sid": "Allow access through Amazon DynamoDB for all principals in the account that are authorized to use Amazon DynamoDB",
+      "effect": "Allow",
+      "principal": {
+        "AWS": "arn:aws:iam::111122223333:user/db-lead"
+      },
+      "actions": [
+        "kms:Encrypt",
+        "kms:Decrypt",
+        "kms:ReEncrypt*",
+        "kms:GenerateDataKey*",
+        "kms:DescribeKey",
+        "kms:CreateGrant"
+      ],
+      "condition": {
+        "StringLike": {
+          "kms:ViaService": "dynamodb.*.amazonaws.com"
+        }
+      },
+      "servicePrincipals": []
+    },
+    "awsManaged": {
+      "sid": "Allow access through Amazon DynamoDB for all principals in the account that are authorized to use Amazon DynamoDB",
+      "effect": "Allow",
+      "principal": {
+        "AWS": "*"
+      },
+      "actions": [
+        "kms:Encrypt",
+        "kms:Decrypt",
+        "kms:ReEncrypt*",
+        "kms:GenerateDataKey*",
+        "kms:CreateGrant",
+        "kms:DescribeKey"
+      ],
+      "condition": {
+        "StringEquals": {
+          "kms:CallerAccount": "111122223333",
+          "kms:ViaService": "dynamodb.us-west-2.amazonaws.com"
+        }
+      },
+      "servicePrincipals": [
+        {
+          "service": "dynamodb.amazonaws.com",
+          "effect": "Allow",
+          "actions": [
+            "kms:Describe*",
+            "kms:Get*",
+            "kms:List*"
+          ]
+        }
+      ]
+    }
+  },
+  "context": [
+    {
+      "key": "aws:dynamodb:tableName",
+      "value": "name of the table"
+    },
+    {
+      "key": "aws:dynamodb:subscriberId",
+      "value": "account ID"
+    }
+  ],
+  "requests": [
+    {
+      "operation": "DescribeKey",
+      "purpose": "determine whether the KMS key you selected exists in the account and region",
+      "sentence": "In addition, DynamoDB uses a DescribeKey operation to determine whether the KMS key you selected exists in the account and region."
+    },
+    {
+      "operation": "RetireGrant",
+      "purpose": "remove a grant when you delete a table",
+      "sentence": "It also uses a RetireGrant operation to remove a grant when you delete a table."
+    }
+  ],
+  "events": [
+    {
+      "eventName": "GenerateDataKey",
+      "lead": [
+        "When you enable encryption at rest on a table, DynamoDB creates a unique table key.",
+        "It sends a GenerateDataKey request to AWS KMS that specifies the KMS key for the table.",
+        "The event that records the GenerateDataKey operation is similar to the following example event.",
+        "The user is the DynamoDB service account.",
+        "The parameters include the Amazon Resource Name (ARN) of the KMS key, a key specifier that requires a 256-bit key, and the encryption context that identifies the table and the AWS account."
+      ],
+      "userIdentity": "AWSService",
+      "invokedBy": "dynamodb.amazonaws.com",
+      "awsRegion": "us-west-2",
+      "request": {
+        "encryptionContext": {
+          "aws:dynamodb:tableName": "name of the table",
+          "aws:dynamodb:subscriberId": "account ID"
+        },
+        "keySpec": "AES_256"
+      }
+    },
+    {
+      "eventName": "Decrypt",
+      "lead": [
+        "When you access an encrypted DynamoDB table, DynamoDB needs to decrypt the table key so that it can decrypt the keys below it in the hierarchy.",
+        "It then decrypts the data in the table.",
+        "To decrypt the table key.",
+        "DynamoDB sends a Decrypt request to AWS KMS that specifies the KMS key for the table.",
+        "The event that records the Decrypt operation is similar to the following example event.",
+        "The user is the principal in your AWS account who is accessing the table.",
+        "The parameters include the encrypted table key (as a ciphertext blob) and the encryption context that identifies the table and the AWS account.",
+        "AWS KMS derives the ID of the KMS key from the ciphertext."
+      ],
+      "userIdentity": "AssumedRole",
+      "invokedBy": "dynamodb.amazonaws.com",
+      "awsRegion": "us-west-2",
+      "request": {
+        "encryptionContext": {
+          "aws:dynamodb:tableName": "name of the table",
+          "aws:dynamodb:subscriberId": "account ID"
+        }
+      }
+    },
+    {
+      "eventName": "CreateGrant",
+      "lead": [
+        "When you use a customer managed key or an AWS managed key to protect your DynamoDB table, DynamoDB uses grants to allow the service to perform continuous data protection and maintenance and durability tasks.",
+        "These grants are not required on AWS owned key.",
+        "The grants that DynamoDB creates are specific to a table.",
+        "The principal in the CreateGrant request is the user who created the table.",
+        "The event that records the CreateGrant operation is similar to the following example event.",
+        "The parameters include the Amazon Resource Name (ARN) of the KMS key for the table, the grantee principal and retiring principal ( the DynamoDB service), and the operations that the grant covers.",
+        "It also includes a constraint that requires all encryption operation use the specified encryption context."
+      ],
+      "userIdentity": "AssumedRole",
+      "invokedBy": "dynamodb.amazonaws.com",
+      "awsRegion": "us-west-2",
+      "request": {
+        "retiringPrincipal": "dynamodb.us-west-2.amazonaws.com",
+        "constraints": {
+          "encryptionContextSubset": {
+            "aws:dynamodb:tableName": "name of the table",
+            "aws:dynamodb:subscriberId": "account ID"
+          }
+        },
+        "granteePrincipal": "dynamodb.us-west-2.amazonaws.com",
+        "operations": [
+          "DescribeKey",
+          "GenerateDataKey",
+          "Decrypt",
+          "Encrypt",
+          "ReEncryptFrom",
+          "ReEncryptTo",
+          "RetireGrant"
+        ]
+      }
+    }
+  ],
+  "keyMembers": [
+    {
+      "command": "create-table",
+      "option": "--sse-specification",
+      "member": "KMSMasterKeyId"
+    },
+    {
+      "command": "update-table",
+      "option": "--sse-specification",
+      "member": "KMSMasterKeyId"
+    }
+  ]
+}

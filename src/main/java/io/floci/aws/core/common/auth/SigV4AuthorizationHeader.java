@@ -2,6 +2,7 @@ package io.floci.aws.core.common.auth;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * The {@code Credential}/{@code SignedHeaders}/{@code Signature} parameters carried by an
@@ -16,14 +17,21 @@ public record SigV4AuthorizationHeader(String credential, String signedHeaders, 
                                        boolean missingEqualSign) {
 
     private static final String ALGORITHM = "AWS4-HMAC-SHA256";
+    private static final String CREDENTIAL = "Credential=";
+    /** A value that ends neither at the comma after a parameter nor at white space. */
+    private static final Pattern ONE_VALUE = Pattern.compile("[^,\\s]+");
+    /** What stands before the first parameter of a header. */
+    private static final Pattern SCHEME = Pattern.compile("^(" + ALGORITHM + "|" + SigV4aSignature.ALGORITHM + ")\\s*",
+            Pattern.CASE_INSENSITIVE);
 
     /**
      * Returns null when {@code authorization} is null or does not start with the expected
      * algorithm. A parameter missing from an otherwise well-formed header comes back null on the
      * record instead, left for the caller to reject alongside whatever else it requires (e.g. an
      * {@code X-Amz-Date} it reads from a different source than this header).
-     * Duplicate parameters and conflicting or incomplete repeated headers return a record with
-     * null parameters. Equivalent complete repeated headers resolve to the same parameters.
+     * Duplicate parameters, conflicting or incomplete repeated headers and a header that is not well
+     * formed otherwise ({@link #namesOnly}) return a record with null parameters. Equivalent complete
+     * repeated headers resolve to the same parameters.
      */
     public static SigV4AuthorizationHeader parse(String authorization) {
         return parse(authorization, ALGORITHM);
@@ -65,8 +73,34 @@ public record SigV4AuthorizationHeader(String credential, String signedHeaders, 
         if (firstHeader != null && (missingEqualSign || !complete(parameters) || !firstHeader.equals(parameters))) {
             return incomplete(missingEqualSign);
         }
-        return new SigV4AuthorizationHeader(parameters.get("Credential"), parameters.get("SignedHeaders"),
+        String credential = parameters.get("Credential");
+        if (credential != null && !namesOnly(authorization, credential)) {
+            return incomplete(missingEqualSign);
+        }
+        return new SigV4AuthorizationHeader(credential, parameters.get("SignedHeaders"),
                 parameters.get("Signature"), missingEqualSign);
+    }
+
+    /**
+     * Whether {@code credential} is the one credential in the text of {@code authorization}, which the account, the
+     * Region, the service and the caller of a request are read from. A parameter of another name that holds a
+     * credential gives false, even when it is the same one. The signed headers and the signature hold no {@code /},
+     * which separates the parts of a credential.
+     */
+    public static boolean namesOnly(String authorization, String credential) {
+        if (!ONE_VALUE.matcher(credential).matches()) {
+            return false;
+        }
+        boolean named = false;
+        for (String part : authorization.split(",")) {
+            String parameter = SCHEME.matcher(part.trim()).replaceFirst("");
+            if (parameter.equals(CREDENTIAL + credential)) {
+                named = true;
+            } else if (parameter.contains(CREDENTIAL) || parameter.indexOf('/') >= 0) {
+                return false;
+            }
+        }
+        return named;
     }
 
     private static boolean startsHeader(String part, String algorithm) {

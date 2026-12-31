@@ -440,6 +440,12 @@ class DynamoDbGsiCreatingWindowTest {
                 {"TableName": "Tbl", "ProvisionedThroughput": {"ReadCapacityUnits": 6, "WriteCapacityUnits": 6}}
                 """), "ResourceInUseException", IN_USE + "Can't change table IOPS when an index is being created."
                 + suffix);
+        assertRefused(refused("UpdateTable", """
+                {"TableName": "Tbl", "ProvisionedThroughput": {"ReadCapacityUnits": 6, "WriteCapacityUnits": 6},
+                 "GlobalSecondaryIndexUpdates": [{"Update": {"IndexName": "nope",
+                   "ProvisionedThroughput": {"ReadCapacityUnits": 6, "WriteCapacityUnits": 6}}}]}
+                """), "ResourceInUseException", IN_USE + "Can't change table IOPS when an index is being created."
+                + suffix);
         assertRefused(refused("UpdateTable", "{\"TableName\": \"Tbl\", \"BillingMode\": \"PAY_PER_REQUEST\"}"),
                 "ResourceInUseException", IN_USE + "Can't change table IOPS when an index is being created." + suffix);
         assertRefused(refused("UpdateTable", """

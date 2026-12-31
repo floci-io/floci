@@ -33,19 +33,19 @@ final class CopyEtlLoader {
     }
 
     static boolean runSimple(Socket client, Socket socket, CopyStatementParser.S3Statement spec,
-                              S3Service s3, IamService iam, String account, List<String> roles,
+                              S3Service s3, IamService iam, RedshiftRoleCaller caller,
                               char status, IntConsumer onStatusChange) throws IOException {
-        return runSimple(client, socket, spec, s3, iam, account, roles, status, onStatusChange, null);
+        return runSimple(client, socket, spec, s3, iam, caller, status, onStatusChange, null);
     }
 
     static boolean runSimple(Socket client, Socket socket, CopyStatementParser.S3Statement spec,
-                              S3Service s3, IamService iam, String account, List<String> roles,
+                              S3Service s3, IamService iam, RedshiftRoleCaller caller,
                               char status, IntConsumer onStatusChange, Consumer<CopyLoadError> errorSink) throws IOException {
-        return runSimple(client, socket, spec, s3, iam, account, roles, status, onStatusChange, errorSink, null);
+        return runSimple(client, socket, spec, s3, iam, caller, status, onStatusChange, errorSink, null);
     }
 
     static boolean runSimple(Socket client, Socket socket, CopyStatementParser.S3Statement spec,
-                              S3Service s3, IamService iam, String account, List<String> roles,
+                              S3Service s3, IamService iam, RedshiftRoleCaller caller,
                               char status, IntConsumer onStatusChange, Consumer<CopyLoadError> errorSink,
                               RedshiftParquetWriter parquetWriter) throws IOException {
         CopyBackendSession backend = new CopyBackendSession(socket, response -> {
@@ -56,7 +56,7 @@ final class CopyEtlLoader {
         long accepted = 0;
         S3TransferException failure = null;
         try {
-            accepted = execute(backend, spec, s3, iam, account, roles, status != 'I', parquetWriter);
+            accepted = execute(backend, spec, s3, iam, caller, status != 'I', parquetWriter);
         } catch (S3TransferException exception) {
             failure = exception;
         } catch (AwsException exception) {
@@ -90,22 +90,22 @@ final class CopyEtlLoader {
     }
 
     static long execute(CopyBackendSession backend, CopyStatementParser.S3Statement spec,
-                        S3Service s3, IamService iam, String account, List<String> roles,
+                        S3Service s3, IamService iam, RedshiftRoleCaller caller,
                         boolean callerTransaction) throws IOException {
-        return execute(backend, spec, s3, iam, account, roles, callerTransaction, null);
+        return execute(backend, spec, s3, iam, caller, callerTransaction, null);
     }
 
     static long execute(CopyBackendSession backend, CopyStatementParser.S3Statement spec,
-                        S3Service s3, IamService iam, String account, List<String> roles,
+                        S3Service s3, IamService iam, RedshiftRoleCaller caller,
                         boolean callerTransaction, RedshiftParquetWriter parquetWriter) throws IOException {
         backend.begin(callerTransaction);
         String savepoint = "floci_load_" + UUID.randomUUID().toString().replace("-", "");
         backend.execute("SAVEPOINT " + savepoint);
         try {
             long rows = switch (spec) {
-                case CopyStatementParser.S3CopyFrom copy -> load(backend, copy, null, null, s3, iam, account, roles,
+                case CopyStatementParser.S3CopyFrom copy -> load(backend, copy, null, null, s3, iam, caller,
                         false, parquetWriter);
-                case CopyStatementParser.S3CopyJobRun run -> CopyJobRunner.load(backend, run.name(), s3, iam, account, roles,
+                case CopyStatementParser.S3CopyJobRun run -> CopyJobRunner.load(backend, run.name(), s3, iam, caller,
                         parquetWriter);
                 default -> throw new IllegalArgumentException("Expected COPY statement");
             };
@@ -128,20 +128,20 @@ final class CopyEtlLoader {
 
     static long executeObject(CopyBackendSession backend, CopyStatementParser.S3CopyFrom spec,
                               String expectedETag, String versionId,
-                              S3Service s3, IamService iam, String account, List<String> roles) throws IOException {
-        return executeObject(backend, spec, expectedETag, versionId, s3, iam, account, roles, null);
+                              S3Service s3, IamService iam, RedshiftRoleCaller caller) throws IOException {
+        return executeObject(backend, spec, expectedETag, versionId, s3, iam, caller, null);
     }
 
     static long executeObject(CopyBackendSession backend, CopyStatementParser.S3CopyFrom spec,
                               String expectedETag, String versionId,
-                              S3Service s3, IamService iam, String account, List<String> roles,
+                              S3Service s3, IamService iam, RedshiftRoleCaller caller,
                               RedshiftParquetWriter parquetWriter) throws IOException {
-        return load(backend, spec, expectedETag, versionId, s3, iam, account, roles, true, parquetWriter);
+        return load(backend, spec, expectedETag, versionId, s3, iam, caller, true, parquetWriter);
     }
 
     private static long load(CopyBackendSession backend, CopyStatementParser.S3CopyFrom spec,
                              String expectedETag, String versionId,
-                             S3Service s3, IamService iam, String account, List<String> roles,
+                             S3Service s3, IamService iam, RedshiftRoleCaller caller,
                              boolean exactObject, RedshiftParquetWriter parquetWriter) throws IOException {
         List<ColumnInfo> catalog = columns(backend, spec);
         List<String> discovered = spec.jsonAuto() && (spec.columns() == null || spec.columns().isEmpty())
@@ -154,12 +154,12 @@ final class CopyEtlLoader {
                 backend.query("SELECT (SELECT oid FROM pg_roles WHERE rolname = session_user), pg_backend_pid(), "
                         + "to_regclass(" + PostgresWire.quoteLiteral(spec.targetTable()) + ")::oid"));
         CopyInput input = exactObject
-                ? S3CopySimulator.prepareObjectCopy(spec, s3, iam, account, roles, expectedETag, versionId)
-                : S3CopySimulator.prepareCopy(spec, s3, iam, account, roles);
+                ? S3CopySimulator.prepareObjectCopy(spec, s3, iam, caller, expectedETag, versionId)
+                : S3CopySimulator.prepareCopy(spec, s3, iam, caller);
         try {
             try {
                 String keyAccount = S3CopySimulator.keyAccount(spec.iamRoleArn(), spec.accessKeys(), s3, iam);
-                String effectiveAccount = keyAccount != null ? keyAccount : account;
+                String effectiveAccount = keyAccount != null ? keyAccount : caller.accountId();
                 return RequestScopes.callAsChecked(keyAccount, () -> {
                     if (spec.parquet()) {
                         return CopyBulkLoader.loadParquet(backend, input, parquetWriter, effectiveAccount);
@@ -220,7 +220,7 @@ final class CopyEtlLoader {
                         record = cursor.next();
                     } catch (S3TransferException exception) {
                         recordError(backend, context, spec, key, cursor.line(), cursor.raw(), catalog, exception);
-                        if (isRecordError(exception) && (spec.transforms().ignoreAllErrors()
+                        if (!cursor.headerError() && isRecordError(exception) && (spec.transforms().ignoreAllErrors()
                                 || ++rejected < spec.transforms().maxError())) {
                             continue;
                         }

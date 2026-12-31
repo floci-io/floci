@@ -17,18 +17,24 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -449,6 +455,19 @@ class PassedRolesTest {
                 PassedRoles.of("lambda:CreateNetworkConnector", json(operator), LOOKUPS));
         assertEquals(List.of(passed("operator", "lambda.amazonaws.com")),
                 PassedRoles.of("lambda:UpdateNetworkConnector", json(operator), LOOKUPS));
+    }
+
+    // Catches: a value that is no role's ARN dropped before a service that refuses one sees it, or passed on to the
+    // iam:PassRole check, which acts on roles alone.
+    @Test
+    void aValueThatIsNoRolesArnIsReadAsAValueAndPassesNoRole() {
+        String eks = "eks.amazonaws.com";
+        ContainerRequestContext bareName = json("{\"name\":\"c\",\"roleArn\":\"cluster\"}");
+        assertEquals(List.of(new PassedRole("cluster", eks)), PassedRoles.values("eks:CreateCluster", bareName, LOOKUPS));
+        assertEquals(List.of(), PassedRoles.of("eks:CreateCluster", bareName, LOOKUPS));
+
+        ContainerRequestContext role = json("{\"name\":\"c\",\"roleArn\":\"" + ROLES + "cluster\"}");
+        assertEquals(List.of(passed("cluster", eks)), PassedRoles.values("eks:CreateCluster", role, LOOKUPS));
     }
 
     @Test
@@ -1250,6 +1269,27 @@ class PassedRolesTest {
         ArgumentCaptor<InputStream> replay = ArgumentCaptor.forClass(InputStream.class);
         verify(request).setEntityStream(replay.capture());
         assertArrayEquals(bytes, replay.getValue().readAllBytes());
+    }
+
+    /**
+     * A request of a service served over REST-XML alone is never read for a JSON body, even one sent as JSON (an S3
+     * upload of a JSON file): its body stays unread, so the upload streams to storage rather than being buffered whole.
+     */
+    @Test
+    void aRequestSendingNoJsonBodyLeavesItsBodyUnread() {
+        ContainerRequestContext request = request("application/json",
+                "{\"Bucket\":\"elsewhere\"}".getBytes(StandardCharsets.UTF_8));
+        Map<String, Object> properties = new HashMap<>();
+        when(request.getProperty(anyString()))
+                .thenAnswer(invocation -> properties.get(invocation.<String>getArgument(0)));
+        doAnswer(invocation -> properties.put(invocation.getArgument(0), invocation.getArgument(1)))
+                .when(request).setProperty(anyString(), any());
+
+        IamConditionContextResolver.readNoJsonBody(request);
+
+        assertNull(PassedRoles.jsonBody(request));
+        assertNull(PassedRoles.sentJsonBody(request));
+        verify(request, never()).getEntityStream();
     }
 
     private static String constraint(String type, String parameters) {

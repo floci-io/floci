@@ -13,11 +13,13 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -35,6 +37,10 @@ import java.util.regex.Pattern;
 public class CfnResourceDispatcher {
 
     private static final Logger LOG = Logger.getLogger(CfnResourceDispatcher.class);
+    /** The stack and logical id a resource created with no enclosing stack is provisioned, and named, under. */
+    private static final String STANDALONE_STACK = "cloudcontrol";
+    private static final String STANDALONE_RESOURCE = "resource";
+    private static final int MAX_CLEANUP_ATTEMPTS = 3;
 
     /** The service segment of a stub's {@code Arn} attribute: the mark of a resource nothing was created for. */
     private static final String STUB_ARN_SERVICE = "stub";
@@ -59,6 +65,15 @@ public class CfnResourceDispatcher {
      */
     public boolean isCustomResourceType(String resourceType) {
         return registry.isCustomResourceType(resourceType);
+    }
+
+    /** Whether a provisioner serves {@code resourceType}, so a stack's resource of it is created and updated. */
+    public boolean provisions(String resourceType) {
+        return registry.forType(resourceType).isPresent();
+    }
+
+    public boolean createsInParallel(String resourceType) {
+        return registry.forType(resourceType).map(owner -> owner.createsInParallel(resourceType)).orElse(false);
     }
 
     /** Resolve an attribute using its resource owner's declared type. */
@@ -120,36 +135,51 @@ public class CfnResourceDispatcher {
                                    Map<String, String> existingAttributes, Consumer<StackEvent> progress,
                                    JsonNode priorProperties, PropertyChanges changes) {
         return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
-                existingPhysicalId, existingAttributes, progress, priorProperties, changes, null, null);
+                existingPhysicalId, existingAttributes, progress, priorProperties, changes, null, null, null);
     }
 
     /**
      * The same with the permissions boundary a delegation registered for whoever created the stack,
-     * which the role provisioner applies to a role it creates, and {@code priorEngine}, which
-     * resolves {@code priorProperties} with the previous deployment's parameters; see
-     * {@link ProvisionContext}.
+     * which the role provisioner applies to a role it creates, {@code priorEngine}, which
+     * resolves {@code priorProperties} with the previous deployment's parameters, and the IAM user or
+     * role CloudFormation acts for; see {@link ProvisionContext}.
      */
     public StackResource provision(String logicalId, String resourceType, JsonNode properties,
                                    CloudFormationTemplateEngine engine, String region, String accountId,
                                    String stackName, String existingPhysicalId,
                                    Map<String, String> existingAttributes, Consumer<StackEvent> progress,
                                    JsonNode priorProperties, PropertyChanges changes,
-                                   String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine) {
+                                   String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+                                   String callerPrincipalArn) {
         return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
                 existingPhysicalId, existingAttributes, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, true);
+                delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, null);
+    }
+
+    /** The same, telling {@code generatedNames} each name the provisioner generates; see {@link ProvisionContext}. */
+    public StackResource provision(String logicalId, String resourceType, JsonNode properties,
+                                   CloudFormationTemplateEngine engine, String region, String accountId,
+                                   String stackName, String existingPhysicalId,
+                                   Map<String, String> existingAttributes, Consumer<StackEvent> progress,
+                                   JsonNode priorProperties, PropertyChanges changes,
+                                   String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+                                   String callerPrincipalArn, BiConsumer<String, String> generatedNames) {
+        return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
+                existingPhysicalId, existingAttributes, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, true, generatedNames);
     }
 
     public StackResource provisionPreviousProperties(StackResource previous, JsonNode properties, CloudFormationTemplateEngine engine,
             String region, String accountId, String stackName, Consumer<StackEvent> progress, JsonNode priorProperties,
-            PropertyChanges changes, String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine) {
+            PropertyChanges changes, String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+            String callerPrincipalArn) {
         return provision(previous.getLogicalId(), previous.getResourceType(), properties, engine, region, accountId,
                 stackName, previous.getPhysicalId(), previous.getAttributes(), progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, false);
+                delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, false, null);
     }
 
     /**
-     * {@code inStack} is false for Cloud Control's {@code CreateResource}, which has no stack events to
+     * {@code inStack} is false for Cloud Control's requests, which have no stack events to
      * name an ignored property in, so the properties Floci does not apply are neither named nor refused.
      */
     private StackResource provision(String logicalId, String resourceType, JsonNode properties,
@@ -158,7 +188,8 @@ public class CfnResourceDispatcher {
                                     Map<String, String> existingAttributes, Consumer<StackEvent> progress,
                                     JsonNode priorProperties, PropertyChanges changes,
                                     String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
-                                    boolean inStack) {
+                                    String callerPrincipalArn, boolean inStack,
+                                    BiConsumer<String, String> generatedNames) {
         StackResource resource = new StackResource();
         resource.setLogicalId(logicalId);
         resource.setResourceType(resourceType);
@@ -178,7 +209,8 @@ public class CfnResourceDispatcher {
                     throw new AwsException("ValidationError", ignoredPropertiesMessage(resourceType, ignored), 400);
                 }
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
-                        progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine);
+                        progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn,
+                        generatedNames);
                 // Read on every provision, before the provisioner runs, so a missing or malformed table
                 // fails ahead of any side effect, on a create as on an update.
                 boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
@@ -354,16 +386,87 @@ public class CfnResourceDispatcher {
     public StackResource provisionStandalone(String resourceType, JsonNode properties, String region,
                                              String accountId) {
         CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone(accountId, region,
-                "cloudcontrol", objectMapper,
+                STANDALONE_STACK, objectMapper,
                 value -> dynamicReferences.resolveDynamicReferences(value, region, false));
-        StackResource resource = provision("resource", resourceType, properties, engine, region, accountId,
-                "cloudcontrol", null, Map.of(), event -> {}, null, null, null, null, false);
+        StackResource resource = provision(STANDALONE_RESOURCE, resourceType, properties, engine, region, accountId,
+                STANDALONE_STACK, null, Map.of(), event -> {}, null, null, null, null, null, false, null);
         // No stack wraps a Cloud Control create, so it commits here; its attributes are kept for the
         // DeleteResource that follows, which must delete rather than undo the create.
         if (resource != null && !"CREATE_FAILED".equals(resource.getStatus())) {
             CfnRollback.commitCreate(resource);
         }
         return resource;
+    }
+
+    /**
+     * Updates in place a resource {@link #provisionStandalone} created, the Cloud Control {@code UpdateResource} path,
+     * from {@code priorProperties} to {@code properties}. The caller refuses a change that would need a new resource.
+     *
+     * <p>A failed update comes back {@code CREATE_FAILED} with the physical id it had and with the attributes to keep:
+     * those it had, and what the attempt left for a later update or delete to clean up. As in AWS, what the attempt had
+     * already changed stays changed, unless the provisioner undoes it.
+     */
+    public StackResource updateStandalone(String resourceType, JsonNode properties, JsonNode priorProperties,
+                                          String region, String accountId, String physicalId,
+                                          Map<String, String> attributes) {
+        CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone(accountId, region,
+                STANDALONE_STACK, objectMapper,
+                value -> dynamicReferences.resolveDynamicReferences(value, region, false));
+        StackResource updated = provision(STANDALONE_RESOURCE, resourceType, properties, engine, region, accountId,
+                STANDALONE_STACK, physicalId, attributes, event -> {}, priorProperties,
+                PropertyChanges.between(resourceType, true, priorProperties, properties, null, null, false),
+                null, null, null, false, null);
+        if ("CREATE_FAILED".equals(updated.getStatus())) {
+            return failedStandaloneUpdate(updated, physicalId, attributes);
+        }
+        UpdateCleanupResult cleanup = completeUpdate(updated);
+        while (cleanup.applicable() && !cleanup.complete() && cleanup.attempts() < MAX_CLEANUP_ATTEMPTS) {
+            cleanup = completeUpdate(updated);
+        }
+        if (cleanup.applicable() && !cleanup.complete()) {
+            LOG.warnv("Could not delete {0} {1}, which an update displaced: {2}", resourceType,
+                    cleanup.previousPhysicalId(), cleanup.failureReason());
+        }
+        clearUpdate(updated);
+        CfnRollback.commitCreate(updated);
+        return updated;
+    }
+
+    private StackResource failedStandaloneUpdate(StackResource attempted, String physicalId,
+                                                 Map<String, String> attributes) {
+        if (retainsFailedUpdateState(attempted)) {
+            try {
+                rollbackUpdate(attempted);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not undo the failed update of {0} {1}", attempted.getResourceType(), physicalId);
+            }
+            return attempted;
+        }
+        StackResource kept = new StackResource();
+        kept.setLogicalId(attempted.getLogicalId());
+        kept.setResourceType(attempted.getResourceType());
+        kept.setPhysicalId(physicalId);
+        kept.setAttributes(new HashMap<>(attributes));
+        mergeFailedUpdateResourceTracking(kept, attempted);
+        kept.setStatus(attempted.getStatus());
+        kept.setStatusReason(attempted.getStatusReason());
+        return kept;
+    }
+
+    /** A name of the form {@link #provisionStandalone} generates for a resource whose properties give it none. */
+    public String generateStandaloneName(String resourceType, JsonNode properties) {
+        String generated = ProvisionContext.generatePhysicalName(STANDALONE_STACK, STANDALONE_RESOURCE, 0, false);
+        return registry.forType(resourceType)
+                .map(owner -> owner.generatedName(resourceType, properties, generated)).orElse(generated);
+    }
+
+    /**
+     * The name a {@code resourceType} resource with {@code properties} gets from {@code generated}, a name
+     * {@link ProvisionContext#generatePhysicalName} generated for it, as a FIFO queue's ends in {@code .fifo}.
+     */
+    public String generatedName(String resourceType, JsonNode properties, String generated) {
+        return registry.forType(resourceType)
+                .map(owner -> owner.generatedName(resourceType, properties, generated)).orElse(generated);
     }
 
     /**
@@ -400,6 +503,13 @@ public class CfnResourceDispatcher {
                     + " is disabled, so " + resource.getPhysicalId() + " cannot be deleted.", 400);
         }
         delete(resourceType, resource.getPhysicalId(), region);
+    }
+
+    /** Whether another of {@code stackResources} still declares what {@code resource} made, so its delete keeps it. */
+    public boolean isDeclaredElsewhere(StackResource resource, String region, Collection<StackResource> stackResources) {
+        return registry.forType(resource.getResourceType())
+                .map(owner -> owner.isDeclaredElsewhere(resource, region, stackResources))
+                .orElse(false);
     }
 
     /**

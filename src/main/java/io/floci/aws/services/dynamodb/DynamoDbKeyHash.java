@@ -11,31 +11,27 @@ import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Base64;
-import java.util.Comparator;
 import java.util.HexFormat;
-import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /** The hash DynamoDB places and orders keys by: MD5 over "Outliers" and the bytes of the key values. */
-final class DynamoDbKeyHash {
+public final class DynamoDbKeyHash {
 
     private static final byte[] SALT = "Outliers".getBytes(StandardCharsets.US_ASCII);
     private static final int TERMINATED_BELOW_PAIRS = 20;
     private static final BigInteger MAX_HASH = BigInteger.TWO.pow(128).subtract(BigInteger.ONE);
-    static final int HEX_LENGTH = 32;
+    public static final int HEX_LENGTH = 32;
 
     private DynamoDbKeyHash() {
     }
 
     /**
-     * Orders items tied on an index key. DynamoDB hashes the table key attributes the index key does
-     * not hold, partition key first, as one concatenation.
+     * The table key attributes that order items tied on an index key: those the index key does not hold, partition key
+     * first. DynamoDB hashes them as one concatenation.
      */
-    static Comparator<JsonNode> indexTieOrder(TableDefinition table, DynamoDbAccessPath accessPath) {
+    public static List<String> indexTieKeyNames(TableDefinition table, DynamoDbAccessPath accessPath) {
         List<String> hashed = new ArrayList<>();
         Set<String> indexKeys = accessPath.keyAttributeNames();
         if (!indexKeys.contains(table.getPartitionKeyName())) {
@@ -44,9 +40,7 @@ final class DynamoDbKeyHash {
         if (table.getSortKeyName() != null && !indexKeys.contains(table.getSortKeyName())) {
             hashed.add(table.getSortKeyName());
         }
-        Map<JsonNode, byte[]> hashes = new IdentityHashMap<>();
-        return Comparator.comparing(item -> hashes.computeIfAbsent(item, ignored -> of(item, hashed)),
-                Arrays::compareUnsigned);
+        return hashed;
     }
 
     /** DynamoDB gives an on-demand table and its indexes 4 partitions, and a table provisioned at 1 unit 1. */
@@ -58,7 +52,7 @@ final class DynamoDbKeyHash {
      * The hash of a partition key as 32 lowercase hex digits, so that text order is hash order. A partition
      * key of several attributes hashes each one behind its 4-byte length.
      */
-    static String hex(JsonNode item, List<String> partitionKeyNames) {
+    public static String hex(JsonNode item, List<String> partitionKeyNames) {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         bytes.writeBytes(SALT);
         for (String name : partitionKeyNames) {
@@ -99,7 +93,7 @@ final class DynamoDbKeyHash {
         return "0".repeat(HEX_LENGTH - digits.length()) + digits;
     }
 
-    static byte[] of(JsonNode item, List<String> keyNames) {
+    public static byte[] of(JsonNode item, List<String> keyNames) {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         bytes.writeBytes(SALT);
         for (String name : keyNames) {
@@ -111,7 +105,7 @@ final class DynamoDbKeyHash {
         return Digests.md5(bytes.toByteArray());
     }
 
-    static byte[] bytesOf(JsonNode value) {
+    public static byte[] bytesOf(JsonNode value) {
         if (value.has("S")) {
             return JsonNodes.asText(value.get("S")).getBytes(StandardCharsets.UTF_8);
         }
@@ -125,7 +119,13 @@ final class DynamoDbKeyHash {
             }
         }
         if (value.has("N")) {
-            return numberBytes(new BigDecimal(JsonNodes.asText(value.get("N"))));
+            String text = JsonNodes.asText(value.get("N"));
+            try {
+                return numberBytes(new BigDecimal(text));
+            } catch (NumberFormatException ignored) {
+                // A stored item can hold an N that is not a number: an import takes one beside another type.
+                return text.getBytes(StandardCharsets.UTF_8);
+            }
         }
         return new byte[0];
     }

@@ -24,7 +24,7 @@ class AppConfigStoredTagsServiceTest {
     @BeforeEach
     void setUp() {
         StorageFactory storageFactory = mock(StorageFactory.class);
-        when(storageFactory.create(anyString(), anyString(), any()))
+        when(storageFactory.createRegional(anyString(), anyString(), any(), any(), anyString()))
                 .thenAnswer(inv -> AccountAwareStorageBackend.inMemory(ACCOUNT));
         RegionResolver regions = mock(RegionResolver.class);
         when(regions.getDefaultRegion()).thenReturn(REGION);

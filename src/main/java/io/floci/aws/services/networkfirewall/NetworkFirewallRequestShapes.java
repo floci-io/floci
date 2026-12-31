@@ -11,7 +11,8 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.List;
 
 /**
- * The modeled paging constraints of {@code ListTagsForResource}, vendored by
+ * The modeled paging constraints of {@code ListTagsForResource}, and every constraint of the operations
+ * {@link #check} reads, vendored by
  * {@code tools/aws/regen_network_firewall_shapes.py} and read through the shared
  * {@link RequestConstraintCheck}: {@code MaxResults} between 0 and 100, {@code NextToken} between 1
  * and 4096 characters.
@@ -39,6 +40,14 @@ final class NetworkFirewallRequestShapes {
             "aws/network-firewall-request-shapes.json", "Network Firewall request shapes", messages());
 
     private NetworkFirewallRequestShapes() {
+    }
+
+    /** Refuses a request of {@code operation}, one of those vendored whole, that breaks its model. */
+    static void check(String operation, JsonNode request) {
+        List<String> violations = CHECK.violations(operation, request);
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.exception(VALIDATION_CODE, violations);
+        }
     }
 
     /** Refuses a {@code MaxResults} or {@code NextToken} outside the modeled bounds. */

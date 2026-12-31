@@ -1325,7 +1325,7 @@ def test_verify_fails_on_a_claim_aws_does_not_make_and_reports_an_added_operatio
                 "elsewhere:E": {"passedTo": ["x"], "clients": ["elsewhere"]}}
     untrue, added = r.verify_against(vendored, upstream)
     assert len(untrue) == 2 and any("svc:B" in u for u in untrue) and any("svc:C" in u for u in untrue)
-    assert added == ["svc:D"]
+    assert added == ["elsewhere:E", "svc:D"]
 
 
 def test_verify_fails_when_aws_lists_an_operation_for_a_client_the_file_does_not_read():
@@ -1465,3 +1465,29 @@ def test_check_fails_a_file_its_generators_namespaces_no_longer_match(correction
     corrections.setattr(r, "NOT_COVERED", {"gone": "not read yet"})
     assert r.main(["--check", "--output", str(output)]) == 1
     assert "for ['gone']; regenerate it" in capsys.readouterr().err
+
+
+def test_a_role_a_rest_request_carries_outside_its_body_is_read_from_there(corrections):
+    m = model({"Op": "In"}, {"In": structure(roleArn={"shape": "String", "location": "uri", "locationName": "role"},
+                                             QueryRoleArn={"shape": "String", "location": "querystring"},
+                                             HeadRoleArn={"shape": "String", "location": "header",
+                                                          "locationName": "x-role-arn"},
+                                             Token={"shape": "String", "location": "header"})}, protocol="rest-json")
+    assert r.entry_for("svc:Op", ["svc"], {"svc": m})["roles"] == [
+        {"member": "HeadRoleArn", "passedTo": "svc", "in": "^x-role-arn"},
+        {"member": "QueryRoleArn", "passedTo": "svc", "in": "?QueryRoleArn"},
+        {"member": "roleArn", "passedTo": "svc", "in": "{role}"}]
+
+
+def test_a_role_another_client_carries_in_its_body_is_read_from_the_body(corrections):
+    old = model({"Op": "In"}, {"In": structure(Role={"shape": "String", "location": "querystring"})},
+                protocol="rest-json")
+    new = model({"Op": "In"}, {"In": structure(Role="String")}, protocol="rest-json")
+    assert r.entry_for("svc:Op", ["svc"], {"svc": new, "svc@2014-11-11": old})["roles"] == [
+        {"member": "Role", "passedTo": "svc"}]
+
+
+def test_an_operation_of_a_namespace_the_file_does_not_have_is_added_unless_it_says_it_leaves_it_out():
+    vendored = {"operations": {}, "namespaces": {"svc": ["svc"]}, "notCovered": {"left": "why"}}
+    upstream = {operation: {"passedTo": [], "clients": []} for operation in ("left:Get", "new:Get", "svc:Get")}
+    assert r.verify_against(vendored, upstream) == ([], ["new:Get", "svc:Get"])

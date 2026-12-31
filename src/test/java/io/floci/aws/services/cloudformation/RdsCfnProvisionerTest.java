@@ -57,6 +57,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -1567,6 +1568,104 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
+    void aDbClusterParameterGroupWithoutParametersIsRefused() {
+        StackResource r = provision("Cpg", "AWS::RDS::DBClusterParameterGroup", """
+                {"DBClusterParameterGroupName":"my-cpg","Family":"aurora-postgresql16","Description":"params"}
+                """);
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals("Model validation failed (#: required key [Parameters] not found)", r.getStatusReason());
+        verify(rdsService, never()).createDbClusterParameterGroup(any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "DBParameterGroup | Description | {\"Family\":\"postgres16\"}",
+            "DBParameterGroup | Family | {\"Description\":\"params\"}",
+            "DBClusterParameterGroup | Description | {\"Family\":\"aurora-postgresql16\",\"Parameters\":{}}",
+            "DBClusterParameterGroup | Family | {\"Description\":\"params\",\"Parameters\":{}}"})
+    void aParameterGroupWithoutARequiredPropertyIsRefused(String type, String property, String properties) {
+        StackResource r = provision("Pg", "AWS::RDS::" + type, properties);
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        assertEquals("Model validation failed (#: required key [" + property + "] not found)", r.getStatusReason());
+        verifyNoInteractions(rdsService);
+    }
+
+    @Test
+    void parametersThatAreNoMapAreRefusedBeforeTheGroupIsCreated() {
+        StackResource r = provision("Pg", "AWS::RDS::DBParameterGroup", """
+                {"DBParameterGroupName":"my-pg","Family":"postgres16","Description":"params",
+                 "Parameters":["max_connections"]}
+                """);
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService, never()).createDbParameterGroup(any(), any(), any(), any());
+    }
+
+    @Test
+    void aNewParameterGroupWhoseParametersAreRefusedIsDeletedAndTheRenamedOneKept() {
+        when(rdsService.createDbParameterGroup(any(), any(), any(), any())).thenReturn(
+                new DbParameterGroup("new-pg", "postgres16", "params"));
+        when(rdsService.modifyDbParameterGroup(any(), any(), any(), any()))
+                .thenThrow(new AwsException("InvalidParameterValue", "refused", 400));
+
+        StackResource r = provisionExisting("Pg", "AWS::RDS::DBParameterGroup", """
+                {"DBParameterGroupName":"new-pg","Family":"postgres16","Description":"params",
+                 "Parameters":{"max_connections":"300"}}
+                """, "us-east-1", "old-pg", Map.of());
+
+        assertEquals("CREATE_FAILED", r.getStatus());
+        verify(rdsService).deleteDbParameterGroup("new-pg", "us-east-1");
+        verify(rdsService, never()).deleteDbParameterGroup("old-pg", "us-east-1");
+    }
+
+    @Test
+    void aFailedParameterUpdatePutsBackTheParametersItReset() {
+        when(rdsService.modifyDbParameterGroup("my-pg", Map.of("max_connections", "300"), null, "us-east-1"))
+                .thenThrow(new AwsException("InvalidParameterValue", "refused", 400));
+
+        StackResource r = replaceWorkMemWithMaxConnections();
+
+        InOrder calls = inOrder(rdsService);
+        calls.verify(rdsService).resetDbParameterGroup("my-pg", false, List.of("work_mem"), "us-east-1");
+        calls.verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("work_mem", "4096"), null, "us-east-1");
+        assertFalse(r.getAttributes().containsKey("__FlociDbParameterGroupSnapshot"));
+    }
+
+    @Test
+    void aParameterRestoreThatFailedIsRetriedWhenTheRollbackIsContinued() {
+        when(rdsService.modifyDbParameterGroup(any(), any(), any(), any()))
+                .thenThrow(new AwsException("InternalFailure", "write failed", 500));
+        StackResource attempted = replaceWorkMemWithMaxConnections();
+        StackResource previous = new StackResource();
+        previous.setLogicalId("Pg");
+        previous.setResourceType("AWS::RDS::DBParameterGroup");
+        previous.setPhysicalId("my-pg");
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        clearInvocations(rdsService);
+        doReturn(null).when(rdsService).modifyDbParameterGroup(any(), any(), any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(previous));
+
+        verify(rdsService).modifyDbParameterGroup("my-pg", Map.of("work_mem", "4096"), null, "us-east-1");
+        assertFalse(previous.getAttributes().containsKey("__FlociDbParameterGroupSnapshot"));
+    }
+
+    /** An update, expected to fail, from {@code work_mem=4096} to {@code max_connections=300}. */
+    private StackResource replaceWorkMemWithMaxConnections() {
+        DbParameterGroup group = new DbParameterGroup("my-pg", "postgres16", "params");
+        group.getParameters().put("work_mem", "4096");
+        when(rdsService.getDbParameterGroup("my-pg", "us-east-1")).thenReturn(group);
+        StackResource r = provisionExisting("Pg", "AWS::RDS::DBParameterGroup", """
+                {"DBParameterGroupName":"my-pg","Family":"postgres16","Description":"params",
+                 "Parameters":{"max_connections":"300"}}
+                """, "us-east-1", "my-pg", Map.of("__FlociDbParameterGroupParameters", "{\"work_mem\":\"4096\"}"));
+        assertEquals("CREATE_FAILED", r.getStatus());
+        return r;
+    }
+
+    @Test
     void updateStackNoOpsExistingDbParameterGroupInsteadOfRecreating() {
         // DBParameterGroupName/Family/Description are all immutable on real AWS, so an unchanged
         // re-apply must no-op rather than hit createDbParameterGroup's DBParameterGroupAlreadyExists.
@@ -1590,7 +1689,8 @@ class RdsCfnProvisionerTest {
         when(rdsService.getDbClusterParameterGroup("my-cpg", "us-east-1")).thenReturn(existing);
 
         StackResource r = provisionUpdate("Cpg", "AWS::RDS::DBClusterParameterGroup", """
-                {"DBClusterParameterGroupName":"my-cpg","Family":"aurora-postgresql16","Description":"params"}
+                {"DBClusterParameterGroupName":"my-cpg","Family":"aurora-postgresql16","Description":"params",
+                 "Parameters":{}}
                 """, "my-cpg");
 
         assertEquals("my-cpg", r.getPhysicalId());
@@ -1868,7 +1968,7 @@ class RdsCfnProvisionerTest {
         });
         return provisioner.provision("Cluster", "AWS::RDS::DBCluster", props(json), engine(), "us-east-1",
                 "000000000000", "my-stack", committed.getPhysicalId(), attributes, event -> { },
-                props(priorJson), null, null, engine());
+                props(priorJson), null, null, engine(), null);
     }
 
     @ParameterizedTest
@@ -2474,7 +2574,7 @@ class RdsCfnProvisionerTest {
     private StackResource updateInstance(Created created, String json, CloudFormationTemplateEngine current) {
         return provisioner.provision("Db", "AWS::RDS::DBInstance", props(json), current, "us-east-1",
                 "000000000000", "my-stack", created.id(), created.resource().getAttributes(), event -> { },
-                props(created.template()), null, null, engine());
+                props(created.template()), null, null, engine(), null);
     }
 
     /**
@@ -2637,7 +2737,7 @@ class RdsCfnProvisionerTest {
                 .thenReturn(reconciled);
         StackResource r = provisioner.provision("Cluster", "AWS::RDS::DBCluster", props(current), engine(),
                 "us-east-1", "000000000000", "my-stack", "mycluster", Map.of(), event -> { },
-                props(previous), null, null, engine());
+                props(previous), null, null, engine(), null);
         assertEquals("CREATE_COMPLETE", r.getStatus(), r.getStatusReason());
         return r;
     }
@@ -2730,7 +2830,8 @@ class RdsCfnProvisionerTest {
                 props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\","
                         + "\"AssociatedRoles\":[{\"RoleArn\":\"arn:role/a\"}]}"),
                 engine(), "us-east-1", "000000000000", "my-stack", "mycluster", Map.of(), event -> { },
-                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\"}"), null, null, engine());
+                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\"}"), null, null, engine(),
+                null);
 
         assertEquals("CREATE_FAILED", r.getStatus());
         verify(rdsService).modifyDbCluster(eq("mycluster"), eq("declared"), any(), any(), any(), any(), any());
@@ -2752,7 +2853,8 @@ class RdsCfnProvisionerTest {
                 props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"rotated\","
                         + "\"AssociatedRoles\":[{\"RoleArn\":\"arn:role/a\"}]}"),
                 engine(), "us-east-1", "000000000000", "my-stack", "mycluster", Map.of(), event -> { },
-                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\"}"), null, null, engine());
+                props("{" + CLUSTER_BASE + ",\"MasterUserPassword\":\"declared\"}"), null, null, engine(),
+                null);
 
         assertTrue(attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR));
         StackResource previous = new StackResource();

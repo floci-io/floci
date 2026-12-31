@@ -103,7 +103,7 @@ class RekognitionIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterException"));
+            .body("__type", equalTo("ValidationException"));
     }
     @Test
     void detectLabels_imageWithoutBytesOrS3Object_returns400() {
@@ -227,7 +227,7 @@ class RekognitionIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterException"));
+            .body("__type", equalTo("ValidationException"));
     }
     @Test
     void detectModerationLabels_returnsEmptyLabels() {

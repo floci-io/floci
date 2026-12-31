@@ -226,8 +226,10 @@ connection that `ConfluentPublicRegistryConfiguration.ConnectionArn` names, as A
   type or an import that one would supply leaves the schema malformed, as on AWS.
 - The record becomes JSON as with Glue. `SystemMetadata` gains `aws:SchemaId`, the id in decimal, and
   `aws:RegistryType`, `Confluent`.
-- With IAM enforcement on, the caller needs `events:RetrieveConnectionCredentials` on the connection, as AWS
-  documents.
+- With IAM enforcement on, the caller needs `events:RetrieveConnectionCredentials` on the connection, and
+  `secretsmanager:GetSecretValue` and `secretsmanager:DescribeSecret` on the connection's secret, which it reads
+  with `aws:ViaAWSService` true, as AWS documents. `kms:Decrypt` on the customer managed key of a secret is not
+  checked.
 - Each schema is fetched once per request.
 
 An entry that cannot be read fails alone with `ValidationError` and AWS's message, checked in this order. The
@@ -623,7 +625,8 @@ name, as on AWS, and checked on the resource their request names: `PutEvents`, `
 `DescribeEventBus`, `UpdateEventBus` and `DeleteEventBus` on the `event-busv2` ARN in `EventBusArn`, the subscriber operations on the
 `subscriber` ARN in `SubscriberArn`, and `CreateSubscriber` on its bus and on
 `subscriber/<name>/*`, and `CreateEventBus` on `event-busv2/<name>/*`. A V2 request is never
-checked on the default [EventBridge](eventbridge.md) bus.
+checked on the default [EventBridge](eventbridge.md) bus. A refused request answers `AccessDeniedException` (403)
+with the message `Access denied.`, as on AWS.
 
 The tags of a bus, a subscriber and an event source are read for `aws:ResourceTag` conditions.
 

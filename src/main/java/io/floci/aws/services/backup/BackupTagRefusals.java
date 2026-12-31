@@ -35,6 +35,12 @@ final class BackupTagRefusals {
                 "Invalid tag value, tag values must be non-null", "ERROR_3028");
     }
 
+    /** A value over 256 characters in {@code Tags}, as probed on a restore testing plan. */
+    static BackupAuditException valueTooLong() {
+        return BackupAuditException.withCode("InvalidParameterValueException",
+                "Invalid tag value, tag values can be up to 256 characters", "ERROR_3030");
+    }
+
     /** A null key in {@code TagKeyList}. */
     static BackupAuditException nullKey() {
         return BackupAuditException.withCode("InvalidParameterValueException",

@@ -279,15 +279,31 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
     // ============ DescribeCertificate ============
 
     public synchronized Certificate describeCertificate(String certificateArn, String region) {
-        Certificate cert = getCertificateByArn(certificateArn, region);
+        return expireWhenDue(getCertificateByArn(certificateArn, region), region);
+    }
 
-        // Check for expiration
-        if (cert.isExpired() && cert.getStatus() != CertificateStatus.EXPIRED) {
+    /** Only an issued certificate expires: a revoked one stays revoked past its end date. */
+    private synchronized Certificate expireWhenDue(Certificate cert, String region) {
+        String storageKey = regionKey(region, cert.extractCertificateId());
+        // A certificate a listing scanned may have been deleted since, and must not be written back.
+        if (cert.isExpired() && cert.getStatus() == CertificateStatus.ISSUED && store.get(storageKey).isPresent()) {
             cert.setStatus(CertificateStatus.EXPIRED);
-            store.put(regionKey(region, cert.extractCertificateId()), cert);
+            store.put(storageKey, cert);
         }
-
         return cert;
+    }
+
+    /** A scanned certificate as a describe reports it, in one step so no replacement comes between. */
+    private synchronized Certificate described(Certificate scanned, String region) {
+        return expireWhenDue(settleValidation(scanned, region), region);
+    }
+
+    /** The certificates of {@code region}, each in the status a describe reports. */
+    List<Certificate> regionCertificates(String region) {
+        return store.scan(k -> true).stream()
+            .filter(c -> region.equals(AwsArnUtils.parse(c.getArn()).region()))
+            .map(c -> described(c, region))
+            .toList();
     }
 
     // ============ GetCertificate ============
@@ -331,9 +347,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
             order = order.reversed();
         }
 
-        List<Certificate> allCerts = store.scan(k -> true).stream()
-            .filter(c -> c.getArn().contains(":acm:" + region + ":"))
-            .map(c -> settleValidation(c, region))
+        List<Certificate> allCerts = regionCertificates(region).stream()
             .filter(filter)
             .sorted(order)
             .collect(Collectors.toList());
@@ -588,7 +602,19 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
         exportCert.setCertificateBody(cert.getCertificateBody());
         exportCert.setCertificateChain(cert.getCertificateChain());
         exportCert.setPrivateKey(encryptedKey);
+        markExported(cert, region);
         return exportCert;
+    }
+
+    /** Marks the certificate {@code exported} was read from, unless a renewal or reimport replaced it meanwhile. */
+    private synchronized void markExported(Certificate exported, String region) {
+        String storageKey = regionKey(region, exported.extractCertificateId());
+        store.get(storageKey)
+            .filter(current -> exported.getCertificateBody().equals(current.getCertificateBody()))
+            .ifPresent(current -> {
+                current.setExported(true);
+                store.put(storageKey, current);
+            });
     }
 
     // ============ Tagging Operations ============
@@ -730,6 +756,7 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                     "Certificate " + certificateArn + " is in use by another service.", 400);
         }
         cert.setStatus(CertificateStatus.REVOKED);
+        cert.setRevokedAt(Instant.now());
         store.put(regionKey(region, cert.extractCertificateId()), cert);
         return cert;
     }
@@ -1119,22 +1146,25 @@ public class AcmService implements ResourceProvider, StoredResourceArns {
                 httpRedirect(domain, region));
         }
 
-        String validationToken = generateValidationToken(domain);
-        String recordBase = baseDomain(domain);
-        ResourceRecord resourceRecord = new ResourceRecord(
-            "_" + validationToken.substring(0, 32) + "." + recordBase + ".",
-            "CNAME",
-            "_" + validationToken.substring(32) + "." + Digests.sha256Hex(validationToken).substring(0, 10)
-                + ".acm-validations.aws."
-        );
         return new DomainValidation(
             domain,
             requestedValidationDomain != null ? requestedValidationDomain : domain,
             validationStatus,
             method.name(),
-            resourceRecord,
+            dnsValidationRecord(domain),
             null,
             null
+        );
+    }
+
+    /** The CNAME that proves the caller's account controls {@code domain}, the same for every certificate of it. */
+    public ResourceRecord dnsValidationRecord(String domain) {
+        String validationToken = generateValidationToken(domain);
+        return new ResourceRecord(
+            "_" + validationToken.substring(0, 32) + "." + baseDomain(domain) + ".",
+            "CNAME",
+            "_" + validationToken.substring(32) + "." + Digests.sha256Hex(validationToken).substring(0, 10)
+                + ".acm-validations.aws."
         );
     }
 

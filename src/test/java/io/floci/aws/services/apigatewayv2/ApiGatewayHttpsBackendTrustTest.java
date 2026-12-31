@@ -83,7 +83,7 @@ class ApiGatewayHttpsBackendTrustTest {
     /** insecureSkipVerification keeps its own client: a backend whose CA is not in the extra CA file is still reached. */
     @Test
     void insecureSkipVerificationStillReachesABackendOutsideTheExtraCas() {
-        ProxyResult result = proxy(unrelatedCaPath(), new ProxyOptions(Duration.ofSeconds(30), true));
+        ProxyResult result = proxy(unrelatedCaPath(), new ProxyOptions(Duration.ofSeconds(30), true, null));
 
         assertEquals(200, result.statusCode());
         assertEquals(1, hits.get());

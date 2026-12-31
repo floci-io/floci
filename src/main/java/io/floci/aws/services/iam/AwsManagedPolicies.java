@@ -165,6 +165,17 @@ final class AwsManagedPolicies {
         return List.copyOf(derived);
     }
 
+    /**
+     * The document of the policy {@code name} for one account of {@code partition}: the IAM ARNs it writes for any
+     * account, {@code arn:aws:iam::*:...}, name that account.
+     */
+    static String documentForAccount(String name, String partition, String accountId) {
+        String document = POLICIES.stream().filter(def -> def.name().equals(name)).findFirst()
+                .orElseThrow(() -> new IllegalStateException("No AWS managed policy " + name)).document();
+        return document.replace(AwsArnUtils.Arn.global(COMMERCIAL_PARTITION, "iam", "*", "").toString(),
+                AwsArnUtils.Arn.global(partition, "iam", accountId, "").toString());
+    }
+
     static String rewriteDocument(String document, String arnPrefix, String dnsSuffix) {
         String rewritten = COMMERCIAL_ARN.matcher(document).replaceAll(Matcher.quoteReplacement(arnPrefix));
         Matcher hosts = REGION_BEARING_HOST.matcher(rewritten);

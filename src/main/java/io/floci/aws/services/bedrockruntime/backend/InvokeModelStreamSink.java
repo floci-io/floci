@@ -10,6 +10,7 @@ import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.function.Supplier;
 
 /**
  * Writes an InvokeModelWithResponseStream response: each model-native stream event goes out as soon
@@ -20,6 +21,9 @@ import java.util.Base64;
  */
 abstract class InvokeModelStreamSink implements CliStreamWriter.Sink {
 
+    /** This operation's stream exception for a timeout. */
+    static final String TIMEOUT_EXCEPTION = "modelTimeoutException";
+
     private static final byte[] CHUNK_PREFIX = "{\"bytes\":\"".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] CHUNK_SUFFIX = "\"}".getBytes(StandardCharsets.US_ASCII);
 
@@ -28,6 +32,8 @@ abstract class InvokeModelStreamSink implements CliStreamWriter.Sink {
     private final OutputStream out;
     private final long startNanos;
     private long firstByteMillis = -1;
+    private Supplier<ObjectNode> lastChunkFields = () -> null;
+    private String callerResponseId;
 
     /** {@code startNanos} is when the request started on {@link System#nanoTime}, for {@code firstByteLatency}. */
     InvokeModelStreamSink(ObjectMapper mapper, OutputStream out, String modelId, long startNanos) {
@@ -44,7 +50,22 @@ abstract class InvokeModelStreamSink implements CliStreamWriter.Sink {
 
     @Override
     public final String timeoutExceptionType() {
-        return "modelTimeoutException";
+        return TIMEOUT_EXCEPTION;
+    }
+
+    /** Extra fields for the last chunk, next to the invocation metrics, read when it is written. */
+    final void lastChunkFields(Supplier<ObjectNode> fields) {
+        this.lastChunkFields = fields;
+    }
+
+    /** Marks an answer the caller wrote without the model: {@code responseId} as its id, and no invocation metrics. */
+    final void answeredWithoutModel(String responseId) {
+        this.callerResponseId = responseId;
+    }
+
+    /** The response id: the caller's for an answer it wrote, otherwise {@code own}. */
+    protected final String responseId(String own) {
+        return callerResponseId == null ? own : callerResponseId;
     }
 
     /** The protocol error for a toolUse delta on a Converse block that no tool-use contentBlockStart opened. */
@@ -73,12 +94,24 @@ abstract class InvokeModelStreamSink implements CliStreamWriter.Sink {
         AwsEventStreamWriter.writeEvent(out, "chunk", payload);
     }
 
+    /** Writes {@code event} as the last chunk, with the invocation metrics of {@code metadata}. */
+    protected final void lastChunk(ObjectNode event, ObjectNode metadata) {
+        if (callerResponseId == null) {
+            event.set("amazon-bedrock-invocationMetrics", invocationMetrics(metadata));
+        }
+        ObjectNode fields = lastChunkFields.get();
+        if (fields != null) {
+            event.setAll(fields);
+        }
+        chunk(event);
+    }
+
     /**
      * The {@code amazon-bedrock-invocationMetrics} Bedrock adds to the last native event: token counts
      * from the {@code metadata} usage, {@code invocationLatency} from its {@code metrics.latencyMs}, and
      * {@code firstByteLatency} measured when the first chunk was written.
      */
-    protected final ObjectNode invocationMetrics(ObjectNode metadata) {
+    private ObjectNode invocationMetrics(ObjectNode metadata) {
         InvokeModelResult.Metrics measured = InvokeModelResult.Metrics.of(metadata);
         ObjectNode metrics = mapper.createObjectNode();
         metrics.put("inputTokenCount", measured.inputTokenCount());

@@ -2,7 +2,6 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.AndExpr;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.BetweenExpr;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.CompareExpr;
@@ -19,8 +18,12 @@ import io.floci.aws.services.dynamodb.ExpressionEvaluator.TokenType;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -35,19 +38,17 @@ final class DynamoDbAccessPathValidator {
             "One or more parameter values were invalid: Condition parameter type does not match schema type";
     private static final Set<TokenType> SORT_KEY_COMPARATORS = Set.of(
             TokenType.EQ, TokenType.LT, TokenType.LE, TokenType.GT, TokenType.GE);
-    private static final Set<String> LEGACY_SORT_KEY_COMPARATORS = Set.of(
-            "EQ", "LT", "LE", "GT", "GE", "BETWEEN", "BEGINS_WITH");
+
+    private static final int MAX_SORT_KEY_BYTES = 1024;
 
     private DynamoDbAccessPathValidator() {}
 
-    static String validateQuery(TableDefinition table, DynamoDbAccessPath accessPath, JsonNode keyConditions,
+    static void validateQuery(TableDefinition table, DynamoDbAccessPath accessPath, JsonNode keyConditions,
                                 String keyConditionExpression, String filterExpression,
                                 JsonNode queryFilter, JsonNode expressionAttributeNames,
                                 JsonNode expressionAttributeValues) {
-        String partitionKeyValuePlaceholder = null;
         if (keyConditionExpression != null) {
-            partitionKeyValuePlaceholder = validateKeyConditionExpression(
-                    table, accessPath, keyConditionExpression,
+            validateKeyConditionExpression(table, accessPath, keyConditionExpression,
                     expressionAttributeNames, expressionAttributeValues);
         } else {
             validateLegacyKeyConditions(table, accessPath, keyConditions);
@@ -55,25 +56,15 @@ final class DynamoDbAccessPathValidator {
         validateFilterExpression(accessPath, filterExpression, expressionAttributeNames);
         validateLegacyQueryFilter(accessPath, queryFilter);
         validateFilterProjection(table, accessPath, filterExpression, queryFilter, expressionAttributeNames);
-        return partitionKeyValuePlaceholder;
     }
 
     static void validateSelection(String select, String indexName,
                                   String projectionExpression, JsonNode attributesToGet) {
-        validateAttributesToGet(attributesToGet);
         rejectWithSelect("ProjectionExpression", projectionExpression != null, select);
         rejectWithSelect("AttributesToGet", attributesToGet != null, select);
         if ("ALL_PROJECTED_ATTRIBUTES".equals(select) && indexName == null) {
             throw validationException("1 validation error detected: "
                     + "ALL_PROJECTED_ATTRIBUTES can be used only when Querying using an IndexName");
-        }
-    }
-
-    static void validateAttributesToGet(JsonNode attributesToGet) {
-        int minimum = DynamoDbConditionKeyMembers.attributesToGetMinimum();
-        if (attributesToGet != null && attributesToGet.isArray() && attributesToGet.size() < minimum) {
-            throw validationException("1 validation error detected: " + SmithyValidationErrors.lengthTooShort(
-                    "attributesToGet", attributesToGet.toString(), minimum));
         }
     }
 
@@ -184,37 +175,85 @@ final class DynamoDbAccessPathValidator {
     static JsonNode keyConditionInclusiveEnd(String expression, JsonNode names, JsonNode values,
                                              String sortKey, boolean forward) {
         TokenType closingBound = forward ? TokenType.LE : TokenType.GE;
-        for (Expr rawCondition : keyConditions(expression)) {
-            Expr condition = normalizeOperandOrder(rawCondition);
-            if (!sortKey.equals(conditionAttribute(condition, names))) {
-                continue;
-            }
-            Operand bound = switch (condition) {
-                case CompareExpr compare when compare.op() == TokenType.EQ || compare.op() == closingBound ->
-                        compare.right();
-                case BetweenExpr between -> forward ? between.high() : between.low();
-                default -> null;
-            };
-            return bound instanceof PlaceholderOperand placeholder && values != null
-                    ? values.get(placeholder.name())
-                    : null;
+        return switch (sortKeyCondition(expression, names, sortKey)) {
+            case CompareExpr compare when compare.op() == TokenType.EQ || compare.op() == closingBound ->
+                    placeholderValue(compare.right(), values);
+            case BetweenExpr between -> placeholderValue(forward ? between.high() : between.low(), values);
+            case null, default -> null;
+        };
+    }
+
+    /** Where a sort-key condition starts in read order: at the keys with this value, or right after them. */
+    record KeyBound(JsonNode value, boolean inclusive) {
+    }
+
+    /** @return the start of a validated sort-key condition, or {@code null} when it starts with the partition */
+    static KeyBound keyConditionStart(String expression, JsonNode names, JsonNode values,
+                                      String sortKey, boolean forward) {
+        return switch (sortKeyCondition(expression, names, sortKey)) {
+            case CompareExpr compare -> keyConditionStart(
+                    compare.op().name(), placeholderValue(compare.right(), values), null, forward);
+            case BetweenExpr between -> keyConditionStart("BETWEEN", placeholderValue(between.low(), values),
+                    placeholderValue(between.high(), values), forward);
+            case FunctionCallExpr beginsWith -> keyConditionStart(
+                    "BEGINS_WITH", placeholderValue(beginsWith.args().get(1), values), null, forward);
+            case null, default -> null;
+        };
+    }
+
+    /** Like the start of an expression, for a legacy {@code ComparisonOperator} and its values. */
+    static KeyBound keyConditionStart(String operator, JsonNode first, JsonNode second, boolean forward) {
+        return switch (operator) {
+            case "EQ" -> new KeyBound(first, true);
+            case "GE", "GT" -> forward ? new KeyBound(first, "GE".equals(operator)) : null;
+            case "LE", "LT" -> forward ? null : new KeyBound(first, "LE".equals(operator));
+            case "BETWEEN" -> new KeyBound(forward ? first : second, true);
+            case "BEGINS_WITH" -> new KeyBound(forward ? first : lastWithPrefix(first), true);
+            default -> null;
+        };
+    }
+
+    // The highest code point or byte, repeated for the 1024 bytes a sort key can have, sorts after every such key.
+    private static JsonNode lastWithPrefix(JsonNode prefix) {
+        ObjectNode last = JsonNodeFactory.instance.objectNode();
+        if (prefix.has("S")) {
+            return last.put("S", prefix.get("S").stringValue() + Character.toString(Character.MAX_CODE_POINT)
+                    .repeat(MAX_SORT_KEY_BYTES / 4));
         }
-        return null;
+        byte[] bytes = DynamoDbKeyHash.bytesOf(prefix);
+        byte[] padded = Arrays.copyOf(bytes, bytes.length + MAX_SORT_KEY_BYTES);
+        Arrays.fill(padded, bytes.length, padded.length, (byte) 0xff);
+        return last.put("B", Base64.getEncoder().encodeToString(padded));
+    }
+
+    static boolean hasSortKeyCondition(String expression, JsonNode names, String sortKey) {
+        return sortKeyCondition(expression, names, sortKey) != null;
+    }
+
+    private static Expr sortKeyCondition(String expression, JsonNode names, String sortKey) {
+        return keyConditions(expression).stream()
+                .map(DynamoDbAccessPathValidator::normalizeOperandOrder)
+                .filter(condition -> sortKey.equals(conditionAttribute(condition, names)))
+                .findFirst().orElse(null);
+    }
+
+    private static JsonNode placeholderValue(Operand operand, JsonNode values) {
+        return operand instanceof PlaceholderOperand placeholder && values != null
+                ? values.get(placeholder.name()) : null;
     }
 
     private static List<Expr> keyConditions(String expression) {
         return DynamoDbKeyConditionParser.conditions(parseExpression(expression, "KeyConditionExpression"));
     }
 
-    private static String validateKeyConditionExpression(TableDefinition table,
-                                                         DynamoDbAccessPath accessPath,
-                                                         String expression, JsonNode names,
-                                                         JsonNode values) {
+    private static void validateKeyConditionExpression(TableDefinition table,
+                                                       DynamoDbAccessPath accessPath,
+                                                       String expression, JsonNode names,
+                                                       JsonNode values) {
         List<String> partitionKeys = accessPath.partitionKeyNames();
         Set<String> partitionKeySet = Set.copyOf(partitionKeys);
         List<String> sortKeys = accessPath.sortKeyNames();
         Set<String> conditionedPartitionKeys = new HashSet<>();
-        String partitionKeyValuePlaceholder = null;
         Map<String, Boolean> sortKeyEqualities = new HashMap<>();
 
         boolean conditionOnNonKeyAttribute = false;
@@ -229,9 +268,6 @@ final class DynamoDbAccessPathValidator {
                     throw new AwsException("ValidationException", "Query key condition not supported", 400);
                 }
                 conditionedPartitionKeys.add(attribute);
-                if (attribute.equals(partitionKeys.getFirst())) {
-                    partitionKeyValuePlaceholder = ((PlaceholderOperand) ((CompareExpr) condition).right()).name();
-                }
             } else if (attribute != null && sortKeys.contains(attribute)) {
                 if (!isSupportedSortKeyCondition(condition)) {
                     throw new AwsException("ValidationException", "Query key condition not supported", 400);
@@ -255,7 +291,6 @@ final class DynamoDbAccessPathValidator {
             throw new AwsException("ValidationException", "Query key condition not supported", 400);
         }
         validateCompositeSortKeyConditions(sortKeys, sortKeyEqualities);
-        return partitionKeyValuePlaceholder;
     }
 
     private static void requireConditionCountWithinKeySchema(int conditions, DynamoDbAccessPath accessPath) {
@@ -393,19 +428,24 @@ final class DynamoDbAccessPathValidator {
 
         Set<String> partitionKeySet = Set.copyOf(partitionKeys);
         List<String> sortKeys = accessPath.sortKeyNames();
+        for (String attribute : keyConditions.propertyNames()) {
+            if (!partitionKeySet.contains(attribute) && !sortKeys.contains(attribute)) {
+                throw new AwsException("ValidationException", "Query condition missed key schema element: "
+                        + sortKeys.stream().filter(sortKey -> !keyConditions.has(sortKey)).findFirst().orElseThrow(), 400);
+            }
+        }
+        if (!DynamoDbLegacyReadConditions.areIndexable(keyConditions)) {
+            throw new AwsException("ValidationException",
+                    "Attempted conditional constraint is not an indexable operation", 400);
+        }
         Map<String, Boolean> sortKeyEqualities = new HashMap<>();
         keyConditions.properties().iterator().forEachRemaining(entry -> {
             String attribute = entry.getKey();
             String operator = JsonNodes.asText(entry.getValue().path("ComparisonOperator"));
-            int values = entry.getValue().path("AttributeValueList").size();
             if (partitionKeySet.contains(attribute)) {
-                if (!"EQ".equals(operator) || values != 1) {
+                if (!"EQ".equals(operator)) {
                     throw new AwsException("ValidationException", "Query key condition not supported", 400);
                 }
-            } else if (!sortKeys.contains(attribute)
-                    || !LEGACY_SORT_KEY_COMPARATORS.contains(operator)
-                    || ("BETWEEN".equals(operator) ? values != 2 : values != 1)) {
-                throw new AwsException("ValidationException", "Query key condition not supported", 400);
             } else {
                 sortKeyEqualities.put(attribute, "EQ".equals(operator));
             }

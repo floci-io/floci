@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -8,12 +9,15 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static io.floci.aws.testing.EmrRequests.emr;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
@@ -21,10 +25,13 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
  * Provisions {@code AWS::EMR::Cluster} through a stack and reads the cluster back through EMR: {@code Ref} and
  * {@code Fn::GetAtt} name it once it is waiting, an update resizes the core group, raises the step concurrency and
  * retags it in place, a later resource's failure puts those back, a new release label replaces it, and deleting the
- * stack terminates it.
+ * stack terminates it. A cluster whose Kerberos attributes its security configuration cannot use fails the create,
+ * as RunJobFlow refuses it, and leaves no cluster.
  */
 @QuarkusTest
 class EmrClusterCfnIntegrationTest {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("emr-cluster-cfn-it");
@@ -65,6 +72,63 @@ class EmrClusterCfnIntegrationTest {
         CfnStackWaits.deleteStack(stack.name());
 
         describe(replacement).body("Cluster.Status.State", equalTo("TERMINATED"));
+    }
+
+    @Test
+    void aClusterWhoseKerberosAttributesItsSecurityConfigurationCannotUseFailsTheCreateAndLeavesNoCluster() {
+        String securityConfiguration = stack.name() + "-kerberos";
+        String withoutAttributes = stack.name() + "-without";
+        String crossRealm = stack.name() + "-cross-realm";
+        CloudFormationClient cfn = stack.client(CloudFormationClient.builder());
+        emr("CreateSecurityConfiguration", MAPPER.createObjectNode().put("Name", securityConfiguration)
+                .put("SecurityConfiguration", """
+                    {"AuthenticationConfiguration": {"KerberosConfiguration": {"Provider": "ClusterDedicatedKdc",
+                      "ClusterDedicatedKdcConfiguration": {"TicketLifetimeInHours": 24}}}}""").toString())
+                .then().statusCode(200);
+        try {
+            CfnStackWaits.createStack(cfn, withoutAttributes, kerberosTemplate(securityConfiguration, ""),
+                    "ROLLBACK_COMPLETE");
+            assertEquals("A security configuration with Kerberos settings can only be used by a cluster created with "
+                    + "KerberosAttributes.", CfnStackWaits.failedResourceReason(withoutAttributes));
+
+            CfnStackWaits.createStack(cfn, crossRealm, kerberosTemplate(securityConfiguration, """
+                    "KerberosAttributes": {"Realm": "EC2.INTERNAL", "KdcAdminPassword": "admin",
+                      "CrossRealmTrustPrincipalPassword": "trust"},"""), "ROLLBACK_COMPLETE");
+            assertEquals("A CrossRealmTrustPrincipalPassword can only be used with a security configuration that has a "
+                    + "CrossRealmTrustConfiguration.", CfnStackWaits.failedResourceReason(crossRealm));
+
+            emr("ListClusters", "{}").then().statusCode(200)
+                .body("Clusters.findAll { it.Name == '" + securityConfiguration + "' }", hasSize(0));
+        } finally {
+            CfnStackWaits.deleteStack(cfn, crossRealm);
+            CfnStackWaits.deleteStack(cfn, withoutAttributes);
+            emr("DeleteSecurityConfiguration", "{\"Name\": \"" + securityConfiguration + "\"}").then().statusCode(200);
+        }
+    }
+
+    // A cluster named as its security configuration, which it uses with the Kerberos properties given.
+    private static String kerberosTemplate(String securityConfiguration, String kerberosAttributes) {
+        return """
+            {
+              "Resources": {
+                "Cluster": {
+                  "Type": "AWS::EMR::Cluster",
+                  "Properties": {
+                    "Name": "%1$s",
+                    "ReleaseLabel": "emr-7.5.0",
+                    "JobFlowRole": "EMR_EC2_DefaultRole",
+                    "ServiceRole": "EMR_DefaultRole",
+                    "SecurityConfiguration": "%1$s",
+                    %2$s
+                    "Instances": {
+                      "KeepJobFlowAliveWhenNoSteps": true,
+                      "MasterInstanceGroup": {"InstanceCount": 1, "InstanceType": "m5.xlarge"}
+                    }
+                  }
+                }
+              }
+            }
+            """.formatted(securityConfiguration, kerberosAttributes);
     }
 
     private static String template(String release, int coreCount, int stepConcurrency, String stage,

@@ -35,13 +35,16 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -206,6 +209,34 @@ class ApiGatewayRestApiCfnProvisionerTest {
     }
 
     @Test
+    void restApiUpdatePatchesOnlyTheSettingsThatChange() throws Exception {
+        existingApi(restApiWithSettings(List.of("image/png", "image/gif"), "AUTHORIZER", 1024));
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("""
+                {"Name": "shop", "BinaryMediaTypes": ["image/png", "application/x~y"],
+                 "ApiKeySourceType": "AUTHORIZER", "MinimumCompressionSize": 0}
+                """), ctx("api-1"));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                Map.of("op", "remove", "path", "/binaryMediaTypes/image~1gif"),
+                Map.of("op", "add", "path", "/binaryMediaTypes/application~1x~0y"),
+                op("replace", "/minimumCompressionSize", "0")));
+    }
+
+    @Test
+    void restApiUpdatePutsBackTheDefaultOnlyOfASettingTheTemplateDrops() throws Exception {
+        existingApi(restApiWithSettings(List.of("image/png"), "AUTHORIZER", 1024));
+
+        provisioner.provision(resource("AWS::ApiGateway::RestApi", "Api"), props("{\"Name\": \"shop\"}"),
+                ctx("api-1", props("{\"Name\": \"shop\", \"ApiKeySourceType\": \"AUTHORIZER\"}")));
+
+        verify(api).updateRestApi("us-east-1", "api-1", List.of(
+                op("replace", "/name", "shop"), op("replace", "/description", null),
+                op("replace", "/apiKeySource", "HEADER")));
+    }
+
+    @Test
     void restApiRollbackOfAnUpdateThatAppliedABodyIsNotImplemented() throws Exception {
         existingApi(restApi("api-1", "shop", "v1", "REGIONAL"));
         StackResource r = resource("AWS::ApiGateway::RestApi", "Api");
@@ -262,10 +293,11 @@ class ApiGatewayRestApiCfnProvisionerTest {
     void restApiUpdateReportsARollbackFailureOnceItsDocumentWasApplied() throws Exception {
         StackResource r = updateWhoseReapplyFailsAfterItsDocumentWasApplied();
 
-        // The patch is put back, but the definition the document replaced cannot be, which is
-        // reported rather than claimed restored.
+        // The patch and the policy are put back, but the definition the document replaced cannot
+        // be, which is reported rather than claimed restored.
         verify(api).updateRestApi("us-east-1", "api-1", List.of(
-                op("replace", "/name", "shop"), op("replace", "/description", "v1")));
+                op("replace", "/name", "shop"), op("replace", "/description", "v1"),
+                op("replace", "/policy", "")));
         assertTrue(r.getAttributes().getOrDefault(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, "")
                 .contains("OpenAPI document was already applied"));
         verify(api, never()).deleteRestApi(anyString(), anyString());
@@ -1018,7 +1050,37 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         assertEquals("dep-1", r.getPhysicalId());
         assertEquals("dep-1", r.getAttributes().get("DeploymentId"));
-        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap());
+        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap(), isNull());
+    }
+
+    @Test
+    void theInlineStageOfADeploymentTakesItsCertificateAndDocumentationVersion() throws Exception {
+        when(api.createDeployment(anyString(), anyString(), anyMap()))
+                .thenReturn(new Deployment("dep-1", "", System.currentTimeMillis()));
+        provisioner.provision(resource("AWS::ApiGateway::Deployment", "Deployment"), props("""
+                {"RestApiId": "api-1", "StageName": "prod",
+                 "StageDescription": {"ClientCertificateId": "cert-1", "DocumentationVersion": "v1"}}
+                """), ctx());
+
+        verify(api).createStage(eq("us-east-1"), eq("api-1"),
+                argThat(request -> "v1".equals(request.get("documentationVersion"))), eq("cert-1"));
+    }
+
+    @Test
+    void aDeploymentWhoseInlineStageIsRefusedIsNotKept() throws Exception {
+        when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
+                .thenReturn(new Deployment("dep-1", null, 0L));
+        when(api.createStage(anyString(), anyString(), anyMap(), eq("gone")))
+                .thenThrow(new AwsException("BadRequestException", "Invalid client certificate id specified", 400));
+        StackResource r = resource("AWS::ApiGateway::Deployment", "Dep");
+        JsonNode properties = props("""
+                {"RestApiId": "api-1", "StageName": "prod", "StageDescription": {"ClientCertificateId": "gone"}}
+                """);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, properties, ctx()));
+
+        verify(api).deleteDeployment("us-east-1", "api-1", "dep-1");
+        assertNull(r.getPhysicalId());
     }
 
     @Test
@@ -1029,7 +1091,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx());
 
         assertEquals("prod", r.getPhysicalId());
-        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap());
+        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap(), isNull());
     }
 
     @Test
@@ -1158,6 +1220,15 @@ class ApiGatewayRestApiCfnProvisionerTest {
         endpoint.setTypes(List.of(EndpointType.valueOf(endpointType)));
         endpoint.setVpcEndpointIds(List.of(vpcEndpointIds));
         restApi.setEndpointConfiguration(endpoint);
+        return restApi;
+    }
+
+    private static RestApi restApiWithSettings(List<String> binaryMediaTypes, String apiKeySource,
+                                               Integer minimumCompressionSize) {
+        RestApi restApi = restApi("api-1", "shop", null, "REGIONAL");
+        restApi.setBinaryMediaTypes(binaryMediaTypes);
+        restApi.setApiKeySource(apiKeySource);
+        restApi.setMinimumCompressionSize(minimumCompressionSize);
         return restApi;
     }
 

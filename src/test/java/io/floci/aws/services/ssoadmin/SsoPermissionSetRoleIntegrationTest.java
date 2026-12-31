@@ -1,6 +1,13 @@
 package io.floci.aws.services.ssoadmin;
 
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.identitystore.IdentityStoreService;
+import io.floci.aws.services.ssoadmin.model.PermissionSetProvisioning;
+import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import io.floci.aws.services.ssooidc.SsoOidcService;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
 import io.floci.aws.services.ssooidc.model.RegisteredClient;
@@ -22,11 +29,13 @@ import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AttachedPolicy;
+import software.amazon.awssdk.services.iam.model.IamException;
 import software.amazon.awssdk.services.iam.model.Role;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.GetCallerIdentityResponse;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -35,6 +44,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -78,6 +88,12 @@ class SsoPermissionSetRoleIntegrationTest {
 
     @Inject
     SsoOidcService oidc;
+
+    @Inject
+    IamService iamService;
+
+    @Inject
+    StorageFactory storageFactory;
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -281,8 +297,8 @@ class SsoPermissionSetRoleIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void deletingSsoRecordsPreservesAnExternallyRecreatedRole(boolean deletePermissionSet) {
-        String name = "ForeignRole" + suffix();
+    void theAccountCannotChangeAnAssignmentsRoleAndDeletingTheSsoRecordsRemovesIt(boolean deletePermissionSet) {
+        String name = "ProtectedRole" + suffix();
         String permissionSet = permissionSet(name);
         IamClient target = iam(TARGET);
         trackRoles(target, name);
@@ -290,13 +306,17 @@ class SsoPermissionSetRoleIntegrationTest {
         sso("CreateAccountAssignment", assignment).then().statusCode(200)
                 .body("AccountAssignmentCreationStatus.Status", equalTo("SUCCEEDED"));
         Role original = provisionedRole(target, name);
-        target.deleteRole(r -> r.roleName(original.roleName()));
-        Role replacement = target.createRole(r -> r.roleName(original.roleName()).path(original.path())
-                .assumeRolePolicyDocument(URLDecoder.decode(original.assumeRolePolicyDocument(), StandardCharsets.UTF_8)))
-                .role();
-        target.attachRolePolicy(r -> r.roleName(replacement.roleName()).policyArn(AWS_POLICY));
-        assertEquals(original.arn(), replacement.arn());
-        assertNotEquals(original.roleId(), replacement.roleId());
+        String protectedRole = "Cannot perform the operation on the protected role '" + original.roleName()
+                + "' - this role is only modifiable by AWS";
+        IamException delete = assertThrows(IamException.class,
+                () -> target.deleteRole(r -> r.roleName(original.roleName())));
+        assertEquals("UnmodifiableEntity", delete.awsErrorDetails().errorCode());
+        assertEquals(protectedRole, delete.awsErrorDetails().errorMessage());
+        IamException attach = assertThrows(IamException.class,
+                () -> target.attachRolePolicy(r -> r.roleName(original.roleName()).policyArn(AWS_POLICY)));
+        assertEquals("UnmodifiableEntity", attach.awsErrorDetails().errorCode());
+        assertEquals(protectedRole, attach.awsErrorDetails().errorMessage());
+        assertEquals(original.roleId(), provisionedRole(target, name).roleId());
 
         if (deletePermissionSet) {
             successful("DeletePermissionSet", request(permissionSet));
@@ -309,11 +329,7 @@ class SsoPermissionSetRoleIntegrationTest {
                     .body("AccountAssignments.size()", equalTo(0));
         }
 
-        Role retained = target.getRole(r -> r.roleName(replacement.roleName())).role();
-        assertEquals(replacement.roleId(), retained.roleId());
-        assertEquals(replacement.arn(), retained.arn());
-        assertEquals(replacement.path(), retained.path());
-        assertEquals(Set.of(AWS_POLICY), attachedPolicies(target, retained));
+        assertTrue(roles(target, name).isEmpty());
     }
 
     @Test
@@ -324,11 +340,7 @@ class SsoPermissionSetRoleIntegrationTest {
         trackRoles(target, name);
         inlinePolicy(permissionSet, ALLOW_GET);
         successful("UpdatePermissionSet", request(permissionSet).put("SessionDuration", "PT1H"));
-        String userId = portalUser();
-        ObjectNode assignment = assignment(permissionSet, userId);
-        sso("CreateAccountAssignment", assignment).then().statusCode(200)
-                .body("AccountAssignmentCreationStatus.Status", equalTo("SUCCEEDED"));
-        cleanup.register(() -> successful("DeleteAccountAssignment", assignment));
+        String userId = assignedPortalUser(permissionSet);
         Role role = provisionedRole(target, name);
 
         successful("UpdatePermissionSet", request(permissionSet).put("SessionDuration", "PT2H"));
@@ -339,19 +351,109 @@ class SsoPermissionSetRoleIntegrationTest {
                 .body("PermissionSets", hasItem(permissionSet));
 
         long requestedAt = System.currentTimeMillis();
-        Response portal = given().header("x-amz-sso_bearer_token", accessToken(userId))
-                .queryParam("account_id", TARGET).queryParam("role_name", name).get("/federation/credentials");
+        Response portal = portalCredentials(userId, name);
         portal.then().statusCode(200);
         long expiration = ((Number) portal.path("roleCredentials.expiration")).longValue();
         assertTrue(expiration >= requestedAt + 3_540_000L && expiration <= System.currentTimeMillis() + 3_660_000L,
                 "An unprovisioned duration edit must not change the one-hour provisioned session");
-        AwsSessionCredentials credentials = AwsSessionCredentials.create(
-                portal.path("roleCredentials.accessKeyId"), portal.path("roleCredentials.secretAccessKey"),
-                portal.path("roleCredentials.sessionToken"));
-        try (StsClient sts = AwsTestClients.create(StsClient.builder(), credentials, Region.US_EAST_1, endpoint)) {
+        assertSessionOfTheSameRole(portal, target, name, role);
+    }
+
+    /**
+     * A role an assignment provisioned before IAM marked Identity Center's roles is stored without the mark, and its
+     * provisioning holds the role's ARN, with its ID or, once a build that no longer read the ID saved the store,
+     * without: the portal answers "The provisioned IAM role no longer exists" for it until startup marks the role.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRoleProvisionedBeforeRolesCarriedTheMarkServesThePortalOnceStartupMarksIt(boolean recordHoldsRoleId) {
+        String name = "LegacyPortal" + suffix();
+        String permissionSet = permissionSet(name);
+        IamClient target = iam(TARGET);
+        trackRoles(target, name);
+        inlinePolicy(permissionSet, ALLOW_GET);
+        String userId = assignedPortalUser(permissionSet);
+        Role role = provisionedRole(target, name);
+        IamRole stored = iamService.findRole(TARGET, role.roleName()).orElseThrow();
+        stored.setIdentityCenterRole(false);
+        AccountAwareStorageBackend<PermissionSetProvisioning> provisionings = storageFactory.create("ssoadmin",
+                "ssoadmin-permission-set-provisionings.json",
+                new TypeReference<Map<String, PermissionSetProvisioning>>() {});
+        String key = permissionSet + "::" + TARGET;
+        PermissionSetProvisioning current = provisionings.get(key).orElseThrow();
+        provisionings.put(key, new PermissionSetProvisioning(current.permissionSetArn(), TARGET, current.status(),
+                current.roleArn(), recordHoldsRoleId ? role.roleId() : null));
+
+        portalCredentials(userId, name).then().statusCode(404)
+                .body("message", equalTo("The provisioned IAM role no longer exists."));
+
+        admin.markLegacyProvisionedRoles();
+
+        assertTrue(iamService.findRole(TARGET, role.roleName()).orElseThrow().isIdentityCenterRole());
+        Response portal = portalCredentials(userId, name);
+        portal.then().statusCode(200);
+        assertSessionOfTheSameRole(portal, target, name, role);
+    }
+
+    /**
+     * Startup marks the legacy roles of an instance held by an account other than the default one: the provisioning
+     * and the instance are read in the account that stores them, as the account's own requests read them.
+     */
+    @Test
+    void aLegacyRoleProvisionedFromAnotherAccountsInstanceIsMarked() {
+        String id = (suffix() + suffix()).replace("-", "0");
+        String roleName = "AWSReservedSSO_Other_" + id;
+        IamRole role = RequestScopes.callAs(TARGET, Region.US_EAST_1.id(), () -> iamService.createRole(roleName,
+                ROLE_PATH, "{\"Version\":\"2012-10-17\",\"Statement\":[]}", null, 0, null));
+        cleanup.register(() -> RequestScopes.runAs(TARGET, Region.US_EAST_1.id(),
+                () -> iamService.deleteIdentityCenterRole(roleName)));
+        AccountAwareStorageBackend<SsoInstance> instances = storageFactory.create("ssoadmin", "ssoadmin-instances.json",
+                new TypeReference<Map<String, SsoInstance>>() {});
+        AccountAwareStorageBackend<PermissionSetProvisioning> provisionings = storageFactory.create("ssoadmin",
+                "ssoadmin-permission-set-provisionings.json",
+                new TypeReference<Map<String, PermissionSetProvisioning>>() {});
+        String instanceArn = "arn:aws:sso:::instance/ssoins-" + id;
+        String permissionSetArn = "arn:aws:sso:::permissionSet/ssoins-" + id + "/ps-" + id;
+        String key = permissionSetArn + "::" + TARGET;
+        AccountAwareStorageBackend.putInAccount(instances, OTHER, OTHER, new SsoInstance(instanceArn, "d-" + id,
+                "other", OTHER, "us-east-1", System.currentTimeMillis(), "ACTIVE", null, true, null));
+        cleanup.register(() -> AccountAwareStorageBackend.deleteInAccount(instances, OTHER, OTHER));
+        AccountAwareStorageBackend.putInAccount(provisionings, OTHER, key, new PermissionSetProvisioning(
+                permissionSetArn, TARGET, "LATEST_PERMISSION_SET_PROVISIONED", role.getArn()));
+        cleanup.register(() -> AccountAwareStorageBackend.deleteInAccount(provisionings, OTHER, key));
+
+        admin.markLegacyProvisionedRoles();
+
+        assertTrue(iamService.findRole(TARGET, roleName).orElseThrow().isIdentityCenterRole());
+    }
+
+    private Response portalCredentials(String userId, String roleName) {
+        return given().header("x-amz-sso_bearer_token", accessToken(userId))
+                .queryParam("account_id", TARGET).queryParam("role_name", roleName).get("/federation/credentials");
+    }
+
+    /** A portal user assigned the permission set in the target account, which provisions its role there. */
+    private String assignedPortalUser(String permissionSet) {
+        String userId = portalUser();
+        ObjectNode assignment = assignment(permissionSet, userId);
+        sso("CreateAccountAssignment", assignment).then().statusCode(200)
+                .body("AccountAssignmentCreationStatus.Status", equalTo("SUCCEEDED"));
+        cleanup.register(() -> successful("DeleteAccountAssignment", assignment));
+        return userId;
+    }
+
+    /** The portal's credentials are a session of the role, still the permission set's only role, not a new one. */
+    private void assertSessionOfTheSameRole(Response portal, IamClient target, String permissionSetName, Role role) {
+        try (StsClient sts = AwsTestClients.create(StsClient.builder(), sessionCredentials(portal), Region.US_EAST_1,
+                endpoint)) {
             assertTrue(sts.getCallerIdentity().arn().contains(role.roleName()));
         }
-        assertEquals(role.roleId(), provisionedRole(target, name).roleId());
+        assertEquals(role.roleId(), provisionedRole(target, permissionSetName).roleId());
+    }
+
+    private static AwsSessionCredentials sessionCredentials(Response portal) {
+        return AwsSessionCredentials.create(portal.path("roleCredentials.accessKeyId"),
+                portal.path("roleCredentials.secretAccessKey"), portal.path("roleCredentials.sessionToken"));
     }
 
     @Test
@@ -365,21 +467,13 @@ class SsoPermissionSetRoleIntegrationTest {
         trackRoles(target, name);
         inlinePolicy(permissionSet, ALLOW_ALL);
         customerBoundary(permissionSet, boundaryName, "/");
-        String userId = portalUser();
-        ObjectNode assignment = assignment(permissionSet, userId);
-        sso("CreateAccountAssignment", assignment).then().statusCode(200)
-                .body("AccountAssignmentCreationStatus.Status", equalTo("SUCCEEDED"));
-        cleanup.register(() -> successful("DeleteAccountAssignment", assignment));
+        String userId = assignedPortalUser(permissionSet);
         Role role = provisionedRole(target, name);
         assertEquals(ROLE_PATH, role.path());
 
-        Response portal = given().header("x-amz-sso_bearer_token", accessToken(userId))
-                .queryParam("account_id", TARGET).queryParam("role_name", name)
-                .get("/federation/credentials");
+        Response portal = portalCredentials(userId, name);
         portal.then().statusCode(200);
-        AwsSessionCredentials credentials = AwsSessionCredentials.create(
-                portal.path("roleCredentials.accessKeyId"), portal.path("roleCredentials.secretAccessKey"),
-                portal.path("roleCredentials.sessionToken"));
+        AwsSessionCredentials credentials = sessionCredentials(portal);
         String parameter = "/sso-role-" + suffix();
         try (SsmClient owner = AwsTestClients.create(SsmClient.builder(), TARGET, Region.US_EAST_1, endpoint);
              SsmClient session = AwsTestClients.create(SsmClient.builder(), credentials, Region.US_EAST_1, endpoint);
@@ -508,19 +602,17 @@ class SsoPermissionSetRoleIntegrationTest {
                 .map(AttachedPolicy::policyArn).collect(Collectors.toSet());
     }
 
+    /**
+     * Removes the roles a test's permission set left in the target account as Identity Center removes them: IAM refuses
+     * the account's own calls on such a role.
+     */
     private void trackRoles(IamClient client, String name) {
         cleanup.register(() -> {
             for (Role role : roles(client, name)) {
-                for (AttachedPolicy policy : client.listAttachedRolePolicies(r -> r.roleName(role.roleName())).attachedPolicies()) {
-                    client.detachRolePolicy(r -> r.roleName(role.roleName()).policyArn(policy.policyArn()));
-                }
-                for (String policy : client.listRolePolicies(r -> r.roleName(role.roleName())).policyNames()) {
-                    client.deleteRolePolicy(r -> r.roleName(role.roleName()).policyName(policy));
-                }
-                if (client.getRole(r -> r.roleName(role.roleName())).role().permissionsBoundary() != null) {
-                    client.deleteRolePermissionsBoundary(r -> r.roleName(role.roleName()));
-                }
-                client.deleteRole(r -> r.roleName(role.roleName()));
+                RequestScopes.runAs(TARGET, Region.US_EAST_1.id(), () -> {
+                    iamService.replaceRolePolicies(role.roleName(), List.of(), Map.of(), null, 0);
+                    iamService.deleteIdentityCenterRole(role.roleName());
+                });
             }
         });
     }

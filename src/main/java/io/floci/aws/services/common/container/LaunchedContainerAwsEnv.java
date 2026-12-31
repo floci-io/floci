@@ -144,44 +144,51 @@ public class LaunchedContainerAwsEnv {
             String dir = awsConfigMountDir.get();
             env.add("AWS_SHARED_CREDENTIALS_FILE=" + dir + "/credentials");
             env.add("AWS_CONFIG_FILE=" + dir + "/config");
-        } else if (injectedCredentials.isPresent()) {
-            SessionCreds credentials = injectedCredentials.get();
+        } else {
+            SessionCreds credentials = injectedCredentials.orElseGet(() -> fallbackCredentials(ownerAccountId));
             env.add("AWS_ACCESS_KEY_ID=" + credentials.accessKeyId());
             env.add("AWS_SECRET_ACCESS_KEY=" + credentials.secretAccessKey());
             env.add("AWS_SESSION_TOKEN=" + credentials.sessionToken());
-        } else {
-            // The launched container is a distinct principal from the Floci server process, so
-            // its identity comes from the workload's owning account when we know it; Floci's own
-            // env vars are the fallback for launch paths that don't (ownerAccountId == null).
-            String ak = hostEnv.apply("AWS_ACCESS_KEY_ID");
-            String sk = hostEnv.apply("AWS_SECRET_ACCESS_KEY");
-            String st = hostEnv.apply("AWS_SESSION_TOKEN");
-            boolean hasOwnerAccountId = ownerAccountId != null && ACCOUNT_ID_PATTERN.matcher(ownerAccountId).matches();
-            if (!hasOwnerAccountId && (ak != null || sk != null || st != null)
-                    && hostCredentialsWarned.compareAndSet(false, true)) {
-                // The container runs workload code, so surface that it is being handed the
-                // credentials Floci itself was started with (an exported key pair, aws-vault, a
-                // CI runner) rather than placeholders. Mount ~/.aws via aws-config-path, or give
-                // the workload a role Floci knows, to keep host credentials out of it.
-                // Once per process: ephemeral containers relaunch per invocation, and a warning
-                // repeated on every launch is one people learn to scroll past. Only fires when
-                // Floci's own ambient credentials are actually forwarded — the owner-account
-                // branch below never forwards them, so the warning would otherwise be false.
-                LOG.warnf("Forwarding Floci's own AWS credentials from the environment "
-                        + "(AWS_ACCESS_KEY_ID=%s...) into launched containers", abbreviate(ak));
-            }
-            // The numeric owner-account access key is only ever validated (by the S3, RDS and
-            // ElastiCache SigV4 checks) when paired with the literal "test" secret and session
-            // token — never with Floci's own ambient secret, which those checks know nothing
-            // about and which would produce a credential pair nothing can verify.
-            env.add("AWS_ACCESS_KEY_ID=" + (hasOwnerAccountId ? ownerAccountId : (ak != null ? ak : "test")));
-            env.add("AWS_SECRET_ACCESS_KEY=" + (hasOwnerAccountId ? "test" : (sk != null ? sk : "test")));
-            env.add("AWS_SESSION_TOKEN=" + (hasOwnerAccountId ? "test" : (st != null ? st : "test")));
         }
         env.add("FLOCI_HOSTNAME=" + URI.create(flociEndpoint).getHost());
         env.add("FLOCI_ENDPOINT=" + flociEndpoint);
         env.add("AWS_ENDPOINT_URL=" + flociEndpoint);
         return env;
+    }
+
+    /**
+     * The credentials {@link #sdkBaselineEnv} gives a launched container that has neither a mounted
+     * AWS configuration nor a session of its own: for a client that takes credentials rather than
+     * the environment, so both agree on them.
+     */
+    public SessionCreds fallbackCredentials(String ownerAccountId) {
+        // The launched container is a distinct principal from the Floci server process, so
+        // its identity comes from the workload's owning account when we know it; Floci's own
+        // env vars are the fallback for launch paths that don't (ownerAccountId == null).
+        String ak = hostEnv.apply("AWS_ACCESS_KEY_ID");
+        String sk = hostEnv.apply("AWS_SECRET_ACCESS_KEY");
+        String st = hostEnv.apply("AWS_SESSION_TOKEN");
+        boolean hasOwnerAccountId = ownerAccountId != null && ACCOUNT_ID_PATTERN.matcher(ownerAccountId).matches();
+        if (!hasOwnerAccountId && (ak != null || sk != null || st != null)
+                && hostCredentialsWarned.compareAndSet(false, true)) {
+            // The container runs workload code, so surface that it is being handed the
+            // credentials Floci itself was started with (an exported key pair, aws-vault, a
+            // CI runner) rather than placeholders. Mount ~/.aws via aws-config-path, or give
+            // the workload a role Floci knows, to keep host credentials out of it.
+            // Once per process: ephemeral containers relaunch per invocation, and a warning
+            // repeated on every launch is one people learn to scroll past. Only fires when
+            // Floci's own ambient credentials are actually forwarded — the owner-account
+            // branch below never forwards them, so the warning would otherwise be false.
+            LOG.warnf("Forwarding Floci's own AWS credentials from the environment "
+                    + "(AWS_ACCESS_KEY_ID=%s...) into launched containers", abbreviate(ak));
+        }
+        // The numeric owner-account access key is only ever validated (by the S3, RDS and
+        // ElastiCache SigV4 checks) when paired with the literal "test" secret and session
+        // token — never with Floci's own ambient secret, which those checks know nothing
+        // about and which would produce a credential pair nothing can verify.
+        return new SessionCreds(hasOwnerAccountId ? ownerAccountId : (ak != null ? ak : "test"),
+                hasOwnerAccountId ? "test" : (sk != null ? sk : "test"),
+                hasOwnerAccountId ? "test" : (st != null ? st : "test"));
     }
 
     /** Enough of an access key to identify which credentials leaked, without logging the key. */

@@ -255,6 +255,17 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 caCertificateIdentifier, licenseModel, iops, storageThroughput, performanceInsightsKmsKeyId, databaseInsightsMode);
     }
 
+    /** The same settings with the Provisioned IOPS the service resolved. */
+    public DbInstanceSettings withIops(Integer resolvedIops) {
+        return new DbInstanceSettings(storageEncrypted, kmsKeyId, backupRetentionPeriod,
+                preferredBackupWindow, preferredMaintenanceWindow, copyTagsToSnapshot,
+                monitoringInterval, monitoringRoleArn, performanceInsightsEnabled,
+                performanceInsightsRetentionPeriod, engineLifecycleSupport,
+                enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, storageType,
+                caCertificateIdentifier, licenseModel, resolvedIops, storageThroughput, performanceInsightsKmsKeyId,
+                databaseInsightsMode);
+    }
+
     /** The same settings with the CA certificate the service resolved. */
     public DbInstanceSettings withCaCertificateIdentifier(String resolvedCaCertificateIdentifier) {
         return new DbInstanceSettings(storageEncrypted, kmsKeyId, backupRetentionPeriod,
@@ -354,6 +365,11 @@ public record DbInstanceSettings(Boolean storageEncrypted,
         if (iopsFamily(resolved) == null || (iops == null && !Objects.equals(iopsFamily(previousType), iopsFamily(resolved)))) {
             instance.setIops(null);
         }
+    }
+
+    /** Whether a volume of {@code type} carries Provisioned IOPS: io1, io2 and gp3. */
+    public static boolean carriesIops(String type) {
+        return iopsFamily(type) != null;
     }
 
     private static String iopsFamily(String type) {

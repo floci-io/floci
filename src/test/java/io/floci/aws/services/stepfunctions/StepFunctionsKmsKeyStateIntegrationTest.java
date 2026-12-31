@@ -56,23 +56,21 @@ class StepFunctionsKmsKeyStateIntegrationTest {
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
 
+    private final StaticCredentialsProvider credentials = StaticCredentialsProvider.create(
+            AwsBasicCredentials.create("test", "test"));
     private SfnClient sfn;
     private KmsClient kms;
     private String key;
 
     @BeforeEach
     void createKey() {
-        StaticCredentialsProvider credentials = StaticCredentialsProvider.create(
-                AwsBasicCredentials.create("test", "test"));
         sfn = SfnClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
                 .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials)
                 .overrideConfiguration(config -> config.putAdvancedOption(
                         SdkAdvancedClientOption.DISABLE_HOST_PREFIX_INJECTION, true))
                 .build();
         cleanup.register(sfn::close);
-        kms = KmsClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
-                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials).build();
-        cleanup.register(kms::close);
+        kms = kmsClient(Region.US_EAST_1);
         key = newKey(KeySpec.SYMMETRIC_DEFAULT);
     }
 
@@ -138,6 +136,22 @@ class StepFunctionsKmsKeyStateIntegrationTest {
         } finally {
             kms.cancelKeyDeletion(request -> request.keyId(key));
         }
+    }
+
+    /** Step Functions' model has no state of its own for a primary key that waits for its replicas' deletion. */
+    @Test
+    void aPrimaryKeyPendingReplicaDeletionIsReportedAsPendingDeletion() {
+        String primary = kms.createKey(request -> request.multiRegion(true)).keyMetadata().arn();
+        String replica = kms.replicateKey(request -> request.keyId(primary).replicaRegion("us-west-2"))
+                .replicaKeyMetadata().arn();
+        KmsClient west = kmsClient(Region.US_WEST_2);
+        cleanup.register(() -> west.scheduleKeyDeletion(request -> request.keyId(replica).pendingWindowInDays(7)));
+        String machine = createMachine(primary, StateMachineType.STANDARD, DEFINITION);
+
+        kms.scheduleKeyDeletion(request -> request.keyId(primary).pendingWindowInDays(7));
+
+        assertInvalidState(() -> sfn.startExecution(request -> request.stateMachineArn(machine)),
+                KmsKeyState.PENDING_DELETION, primary + " is pending replica deletion.");
     }
 
     /** A synchronous start runs an execution under the key, whatever data its caller asks to see. */
@@ -268,6 +282,13 @@ class StepFunctionsKmsKeyStateIntegrationTest {
         assertEquals(ExecutionStatus.FAILED, ended.status());
         assertEquals("States.Runtime", ended.error());
         return ended.cause();
+    }
+
+    private KmsClient kmsClient(Region region) {
+        KmsClient client = KmsClient.builder().endpointOverride(endpoint).region(region)
+                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials).build();
+        cleanup.register(client::close);
+        return client;
     }
 
     private String newKey(KeySpec spec) {

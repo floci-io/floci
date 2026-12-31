@@ -6,8 +6,8 @@
       "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html"
     ],
     "fetcher": "tools/aws/fetch_s3_encryption_context.py",
-    "retrieved": "2026-12-12",
-    "note": "Each sentence of the pages saying what S3 sends AWS KMS as an object's encryption context, copied as it stands, with what it names: the ARN each S3 Bucket Key choice puts in it, the key of that pair, the header of the pairs a caller adds and the operation the guide names it for, how that header is encoded, the header choosing an S3 Bucket Key, and the bucket rule's element."
+    "retrieved": "2026-12-22",
+    "note": "Each sentence of the pages saying what S3 sends AWS KMS as an object's encryption context, copied as it stands, with what it names: the ARN each S3 Bucket Key choice puts in it, the key of that pair, the header of the pairs a caller adds and the operation the guide names it for, how that header is encoded, the header choosing an S3 Bucket Key, the bucket rule's element, and the AWS managed key a write naming no key is encrypted under, with whose account it is in."
   },
   "values": [
     {
@@ -42,5 +42,10 @@
   "bucketKeyRule": {
     "element": "BucketKeyEnabled",
     "sentence": "PutBucketEncryption ServerSideEncryptionRule accepts the BucketKeyEnabled parameter for enabling and disabling an S3 Bucket Key."
+  },
+  "defaultKey": {
+    "alias": "aws/s3",
+    "account": "uploading",
+    "sentence": "If an AWS KMS key Amazon Resource Name (ARN) or alias is not provided at request time or through the bucket's default encryption configuration, the AWS managed key ( aws/s3 ) from the uploading account is used for encryption and required for decryption."
   }
 }

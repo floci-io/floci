@@ -4,8 +4,7 @@ import com.jayway.jsonpath.Configuration;
 import com.jayway.jsonpath.InvalidPathException;
 import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.PathNotFoundException;
-import com.jayway.jsonpath.spi.json.Jackson3JsonNodeJsonProvider;
-import com.jayway.jsonpath.spi.mapper.Jackson3MappingProvider;
+import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
@@ -16,11 +15,13 @@ import io.floci.aws.core.common.CsvParser;
 import io.floci.aws.core.common.CustomResourceLiveness;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.JsonPaths;
 import io.floci.aws.core.common.PassedRoleLookups;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SdkModels;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.XmlParser;
@@ -55,6 +56,7 @@ import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.services.redshiftdata.RedshiftDataJsonHandler;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.services.scheduler.EcsTargetShape;
 import io.floci.aws.services.scheduler.SchedulerController;
 import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.scheduler.model.Schedule;
@@ -73,9 +75,11 @@ import io.floci.aws.services.stepfunctions.model.MockedTestCase;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.vertx.core.MultiMap;
 import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.HttpClientOptions;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.impl.NoStackTraceTimeoutException;
 import io.vertx.core.net.SocketAddress;
+import io.vertx.core.net.TrustOptions;
 import io.vertx.ext.web.client.WebClientOptions;
 import io.vertx.mutiny.core.Vertx;
 import io.vertx.mutiny.ext.web.client.HttpRequest;
@@ -100,7 +104,6 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
-import java.math.RoundingMode;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -146,6 +149,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -209,6 +213,7 @@ public class AslExecutor {
             "Failed to transition out of the state. The state does not point to a next state.";
 
     private static final int INLINE_MAP_MAX_CONCURRENCY = 40;
+    private static final String TOLERANCE_EXCEEDED_ERROR = "States.ExceedToleratedFailureThreshold";
     private static final int DISTRIBUTED_MAP_MAX_CONCURRENCY = 10_000;
 
     // How often a .sync integration (ecs:runTask, elasticmapreduce, emr-serverless, states:startExecution)
@@ -406,12 +411,7 @@ public class AslExecutor {
         this.schedulerController = schedulerController;
         this.rdsDataService = rdsDataService;
         this.objectMapper = objectMapper;
-        this.jsonPathConfiguration = objectMapper == null
-                ? null
-                : Configuration.builder()
-                        .jsonProvider(new Jackson3JsonNodeJsonProvider(objectMapper))
-                        .mappingProvider(new Jackson3MappingProvider(objectMapper))
-                        .build();
+        this.jsonPathConfiguration = objectMapper == null ? null : JsonPaths.configuration(objectMapper);
         this.jsonataEvaluator = jsonataEvaluator;
         this.sfnService = sfnService;
         this.config = config;
@@ -431,7 +431,12 @@ public class AslExecutor {
         this.hostResolver = Objects.requireNonNull(hostResolver, "hostResolver");
         hostLookups.allowCoreThreadTimeOut(true);
         if (vertx != null) {
-            this.webClient = WebClient.wrap(vertx.createHttpClient(), new WebClientOptions().setFollowRedirects(false));
+            HttpClientOptions options = new HttpClientOptions();
+            // The JVM's factory gives a single trust manager, for X.509. Host names are still checked.
+            ContainerCaBundle.trustManagers(config)
+                    .ifPresent(managers -> options.setTrustOptions(TrustOptions.wrap(managers[0])));
+            this.webClient = WebClient.wrap(vertx.createHttpClient(options),
+                    new WebClientOptions().setFollowRedirects(false));
         } else {
             webClient = null;
         }
@@ -1018,8 +1023,16 @@ public class AslExecutor {
             case "Fail" -> executeFail(stateDef, input, jsonata, context, variables);
             case "Parallel" -> executeParallelState(name, stateDef, input, chain, sm, jsonata,
                     topLevelQueryLanguage, context, variables, executionDeadlineNanos);
-            case "Map" -> executeMapState(name, stateDef, input, chain, sm, jsonata,
-                    topLevelQueryLanguage, context, variables, executionDeadlineNanos);
+            case "Map" -> {
+                AtomicReference<ActiveMapRun> opened = new AtomicReference<>();
+                try {
+                    yield executeMapState(name, stateDef, input, chain, sm, jsonata,
+                            topLevelQueryLanguage, context, variables, executionDeadlineNanos, opened);
+                } finally {
+                    // A run still open was cut short: its execution was stopped or timed out, or a sibling branch failed.
+                    closeMapRun(opened.get(), ActiveMapRun.ABORTED);
+                }
+            }
             default -> new StateResult(input, JsonNodes.asText(stateDef.path("Next"), null));
         };
     }
@@ -1443,7 +1456,7 @@ public class AslExecutor {
             NestedTaskCredentials.validateShape(credentials);
         }
         lambdaTaskAuthorizer.authorize(sm, credentials == null ? null : JsonNodes.asText(credentials.path("RoleArn")),
-                required.get().deniedError(), required.get().permissions(), required.get().checksExecutionRole());
+                required.get());
     }
 
     /** The DynamoDB table of a name in the state machine's Region, as its task's call finds it; null for none. */
@@ -1746,7 +1759,8 @@ public class AslExecutor {
             String operation = integration.api();
             String region = regionResolver.regionOf(sm.getStateMachineArn());
             try {
-                return invokeDynamoDb(operation, input, region);
+                return invokeDynamoDb(operation, input, region,
+                        callingRole(sm, credentialsRoleArn));
             } catch (AwsException e) {
                 throw new FailStateException("DynamoDB." + e.getErrorCode(), e.getMessage());
             }
@@ -1756,7 +1770,8 @@ public class AslExecutor {
         if (integration.isSdkService("dynamodb")) {
             String camelCaseAction = integration.api();
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkDynamoDb(camelCaseAction, input, region);
+            return invokeAwsSdkDynamoDb(camelCaseAction, input, region,
+                    callingRole(sm, credentialsRoleArn));
         }
 
         // AWS SDK service integrations: Redshift Data API (provisioned clusters and Serverless workgroups)
@@ -1865,7 +1880,7 @@ public class AslExecutor {
         if (integration.isSdkService("sfn")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeAwsSdkSfn(integration, input, region,
-                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
+                    callingRole(sm, credentialsRoleArn));
         }
 
         // AWS SDK service integrations: EventBridge Scheduler
@@ -1966,7 +1981,7 @@ public class AslExecutor {
             ObjectNode region = objectMapper.createObjectNode();
             region.put("RegionName", name.id());
             region.put("Endpoint", partition.regionalHostname("ec2", name.id()));
-            region.put("OptInStatus", "opt-in-not-required");
+            region.put("OptInStatus", ec2Service.regionOptInStatus(name));
             regions.add(region);
         }
         result.set("Regions", regions);
@@ -2087,6 +2102,14 @@ public class AslExecutor {
     }
 
     /**
+     * The role a task calls an API as: its {@code Credentials} role, {@code credentialsRoleArn}, else the role of the
+     * state machine's execution.
+     */
+    private static String callingRole(StateMachine sm, String credentialsRoleArn) {
+        return credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn;
+    }
+
+    /**
      * AWS SDK integration for {@code sfn:startExecution}. Both this and the optimized
      * {@code states:startExecution} return {@code ExecutionArn} and {@code StartDate}; the
      * optimized one carries {@code StartDate} in epoch milliseconds, this one as an ISO-8601
@@ -2131,7 +2154,9 @@ public class AslExecutor {
         ObjectNode response = (ObjectNode) recaseKeys(objectMapper,
                 StepFunctionsJsonHandler.describeMapRunResponse(objectMapper, mapRun), true);
         response.put("StartDate", sdkTimestamp(mapRun.getStartDate()));
-        response.put("StopDate", sdkTimestamp(mapRun.getStopDate()));
+        if (response.has("StopDate")) {
+            response.put("StopDate", sdkTimestamp(mapRun.getStopDate()));
+        }
         return response;
     }
 
@@ -2203,6 +2228,9 @@ public class AslExecutor {
             normalizeAwsSdkSchedulerTimestamp(object, "StartDate");
             normalizeAwsSdkSchedulerTimestamp(object, "EndDate");
             normalizeAwsSdkSchedulerTargetInput(object);
+            if (object.get("Target") instanceof ObjectNode target) {
+                object.set("Target", EcsTargetShape.toApi(target, Set.of()));
+            }
         }
         return normalized;
     }
@@ -2977,7 +3005,7 @@ public class AslExecutor {
                 && !parts[4].isEmpty();
     }
 
-    private JsonNode invokeDynamoDb(String operation, JsonNode input, String region) {
+    private JsonNode invokeDynamoDb(String operation, JsonNode input, String region, String callerRoleArn) {
         String tableName = JsonNodes.asText(input.path("TableName"));
         Scope scope = dynamoDb.scope(region);
         switch (operation) {
@@ -2995,7 +3023,7 @@ public class AslExecutor {
             case "getItem" -> {
                 // The GetItem request as DynamoDB reads it, so ProjectionExpression and AttributesToGet decide
                 // which attributes come back, as the dynamodb:Attributes the task was authorized for say.
-                return dynamoDbRequest("GetItem", input, region, "DynamoDB.");
+                return dynamoDbRequest("GetItem", input, region, callerRoleArn, "DynamoDB.");
             }
             case "deleteItem" -> {
                 JsonNode key = input.path("Key");
@@ -3011,7 +3039,7 @@ public class AslExecutor {
             case "scan" -> {
                 // As getItem: the Scan request as DynamoDB reads it, so ProjectionExpression, AttributesToGet and
                 // Select decide what each item returns.
-                return dynamoDbRequest("Scan", input, region, "DynamoDB.");
+                return dynamoDbRequest("Scan", input, region, callerRoleArn, "DynamoDB.");
             }
             case "updateItem" -> {
                 JsonNode key = input.path("Key");
@@ -3042,17 +3070,22 @@ public class AslExecutor {
         }
     }
 
-    private JsonNode invokeAwsSdkDynamoDb(String camelCaseAction, JsonNode input, String region) {
-        // Convert camelCase to PascalCase (e.g., putItem → PutItem)
-        String pascalAction = Character.toUpperCase(camelCaseAction.charAt(0)) + camelCaseAction.substring(1);
-        return dynamoDbRequest(pascalAction, input, region, "DynamoDb.");
+    private JsonNode invokeAwsSdkDynamoDb(String camelCaseAction, JsonNode input, String region,
+                                          String callerRoleArn) {
+        return dynamoDbRequest(SdkModels.operationName(camelCaseAction), input, region, callerRoleArn, "DynamoDb.");
     }
 
-    /** One DynamoDB request through its JSON handler, a failure named with {@code errorPrefix}. */
-    private JsonNode dynamoDbRequest(String pascalAction, JsonNode input, String region, String errorPrefix) {
+    /**
+     * One DynamoDB request through its JSON handler, made as the task's role {@code callerRoleArn} (none for a state
+     * machine without one), a failure named with {@code errorPrefix}.
+     */
+    private JsonNode dynamoDbRequest(String pascalAction, JsonNode input, String region, String callerRoleArn,
+                                     String errorPrefix) {
         Response response;
         try {
-            response = dynamoDbJsonHandler.handle(pascalAction, input, region);
+            response = callerRoleArn == null
+                    ? dynamoDbJsonHandler.handle(pascalAction, input, region)
+                    : dynamoDbJsonHandler.handleAsRole(pascalAction, input, region, callerRoleArn);
         } catch (AwsException e) {
             throw new FailStateException(errorPrefix + e.getErrorCode(), e.getMessage());
         } catch (Exception e) {
@@ -3674,10 +3707,12 @@ public class AslExecutor {
                 "Parallel state timed out after " + timeoutSeconds + " seconds", true);
     }
 
+    /** @param opened receives the Map run of a Distributed Map, which the caller closes if it is still open at the end */
     private StateResult executeMapState(String name, JsonNode stateDef, JsonNode input,
                                          HistoryChain chain, StateMachine sm, boolean jsonata,
                                          String topLevelQueryLanguage, JsonNode context,
-                                         ObjectNode variables, long executionDeadlineNanos)
+                                         ObjectNode variables, long executionDeadlineNanos,
+                                         AtomicReference<ActiveMapRun> opened)
             throws Exception {
         String processorMode = JsonNodes.asText(stateDef.path("ItemProcessor").path("ProcessorConfig")
                 .path("Mode"), "INLINE");
@@ -3723,35 +3758,28 @@ public class AslExecutor {
         long[][] childTimingsByIndex = hasResultWriter ? new long[childCount][] : null;
         int requestedConcurrency = resolveMapIntegerField(
                 stateDef, "MaxConcurrency", 0, mapInput, jsonata, context, variables);
-        int effectiveConcurrency = effectiveMapConcurrency(
-                childCount, requestedConcurrency, distributed);
 
         // A declared tolerance lets a Distributed Map absorb failed items instead of failing on the
         // first one. Absent, the state keeps the earlier behaviour and fails with the item's error.
-        ToleratedFailures tolerated = resolveToleratedFailures(stateDef, itemCount, mapInput, jsonata,
-                context, variables);
+        MapProgress progress = new MapProgress(itemCount, childCount, requestedConcurrency,
+                resolveToleratedFailures(stateDef, mapInput, jsonata, context, variables));
 
         chain.publish("MapStateStarted", Map.of("length", itemCount));
         MapRunIdentity mapRun = null;
-        MapRun mapRunRecord = null;
         if (distributed) {
             mapRun = newMapRunIdentity(stateDef, sm, context);
-            mapRunRecord = newMapRun(mapRun, context, itemCount, childCount, requestedConcurrency);
-            mapRunRecord.setToleratedFailureCount(tolerated.declaredCount());
-            mapRunRecord.setToleratedFailurePercentage(tolerated.declaredPercentage());
+            ActiveMapRun active = new ActiveMapRun(mapRun.arn(),
+                    JsonNodes.asText(context.path("Execution").path("Id"), null),
+                    EpochSeconds.fromMillis(System.currentTimeMillis()), progress);
+            sfnService.get().openMapRun(active);
+            opened.set(active);
             chain.publish("MapRunStarted", Map.of("mapRunArn", mapRun.arn()));
             try {
                 authorizeMapRun(sm);
             } catch (FailStateException e) {
-                publishMapRunFailedEvent(chain, e);
-                recordMapRun(mapRunRecord, "FAILED", 0, 0, 0, 0);
-                throw e;
+                throw failMapRun(chain, opened.get(), e);
             }
         }
-        AtomicInteger succeededItems = new AtomicInteger();
-        AtomicInteger failedItems = new AtomicInteger();
-        AtomicInteger succeededExecutions = new AtomicInteger();
-        AtomicInteger failedExecutions = new AtomicInteger();
         List<Integer> succeededChildren = new ArrayList<>(childCount);
         FailedChild[] failedByIndex = hasResultWriter ? new FailedChild[childCount] : null;
         ArrayList<HistoryChain> iterationChains = new ArrayList<>(childCount);
@@ -3773,6 +3801,7 @@ public class AslExecutor {
             // AWS evaluates ItemSelector before it records MapIterationStarted, so a failing
             // expression fails the Map state without any event for that iteration.
             boolean iterationStarted = false;
+            progress.started(itemsInChild);
             try {
                 JsonNode iterInput = item;
                 if (!batchedChild && itemTransform != null) {
@@ -3797,20 +3826,18 @@ public class AslExecutor {
                 branchOutput = executeBranch(startAt, iteratorStates, iterInput, iterationChain, sm,
                         topLevelQueryLanguage, iterContext, variables.deepCopy());
             } catch (FailStateException e) {
-                int failedSoFar = failedItems.addAndGet(itemsInChild);
-                failedExecutions.incrementAndGet();
+                progress.failed(itemsInChild);
                 boolean recordFailed = iterationStarted && !distributed && !e.isRuntimeError();
                 // A failure that ends the Map records its MapIterationFailed only once the other
                 // iterations have been cut, since AWS records what it cut first. A refused key is the
                 // execution's, not the item's, so no tolerance takes it.
-                if (!tolerated.declared() || e.isKeyRefusal()) {
+                if (!progress.toleratesFailures() || e.isKeyRefusal()) {
                     throw new IterationFailure(i, e, recordFailed);
                 }
-                if (failedSoFar > tolerated.threshold()) {
+                String exceeded = progress.exceededTolerance();
+                if (exceeded != null) {
                     throw new IterationFailure(i, new FailStateException(
-                            "States.ExceedToleratedFailureThreshold",
-                            "The map run failed because a tolerated failure threshold was exceeded. "
-                                    + failedSoFar + " of " + itemCount + " items failed."), recordFailed);
+                            TOLERANCE_EXCEEDED_ERROR, exceeded), recordFailed);
                 }
                 if (recordFailed) {
                     iterationChain.publishIterationEndAside("MapIterationFailed", Map.of("name", name, "index", i));
@@ -3821,8 +3848,7 @@ public class AslExecutor {
                 }
                 return null;
             }
-            succeededItems.addAndGet(itemsInChild);
-            succeededExecutions.incrementAndGet();
+            progress.succeeded(itemsInChild);
             if (!distributed) {
                 iterationChain.publishIterationEnd("MapIterationSucceeded", Map.of("name", name, "index", i));
             }
@@ -3841,7 +3867,7 @@ public class AslExecutor {
             List<CutIteration> cutIterations = new ArrayList<>();
             try {
                 itemOutputs = MapIterationScheduler.execute(
-                        childCount, Math.max(1, effectiveConcurrency),
+                        childCount, mapConcurrency(progress, childCount, distributed),
                         i -> () -> callUnderExecutionAccount(sm, makeTask.apply(i)),
                         executionDeadlineNanos,
                         i -> cutIteration(iterationChains.get(i), i, cutIterations));
@@ -3867,9 +3893,7 @@ public class AslExecutor {
                         chain.publishBeside("MapIterationFailed", Map.of("name", name, "index", e.index));
                     }
                 } else {
-                    publishMapRunFailedEvent(chain, e.failure);
-                    recordMapRun(mapRunRecord, "FAILED", succeededItems.get(), failedItems.get(),
-                            succeededExecutions.get(), failedExecutions.get());
+                    failMapRun(chain, opened.get(), e.failure);
                 }
                 throw e.failure;
             } finally {
@@ -3904,16 +3928,16 @@ public class AslExecutor {
                         failedChildren, sm, context, jsonata, variables, mapRun);
             } catch (FailStateException e) {
                 // A ResultWriter failure fails the Map run on AWS.
-                publishMapRunFailedEvent(chain, e);
-                recordMapRun(mapRunRecord, "FAILED", succeededItems.get(), failedItems.get(),
-                            succeededExecutions.get(), failedExecutions.get());
-                throw e;
+                throw failMapRun(chain, opened.get(), e);
             }
         }
 
         if (distributed) {
-            recordMapRun(mapRunRecord, "SUCCEEDED", succeededItems.get(), failedItems.get(),
-                    succeededExecutions.get(), failedExecutions.get());
+            // An update since the last item ended may have left the run with more failed items than it tolerates.
+            String exceeded = sfnService.get().completeMapRun(mapRun.arn());
+            if (exceeded != null) {
+                throw failMapRun(chain, opened.get(), new FailStateException(TOLERANCE_EXCEEDED_ERROR, exceeded));
+            }
             chain.publishAside("MapRunSucceeded", null);
         } else {
             chain.continueAfter(iterationChains);
@@ -3980,41 +4004,40 @@ public class AslExecutor {
     }
 
     /**
-     * Retains the Map run that {@link #applyResultWriter} just exported, so {@code DescribeMapRun}
-     * can report its counters afterwards. Only an exported run is retained: the Map result is the
-     * one place an ASL author reads the Map run ARN, so a run without a {@code ResultWriter}
-     * {@code Resource} has no ARN anybody could describe.
-     *
-     * <p>The run starts with its first item, taken from the child timings the export record already
-     * collected, and stops here: the {@code ResultWriter} export has just returned, and AWS closes
-     * a Map run's window on the export rather than on the last item. A run over no items starts and
-     * stops at that same instant.
+     * The limit {@code progress} has now, which {@code UpdateMapRun} changes for a Map run. An update that leaves the
+     * run with more failed items than it tolerates ends it, as one more failed item would.
      */
-    private static MapRun newMapRun(MapRunIdentity identity, JsonNode context, int itemCount,
-                                    int executionCount, int requestedConcurrency) {
-        MapRun mapRun = new MapRun();
-        mapRun.setMapRunArn(identity.arn());
-        mapRun.setExecutionArn(JsonNodes.asText(context.path("Execution").path("Id"), null));
-        mapRun.setStartDate(EpochSeconds.fromMillis(System.currentTimeMillis()));
-        mapRun.setItemCount(itemCount);
-        mapRun.setExecutionCount(executionCount);
-        // ASL spells an unbounded Map as MaxConcurrency 0, or by omitting it; DescribeMapRun
-        // reports that same run as Integer.MAX_VALUE.
-        mapRun.setMaxConcurrency(
-                requestedConcurrency == 0 ? Integer.MAX_VALUE : requestedConcurrency);
-        return mapRun;
+    private static MapIterationScheduler.Concurrency mapConcurrency(MapProgress progress, int childCount,
+                                                                    boolean distributed) {
+        return new MapIterationScheduler.Concurrency() {
+            @Override
+            public int limit() {
+                String exceeded = distributed ? progress.exceededTolerance() : null;
+                if (exceeded != null) {
+                    throw new IterationFailure(-1, new FailStateException(TOLERANCE_EXCEEDED_ERROR, exceeded), false);
+                }
+                return effectiveMapConcurrency(childCount, progress.maxConcurrency(), distributed);
+            }
+
+            @Override
+            public void onChange(Runnable action) {
+                progress.onUpdate(action);
+            }
+        };
     }
 
-    /** Kept for every Distributed Map, so the mapRunArn in the history resolves through DescribeMapRun. */
-    private void recordMapRun(MapRun mapRun, String status, int succeededItems, int failedItems,
-                              int succeededExecutions, int failedExecutions) {
-        mapRun.setStopDate(EpochSeconds.fromMillis(System.currentTimeMillis()));
-        mapRun.setStatus(status);
-        mapRun.setSucceededCount(succeededItems);
-        mapRun.setFailedCount(failedItems);
-        mapRun.setSucceededExecutionCount(succeededExecutions);
-        mapRun.setFailedExecutionCount(failedExecutions);
-        sfnService.get().recordMapRun(mapRun);
+    /** Records that {@code failure} failed the run, and returns it. */
+    private FailStateException failMapRun(HistoryChain chain, ActiveMapRun run, FailStateException failure) {
+        publishMapRunFailedEvent(chain, failure);
+        closeMapRun(run, ActiveMapRun.FAILED);
+        return failure;
+    }
+
+    /** Ends {@code run}, unless there is none or it has ended already. */
+    private void closeMapRun(ActiveMapRun run, String status) {
+        if (run != null) {
+            sfnService.get().closeMapRun(run.mapRunArn(), status);
+        }
     }
 
     /** The $$.Map.Item context one iteration sees: its index, its value, and its key for an object dataset. */
@@ -4112,45 +4135,15 @@ public class AslExecutor {
         return batch;
     }
 
-    /**
-     * The failed-item budget a Distributed Map declared. {@code declaredCount} and
-     * {@code declaredPercentage} are what DescribeMapRun reports; {@code threshold} is the number of
-     * failed items the run absorbs, which is the stricter of the two whenever both are declared.
-     */
-    private record ToleratedFailures(boolean declared, int declaredCount, double declaredPercentage,
-                                     int threshold) {
-    }
-
-    private ToleratedFailures resolveToleratedFailures(JsonNode stateDef, int itemCount, JsonNode mapInput,
-                                                       boolean jsonata, JsonNode context, ObjectNode variables) {
+    private ToleratedFailures resolveToleratedFailures(JsonNode stateDef, JsonNode mapInput, boolean jsonata,
+                                                       JsonNode context, ObjectNode variables) {
         boolean hasCount = stateDef.has("ToleratedFailureCount") || stateDef.has("ToleratedFailureCountPath");
         boolean hasPercentage = stateDef.has("ToleratedFailurePercentage")
                 || stateDef.has("ToleratedFailurePercentagePath");
-        if (!hasCount && !hasPercentage) {
-            return new ToleratedFailures(false, 0, 0.0, 0);
-        }
-
-        int count = hasCount
-                ? resolveToleranceField(stateDef, "ToleratedFailureCount", Integer.MAX_VALUE, mapInput,
-                        jsonata, context, variables)
-                : 0;
-        BigDecimal percentage = hasPercentage
-                ? resolveTolerancePercentage(stateDef, mapInput, jsonata, context, variables)
-                : BigDecimal.ZERO;
-
-        // The run fails once the failed share exceeds the percentage, so the absorbed count is the
-        // floor of itemCount * percentage / 100. BigDecimal keeps a decimal percentage exact.
-        int fromPercentage = BigDecimal.valueOf(itemCount).multiply(percentage)
-                .divide(BigDecimal.valueOf(100), 0, RoundingMode.FLOOR).intValue();
-        int threshold;
-        if (hasCount && hasPercentage) {
-            threshold = Math.min(count, fromPercentage);
-        } else if (hasCount) {
-            threshold = count;
-        } else {
-            threshold = fromPercentage;
-        }
-        return new ToleratedFailures(true, count, percentage.doubleValue(), threshold);
+        return ToleratedFailures.UNDECLARED.with(
+                hasCount ? (long) resolveToleranceField(stateDef, "ToleratedFailureCount", Integer.MAX_VALUE,
+                        mapInput, jsonata, context, variables) : null,
+                hasPercentage ? resolveTolerancePercentage(stateDef, mapInput, jsonata, context, variables) : null);
     }
 
     /**

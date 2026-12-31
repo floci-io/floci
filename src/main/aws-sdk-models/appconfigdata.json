@@ -1,0 +1,11 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "appconfigdata", "signingName": "appconfig"},
+ "operations": {
+  "getLatestConfiguration": {"method": "GET", "uri": "/configuration", "input": "GetLatestConfigurationRequest"},
+  "startConfigurationSession": {"method": "POST", "uri": "/configurationsessions", "input": "StartConfigurationSessionRequest"}
+ },
+ "shapes": {
+  "GetLatestConfigurationRequest": {"type": "structure", "members": {"ConfigurationToken": {"shape": "string", "location": "querystring", "locationName": "configuration_token"}}},
+  "StartConfigurationSessionRequest": {"type": "structure", "members": {"ApplicationIdentifier": {"shape": "string"}, "EnvironmentIdentifier": {"shape": "string"}, "ConfigurationProfileIdentifier": {"shape": "string"}, "RequiredMinimumPollIntervalInSeconds": {"shape": "integer"}}}
+ }
+}

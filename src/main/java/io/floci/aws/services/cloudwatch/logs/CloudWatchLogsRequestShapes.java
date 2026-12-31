@@ -27,33 +27,10 @@ final class CloudWatchLogsRequestShapes {
             "Logs request shapes", input -> JacksonConfig.jsonMapper().readTree(input));
 
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.of(MODEL,
-            new RequestConstraintCheck.Messages() {
+            new RequestConstraintCheck.SmithyMessages() {
                 @Override
-                public AwsException type(String path, String type) {
-                    return violation(path, "Member must be a " + type);
-                }
-
-                @Override
-                public AwsException bounds(String path, String type, Long min, Long max, Number size) {
-                    String measure = "integer".equals(type) || "long".equals(type) ? "value" : "length";
-                    return max != null && size.longValue() > max
-                            ? violation(path, "Member must have " + measure + " less than or equal to " + max)
-                            : violation(path, "Member must have " + measure + " greater than or equal to " + min);
-                }
-
-                @Override
-                public AwsException pattern(String path, String pattern) {
-                    return violation(path, "Member must satisfy regular expression pattern: " + pattern);
-                }
-
-                @Override
-                public AwsException enumValue(String path, List<String> values) {
-                    return violation(path, "Member must satisfy enum value set: " + values);
-                }
-
-                @Override
-                public AwsException required(String path) {
-                    return violation(path, "Member must not be null");
+                protected AwsException refuse(String path, String rule) {
+                    return violation(path, rule);
                 }
             });
 
@@ -66,12 +43,17 @@ final class CloudWatchLogsRequestShapes {
 
     /** Bounds for an event read, StartQuery or Describe limit, from the generated model. */
     static LimitBounds limitBounds(String operation) {
+        return memberBounds(operation, "limit");
+    }
+
+    /** Bounds for an input member, from its generated shape. */
+    static LimitBounds memberBounds(String operation, String memberName) {
         JsonNode shapes = MODEL.path("shapes");
         String input = JsonNodes.asText(MODEL.path("operations").path(operation), "");
-        String member = JsonNodes.asText(shapes.path(input).path("members").path("limit"), "");
+        String member = JsonNodes.asText(shapes.path(input).path("members").path(memberName), "");
         JsonNode shape = shapes.path(member);
         if (!shape.path("min").isIntegralNumber() || !shape.path("max").isIntegralNumber()) {
-            throw new IllegalStateException("No modeled limit bounds for Logs " + operation);
+            throw new IllegalStateException("No modeled " + memberName + " bounds for Logs " + operation);
         }
         return new LimitBounds(JsonNodes.intValue(shape.path("min")), JsonNodes.intValue(shape.path("max")));
     }

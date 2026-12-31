@@ -10,6 +10,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StarWildcard;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -34,6 +35,7 @@ import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.core.storage.StorageBackend;
@@ -43,7 +45,6 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
-import tools.jackson.core.JsonParser;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -72,7 +73,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
@@ -87,11 +91,22 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private static final List<String> REQUIRED_ENTRY_FIELDS = List.of("Source", "DetailType", "Detail");
     /** AWS refuses a caller's entry whose source starts with {@code aws.}, so no such entry meets a managed rule. */
     private static final String SERVICE_EVENT = "ServiceEvent";
+    /**
+     * What a PutPermission naming no action permits, as botocore documents the operation: "permits the specified Amazon
+     * Web Services account or Amazon Web Services organization to put events to the specified event bus".
+     */
+    private static final String PUT_EVENTS = IamAuthorizedActions.actionFor("events", "PutEvents");
     private static final Set<String> NUMERIC_OPERATORS = Set.of("=", ">", ">=", "<", "<=");
     private static final List<String> ANYTHING_BUT_OPERATORS =
             List.of("prefix", "suffix", "equals-ignore-case", "wildcard");
     /** Envelope fields an event pattern can match, each with the entry key that holds its value. */
     private static final Map<String, String> ENVELOPE_FIELDS = Map.of("version", "Version", "id", "Id", "time", "Time");
+    /** The fields {@link #matchesPattern} reads from an entry's own keys; it reads any other from {@link #OTHER_FIELDS}. */
+    private static final Set<String> ENTRY_FIELDS = Stream.concat(ENVELOPE_FIELDS.keySet().stream(),
+            Stream.of("$or", "source", "detail-type", "account", "region", "resources", "detail"))
+            .collect(Collectors.toUnmodifiableSet());
+    /** Entry key of an object with the event's top-level fields that have no entry key of their own. */
+    static final String OTHER_FIELDS = "OtherFields";
 
     private final StorageBackend<String, EventBus> busStore;
     private final StorageBackend<String, Rule> ruleStore;
@@ -809,8 +824,42 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                         + "' at 'targets." + (i + 1) + ".member." + field
                         + "' failed to satisfy constraint: Member must have " + constraint);
             }
+            if (target.getEcsParameters() != null) {
+                requireList(target.getEcsParameters().getCapacityProviderStrategy());
+                requireList(target.getEcsParameters().getTags());
+                validateEcsTags(target.getEcsParameters().getTags(), "targets." + (i + 1) + ".member.");
+            }
             validateTargetArn(target.getRoleArn(), "iam");
             validateTargetArn(arn, "sqs");
+        }
+    }
+
+    /** Refuses a value the API models as a list when it has another shape, which {@code RunTask} would never see. */
+    private static void requireList(JsonNode value) {
+        if (value == null || value.isNull() || value.isArray()) {
+            return;
+        }
+        RequestShapeCheck.Messages wording = RequestShapeCheck.UNMEASURED_WORDING;
+        throw new AwsException(wording.errorCode(),
+                value.isObject() ? wording.objectNotExpected() : wording.scalarForList().member(), 400);
+    }
+
+    /** Holds an ECS target's tags to the lengths the API model gives {@code TagKey} and {@code TagValue}. */
+    private static void validateEcsTags(JsonNode tags, String path) {
+        if (tags == null) {
+            return;
+        }
+        for (int i = 0; i < tags.size(); i++) {
+            String member = path + "ecsParameters.tags." + (i + 1) + ".member.";
+            String violation = SmithyValidationErrors.lengthOutOfRange(
+                    member + "key", JsonNodes.asText(tags.path(i).path("Key")), 1, 128);
+            if (violation == null) {
+                violation = SmithyValidationErrors.lengthOutOfRange(
+                        member + "value", JsonNodes.asText(tags.path(i).path("Value")), 0, 256);
+            }
+            if (violation != null) {
+                throw SmithyValidationErrors.validationException(violation);
+            }
         }
     }
 
@@ -905,13 +954,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private String targetRuleCursorScope(String targetArn, String suppliedBus, String effectiveBus,
                                          Integer limit, String region) {
-        StringBuilder scope = new StringBuilder();
-        for (String value : List.of(regionResolver.getAccountId(), regionResolver.partitionForRegion(region),
-                region, effectiveBus, targetArn, limit == null ? "omitted" : limit.toString(),
-                suppliedBus == null ? "" : suppliedBus)) {
-            scope.append(value.length()).append(':').append(value);
-        }
-        return "target-rules:" + Digests.sha256Hex(scope.toString());
+        String scope = Pagination.lengthPrefixedScope("", "", regionResolver.getAccountId(),
+                regionResolver.partitionForRegion(region), region, effectiveBus, targetArn,
+                limit == null ? "omitted" : limit.toString(), suppliedBus == null ? "" : suppliedBus);
+        return "target-rules:" + Digests.sha256Hex(scope);
     }
 
     public List<Target> listTargetsByRule(String ruleName, String busName, String region) {
@@ -1104,7 +1150,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 statement.put("Sid", statementId);
                 statement.put("Effect", "Allow");
                 statement.set("Principal", permissionPrincipal(principal, bus.getArn()));
-                statement.put("Action", action != null ? action : "events:PutEvents");
+                statement.put("Action", action != null ? action : PUT_EVENTS);
                 statement.put("Resource", bus.getArn());
                 if (conditionJson != null && !conditionJson.isBlank()) {
                     statement.set("Condition", parseClientJson(conditionJson, "Condition"));
@@ -1334,7 +1380,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             if (!isValidDetailJson(entry)) {
                 Map<String, String> errorEntry = new HashMap<>();
                 errorEntry.put("ErrorCode", "MalformedDetail");
-                errorEntry.put("ErrorMessage", "The JSON provided is not valid.");
+                errorEntry.put("ErrorMessage", "Detail is malformed.");
                 resultEntries.add(errorEntry);
                 failed++;
 
@@ -1393,9 +1439,14 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                     String ruleKey = ruleKey(region, effectiveBus, rule.getName());
                     List<Target> targets = getInAccount(targetStore, accountId, ruleKey).orElse(List.of());
                     String eventJson = buildEventEnvelope(entry, eventId, region, accountId);
+                    Supplier<List<Target>> currentTargets =
+                            () -> getInAccount(targetStore, accountId, ruleKey).orElse(List.of());
                     for (Target target : targets) {
-                        dispatcher.dispatch(rule.getArn(), target, eventJson, region,
-                                () -> getInAccount(targetStore, accountId, ruleKey).orElse(List.of()));
+                        if (rule.getManagedBy() != null) {
+                            dispatcher.dispatchManaged(rule.getArn(), target, eventJson, region, currentTargets);
+                        } else {
+                            dispatcher.dispatch(rule.getArn(), target, eventJson, region, currentTargets);
+                        }
                     }
                 }
             }
@@ -1416,13 +1467,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return false;
         }
 
-        try (JsonParser parser = objectMapper.createParser(jsonString)) {
-            JsonNode node = objectMapper.readTree(parser);
-            if (node == null || !node.isObject()) {
-                return false; // empty input or "123" or "[1,2]"
-            }
-            // check if there is more
-            return parser.nextToken() == null;
+        try {
+            // AWS ignores any text after the first JSON object, even malformed text.
+            return objectMapper.readTree(jsonString).isObject();
         } catch (JacksonException e) {
             return false;
         }
@@ -1481,6 +1528,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 entry.put(key, JsonNodes.asText(event.get(field)));
             }
         });
+        entry.put(OTHER_FIELDS, otherFields(event));
         return matchesPattern(entry, eventPattern);
     }
 
@@ -1495,26 +1543,32 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (pattern == null || !pattern.isObject()) {
             throw new AwsException("InvalidEventPatternException", "Event pattern must be a JSON object.", 400);
         }
-        validateNumericPatterns(pattern);
+        validateFilters(pattern);
     }
 
-    private void validateNumericPatterns(JsonNode pattern) {
+    private void validateFilters(JsonNode pattern) {
         Iterator<Map.Entry<String, JsonNode>> fields = pattern.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
             JsonNode expected = field.getValue();
             if ("$or".equals(field.getKey()) && expected.isArray()) {
                 for (JsonNode branch : expected) {
-                    validateNumericPatterns(branch);
+                    validateFilters(branch);
                 }
             } else if (expected.isObject()) {
-                validateNumericPatterns(expected);
+                validateFilters(expected);
             } else if (expected.isArray()) {
                 for (JsonNode filter : expected) {
                     if (filter.isObject() && filter.has("numeric") && !isValidNumericFilter(filter.get("numeric"))) {
                         throw new AwsException("InvalidEventPatternException",
                                 "numeric must contain one comparison or a lower bound followed by an upper bound"
                                         + " with a strictly greater endpoint.", 400);
+                    }
+                    if (filter.isObject() && filter.has("cidr")) {
+                        CidrFilter.refusal(filter.get("cidr")).ifPresent(reason -> {
+                            throw new AwsException("InvalidEventPatternException",
+                                    "Event pattern is not valid. Reason: " + reason, 400);
+                        });
                     }
                 }
             }
@@ -1584,6 +1638,15 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                     return false;
                 }
             }
+            // A field the event does not have is absent, so only an exists filter can match it.
+            JsonNode otherPattern = otherFields(pattern);
+            if (!otherPattern.isEmpty()) {
+                JsonNode otherFields = event.get(OTHER_FIELDS) instanceof JsonNode fields
+                        ? fields : objectMapper.createObjectNode();
+                if (!matchesDetailNode(otherFields, otherPattern)) {
+                    return false;
+                }
+            }
             JsonNode detailPattern = pattern.get("detail");
             if (detailPattern != null && detailPattern.isObject()) {
                 Object eventDetail = event.get("Detail");
@@ -1612,6 +1675,17 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             LOG.warnv("Failed to parse event pattern: {0}", e.getMessage());
             return false;
         }
+    }
+
+    /** The top-level fields of an event or a pattern that are not {@link #ENTRY_FIELDS}. */
+    static ObjectNode otherFields(JsonNode node) {
+        ObjectNode others = JsonNodeFactory.instance.objectNode();
+        for (Map.Entry<String, JsonNode> field : node.properties()) {
+            if (!ENTRY_FIELDS.contains(field.getKey())) {
+                others.set(field.getKey(), field.getValue());
+            }
+        }
+        return others;
     }
 
     private boolean matchesNestedDetail(JsonNode actual, JsonNode pattern) {
@@ -1732,6 +1806,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 JsonNode wildcard = element.get("wildcard");
                 return value != null && wildcard.isString()
                         && StarWildcard.matchesEscaped(JsonNodes.asText(wildcard), value);
+            }
+            if (element.has("cidr")) {
+                return CidrFilter.matches(element.get("cidr"), value);
             }
             if (element.has("equals-ignore-case")) {
                 return value != null && value.equalsIgnoreCase(JsonNodes.asText(element.get("equals-ignore-case")));
@@ -1897,6 +1974,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             node.put("time", time.truncatedTo(ChronoUnit.SECONDS).toString());
             node.put("region", envelopeRegion);
             node.putArray("resources").addAll(resources);
+            if (entry.get(OTHER_FIELDS) instanceof ObjectNode otherFields) {
+                node.setAll(otherFields);
+            }
             node.set("detail", objectMapper.readTree(detail));
             return objectMapper.writeValueAsString(node);
         } catch (Exception e) {
@@ -2179,13 +2259,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private String filteredListScope(String operation, String region, String namePrefix, String eventSourceArn,
                                     Enum<?> state) {
-        String[] parts = {regionResolver.getAccountId(), region, blankToEmpty(namePrefix),
-                blankToEmpty(eventSourceArn), state == null ? "" : state.name()};
-        StringBuilder scope = new StringBuilder("events:").append(operation);
-        for (String part : parts) {
-            scope.append(':').append(part.length()).append(':').append(part);
-        }
-        return scope.toString();
+        return Pagination.lengthPrefixedScope("events:" + operation, ":", regionResolver.getAccountId(),
+                region, blankToEmpty(namePrefix), blankToEmpty(eventSourceArn), state == null ? "" : state.name());
     }
 
     private static String blankToEmpty(String value) {

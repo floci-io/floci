@@ -42,6 +42,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.ses.SesV2Json.fromIdentityArn;
 import static io.floci.aws.services.ses.SesV2Json.namesRawContent;
 import static io.floci.aws.services.ses.SesV2Json.readOptionBody;
 import static io.floci.aws.services.ses.SesV2Json.remapCvetException;
@@ -67,14 +68,18 @@ public class SesSendController {
     private final SesService sesService;
     // The send endpoints read the account-level sending switch before building the message.
     private final SesAccountService accountService;
+    // A send naming a multi-region endpoint runs in that endpoint's Region.
+    private final SesMultiRegionEndpointService multiRegionEndpointService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public SesSendController(SesService sesService, SesAccountService accountService,
+                             SesMultiRegionEndpointService multiRegionEndpointService,
                              RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.sesService = sesService;
         this.accountService = accountService;
+        this.multiRegionEndpointService = multiRegionEndpointService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -84,7 +89,7 @@ public class SesSendController {
     @POST
     @Path("/outbound-emails")
     public Response sendEmail(@Context HttpHeaders headers, String body) {
-        String region = regionResolver.resolveRegion(headers);
+        String region = sendRegion(headers, body);
         try {
             if (!accountService.isAccountSendingEnabled(region) && !namesRawContent(objectMapper, body)) {
                 throw SesAccountService.sendingPaused();
@@ -111,7 +116,7 @@ public class SesSendController {
                     JsonNodes.asText(request.path("FeedbackForwardingEmailAddress"), null);
             // "For Raw emails, the FromEmailAddressIdentityArn value overrides the X-SES-SOURCE-ARN
             // and X-SES-FROM-ARN headers", so it stands for both ARNs of a raw send.
-            String fromIdentityArn = JsonNodes.asText(request.path("FromEmailAddressIdentityArn"), null);
+            String fromIdentityArn = fromIdentityArn(request);
             String configurationSetName = JsonNodes.asText(request.path("ConfigurationSetName"), null);
             String tenantName = JsonNodes.asText(request.path("TenantName"), null);
             JsonNode content = request.path("Content");
@@ -142,7 +147,7 @@ public class SesSendController {
             String messageId;
 
             if (content.has("Raw")) {
-                String rawData = JsonNodes.asText(content.path("Raw").path("Data"), null);
+                String rawData = SesV2Json.rawMessageData(request);
                 if (rawData == null || rawData.isBlank()) {
                     throw new AwsException("BadRequestException",
                             "Content.Raw.Data is required.", 400);
@@ -228,7 +233,7 @@ public class SesSendController {
     @POST
     @Path("/outbound-bulk-emails")
     public Response sendBulkEmail(@Context HttpHeaders headers, String body) {
-        String region = regionResolver.resolveRegion(headers);
+        String region = sendRegion(headers, body);
         try {
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("SendBulkEmail", request);
@@ -338,7 +343,7 @@ public class SesSendController {
 
             List<BulkEmailEntryResult> results = sesService.sendBulkEmail(SendBulkEmailRequest.builder()
                     .source(fromEmailAddress)
-                    .sourceArn(JsonNodes.asText(request.path("FromEmailAddressIdentityArn"), null))
+                    .sourceArn(fromIdentityArn(request))
                     .replyToAddresses(replyToAddresses)
                     .returnPath(feedbackForwardingAddress)
                     .returnPathArn(JsonNodes.asText(request.path("FeedbackForwardingEmailAddressIdentityArn"), null))
@@ -398,6 +403,13 @@ public class SesSendController {
     }
 
     // ──────────────────────────── Helpers ────────────────────────────
+
+    private String sendRegion(HttpHeaders headers, String body) {
+        String endpointId = SesV2Json.endpointId(objectMapper, body);
+        return endpointId == null
+                ? regionResolver.resolveRegion(headers)
+                : multiRegionEndpointService.sendRegion(endpointId);
+    }
 
     // A null element passes deserialization on AWS and is kept: it fails later as an invalid
     // address, after the content and sender checks (probe-confirmed).

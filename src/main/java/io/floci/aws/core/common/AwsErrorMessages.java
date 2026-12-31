@@ -25,4 +25,13 @@ public final class AwsErrorMessages {
         return message + " (Service: " + service + ", Status Code: " + status + ", Request ID: " + UUID.randomUUID()
                 + ") (SDK Attempt Count: 1)";
     }
+
+    /**
+     * As {@link #relayed}, with the AWS SDK for Java 1.x's description of the call: "(Service: AmazonDataCatalog;
+     * Status Code: 400; Error Code: InvalidInputException; Request ID: ...; Proxy: null)".
+     */
+    public static String relayedBySdkV1(String message, String service, int status, String errorCode) {
+        return message + " (Service: " + service + "; Status Code: " + status + "; Error Code: " + errorCode
+                + "; Request ID: " + UUID.randomUUID() + "; Proxy: null)";
+    }
 }

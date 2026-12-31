@@ -13,10 +13,10 @@ import jakarta.ws.rs.ext.Provider;
  * route matching. Registered directly, {@code /workspaces/{id}/api/v1/...} would compete with S3's
  * {@code /{bucket}/{key}} routes, so a path-style request for a bucket named {@code workspaces}
  * would reach the data plane. Only a request signed for {@code aps} whose path is one the vendored
- * API table serves, or PreviewAnomalyDetector's, which Floci answers itself
- * ({@link ApsAnomalyDetectorPreviewController}), is rewritten; anything else keeps its path. The
- * preview's path has the shape of DescribeAnomalyDetector's on the control plane, which AMP serves
- * on another host, and a detector's ID starts with {@code ad-}, so the two never meet.
+ * API table serves is rewritten; anything else keeps its path. PreviewAnomalyDetector's, among them,
+ * Floci answers itself ({@link ApsAnomalyDetectorPreviewController}). Its path has the shape of
+ * DescribeAnomalyDetector's on the control plane, which AMP serves on another host, and a detector's
+ * ID starts with {@code ad-}, so the two never meet.
  */
 @Provider
 @PreMatching
@@ -29,8 +29,7 @@ public class ApsDataPlaneRouteFilter implements ContainerRequestFilter {
     @Inject
     public ApsDataPlaneRouteFilter(ResolvedServiceCatalog catalog) {
         ApsPrometheusApis apis = ApsPrometheusApis.table();
-        this.route = new SignedServiceRoute(catalog, "aps", INTERNAL_PREFIX,
-                path -> apis.servesPath(path) || ApsAnomalyDetectorPreviewController.PATH.matcher(path).matches());
+        this.route = new SignedServiceRoute(catalog, "aps", INTERNAL_PREFIX, apis::servesPath);
     }
 
     @Override

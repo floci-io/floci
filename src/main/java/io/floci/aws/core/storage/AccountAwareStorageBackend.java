@@ -797,6 +797,11 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V> {
         entryWriter().removeEntry(accountId + "/" + key, entryKey);
     }
 
+    /** As {@link MapEntryWriter#keepOnlyKeys}. The key it asks with is the raw one, {@code accountId + "/" + key}. */
+    public <E> void keepOnlyKeys(Function<String, Map<String, E>> maps) {
+        this.<E>entryWriter().keepOnlyKeys(maps);
+    }
+
     @SuppressWarnings("unchecked")
     private <E> MapEntryWriter<E> entryWriter() {
         if (delegate() instanceof MapEntryWriter<?> writer) {

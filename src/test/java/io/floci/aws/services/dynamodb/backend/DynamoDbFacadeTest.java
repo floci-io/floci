@@ -19,6 +19,7 @@ import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.RecordingDynamoDbBackend.Invocation;
 import io.floci.aws.services.firehose.FirehoseService;
+import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iot.IotMqttBrokerService;
 import io.floci.aws.services.iot.IotPublishEventRecorder;
@@ -95,7 +96,7 @@ class DynamoDbFacadeTest {
 
     @Test
     void cloudFormationTableUsesTheStackRegion() throws Exception {
-        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade);
+        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, mock(CreatedServiceLinkedRoles.class));
         StackResource table = cfnResource("Orders", "AWS::DynamoDB::Table");
 
         provisioner.provision(table, mapper.readTree("{\"TableName\":\"orders\",\"ProvisionedThroughput\":"
@@ -111,7 +112,7 @@ class DynamoDbFacadeTest {
 
     @Test
     void cloudFormationProvisionsUnderTheStackAccountRatherThanTheAmbientOne() throws Exception {
-        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade);
+        DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(facade, mock(CreatedServiceLinkedRoles.class));
         ProvisionContext stack = cfnContext(OWNER_ACCOUNT, OTHER_REGION);
 
         provisioner.provision(cfnResource("Orders", "AWS::DynamoDB::GlobalTable"), mapper.readTree("""
@@ -125,7 +126,6 @@ class DynamoDbFacadeTest {
                 new Invocation("createTable", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("listTagsOfResource", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("describeTable", OWNER_ACCOUNT, OTHER_REGION),
-                new Invocation("ensureGlobalTable", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("applyReplicaUpdates", OWNER_ACCOUNT, OTHER_REGION),
                 new Invocation("applyReplicaUpdates", OWNER_ACCOUNT, OTHER_REGION)), backend.invocations());
     }
@@ -157,7 +157,7 @@ class DynamoDbFacadeTest {
         IamConditionContextResolver resolver = new IamConditionContextResolver(dynamoDb,
                 mock(Instance.class), mock(Instance.class),
                 mock(Instance.class), mock(Instance.class), mock(Instance.class),
-                mock(Instance.class), requestContext,
+                mock(Instance.class), mock(Instance.class), requestContext,
                 new RegionResolver(OTHER_REGION, "000000000000"),
                 mock(EmulatorConfig.class),
                 null, mock(io.floci.aws.core.common.ResolvedServiceCatalog.class));
@@ -188,6 +188,7 @@ class DynamoDbFacadeTest {
             return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(engine.resolvePropertyShape(any())).thenAnswer(invocation -> invocation.getArgument(0));
         return new ProvisionContext(engine, region, accountId, "stack");
     }
 

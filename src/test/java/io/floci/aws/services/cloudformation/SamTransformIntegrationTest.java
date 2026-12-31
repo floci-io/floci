@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,6 +13,8 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -89,14 +92,29 @@ class SamTransformIntegrationTest {
 
         waitForStackStatus(stackName, "CREATE_COMPLETE");
 
-        given()
+        String roleArn = given()
         .when()
             .get("/2015-03-31/functions/sam-hello-func")
         .then()
             .statusCode(200)
             .body("Configuration.FunctionName", equalTo("sam-hello-func"))
             .body("Configuration.Handler", equalTo("index.handler"))
-            .body("Configuration.Runtime", equalTo("nodejs22.x"));
+            .body("Configuration.Runtime", equalTo("nodejs22.x"))
+            .extract().path("Configuration.Role");
+
+        String trustPolicy = given()
+            .header("Authorization", EnforcementFixtures.auth("test", "iam"))
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "GetRole")
+            .formParam("Version", "2010-05-08")
+            .formParam("RoleName", roleArn.substring(roleArn.lastIndexOf('/') + 1))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getString("GetRoleResponse.GetRoleResult.Role.AssumeRolePolicyDocument");
+        assertEquals(SamPolicies.functionTrustPolicy(),
+                JacksonConfig.jsonMapper().readTree(URLDecoder.decode(trustPolicy, StandardCharsets.UTF_8)));
 
         String resourcesXml = given()
             .contentType("application/x-www-form-urlencoded")
@@ -178,6 +196,63 @@ class SamTransformIntegrationTest {
         assertEquals("lambda:InvokeFunction", statement.path("Action").asString());
         assertEquals("events.amazonaws.com", statement.path("Principal").path("Service").asString());
         assertEquals(functionArn + ":live", statement.path("Resource").asString());
+    }
+
+    /** The function's policy lets API Gateway in for the event's route of the API the stack creates, and no other. */
+    @Test
+    void samApiEventGrantsTheFunctionToItsRouteAlone() {
+        String stackName = "sam-api-grant-" + Long.toString(System.nanoTime(), 36);
+        String functionName = stackName + "-fn";
+        stacksToDelete.add(stackName);
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStack")
+            .formParam("StackName", stackName)
+            .formParam("TemplateBody", """
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Fn:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      FunctionName: %s
+                      Runtime: nodejs22.x
+                      Handler: index.handler
+                      InlineCode: "exports.handler = async () => ({ statusCode: 200 });"
+                      Events:
+                        Item:
+                          Type: Api
+                          Properties:
+                            Path: /items/{id}
+                            Method: get
+                """.formatted(functionName))
+            .formParam("Capabilities.member.1", "CAPABILITY_IAM")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+        waitForStackStatus(stackName, "CREATE_COMPLETE");
+
+        String apiId = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DescribeStackResource")
+            .formParam("StackName", stackName)
+            .formParam("LogicalResourceId", "ServerlessRestApi")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().path("**.find { it.name() == 'PhysicalResourceId' }.text()");
+        JsonNode statements = JacksonConfig.jsonMapper().readTree(given()
+        .when()
+            .get("/2015-03-31/functions/" + functionName + "/policy")
+        .then()
+            .statusCode(200)
+            .extract().<String>path("Policy")).path("Statement");
+        assertEquals(1, statements.size());
+        assertEquals("apigateway.amazonaws.com", statements.at("/0/Principal/Service").asString());
+        assertEquals("arn:aws:execute-api:us-east-1:000000000000:" + apiId + "/*/GET/items/*",
+                statements.at("/0/Condition/ArnLike/AWS:SourceArn").asString());
     }
 
     @Test

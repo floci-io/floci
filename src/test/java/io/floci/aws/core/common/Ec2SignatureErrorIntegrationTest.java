@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.SignedRestRequests;
 import io.floci.aws.testing.ValidateSignaturesProfile;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -74,9 +75,7 @@ class Ec2SignatureErrorIntegrationTest {
         if (!"missing".equals(tokenMode)) {
             query.put("X-Amz-Security-Token", "wrong".equals(tokenMode) ? "wrong-token" : "issued-token");
         }
-        URI presigned = AwsRequestSigner.signedAs(key, "session-secret", "ec2")
-                .presignedUri("GET", endpoint, query, new byte[0]);
-        given().urlEncodingEnabled(false).get(presigned).then()
+        SignedRestRequests.getPresigned(endpoint, AwsRequestSigner.signedAs(key, "session-secret", "ec2"), query).then()
                 .statusCode("matching".equals(tokenMode) ? 400 : 401)
                 .body("Response.Errors.Error.Code",
                         equalTo("matching".equals(tokenMode) ? "RequestExpired" : "AuthFailure"));

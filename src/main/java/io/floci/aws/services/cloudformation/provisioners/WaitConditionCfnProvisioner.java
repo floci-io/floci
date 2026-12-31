@@ -21,6 +21,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Provisions {@code AWS::CloudFormation::WaitConditionHandle} and {@code AWS::CloudFormation::WaitCondition}.
  *
@@ -192,10 +194,6 @@ public class WaitConditionCfnProvisioner implements CfnResourceProvisioner {
         }
         return AwsArnUtils.Arn.of("cloudformation", ctx.region(), ctx.accountId(),
                 "stack/" + Objects.requireNonNullElse(ctx.stackName(), "") + "/" + UUID.randomUUID()).toString();
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     @Override

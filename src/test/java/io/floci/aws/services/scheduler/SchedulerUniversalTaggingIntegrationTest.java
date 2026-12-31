@@ -19,6 +19,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -157,14 +159,16 @@ class SchedulerUniversalTaggingIntegrationTest {
         }
     }
 
-    @Test
-    void cloudFrontCreateInvalidationOnAMissingDistributionGoesToTheDeadLetterQueue() {
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void cloudFrontCreateInvalidationOnAMissingDistributionGoesToTheDeadLetterQueue(int quantity) {
         String dlqName = uniqueName("utag-dlq");
         String dlqUrl = harness.createQueue(dlqName);
 
         harness.fireOnce(UNIVERSAL_PREFIX + "cloudfront:createInvalidation",
                 "{\"DistributionId\":\"EMISSING000000\",\"InvalidationBatch\":"
-                        + "{\"CallerReference\":\"ref-1\",\"Paths\":{\"Quantity\":1,\"Items\":[\"/a\"]}}}", dlqName);
+                        + "{\"CallerReference\":\"ref-1\",\"Paths\":{\"Quantity\":" + quantity
+                        + ",\"Items\":[\"/a\"]}}}", dlqName);
 
         Message message = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).getFirst();
         assertEquals("NoSuchDistribution", message.getMessageAttributes().get("ERROR_CODE").getStringValue());

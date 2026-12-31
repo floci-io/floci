@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecs;
 
+import io.floci.aws.testing.EcsRequests;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -18,7 +19,6 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -36,8 +36,6 @@ class EcsIamIntegrationTest {
 
     private static final String ACCOUNT = "000000000472";
     private static final String REGION = "us-east-1";
-    private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
-    private static final String TARGET_PREFIX = "AmazonEC2ContainerServiceV20141113.";
 
     @TestHTTPResource
     URI endpoint;
@@ -199,6 +197,41 @@ class EcsIamIntegrationTest {
                 "ecs:DescribeServiceDeployments");
     }
 
+    /**
+     * A service's deployment and revision carry {@code ecs:cluster} and {@code ecs:service}, the ARNs their records
+     * hold, so a grant conditioned on another cluster or service reaches neither.
+     */
+    @Test
+    void aServiceDeploymentOrRevisionCarriesTheClusterAndServiceItsRecordHolds() {
+        String family = family();
+        String cluster = cluster();
+        String name = "svc-" + UUID.randomUUID().toString().substring(0, 8);
+        String service = service(cluster, name, family);
+        String deployment = call(ACCOUNT, "ListServiceDeployments", Map.of("cluster", cluster, "service", name))
+                .statusCode(200).extract().path("serviceDeployments[0].serviceDeploymentArn");
+        String revision = call(ACCOUNT, "DescribeServiceDeployments",
+                Map.of("serviceDeploymentArns", List.of(deployment))).statusCode(200)
+                .extract().path("serviceDeployments[0].targetServiceRevision.arn");
+        String[] actions = {"ecs:DescribeServiceDeployments", "ecs:DescribeServiceRevisions"};
+
+        String mine = user(allowWhere("{\"ArnEquals\":{\"ecs:cluster\":\"" + arn("cluster/" + cluster)
+                + "\",\"ecs:service\":\"" + service + "\"}}", actions));
+        call(mine, "DescribeServiceDeployments", Map.of("serviceDeploymentArns", List.of(deployment))).statusCode(200)
+                .body("serviceDeployments[0].serviceDeploymentArn", equalTo(deployment));
+        call(mine, "DescribeServiceRevisions", Map.of("serviceRevisionArns", List.of(revision))).statusCode(200)
+                .body("serviceRevisions[0].serviceRevisionArn", equalTo(revision));
+        String otherCluster = user(allowWhere("{\"ArnEquals\":{\"ecs:cluster\":\"" + arn("cluster/other") + "\"}}",
+                actions));
+        denied(call(otherCluster, "DescribeServiceDeployments", Map.of("serviceDeploymentArns", List.of(deployment))),
+                "ecs:DescribeServiceDeployments");
+        denied(call(otherCluster, "DescribeServiceRevisions", Map.of("serviceRevisionArns", List.of(revision))),
+                "ecs:DescribeServiceRevisions");
+        String otherService = user(allowWhere("{\"ArnEquals\":{\"ecs:service\":\""
+                + arn("service/" + cluster + "/other") + "\"}}", actions));
+        denied(call(otherService, "DescribeServiceRevisions", Map.of("serviceRevisionArns", List.of(revision))),
+                "ecs:DescribeServiceRevisions");
+    }
+
     @Test
     void aTaskIsCheckedOnTheArnEcsMintsForIt() {
         String family = family();
@@ -255,10 +288,7 @@ class EcsIamIntegrationTest {
     }
 
     private String cluster() {
-        String name = "iam-" + UUID.randomUUID().toString().substring(0, 8);
-        call(ACCOUNT, "CreateCluster", Map.of("clusterName", name)).statusCode(200);
-        cleanup.register(() -> call(ACCOUNT, "DeleteCluster", Map.of("cluster", name)));
-        return name;
+        return EcsRequests.cluster(cleanup, auth(ACCOUNT, "ecs"));
     }
 
     private String family() {
@@ -268,9 +298,7 @@ class EcsIamIntegrationTest {
     }
 
     private void register(String family) {
-        call(ACCOUNT, "RegisterTaskDefinition", Map.of("family", family, "containerDefinitions",
-                List.of(Map.of("name", "runner", "image", "floci-test/runner:latest", "memory", 128))))
-                .statusCode(200);
+        EcsRequests.taskDefinition(cleanup, auth(ACCOUNT, "ecs"), family);
     }
 
     /** A service of no tasks in the cluster, or in the default one for none; its ARN as ECS mints it. */
@@ -314,6 +342,12 @@ class EcsIamIntegrationTest {
                 + String.join("\",\"", actions) + "\"],\"Resource\":[\"" + String.join("\",\"", resources) + "\"]}]}";
     }
 
+    /** An allow of {@code actions} on every resource, under {@code condition}, a policy's Condition block. */
+    private static String allowWhere(String condition, String... actions) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\""
+                + String.join("\",\"", actions) + "\"],\"Resource\":\"*\",\"Condition\":" + condition + "}]}";
+    }
+
     private static void denied(ValidatableResponse response, String action) {
         response.statusCode(400).body("__type", equalTo("AccessDeniedException"))
                 .body("message", containsString(action));
@@ -329,12 +363,6 @@ class EcsIamIntegrationTest {
     }
 
     private ValidatableResponse call(String accessKeyId, String action, Map<String, ?> body) {
-        return given().port(endpoint.getPort())
-                .header("X-Amz-Target", TARGET_PREFIX + action)
-                .header("Authorization", auth(accessKeyId, "ecs"))
-                .contentType(CONTENT_TYPE)
-                .body(body)
-                .when().post("/")
-                .then();
+        return EcsRequests.ecs(auth(accessKeyId, "ecs"), action, body);
     }
 }

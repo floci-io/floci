@@ -7,13 +7,10 @@ import io.floci.aws.testutil.AwsRequestSigner;
 import io.restassured.response.Response;
 
 import java.net.URI;
-import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
-import static io.restassured.RestAssured.given;
 
 /**
  * IAM calls with real SigV4 signatures, for classes that run with signature validation on (such as
@@ -32,13 +29,8 @@ public final class SignedIamUsers {
 
     /** Sends one IAM Query action, signed as the root {@code test} key, to {@code endpoint}. */
     public static Response iam(URI endpoint, String action, Map<String, String> parameters) throws Exception {
-        String body = "Action=" + action + "&Version=2010-05-08&" + parameters.entrySet().stream()
-                .map(entry -> URLEncoder.encode(entry.getKey(), StandardCharsets.UTF_8) + "="
-                        + URLEncoder.encode(entry.getValue(), StandardCharsets.UTF_8))
-                .collect(Collectors.joining("&"));
-        return given().headers(AwsRequestSigner.signedAs("test", "test", "iam")
-                        .headersFor("POST", endpoint, Map.of(), body.getBytes(StandardCharsets.UTF_8)))
-                .contentType("application/x-www-form-urlencoded; charset=UTF-8").body(body).post(endpoint);
+        return SignedRestRequests.query(endpoint, AwsRequestSigner.signedAs("test", "test", "iam"), action,
+                "2010-05-08", parameters);
     }
 
     /** Creates a user with one access key and no inline policy. */

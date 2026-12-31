@@ -38,6 +38,7 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.TagFixtures.numberedTags;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -386,6 +387,9 @@ class BatchServiceTest {
                             () -> describeResources(service, resultField, request),
                             resultField + " maxResults=" + rawValue);
                     assertEquals("ClientException", error.getErrorCode());
+                    if (List.of("0", "-1", "101").contains(rawValue)) {
+                        assertEquals("maxResults must be between 1 and 100", error.getMessage());
+                    }
                 });
             }
         }
@@ -1250,28 +1254,20 @@ class BatchServiceTest {
                 () -> service.tagResource(queueArn, Map.of("aws:cloudformation:stack-name", "x"))).getErrorCode());
         assertThrows(AwsException.class, () -> service.tagResource(queueArn, Map.of("k".repeat(129), "v")));
         assertThrows(AwsException.class, () -> service.tagResource(queueArn, Map.of("k", "v".repeat(257))));
-        assertThrows(AwsException.class, () -> service.tagResource(queueArn, tagsNumbered(0, 51)));
+        assertThrows(AwsException.class, () -> service.tagResource(queueArn, numberedTags(0, 51, "k", "v")));
 
-        service.tagResource(queueArn, tagsNumbered(0, 39));
+        service.tagResource(queueArn, numberedTags(0, 39, "k", "v"));
         assertEquals(40, service.listTagsForResource(queueArn).size());
-        assertThrows(AwsException.class, () -> service.tagResource(queueArn, tagsNumbered(39, 59)),
+        assertThrows(AwsException.class, () -> service.tagResource(queueArn, numberedTags(39, 59, "k", "v")),
                 "a request that fits on its own must not push the resource past 50 tags");
         assertEquals(40, service.listTagsForResource(queueArn).size(), "a rejected request stores nothing");
-        service.tagResource(queueArn, tagsNumbered(39, 49));
+        service.tagResource(queueArn, numberedTags(39, 49, "k", "v"));
         assertEquals(50, service.listTagsForResource(queueArn).size());
 
         assertThrows(AwsException.class, () -> service.untagResource(queueArn,
-                tagsNumbered(0, 51).keySet().stream().toList()));
-        service.untagResource(queueArn, tagsNumbered(0, 49).keySet().stream().toList());
+                numberedTags(0, 51, "k", "v").keySet().stream().toList()));
+        service.untagResource(queueArn, numberedTags(0, 49, "k", "v").keySet().stream().toList());
         assertEquals(Map.of("team", "a"), service.listTagsForResource(queueArn));
-    }
-
-    private static Map<String, String> tagsNumbered(int from, int toExclusive) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (int i = from; i < toExclusive; i++) {
-            tags.put("k" + i, "v");
-        }
-        return tags;
     }
 
     private String createTaggedQueue(BatchService service, String name, Map<String, String> tags) throws Exception {

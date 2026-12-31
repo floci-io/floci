@@ -11,6 +11,8 @@ import software.amazon.awssdk.services.accessanalyzer.model.PolicyType;
 import software.amazon.awssdk.services.accessanalyzer.model.ValidatePolicyResponse;
 import software.amazon.awssdk.services.accessanalyzer.model.ValidationException;
 
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,6 +36,21 @@ class AccessAnalyzerValidatePolicyIntegrationTest {
                             """));
 
             assertTrue(result.findings().isEmpty());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sts:AssumeRole", "sts:SetContext"})
+    void aTrustPolicyNamesNoResourceAndHasNoFindings(String action) {
+        try (AccessAnalyzerClient client = AwsTestClients.create(
+                AccessAnalyzerClient.builder(), "test", Region.US_EAST_1)) {
+            ValidatePolicyResponse result = client.validatePolicy(r -> r.policyType(PolicyType.RESOURCE_POLICY)
+                    .policyDocument("""
+                            {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                              "Principal":{"Service":"ec2.amazonaws.com"},"Action":"%s"}]}
+                            """.formatted(action)));
+
+            assertEquals(List.of(), result.findings());
         }
     }
 

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestConstraintCheck;
+import io.floci.aws.core.common.SmithyStructureText;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
@@ -26,7 +27,6 @@ import java.util.Set;
 final class BedrockRequestShapes {
 
     private static final String VALIDATION_EXCEPTION = "ValidationException";
-    private static final String REDACTED = "*** REDACTED ***";
 
     /**
      * The lists of structures AWS was measured quoting: {@code contentPolicyConfig.filtersConfig} over its maximum
@@ -102,43 +102,11 @@ final class BedrockRequestShapes {
     }
 
     /**
-     * A structure as AWS quotes it inside the violation of the list that holds it (probe H2):
-     * {@code GuardrailContentFilterConfig(type=*** REDACTED ***, ..., inputEnabled=null)}, every member in the model's
-     * order, a sensitive one redacted whether it was sent or not and an absent one {@code null}. A sent value of a
-     * member the model does not mark is written as its text, which no probe has shown.
+     * A structure as {@link SmithyStructureText} writes it (probe H2). A sent value of a member the model does not mark
+     * is written as its text, which no probe has shown.
      */
     static String structureText(String shapeName, JsonNode value) {
-        JsonNode shapes = CHECKED.path("shapes");
-        List<String> members = new ArrayList<>();
-        for (Map.Entry<String, JsonNode> member : shapes.path(shapeName).path("members").properties()) {
-            String memberShape = JsonNodes.asText(member.getValue());
-            JsonNode memberValue = value.get(member.getKey());
-            String text;
-            if (JsonNodes.asBoolean(shapes.path(memberShape).path("sensitive"), false)) {
-                text = REDACTED;
-            } else if (memberValue == null || memberValue.isNull()) {
-                text = "null";
-            } else {
-                text = valueText(shapes, memberShape, memberValue);
-            }
-            members.add(member.getKey() + "=" + text);
-        }
-        return shapeName + "(" + String.join(", ", members) + ")";
-    }
-
-    private static String valueText(JsonNode shapes, String shapeName, JsonNode value) {
-        JsonNode shape = shapes.path(shapeName);
-        return switch (JsonNodes.asText(shape.path("type"))) {
-            case "structure" -> structureText(shapeName, value);
-            case "list" -> {
-                List<String> items = new ArrayList<>();
-                for (JsonNode item : value) {
-                    items.add(item.isNull() ? "null" : valueText(shapes, JsonNodes.asText(shape.path("member")), item));
-                }
-                yield items.toString();
-            }
-            default -> JsonNodes.asText(value);
-        };
+        return SmithyStructureText.of(CHECKED.path("shapes"), shapeName, value);
     }
 
     /** Only {@code violations} is used, and it reaches nothing but the type message. */

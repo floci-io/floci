@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache.proxy;
 
 import io.floci.aws.core.common.ListenBacklog;
+import io.floci.aws.core.common.ProxyAcceptLoop;
 import org.jboss.logging.Logger;
 
 import java.io.BufferedOutputStream;
@@ -84,6 +85,7 @@ public abstract class AbstractRedisAuthProxy {
 
     private volatile boolean running;
     private ServerSocket serverSocket;
+    private Thread acceptThread;
 
     protected AbstractRedisAuthProxy(Logger log, String serviceName, String threadPrefix,
                                       String resourceId, String backendHost, int backendPort) {
@@ -194,7 +196,8 @@ public abstract class AbstractRedisAuthProxy {
     public void start(int proxyPort) throws IOException {
         serverSocket = listenSocket(proxyPort, ListenBacklog.ACCEPT);
         running = true;
-        Thread.ofVirtual().name(threadPrefix + "-proxy-accept-" + resourceId).start(this::acceptLoop);
+        acceptThread = Thread.ofVirtual().name(threadPrefix + "-proxy-accept-" + resourceId).unstarted(this::acceptLoop);
+        acceptThread.start();
         log.infov("{0} proxy started for {1} on port {2} → {3}:{4}",
                 serviceName, resourceId, String.valueOf(proxyPort), backendHost, String.valueOf(backendPort));
     }
@@ -215,7 +218,7 @@ public abstract class AbstractRedisAuthProxy {
         try {
             stopForReset();
         } catch (IllegalStateException failure) {
-            log.warnv(failure, "Error closing proxy server socket for {0}", resourceId);
+            log.warnv(failure, "Error stopping {0} proxy for {1}", serviceName, resourceId);
         }
     }
 
@@ -237,6 +240,8 @@ public abstract class AbstractRedisAuthProxy {
                 }
             }
         }
+        ProxyAcceptLoop.awaitExit(acceptThread, ProxyAcceptLoop.DEFAULT_STOP_TIMEOUT,
+                serviceName + " proxy", resourceId);
     }
 
     /** Closes every connection that is not encrypted, as AWS does once transit encryption is required. */

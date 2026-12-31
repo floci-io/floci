@@ -9,6 +9,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.redshift.RedshiftEventCatalog.EventInfo;
 import io.floci.aws.services.redshift.model.EventSubscription;
@@ -41,6 +42,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiPredicate;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Records the events Floci raises for Redshift resources, serves DescribeEvents and the event
  * subscription operations, and publishes matching events to the subscription's SNS topic.
@@ -54,9 +57,6 @@ public class RedshiftEventService {
     static final Duration RETENTION = Duration.ofDays(14);
     private static final long DEFAULT_WINDOW_MINUTES = 60;
     private static final int MAX_SUBSCRIPTIONS = 20;
-    private static final int MAX_TAGS = 50;
-    private static final int PAGE_MIN = 20;
-    private static final int PAGE_MAX = 100;
     private static final int PRUNE_EVERY = 200;
     private static final String SNS_SUBJECT = "Amazon Redshift Notification";
     private static final Pattern SUBSCRIPTION_NAME = Pattern.compile("[A-Za-z](?:-?[A-Za-z0-9])*");
@@ -204,7 +204,8 @@ public class RedshiftEventService {
         String subscriptionArn = regionResolver.buildArn("redshift", region, accountId,
                 "eventsubscription:" + subscription.getCustSubscriptionId());
         // The topic's policy decides alone, as for any service publishing on its own behalf.
-        if (serviceCallAuthorizer.authorize("redshift", "sns:Publish", topicArn, subscriptionArn, accountId)
+        if (serviceCallAuthorizer.authorize("redshift", IamAuthorizedActions.actionFor("sns", "Publish"), topicArn,
+                subscriptionArn, accountId)
                 != Decision.ALLOW) {
             updateFailureStatus(delivery.stored(), topicArn, "no-permission", accountId, region);
             LOG.warnv("The policy of {0} does not let Redshift publish event {1}", topicArn, event.getEventId());
@@ -259,7 +260,7 @@ public class RedshiftEventService {
     public PaginatedResult<RedshiftEvent> describeEvents(String sourceIdentifier, String sourceType, Instant startTime,
                                                          Instant endTime, Integer duration, Integer maxRecords,
                                                          String marker) {
-        validatePageSize(maxRecords);
+        int pageSize = RedshiftPaging.maxRecords(maxRecords);
         boolean hasType = sourceType != null && !sourceType.isBlank();
         boolean hasId = sourceIdentifier != null && !sourceIdentifier.isBlank();
         if (hasType) {
@@ -293,8 +294,8 @@ public class RedshiftEventService {
                         && sourceIdentifier.equals(event.getSourceIdentifier()))
                 .sorted(Comparator.comparing(RedshiftEvent::getKey))
                 .toList();
-        return Pagination.paginate(matching, RedshiftEvent::getKey, maxRecords, marker, PAGE_MAX, PAGE_MAX,
-                "InvalidParameterValue", "Marker");
+        return Pagination.paginate(matching, RedshiftEvent::getKey, pageSize, marker,
+                RedshiftPaging.MAX_MAX_RECORDS, RedshiftPaging.MAX_MAX_RECORDS, "InvalidParameterValue", "Marker");
     }
 
     /** The emitted events grouped by source type; a source type that raises none still appears, empty. */
@@ -321,13 +322,6 @@ public class RedshiftEventService {
         }
     }
 
-    private static void validatePageSize(Integer maxRecords) {
-        if (maxRecords != null && (maxRecords < PAGE_MIN || maxRecords > PAGE_MAX)) {
-            throw new AwsException("InvalidParameterValue",
-                    "MaxRecords must be between " + PAGE_MIN + " and " + PAGE_MAX + ".", 400);
-        }
-    }
-
     // ── Event subscriptions ──────────────────────────────────────────────────
 
     /** {@code sourceExists} answers whether a source of the given type and identifier exists. */
@@ -344,7 +338,7 @@ public class RedshiftEventService {
             throw new AwsException("EventSubscriptionQuotaExceeded",
                     "The request would exceed the allowed number of event subscriptions for this account.", 400);
         }
-        validateTags(tags);
+        RedshiftTags.validate(tags);
         validateFilters(sourceType, sourceIds, categories, severity, sourceExists);
         requireTopic(snsTopicArn);
         EventSubscription subscription = new EventSubscription();
@@ -403,7 +397,7 @@ public class RedshiftEventService {
     public PaginatedResult<EventSubscription> describeSubscriptions(String name, List<String> tagKeys,
                                                                     List<String> tagValues, Integer maxRecords,
                                                                     String marker) {
-        validatePageSize(maxRecords);
+        int pageSize = RedshiftPaging.maxRecords(maxRecords);
         List<EventSubscription> matching;
         if (blankToNull(name) != null) {
             matching = List.of(requireSubscription(name));
@@ -414,8 +408,8 @@ public class RedshiftEventService {
                     .sorted(Comparator.comparing(EventSubscription::getCustSubscriptionId))
                     .toList();
         }
-        return Pagination.paginate(matching, EventSubscription::getCustSubscriptionId, maxRecords, marker,
-                PAGE_MAX, PAGE_MAX, "InvalidParameterValue", "Marker");
+        return Pagination.paginate(matching, EventSubscription::getCustSubscriptionId, pageSize, marker,
+                RedshiftPaging.MAX_MAX_RECORDS, RedshiftPaging.MAX_MAX_RECORDS, "InvalidParameterValue", "Marker");
     }
 
     private static boolean hasAnyTag(EventSubscription subscription, List<String> keys, List<String> values) {
@@ -507,10 +501,6 @@ public class RedshiftEventService {
         }
     }
 
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
-    }
-
     private String key(String name) {
         return key(regionResolver.getRegion(), name);
     }
@@ -526,22 +516,6 @@ public class RedshiftEventService {
     private static boolean isAuthorizationFailure(AwsException error) {
         return Set.of("AuthorizationError", "AccessDenied", "AccessDeniedException", "Forbidden")
                 .contains(error.getErrorCode());
-    }
-
-    private static void validateTags(Map<String, String> tags) {
-        if (tags == null) {
-            return;
-        }
-        if (tags.size() > MAX_TAGS) {
-            throw new AwsException("TagLimitExceededFault", "You have exceeded the number of tags allowed.", 400);
-        }
-        for (Map.Entry<String, String> tag : tags.entrySet()) {
-            if (tag.getKey() == null || tag.getKey().isBlank() || tag.getKey().length() > 128
-                    || tag.getKey().toLowerCase(Locale.ROOT).startsWith("aws:")
-                    || tag.getValue() == null || tag.getValue().length() > 256) {
-                throw new AwsException("InvalidTagFault", "Invalid event subscription tag.", 400);
-            }
-        }
     }
 
     public synchronized void addSubscriptionTags(String name, Map<String, String> tags) {
@@ -575,7 +549,7 @@ public class RedshiftEventService {
 
     public synchronized void replaceSubscriptionTags(String name, Map<String, String> tags) {
         EventSubscription subscription = requireSubscription(name);
-        validateTags(tags);
+        RedshiftTags.validate(tags);
         subscription.setTags(new LinkedHashMap<>(tags));
         subscriptions.put(key(name), subscription);
         subscriptions.flush();
@@ -586,7 +560,7 @@ public class RedshiftEventService {
                                                    Boolean enabled, Map<String, String> tags,
                                                    BiPredicate<String, String> sourceExists, String restoredStatus) {
         EventSubscription prior = requireSubscription(name);
-        validateTags(tags);
+        RedshiftTags.validate(tags);
         validateFilters(sourceType, sourceIds, categories, severity, (type, id) ->
                 Objects.equals(type, prior.getSourceType()) && prior.getSourceIdsList().contains(id)
                         || sourceExists.test(type, id));

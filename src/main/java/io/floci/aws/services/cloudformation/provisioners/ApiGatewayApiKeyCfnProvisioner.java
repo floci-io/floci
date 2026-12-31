@@ -19,6 +19,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * CloudFormation provisioning for {@code AWS::ApiGateway::ApiKey}, backed by
  * {@link ApiGatewayService}. {@code Ref} and {@code Fn::GetAtt [Key, APIKeyId]} both yield the key
@@ -193,10 +195,6 @@ public class ApiGatewayApiKeyCfnProvisioner implements CfnResourceProvisioner {
     private static AwsException replacementNotSupported(String property) {
         return new AwsException("ValidationError",
                 "Updating " + property + " requires resource replacement, which is not supported.", 400);
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     /** A null value clears the field, the way a template that drops Description reads on AWS. */

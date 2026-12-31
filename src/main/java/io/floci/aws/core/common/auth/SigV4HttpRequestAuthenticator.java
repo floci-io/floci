@@ -78,8 +78,7 @@ public final class SigV4HttpRequestAuthenticator {
 
     // As the check reads them, whatever their case.
     private static boolean isPresignParameter(String name) {
-        return REGION_SET.equalsIgnoreCase(name)
-                || SigV4SignedRequest.PRESIGN_PARAMETERS.stream().anyMatch(name::equalsIgnoreCase);
+        return SigV4SignedRequest.SIGNING_PARAMETERS.stream().anyMatch(name::equalsIgnoreCase);
     }
 
     /**

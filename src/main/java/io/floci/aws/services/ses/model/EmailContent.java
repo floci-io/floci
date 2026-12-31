@@ -67,5 +67,26 @@ public sealed interface EmailContent {
         public boolean checksFromHeader(boolean senderGiven) {
             return !fromHeaderAsFallback || !senderGiven;
         }
+
+        /**
+         * Whether the message's X-SES-RETURN-PATH-ARN names the return path's identity: on v1, whose
+         * SendRawEmail documents it beside X-SES-SOURCE-ARN and X-SES-FROM-ARN, and not on v2, whose
+         * SendEmail names those two alone for raw content ("the FromEmailAddressIdentityArn value
+         * overrides the X-SES-SOURCE-ARN and X-SES-FROM-ARN headers specified in raw email message
+         * content").
+         */
+        public boolean readsReturnPathArnHeader() {
+            return !fromHeaderAsFallback;
+        }
+
+        /**
+         * Whether the sending-authorization ARN the request gives its From address overrides the
+         * message's X-SES-SOURCE-ARN and X-SES-FROM-ARN as one: on v2, whose SendEmail says "the
+         * FromEmailAddressIdentityArn value overrides the X-SES-SOURCE-ARN and X-SES-FROM-ARN
+         * headers", and not on v1, whose SendRawEmail gives each header a member of its own.
+         */
+        public boolean oneArnOverridesHeaders() {
+            return fromHeaderAsFallback;
+        }
     }
 }

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.services.cognito.CognitoUiCustomizations.Logo;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationCode;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationTransaction;
 import io.floci.aws.services.cognito.model.CognitoUser;
@@ -17,6 +18,7 @@ import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -53,8 +55,12 @@ public class CognitoOAuthController {
     private static final String PAGE_INCORRECT_CREDENTIALS = "Incorrect username or password";
     private static final Logger LOG = Logger.getLogger(CognitoOAuthController.class);
 
+    private static final Map<String, String> MFA_LABELS = Map.of(
+            "SMS_MFA", "Text message", "SOFTWARE_TOKEN_MFA", "Authenticator app", "EMAIL_OTP", "Email");
     /** The {@code identity_provider} value, and the SupportedIdentityProviders entry, of the pool's own users. */
     private static final String COGNITO_PROVIDER = "COGNITO";
+    static final String ACCOUNT_PAGES = "signup|confirm|forgotPassword|confirmforgotPassword";
+    private static final String ACCOUNT_PATH = "/cognito-idp/{page:" + ACCOUNT_PAGES + "}";
     /** AWS's managed login cookie names: the session, and the CSRF token that the sign-in form echoes. */
     private static final String SESSION_COOKIE = "cognito";
     private static final String CSRF_COOKIE = "XSRF-TOKEN";
@@ -104,7 +110,7 @@ public class CognitoOAuthController {
                               @QueryParam("login_hint") String loginHint,
                               @CookieParam(SESSION_COOKIE) String sessionId) {
         AuthorizationRequest request = new AuthorizationRequest(responseType, clientId, redirectUri, scope,
-                relyingPartyState, nonce, codeChallenge, codeChallengeMethod, loginHint);
+                relyingPartyState, nonce, codeChallenge, codeChallengeMethod, loginHint, lang(requestContext));
         String provider = trimToNull(providerName);
         if (provider == null || COGNITO_PROVIDER.equals(provider)) {
             return authorizeWithManagedLogin(requestContext, request, sessionId, provider != null);
@@ -143,7 +149,30 @@ public class CognitoOAuthController {
             return redirectWithCode(request, code.get());
         }
         return Response.status(Response.Status.FOUND)
-                .header(HttpHeaders.LOCATION, loginPath(requestContext) + "?" + formEncode(request.parameters()))
+                .header(HttpHeaders.LOCATION, pageUrl(requestContext, "/login", request.parameters()))
+                .build();
+    }
+
+    /** The language the browser asked the pages in, which AWS carries from page to page. */
+    private static String lang(ContainerRequestContext context) {
+        return context.getUriInfo().getQueryParameters().getFirst("lang");
+    }
+
+    /** The logo of a classic hosted UI customization, at the {@code ImageUrl} GetUICustomization gives. */
+    @GET
+    @Path("/cognito-idp/{poolId}/{clientId}/{version}/assets/images/image.jpg")
+    public Response logo(@PathParam("poolId") String poolId, @PathParam("clientId") String clientId,
+                         @PathParam("version") String version) {
+        Optional<Logo> logo;
+        try {
+            logo = cognitoService.uiCustomizations().logo(poolId, clientId, version);
+        } catch (AwsException e) {
+            LOG.debugv("No logo for client {0} of user pool {1}: {2}", clientId, poolId, e.getMessage());
+            logo = Optional.empty();
+        }
+        return logo.map(found -> Response.ok(found.bytes()).type(found.mediaType())
+                        .header("X-Content-Type-Options", "nosniff"))
+                .orElseGet(() -> Response.status(Response.Status.NOT_FOUND))
                 .build();
     }
 
@@ -161,7 +190,7 @@ public class CognitoOAuthController {
                               @QueryParam("code_challenge_method") String codeChallengeMethod,
                               @QueryParam("login_hint") String loginHint) {
         AuthorizationRequest request = new AuthorizationRequest(responseType, clientId, redirectUri, scope, state,
-                nonce, codeChallenge, codeChallengeMethod, loginHint);
+                nonce, codeChallenge, codeChallengeMethod, loginHint, lang(requestContext));
         AuthorizationCheck check = checkAuthorizationRequest(requestContext, request);
         if (check.error() != null) {
             return check.error();
@@ -196,6 +225,9 @@ public class CognitoOAuthController {
             return firstPage(requestContext, request, !choiceFactors.isEmpty(), Response.Status.FORBIDDEN,
                     "Your sign-in page expired. Sign in again.", username);
         }
+        if (formParams.containsKey("mfa")) {
+            return passwordSignIn(requestContext, request, check.client(), !choiceFactors.isEmpty(), username, formParams);
+        }
         if (!choiceFactors.isEmpty() && !formParams.containsKey("password")) {
             return continueChoiceBasedSignIn(requestContext, request, check.client(), choiceFactors, username,
                     formParams);
@@ -210,13 +242,66 @@ public class CognitoOAuthController {
                     "This user pool does not allow sign-in with a password.", username);
         }
 
-        String sessionId;
+        return passwordSignIn(requestContext, request, check.client(), !choiceFactors.isEmpty(), username, formParams);
+    }
+
+    private Response passwordSignIn(ContainerRequestContext context, AuthorizationRequest request,
+                                     UserPoolClient client, boolean choiceBased, String username,
+                                     MultivaluedMap<String, String> form) {
+        String challenge = form.getFirst("mfa");
         try {
-            sessionId = managedLoginService.signIn(check.client(), username, password);
+            Map<String, Object> result;
+            if (!form.containsKey("mfa")) {
+                result = cognitoService.authenticateManagedLogin(client, username, form.getFirst("password"));
+            } else {
+                String session = trimToNull(form.getFirst("session"));
+                String code = trimToNull(form.getFirst("code"));
+                if (trimToNull(username) == null || challenge == null || session == null || code == null) {
+                    return passwordPage(context, request, Response.Status.BAD_REQUEST, "Restart sign-in.", username);
+                }
+                result = cognitoService.answerManagedLoginMfa(client, username, challenge, session, code);
+            }
+            if (result.get("User") instanceof CognitoUser user) {
+                return completeSignIn(context, request, client, choiceBased,
+                        managedLoginService.openSession(client, user), username);
+            }
+            String next = (String) result.get("ChallengeName");
+            if (next != null && result.get("Session") instanceof String nextSession) {
+                List<String> fields = new ArrayList<>();
+                if ("MFA_SETUP".equals(next)) {
+                    Map<String, Object> setup = cognitoService.associateSoftwareToken(null, nextSession);
+                    nextSession = (String) setup.get("Session");
+                    fields.add("<p>Add this setup key to your authenticator app, then enter its six-digit code.</p>");
+                    fields.add("<code id=setup-key>" + CognitoHtml.escape((String) setup.get("SecretCode")) + "</code>");
+                }
+                if ("SELECT_MFA_TYPE".equals(next) && result.get("ChallengeParameters") instanceof Map<?, ?> params) {
+                    fields.add("<p>Choose your verification method</p>");
+                    JsonNode choices = objectMapper.readTree((String) params.get("MFAS_CAN_CHOOSE"));
+                    for (JsonNode choice : choices) {
+                        String factor = choice.asString();
+                        String label = MFA_LABELS.get(factor);
+                        if (label != null) {
+                            fields.add("<button type=submit name=code value=" + factor + ">" + label + "</button>");
+                        }
+                    }
+                } else if (MFA_LABELS.containsKey(next) || "MFA_SETUP".equals(next)) {
+                    String factor = "MFA_SETUP".equals(next) ? "SOFTWARE_TOKEN_MFA" : next;
+                    fields.add("<label for=code>Verification code (" + MFA_LABELS.get(factor) + ")</label>");
+                    fields.add("<input id=code name=code inputmode=numeric autocomplete=one-time-code required maxlength=6>");
+                    fields.add("<button type=submit>Verify</button>");
+                } else {
+                    return passwordPage(context, request, Response.Status.BAD_REQUEST, "Unsupported challenge.", username);
+                }
+                fields.add(hiddenField("username", username));
+                fields.add(hiddenField("mfa", next));
+                fields.add(hiddenField("session", nextSession));
+                return signInPage(context, request, Response.Status.OK, null, fields);
+            }
         } catch (AwsException e) {
-            return passwordPage(requestContext, request, Response.Status.BAD_REQUEST, signInError(e), username);
+            return passwordPage(context, request, Response.Status.BAD_REQUEST,
+                    challenge == null ? signInError(e) : "Verification failed or expired. Sign in again.", username);
         }
-        return completeSignIn(requestContext, request, check.client(), !choiceFactors.isEmpty(), sessionId, username);
+        return passwordPage(context, request, Response.Status.BAD_REQUEST, "Verification required.", username);
     }
 
     /**
@@ -337,14 +422,14 @@ public class CognitoOAuthController {
             redirect = Response.status(Response.Status.FOUND).location(URI.create(logoutUri)).build();
         } else if (trimToNull(redirectUri) != null) {
             AuthorizationRequest request = new AuthorizationRequest(responseType, clientId, redirectUri, scope,
-                    state, nonce, codeChallenge, codeChallengeMethod, null);
+                    state, nonce, codeChallenge, codeChallengeMethod, null, lang(requestContext));
             AuthorizationCheck check = checkManagedLoginRequest(requestContext, request);
             if (check.error() != null) {
                 return check.error();
             }
             client = check.client();
             redirect = Response.status(Response.Status.FOUND)
-                    .header(HttpHeaders.LOCATION, loginPath(requestContext) + "?" + formEncode(request.parameters()))
+                    .header(HttpHeaders.LOCATION, pageUrl(requestContext, "/login", request.parameters()))
                     .build();
         } else {
             return oauthError("invalid_request", "logout_uri or redirect_uri is required");
@@ -392,6 +477,8 @@ public class CognitoOAuthController {
             parameters.put("code", authorizationCode);
             putRelyingPartyState(parameters, transaction.get());
             return redirect(transaction.get().redirectUri(), parameters);
+        } catch (CognitoService.PreSignUpRejected e) {
+            return errorRedirect(transaction.get(), e.getMessage(), "invalid_request");
         } catch (AwsException e) {
             return oauthError("invalid_request", e.getMessage());
         }
@@ -428,12 +515,9 @@ public class CognitoOAuthController {
             putRelyingPartyState(parameters, transaction.get());
             return redirect(transaction.get().redirectUri(), parameters);
         } catch (CognitoSamlProtocol.Rejected e) {
-            // In the order AWS sends them.
-            Map<String, String> parameters = new LinkedHashMap<>();
-            parameters.put("error_description", e.getMessage());
-            putRelyingPartyState(parameters, transaction.get());
-            parameters.put("error", "server_error");
-            return redirect(transaction.get().redirectUri(), parameters);
+            return errorRedirect(transaction.get(), e.getMessage(), "server_error");
+        } catch (CognitoService.PreSignUpRejected e) {
+            return errorRedirect(transaction.get(), e.getMessage(), "invalid_request");
         } catch (AwsException e) {
             return oauthError("invalid_request", e.getMessage());
         }
@@ -747,10 +831,10 @@ public class CognitoOAuthController {
         String clientId = basic != null ? basic.clientId() : trimToNull(formParams.getFirst("client_id"));
         String clientSecret = basic != null ? basic.clientSecret() : trimToNull(formParams.getFirst("client_secret"));
         UserPoolClient client = clientId == null ? null : clientOfDomain(clientId, domainPoolId);
-        if (client == null || (basic != null && !hasSecret(client) && clientSecret == null)) {
+        if (client == null || (basic != null && !ClientSecrets.has(client) && clientSecret == null)) {
             return oauthError("invalid_client");
         }
-        if (!clientSecretMatches(client, clientSecret) || (basic != null && !hasSecret(client))) {
+        if (!clientSecretMatches(client, clientSecret) || (basic != null && !ClientSecrets.has(client))) {
             return oauthError("invalid_client", "invalid_client_secret");
         }
         String refreshToken = trimToNull(formParams.getFirst("refresh_token"));
@@ -778,13 +862,9 @@ public class CognitoOAuthController {
         return domainPoolId == null || domainPoolId.equals(client.getUserPoolId()) ? client : null;
     }
 
-    private static boolean hasSecret(UserPoolClient client) {
-        return client.getClientSecret() != null && !client.getClientSecret().isBlank();
-    }
-
     /** A client with a secret must present it; a public client needs none. */
-    private boolean clientSecretMatches(UserPoolClient client, String clientSecret) {
-        return !hasSecret(client) || secretsEqual(client.getClientSecret(), clientSecret);
+    private static boolean clientSecretMatches(UserPoolClient client, String clientSecret) {
+        return !ClientSecrets.has(client) || ClientSecrets.matches(client, clientSecret);
     }
 
     /** The token endpoint's answer for minted tokens, with an ID or refresh token only when one was minted. */
@@ -891,7 +971,7 @@ public class CognitoOAuthController {
         return redirect(request.redirectUri(), parameters);
     }
 
-    /** An authorization request that managed login answers, at the authorize, login, and logout endpoints. */
+    /** Validate an authorization request for a native managed login page. */
     private AuthorizationCheck checkManagedLoginRequest(ContainerRequestContext requestContext,
                                                         AuthorizationRequest request) {
         AuthorizationCheck check = checkAuthorizationRequest(requestContext, request);
@@ -962,14 +1042,271 @@ public class CognitoOAuthController {
         if (nonce == null) {
             return null;
         }
-        return new CognitoService.ClaimsOverride(Map.of("nonce", nonce), null, null, null, null, null, null, null,
-                null);
+        return new CognitoService.ClaimsOverride(Map.of("nonce", nonce), null, null, null, null, null, null);
     }
 
     /** Managed login's endpoints are served at the root of a custom domain, and under /cognito-idp elsewhere. */
-    private static String loginPath(ContainerRequestContext requestContext) {
-        return requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY) != null
-                ? "/login" : "/cognito-idp/login";
+    private static String pagePath(ContainerRequestContext context, String path) {
+        return context.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY) != null ? path : "/cognito-idp" + path;
+    }
+
+    private static String pageUrl(ContainerRequestContext context, String path, Map<String, String> parameters) {
+        return pagePath(context, path) + "?" + formEncode(parameters);
+    }
+
+    /** Only offer a form when it can collect every required attribute and confirm by email code. */
+    private record Registration(boolean nameRequired) {
+        static Registration forPool(UserPool pool) {
+            Map<String, Object> config = pool.getAdminCreateUserConfig();
+            Map<String, Object> template = pool.getVerificationMessageTemplate();
+            if ((config != null && Boolean.TRUE.equals(config.get("AllowAdminCreateUserOnly")))
+                    || !List.of("email").equals(pool.getUsernameAttributes())
+                    || pool.getAutoVerifiedAttributes() == null || !pool.getAutoVerifiedAttributes().contains("email")
+                    || (template != null && "CONFIRM_WITH_LINK".equals(template.get("DefaultEmailOption")))) {
+                return null;
+            }
+            boolean nameRequired = false;
+            for (Map<String, Object> attribute : CognitoStandardAttributes.merge(pool.getSchemaAttributes())) {
+                if (Boolean.parseBoolean(String.valueOf(attribute.get("Required")))) {
+                    String name = String.valueOf(attribute.get("Name"));
+                    if ("name".equals(name)) {
+                        nameRequired = true;
+                    } else if (!"email".equals(name) && !"sub".equals(name)) {
+                        return null;
+                    }
+                }
+            }
+            return new Registration(nameRequired);
+        }
+    }
+
+    @GET
+    @Path(ACCOUNT_PATH)
+    @Produces({MediaType.TEXT_HTML, MediaTypes.APPLICATION_JSON_UTF8})
+    public Response accountPage(@Context ContainerRequestContext context, @PathParam("page") String page) {
+        return handleAccountPage(context, page, context.getUriInfo().getQueryParameters(), null, false);
+    }
+
+    @POST
+    @Path(ACCOUNT_PATH)
+    @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
+    @Produces({MediaType.TEXT_HTML, MediaTypes.APPLICATION_JSON_UTF8})
+    public Response submitAccountForm(@Context ContainerRequestContext context, @PathParam("page") String page,
+                                      @CookieParam(CSRF_COOKIE) String cookie, MultivaluedMap<String, String> form) {
+        return handleAccountPage(context, page, form, cookie, true);
+    }
+
+    private Response handleAccountPage(ContainerRequestContext context, String page,
+                                       MultivaluedMap<String, String> params, String cookie, boolean submit) {
+        AuthorizationRequest request = AuthorizationRequest.from(params);
+        AuthorizationCheck check = checkManagedLoginRequest(context, request);
+        if (check.error() != null) {
+            return check.error();
+        }
+        UserPoolClient client = check.client();
+        if (submit && !csrfTokenMatches(cookie, params.getFirst(CSRF_FIELD))) {
+            return firstPage(context, request, !managedLoginService.choiceBasedFactors(client).isEmpty(),
+                    Response.Status.FORBIDDEN, "Your page expired. Sign in again.", null);
+        }
+        String username = trimToNull(params.getFirst("username"));
+        MultivaluedMap<String, String> form = submit ? params : null;
+        UserPool pool = cognitoService.describeUserPool(client.getUserPoolId());
+        if ("forgotPassword".equals(page) || "confirmforgotPassword".equals(page)) {
+            if (!canRecoverPassword(client, pool)) {
+                return oauthError("invalid_request", "Password recovery unavailable");
+            }
+            return "forgotPassword".equals(page)
+                    ? forgotPasswordPage(context, request, username, submit)
+                    : resetPasswordPage(context, request, username, form);
+        }
+        Registration policy = Registration.forPool(pool);
+        if (policy == null) {
+            return oauthError("invalid_request", "Registration unavailable");
+        }
+        return "signup".equals(page)
+                ? signUpPage(context, request, policy, username, form)
+                : confirmPage(context, request, username, form);
+    }
+
+    private boolean canRecoverPassword(UserPoolClient client, UserPool pool) {
+        List<String> factors = cognitoService.managedLoginFirstFactors(client);
+        return cognitoService.allowsPasswordRecovery(pool) && (factors.isEmpty() || factors.contains("PASSWORD"));
+    }
+
+    private static Response confirmationRedirect(ContainerRequestContext context, AuthorizationRequest request,
+                                                 String path, String username) {
+        Map<String, String> query = request.parameters();
+        query.put("username", username);
+        return Response.status(Response.Status.SEE_OTHER).header(HttpHeaders.LOCATION, pageUrl(context, path, query))
+                .build();
+    }
+
+    private Response forgotPasswordPage(ContainerRequestContext context, AuthorizationRequest request,
+                                        String username, boolean submit) {
+        String error = null;
+        if (submit && username != null) {
+            try {
+                cognitoService.forgotPassword(request.clientId(), username);
+            } catch (AwsException e) {
+                // A missing account, unavailable destination or per-user cooldown must look like an ordinary request.
+                error = switch (e.getErrorCode()) {
+                    case "UserNotFoundException", "InvalidParameterException", "NotAuthorizedException",
+                            "LimitExceededException" -> {
+                        LOG.debugv("Password recovery unavailable: {0}", e.getErrorCode());
+                        yield null;
+                    }
+                    default -> {
+                        LOG.warnv(e, "Failed to send a password reset code: {0}", e.getErrorCode());
+                        yield "Could not send a reset code. Try again later.";
+                    }
+                };
+            }
+            if (error == null) {
+                return confirmationRedirect(context, request, "/confirmforgotPassword", username);
+            }
+        } else if (submit) {
+            error = "Enter your username.";
+        }
+        return accountForm(context, request, "/forgotPassword", "Forgot password", error, List.of(
+                "<label for=username>Username</label>", usernameInput(request, username),
+                "<button type=submit>Send reset code</button>"));
+    }
+
+    private Response resetPasswordPage(ContainerRequestContext context, AuthorizationRequest request,
+                                       String username, MultivaluedMap<String, String> form) {
+        if (username == null) {
+            return oauthError("invalid_request", "Missing username");
+        }
+        if (form != null && form.containsKey("resend")) {
+            return forgotPasswordPage(context, request, username, true);
+        }
+        String error = null;
+        if (form != null) {
+            String code = trimToNull(form.getFirst("code"));
+            String password = form.getFirst("new_password");
+            if (code == null || password == null || password.isEmpty()) {
+                error = "Enter the reset code and a new password.";
+            } else {
+                try {
+                    cognitoService.confirmForgotPassword(request.clientId(), username, code, password);
+                    return Response.status(Response.Status.SEE_OTHER)
+                            .header(HttpHeaders.LOCATION, pageUrl(context, "/login", request.parameters())).build();
+                } catch (AwsException e) {
+                    error = switch (e.getErrorCode()) {
+                        case "InvalidPasswordException", "PasswordHistoryPolicyViolationException" ->
+                                "Password rejected. Request a new code and choose a different password.";
+                        case "LimitExceededException" -> "Too many attempts. Try again later.";
+                        default -> "Could not reset the password. Check the code or request a new one.";
+                    };
+                }
+            }
+        }
+        return accountForm(context, request, "/confirmforgotPassword", "Reset password", error, List.of(
+                hiddenField("username", username),
+                "<p>Use your latest reset code. If none arrives, wait a moment before requesting another.</p>",
+                "<label for=code>Reset code</label>",
+                "<input id=code name=code autocomplete=one-time-code inputmode=numeric required>",
+                "<label for=new_password>New password</label>",
+                "<input id=new_password name=new_password type=password autocomplete=new-password required>",
+                "<button type=submit>Reset password</button>",
+                "<button type=submit name=resend value=true formnovalidate>Resend code</button>"));
+    }
+
+    private Response signUpPage(ContainerRequestContext context, AuthorizationRequest request, Registration policy,
+                                String email, MultivaluedMap<String, String> form) {
+        String error = null;
+        if (form != null) {
+            String name = trimToNull(form.getFirst("name"));
+            String password = form.getFirst("password");
+            if (email == null || password == null || password.isEmpty() || (policy.nameRequired() && name == null)) {
+                error = "Complete the required fields.";
+            } else {
+                Map<String, String> attributes = name == null ? Map.of("email", email)
+                        : Map.of("email", email, "name", name);
+                try {
+                    cognitoService.refuseBlockedAddress(
+                            cognitoService.describeUserPoolClient(request.clientId()), null);
+                    CognitoUser user = cognitoService.signUp(request.clientId(), email, password,
+                            attributes, Map.of(), Map.of());
+                    if ("CONFIRMED".equals(user.getUserStatus())) {
+                        return afterConfirmation(context, request, email, null);
+                    }
+                } catch (AwsException e) {
+                    if (!"UsernameExistsException".equals(e.getErrorCode())) {
+                        error = "Check your email address and password and try again.";
+                    }
+                }
+                if (error == null) {
+                    return confirmationRedirect(context, request, "/confirm", email);
+                }
+            }
+        }
+        return accountForm(context, request, "/signup", "Create account", error, List.of(
+                "<label for=name>Full name</label><input id=name name=name autocomplete=name"
+                        + (policy.nameRequired() ? " required>" : ">"),
+                "<label for=username>Email</label><input id=username name=username type=email required autocomplete=email>",
+                "<label for=password>Password</label>",
+                "<input id=password name=password type=password required autocomplete=new-password>",
+                "<button type=submit>Create account</button>"));
+    }
+
+    private Response confirmPage(ContainerRequestContext context, AuthorizationRequest request, String email,
+                                 MultivaluedMap<String, String> form) {
+        String error = null;
+        if (email == null) {
+            return oauthError("invalid_request", "Missing username");
+        }
+        if (form != null && form.containsKey("resend")) {
+            try {
+                cognitoService.resendConfirmationCode(request.clientId(), email);
+            } catch (AwsException e) {
+                error = "Could not resend the code. Try again later or sign in.";
+            }
+        } else if (form != null) {
+            String code = trimToNull(form.getFirst("confirmation"));
+            if (code == null) {
+                error = "Enter the confirmation code.";
+            } else {
+                try {
+                    String session = cognitoService.confirmSignUp(request.clientId(), email, code, Map.of());
+                    return afterConfirmation(context, request, email, session);
+                } catch (AwsException e) {
+                    error = switch (e.getErrorCode()) {
+                        case "CodeMismatchException", "ExpiredCodeException" -> "Invalid or expired code.";
+                        default -> "Could not complete confirmation. Try signing in.";
+                    };
+                }
+            }
+        }
+        return accountForm(context, request, "/confirm", "Confirm email", error, List.of(
+                hiddenField("username", email),
+                "<p>If you already have an account, sign in.</p>",
+                "<label for=confirmation>Email code</label>",
+                "<input id=confirmation name=confirmation required inputmode=numeric autocomplete=one-time-code maxlength=6>",
+                "<button type=submit>Confirm email</button>",
+                "<button type=submit name=resend value=true formnovalidate>Resend code</button>"));
+    }
+
+    private Response afterConfirmation(ContainerRequestContext context, AuthorizationRequest request, String email,
+                                       String session) {
+        UserPoolClient client = cognitoService.describeUserPoolClient(request.clientId());
+        if (session != null) {
+            try {
+                CognitoUser user = cognitoService.signInAfterConfirmation(client, session);
+                return completeSignIn(context, request, client, true,
+                        managedLoginService.openSession(client, user), email);
+            } catch (AwsException e) {
+                return usernamePage(context, request, Response.Status.BAD_REQUEST, signInError(e), email);
+            }
+        }
+        return firstPage(context, request, !managedLoginService.choiceBasedFactors(client).isEmpty(),
+                Response.Status.OK, null, email);
+    }
+
+    private Response accountForm(ContainerRequestContext context, AuthorizationRequest request, String path,
+                                 String title, String error, List<String> fields) {
+        return managedPage(context, request, error == null ? Response.Status.OK : Response.Status.BAD_REQUEST,
+                error, fields, path, title);
     }
 
     /**
@@ -1045,22 +1382,49 @@ public class CognitoOAuthController {
      */
     private Response signInPage(ContainerRequestContext requestContext, AuthorizationRequest request,
                                 Response.Status status, String error, List<String> fields) {
+        return managedPage(requestContext, request, status, error, fields, "/login", "Sign in");
+    }
+
+    private static String pageLink(ContainerRequestContext context, String path, Map<String, String> parameters,
+                                   String text) {
+        return "    <p><a href=\"" + CognitoHtml.escape(pageUrl(context, path, parameters))
+                + "\">" + CognitoHtml.escape(text) + "</a></p>";
+    }
+
+    private Response managedPage(ContainerRequestContext requestContext, AuthorizationRequest request,
+                                 Response.Status status, String error, List<String> fields, String path, String title) {
         UserPoolClient client = cognitoService.describeUserPoolClient(request.clientId());
         if (client.getSupportedIdentityProviders().isEmpty() && error == null) {
             error = "No sign-in providers are enabled for this application. Contact your administrator.";
         }
-        String authorizePath = requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY) != null
-                ? "/oauth2/authorize" : "/cognito-idp/oauth2/authorize";
         List<String> providerLinks = new ArrayList<>();
         for (String provider : client.getSupportedIdentityProviders()) {
             if (COGNITO_PROVIDER.equals(provider)) {
                 continue;
             }
-            Map<String, String> parameters = new LinkedHashMap<>(request.parameters());
+            Map<String, String> parameters = request.parameters();
             parameters.put("identity_provider", provider);
-            providerLinks.add("    <p><a href=\"" + CognitoHtml.escape(authorizePath + "?" + formEncode(parameters))
-                    + "\">Sign in with " + CognitoHtml.escape(provider) + "</a></p>");
+            providerLinks.add(pageLink(requestContext, "/oauth2/authorize", parameters, "Sign in with " + provider));
         }
+        if (client.getSupportedIdentityProviders().contains(COGNITO_PROVIDER)) {
+            if (!"/login".equals(path)) {
+                providerLinks.add(pageLink(requestContext, "/login", request.parameters(), "Back to sign in"));
+            } else {
+                UserPool pool = cognitoService.describeUserPool(client.getUserPoolId());
+                if (Registration.forPool(pool) != null) {
+                    providerLinks.add(pageLink(requestContext, "/signup", request.parameters(), "Create account"));
+                }
+                if (canRecoverPassword(client, pool)) {
+                    providerLinks.add(pageLink(requestContext, "/forgotPassword", request.parameters(),
+                            "Forgot password?"));
+                }
+            }
+        }
+        boolean classic = cognitoService.servesClassicPages(client.getUserPoolId(),
+                (String) requestContext.getProperty(CognitoCustomDomainFilter.DOMAIN_PROPERTY));
+        CognitoPageBranding branding = classic ? classicBranding(client) : CognitoPageBranding.NONE;
+        String agreement = classic || !"/signup".equals(path)
+                ? "" : CognitoPageBranding.termsAgreement(client, request.lang());
         String csrfToken = stateStore.generateOpaqueKey();
         List<String> formFields = new ArrayList<>();
         for (Map.Entry<String, String> parameter : request.parameters().entrySet()) {
@@ -1069,32 +1433,38 @@ public class CognitoOAuthController {
         for (String field : fields) {
             formFields.add("      " + field);
         }
+        if (!agreement.isEmpty()) {
+            formFields.add("      " + agreement);
+        }
         String form = client.getSupportedIdentityProviders().contains(COGNITO_PROVIDER) ? """
                     <form method="post" action="%s">
                       <input type="hidden" name="%s" value="%s">
                 %s
                     </form>
-                """.formatted(CognitoHtml.escape(loginPath(requestContext)), CSRF_FIELD, CognitoHtml.escape(csrfToken),
+                """.formatted(CognitoHtml.escape(pagePath(requestContext, path)), CSRF_FIELD, CognitoHtml.escape(csrfToken),
                 String.join("\n", formFields)) : "";
+        String body = branding.classed("""
+                <body>
+                  <main>
+                %s    <h1>%s</h1>
+                %s
+                %s
+                %s
+                  </main>
+                </body>
+                """.formatted(branding.banner(), title,
+                error == null ? "" : "    <p role=\"alert\">" + CognitoHtml.escape(error) + "</p>",
+                String.join("\n", providerLinks), form));
         String page = """
                 <!doctype html>
                 <html lang="en">
                 <head>
                   <meta charset="utf-8">
                   <meta name="viewport" content="width=device-width, initial-scale=1">
-                  <title>Sign in</title>
-                </head>
-                <body>
-                  <main>
-                    <h1>Sign in</h1>
-                %s
-                %s
-                %s
-                  </main>
-                </body>
-                </html>
-                """.formatted(error == null ? "" : "    <p role=\"alert\">" + CognitoHtml.escape(error) + "</p>",
-                String.join("\n", providerLinks), form);
+                  <title>%s</title>
+                %s</head>
+                %s</html>
+                """.formatted(title, branding.style(), body);
         // No form-action directive: browsers apply it to the redirect after the form is submitted,
         // which goes to the client's callback on another origin.
         return Response.status(status)
@@ -1103,9 +1473,18 @@ public class CognitoOAuthController {
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .header("Referrer-Policy", "no-referrer")
                 .header("X-Content-Type-Options", "nosniff")
-                .header("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+                .header("Content-Security-Policy", branding.contentSecurityPolicy())
                 .header(HttpHeaders.SET_COOKIE, cookie(CSRF_COOKIE, csrfToken, null, isHttps(requestContext)))
                 .build();
+    }
+
+    private CognitoPageBranding classicBranding(UserPoolClient client) {
+        UserPool pool = cognitoService.describeUserPool(client.getUserPoolId());
+        return CognitoUiCustomizations.inEffect(pool, client)
+                .map(applied -> new CognitoPageBranding(applied.customization().css(),
+                        applied.customization().image() == null ? null
+                                : cognitoService.uiLogoUrl(pool.getId(), applied)))
+                .orElse(CognitoPageBranding.NONE);
     }
 
     /** The reason a sign-in failed, as the form shows it. An unknown user reads the same as a wrong password. */
@@ -1150,6 +1529,18 @@ public class CognitoOAuthController {
             return expected == actual;
         }
         return MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8), actual.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Sends a federated sign-in's error back to the app's callback URL, as "Errors that Amazon Cognito appends to
+     * request parameters" describes, in the order AWS sends them.
+     */
+    private Response errorRedirect(CognitoAuthorizationTransaction transaction, String description, String error) {
+        Map<String, String> parameters = new LinkedHashMap<>();
+        parameters.put("error_description", description);
+        putRelyingPartyState(parameters, transaction);
+        parameters.put("error", error);
+        return redirect(transaction.redirectUri(), parameters);
     }
 
     private void putRelyingPartyState(Map<String, String> parameters, CognitoAuthorizationTransaction transaction) {
@@ -1237,13 +1628,14 @@ public class CognitoOAuthController {
     /** The authorization request that managed login carries from the authorize endpoint to the sign-in form and back. */
     private record AuthorizationRequest(String responseType, String clientId, String redirectUri, String scope,
                                         String state, String nonce, String codeChallenge,
-                                        String codeChallengeMethod, String loginHint) {
+                                        String codeChallengeMethod, String loginHint, String lang) {
 
         static AuthorizationRequest from(MultivaluedMap<String, String> parameters) {
             return new AuthorizationRequest(parameters.getFirst("response_type"), parameters.getFirst("client_id"),
                     parameters.getFirst("redirect_uri"), parameters.getFirst("scope"), parameters.getFirst("state"),
                     parameters.getFirst("nonce"), parameters.getFirst("code_challenge"),
-                    parameters.getFirst("code_challenge_method"), parameters.getFirst("login_hint"));
+                    parameters.getFirst("code_challenge_method"), parameters.getFirst("login_hint"),
+                    parameters.getFirst("lang"));
         }
 
         /** The parameters the request carried, in the order of AWS's redirect to the login endpoint. */
@@ -1258,6 +1650,7 @@ public class CognitoOAuthController {
             putIfPresent(parameters, "code_challenge", codeChallenge);
             putIfPresent(parameters, "code_challenge_method", codeChallengeMethod);
             putIfPresent(parameters, "login_hint", loginHint);
+            putIfPresent(parameters, "lang", lang);
             return parameters;
         }
 

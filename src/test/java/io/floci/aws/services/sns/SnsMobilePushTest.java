@@ -191,6 +191,20 @@ class SnsMobilePushTest {
     }
 
     @Test
+    void purgingAnAccountDropsOnlyItsCapturedPushes() {
+        PlatformApplication app = snsService.createPlatformApplication("ios-app", "APNS", Map.of(), REGION);
+        PlatformEndpoint endpoint = snsService.createPlatformEndpoint(
+                app.getArn(), "ios-token", null, Map.of(), REGION);
+        snsService.publish(null, endpoint.getArn(), null, "hello", null, null, null, null, null, REGION);
+
+        snsService.purgeAccount("111111111111");
+        assertEquals(1, snsService.peekPushNotifications(endpoint.getArn()).size());
+        snsService.purgeAccount(ACCOUNT);
+
+        assertEquals(List.of(), snsService.peekPushNotifications(endpoint.getArn()));
+    }
+
+    @Test
     void publish_androidDirectToEndpointCapturesPayload() {
         PlatformApplication app = snsService.createPlatformApplication("android-app", "GCM", Map.of(), REGION);
         PlatformEndpoint endpoint = snsService.createPlatformEndpoint(

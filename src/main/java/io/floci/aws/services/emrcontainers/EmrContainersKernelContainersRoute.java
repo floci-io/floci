@@ -66,7 +66,7 @@ public class EmrContainersKernelContainersRoute {
                     () -> service.stopKernelContainer(endpointId, kernelId, secret), false)
                     .onComplete(stopped -> {
                         if (stopped.failed()) {
-                            LOG.warnv(stopped.cause(), "Kernel {0}'s container could not be stopped", kernelId);
+                            LOG.warnv(stopped.cause(), "Kernel {0}''s container could not be stopped", kernelId);
                             answer(request, 500, "The kernel's container could not be stopped.");
                         } else if (stopped.result() == null) {
                             request.response().setStatusCode(204).end();
@@ -104,7 +104,7 @@ public class EmrContainersKernelContainersRoute {
                     () -> service.startKernelContainer(endpointId, kernelId, secret, start), false)
                     .onComplete(started -> {
                         if (started.failed()) {
-                            LOG.warnv(started.cause(), "Kernel {0}'s container could not be started", kernelId);
+                            LOG.warnv(started.cause(), "Kernel {0}''s container could not be started", kernelId);
                             answer(request, 500, "The kernel's container could not be started.");
                         } else if (started.result() == null) {
                             answer(request, 201, "The kernel's container is starting.");

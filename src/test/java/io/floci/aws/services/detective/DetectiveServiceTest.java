@@ -8,13 +8,19 @@ import io.floci.aws.services.detective.model.DetectiveState;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
+import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
+import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -26,6 +32,7 @@ class DetectiveServiceTest {
     private static final String MANAGEMENT_ACCOUNT = "222222222222";
     private static final String ADMIN_ACCOUNT = MANAGEMENT_ACCOUNT;
     private static final String MEMBER_ACCOUNT = "333333333333";
+    private static final Instant CREATED = Instant.parse("2026-12-27T10:00:00Z");
 
     private RegionResolver regionResolver;
     private OrganizationsService organizationsService;
@@ -47,7 +54,8 @@ class DetectiveServiceTest {
         when(organizationsService.listAccounts(MANAGEMENT_ACCOUNT)).thenReturn(List.of(management, member));
 
         service = new DetectiveService(
-                AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT), regionResolver, organizationsService);
+                AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT), regionResolver, organizationsService,
+                new ManualClock(CREATED));
     }
 
     @Test
@@ -55,8 +63,8 @@ class DetectiveServiceTest {
         service.enableAdmin(REGION, MANAGEMENT_ACCOUNT, ADMIN_ACCOUNT);
 
         when(regionResolver.getAccountId()).thenReturn(ADMIN_ACCOUNT);
-        assertTrue(service.requireGraph(REGION).isGraph());
-        assertEquals(ADMIN_ACCOUNT, service.requireGraph(REGION).getAdminAccountId());
+        assertTrue(service.state(REGION).isGraph());
+        assertEquals(ADMIN_ACCOUNT, service.state(REGION).getAdminAccountId());
     }
 
     @Test
@@ -81,7 +89,7 @@ class DetectiveServiceTest {
 
         service.updateOrganizationConfiguration(REGION, graphArn, null);
 
-        assertTrue(service.requireGraph(REGION).isAutoEnable());
+        assertTrue(service.state(REGION).isAutoEnable());
     }
 
     @Test
@@ -118,6 +126,84 @@ class DetectiveServiceTest {
 
         assertEquals("ValidationException", error.getErrorCode());
         assertNull(service.state(REGION).getAdminAccountId());
+    }
+
+    @Test
+    void anAccountHasOneGraphPerRegion() {
+        String arn = service.createGraph(REGION, Map.of("team", "a"));
+
+        assertEquals(arn, service.createGraph(REGION, Map.of("team", "b")));
+        assertEquals(arn, service.graphArn(REGION));
+        assertEquals(CREATED, service.state(REGION).getCreatedTime());
+        assertEquals(Map.of("team", "a"), service.listTags(REGION, arn));
+        assertNotEquals(arn, service.createGraph("eu-west-1", Map.of()));
+    }
+
+    @Test
+    void designatingTheAdministratorKeepsTheGraphItHas() {
+        String arn = service.createGraph(REGION, Map.of());
+
+        service.enableAdmin(REGION, MANAGEMENT_ACCOUNT, ADMIN_ACCOUNT);
+
+        assertEquals(arn, service.graphArn(REGION));
+    }
+
+    @Test
+    void deletingTheGraphDropsWhatItHeldAndKeepsTheAdministrator() {
+        service.enableAdmin(REGION, MANAGEMENT_ACCOUNT, ADMIN_ACCOUNT);
+        String arn = service.graphArn(REGION);
+        service.updateOrganizationConfiguration(REGION, arn, true);
+        service.createMember(REGION, arn, MEMBER_ACCOUNT, null);
+        service.tagGraph(REGION, arn, Map.of("team", "a"));
+
+        service.deleteGraph(REGION, arn);
+
+        assertFalse(service.state(REGION).isGraph());
+        assertEquals(ADMIN_ACCOUNT, service.state(REGION).getAdminAccountId());
+        assertRefused("ResourceNotFoundException", null, () -> service.deleteGraph(REGION, arn));
+        assertRefused("ResourceNotFoundException", "Graph not found", () -> service.listMembers(REGION, arn));
+        assertRefused("ResourceNotFoundException", "Graph not found", () -> service.listTags(REGION, arn));
+
+        String next = service.createGraph(REGION, Map.of());
+        assertNotEquals(arn, next);
+        assertEquals(List.of(), service.listMembers(REGION, next));
+        assertEquals(Map.of(), service.listTags(REGION, next));
+        assertFalse(service.state(REGION).isAutoEnable());
+    }
+
+    @Test
+    void tagsMergeUpToTheLimitAndAnUnknownKeyIsNotMissed() {
+        String arn = service.createGraph(REGION, Map.of("team", "a", "env", "dev"));
+
+        service.tagGraph(REGION, arn, Map.of("env", "prod"));
+        service.untagGraph(REGION, arn, List.of("team", "missing"));
+        assertEquals(Map.of("env", "prod"), service.listTags(REGION, arn));
+
+        Map<String, String> fifty = new HashMap<>();
+        for (int i = 0; i < 50; i++) {
+            fifty.put("key" + i, "v");
+        }
+        assertRefused("ValidationException", "A behavior graph can have at most 50 tags.",
+                () -> service.tagGraph(REGION, arn, fifty));
+        assertEquals(Map.of("env", "prod"), service.listTags(REGION, arn));
+    }
+
+    @Test
+    void aGraphStoredBeforeGraphsHadTheirOwnIdKeepsItsArn() {
+        AccountAwareStorageBackend<DetectiveState> stored = AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT);
+        DetectiveState state = new DetectiveState();
+        state.setGraph(true);
+        stored.put(REGION, state);
+        service = new DetectiveService(stored, regionResolver, organizationsService, new ManualClock(CREATED));
+
+        assertEquals("arn:aws:detective:us-east-1:222222222222:graph:00000000000000000000000000000001",
+                service.createGraph(REGION, Map.of()));
+    }
+
+    private static void assertRefused(String code, String message, Executable call) {
+        AwsException refused = assertThrows(AwsException.class, call);
+        assertEquals(code, refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
     }
 
     @Test

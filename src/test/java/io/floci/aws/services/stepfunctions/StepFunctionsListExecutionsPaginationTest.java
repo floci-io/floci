@@ -33,7 +33,7 @@ class StepFunctionsListExecutionsPaginationTest {
                 mock(StepFunctionsKeyAuthorizer.class));
 
         Execution newer = execution("newer", 2.0);
-        when(service.listExecutions(ARN, null, 1, null)).thenReturn(
+        when(service.listExecutions(ARN, null, false, 1, null)).thenReturn(
                 new PaginatedResult<>(List.of(
                         new StepFunctionsService.ExecutionSnapshot(newer, "SUCCEEDED")), "continuation"));
     }
@@ -53,7 +53,7 @@ class StepFunctionsListExecutionsPaginationTest {
 
     @Test
     void omitsNextTokenWhenTheServiceReturnsTheFinalPage() {
-        when(service.listExecutions(ARN, "SUCCEEDED", null, "continuation"))
+        when(service.listExecutions(ARN, "SUCCEEDED", false, null, "continuation"))
                 .thenReturn(new PaginatedResult<>(List.of(), null));
         ObjectNode request = mapper.createObjectNode()
                 .put("stateMachineArn", ARN)

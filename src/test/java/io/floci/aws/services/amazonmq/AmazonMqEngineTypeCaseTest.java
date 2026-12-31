@@ -47,7 +47,7 @@ class AmazonMqEngineTypeCaseTest {
 
         service = new AmazonMqService(storageFactory, config,
                 new RegionResolver("us-east-1", "000000000000"),
-                Mockito.mock(RabbitMqManager.class));
+                Mockito.mock(RabbitMqManager.class), Mockito.mock(AmazonMqConfigurationService.class));
     }
 
     private CreateBrokerParams params(String name, String engineType) {

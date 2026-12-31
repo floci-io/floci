@@ -11,6 +11,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService.CallerArns;
@@ -39,6 +40,8 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Aurora DSQL's control plane: clusters, their tags and resource policies. Each cluster's
  * database is run by {@link DsqlDataPlane}, which reports when it is ready; until then a cluster
@@ -60,8 +63,8 @@ public class DsqlService implements Resettable {
     static final String PENDING_DELETE = "PENDING_DELETE";
 
     private static final int MAX_RESULTS = 100;
-    private static final String PUT_POLICY = "dsql:PutClusterPolicy";
-    private static final String DELETE_POLICY = "dsql:DeleteClusterPolicy";
+    private static final String PUT_POLICY = IamAuthorizedActions.actionFor("dsql", "PutClusterPolicy");
+    private static final String DELETE_POLICY = IamAuthorizedActions.actionFor("dsql", "DeleteClusterPolicy");
     private static final String INVALID_PAGE_TOKEN = "Invalid pagination token. Request a new token and try again.";
     static final String LOCKOUT = "The new policy would result in the calling principal being unable to further"
             + " update and delete this cluster's policy. Set the 'bypassPolicyLockoutSafetyCheck' parameter to"
@@ -647,10 +650,6 @@ public class DsqlService implements Resettable {
 
     private static String key(String region, String identifier) {
         return region + "::" + identifier;
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     /** A customer-managed key, or null for AWS's own: blank, or the reserved AWS_OWNED_KMS_KEY (measured). */

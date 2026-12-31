@@ -15,6 +15,7 @@ import org.jboss.logging.Logger;
 
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * Kubernetes token-authentication webhook for k3s-backed EKS clusters.
@@ -25,10 +26,12 @@ import java.util.Optional;
  * the request signature, expiration, and signed cluster ID before resolving worker access entries.
  * Non-worker credentials retain the legacy cluster-admin compatibility behavior on clusters of the account they act in.
  *
- * <p>New clusters use {@code token-webhook/scope/{accountId}/{region}/{createdAt}}, keeping
- * scope in the path because Kubernetes client-go replaces URL query parameters. The base
- * {@code token-webhook} route retains query-parameter scope for legacy compatibility;
- * unscoped requests cannot authenticate workers.
+ * <p>New clusters use {@code token-webhook/scope/{accountId}/{region}/{createdAt}/access-entries}, keeping
+ * scope in the path because Kubernetes client-go replaces URL query parameters: an API server that also asks
+ * Floci's authorization webhook ({@link EksAuthorizationWebhookController}), whose callers are the identities
+ * their access entries name ({@link EksWorkerAuthentication#authenticateWithAccessEntries}). Clusters started
+ * before keep {@code token-webhook/scope/{accountId}/{region}/{createdAt}}, and the base {@code token-webhook}
+ * route retains query-parameter scope for legacy compatibility; unscoped requests cannot authenticate workers.
  *
  * <p>This is Floci plumbing under the {@code _floci/...} namespace, not an AWS API.
  */
@@ -59,17 +62,33 @@ public class EksTokenWebhookController {
     }
 
     @POST
+    @Path("scope/{accountId}/{region}/{createdAt}/access-entries")
+    public Response reviewWithAccessEntries(@PathParam("clusterName") String clusterName,
+                                            @PathParam("accountId") String accountId,
+                                            @PathParam("region") String region,
+                                            @PathParam("createdAt") String createdAt,
+                                            Map<String, Object> tokenReview) {
+        return review(tokenReview, clusterName, verified -> authentication.authenticateWithAccessEntries(verified,
+                clusterName, accountId, region, createdAt));
+    }
+
+    @POST
     public Response review(@PathParam("clusterName") String clusterName, @QueryParam("accountId") String accountId,
                            @QueryParam("region") String region, @QueryParam("createdAt") String createdAt,
                            Map<String, Object> tokenReview) {
+        return review(tokenReview, clusterName,
+                verified -> authentication.authenticate(verified, clusterName, accountId, region, createdAt));
+    }
+
+    private Response review(Map<String, Object> tokenReview, String clusterName,
+                            Function<EksTokenValidator.VerifiedToken, Optional<Map<String, Object>>> authenticate) {
         // The response apiVersion MUST match the request's (the kube-apiserver sends v1beta1 by
         // default and cannot convert a v1 response back). Echo whatever the apiserver sent.
         String apiVersion = tokenReview != null && tokenReview.get("apiVersion") instanceof String v
                 ? v : "authentication.k8s.io/v1";
 
         String token = extractToken(tokenReview);
-        Optional<Map<String, Object>> user = tokenValidator.verify(token, clusterName)
-                .flatMap(verified -> authentication.authenticate(verified, clusterName, accountId, region, createdAt));
+        Optional<Map<String, Object>> user = tokenValidator.verify(token, clusterName).flatMap(authenticate);
 
         if (user.isPresent()) {
             LOG.debugv("EKS token-webhook: authenticated aws-iam token for cluster {0}",

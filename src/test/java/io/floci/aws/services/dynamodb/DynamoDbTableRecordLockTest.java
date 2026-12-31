@@ -45,11 +45,12 @@ class DynamoDbTableRecordLockTest {
         tables = new ParkingStore<>();
         DynamoDbStreamService streams = new DynamoDbStreamService(JacksonConfig.jsonMapper(), tables);
         service = new DynamoDbService(tables, null, new RegionResolver(REGION, ACCOUNT), streams, null);
-        tableService = new NativeDynamoDbTableService(service, streams, mock(KinesisService.class));
+        tableService = new NativeDynamoDbTableService(service, streams, mock(KinesisService.class), null);
         service.createTable(TABLE, List.of(new KeySchemaElement("id", "HASH")),
                 List.of(new AttributeDefinition("id", "S")), 5L, 5L, REGION);
         service.tagResource(TABLE_ARN, Map.of("kept", "yes"), REGION);
         service.putResourcePolicy(TABLE, policy("dynamodb:GetItem"), REGION);
+        service.enableStream(TABLE, "NEW_IMAGE", REGION);
     }
 
     private static String policy(String action) {
@@ -69,6 +70,8 @@ class DynamoDbTableRecordLockTest {
                         s -> s.updateContributorInsights(TABLE, null, true, null, REGION)),
                 Named.of("UpdateContinuousBackups", s -> s.updateContinuousBackups(TABLE, true, null, REGION)),
                 Named.of("EnableStream", s -> s.enableStream(TABLE, "KEYS_ONLY", REGION)),
+                Named.of("RestoreStream", s -> s.restoreStream(TABLE,
+                        s.describeTable(TABLE, REGION).getStreamArn(), "NEW_IMAGE", REGION)),
                 Named.of("GlobalTable", s -> s.ensureGlobalTable(TABLE, REGION)));
     }
 

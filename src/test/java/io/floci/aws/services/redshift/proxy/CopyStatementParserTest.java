@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CopyStatementParserTest {
@@ -911,6 +912,52 @@ class CopyStatementParserTest {
         assertFalse(without.transforms().trimBlanks());
 
         assertNull(CopyStatementParser.parse("COPY t FROM 's3://b/k' TRIMBLANKS TRIMBLANKS"));
+    }
+
+    @Test
+    void parsesChainedIamRolesInIamRoleAndCredentialsForCopyAndUnload() {
+        String chain = "arn:aws:iam::000000000000:role/First,arn:aws:iam::000000000972:role/Second";
+
+        CopyStatementParser.S3CopyFrom copyIamRole = copyFrom(
+                "COPY t FROM 's3://b/k' IAM_ROLE '" + chain + "'");
+        assertEquals(chain, copyIamRole.iamRoleArn());
+
+        CopyStatementParser.S3CopyFrom copyCredentials = copyFrom(
+                "COPY t FROM 's3://b/k' CREDENTIALS 'aws_iam_role=" + chain + "'");
+        assertEquals(chain, copyCredentials.iamRoleArn());
+
+        CopyStatementParser.S3CopyFrom copyTrimmedOuter = copyFrom(
+                "COPY t FROM 's3://b/k' CREDENTIALS 'aws_iam_role= " + chain + " '");
+        assertEquals(chain, copyTrimmedOuter.iamRoleArn());
+
+        CopyStatementParser.S3Unload unloadIamRole = assertInstanceOf(CopyStatementParser.S3Unload.class,
+                CopyStatementParser.parse("UNLOAD ('select 1') TO 's3://b/p/' IAM_ROLE '" + chain + "'"));
+        assertEquals(chain, unloadIamRole.iamRoleArn());
+
+        CopyStatementParser.S3Unload unloadCredentials = assertInstanceOf(CopyStatementParser.S3Unload.class,
+                CopyStatementParser.parse("UNLOAD ('select 1') TO 's3://b/p/' CREDENTIALS 'aws_iam_role="
+                        + chain + "'"));
+        assertEquals(chain, unloadCredentials.iamRoleArn());
+    }
+
+    @Test
+    void preservesInternalWhitespaceInCredentialsRoleChainSoRoleChainParseRejectsIt() {
+        String spacedChain = "arn:aws:iam::000000000000:role/First, arn:aws:iam::000000000972:role/Second";
+
+        CopyStatementParser.S3CopyFrom copy = copyFrom(
+                "COPY t FROM 's3://b/k' CREDENTIALS 'aws_iam_role=" + spacedChain + "'");
+        assertEquals(spacedChain, copy.iamRoleArn());
+        S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> RedshiftRoleAccess.RoleChain.parse(copy.iamRoleArn()));
+        assertEquals("42501", error.sqlState());
+
+        CopyStatementParser.S3Unload unload = assertInstanceOf(CopyStatementParser.S3Unload.class,
+                CopyStatementParser.parse("UNLOAD ('select 1') TO 's3://b/p/' CREDENTIALS 'aws_iam_role="
+                        + spacedChain + "'"));
+        assertEquals(spacedChain, unload.iamRoleArn());
+        S3CopySimulator.S3TransferException unloadError = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> RedshiftRoleAccess.RoleChain.parse(unload.iamRoleArn()));
+        assertEquals("42501", unloadError.sqlState());
     }
 }
 

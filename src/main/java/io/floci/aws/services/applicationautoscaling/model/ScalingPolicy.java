@@ -27,6 +27,7 @@ public class ScalingPolicy {
     private List<Alarm> alarms = new ArrayList<>();
     private TargetTrackingConfiguration targetTrackingConfiguration;
     private StepScalingConfiguration stepScalingConfiguration;
+    private PredictiveScalingConfiguration predictiveScalingConfiguration;
     private double lastScaleOutTime;
     private double lastScaleInTime;
     private Integer lastAppliedCapacity;
@@ -62,6 +63,9 @@ public class ScalingPolicy {
 
     public StepScalingConfiguration getStepScalingConfiguration() { return stepScalingConfiguration; }
     public void setStepScalingConfiguration(StepScalingConfiguration v) { this.stepScalingConfiguration = v; }
+
+    public PredictiveScalingConfiguration getPredictiveScalingConfiguration() { return predictiveScalingConfiguration; }
+    public void setPredictiveScalingConfiguration(PredictiveScalingConfiguration v) { this.predictiveScalingConfiguration = v; }
 
     /** Epoch seconds of this policy's last scale-out action; 0 if it has never scaled out.
      * Used to enforce {@code ScaleOutCooldown} / {@code Cooldown}. */

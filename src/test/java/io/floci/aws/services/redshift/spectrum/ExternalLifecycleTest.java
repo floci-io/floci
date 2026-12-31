@@ -37,10 +37,10 @@ class ExternalLifecycleTest {
     private final ExternalTableMaterializer materializer = mock(ExternalTableMaterializer.class);
     private final GlueService glue = mock(GlueService.class);
     private final BackendSql backend = mock(BackendSql.class);
-    private final ExternalMetadataWriter metadata = spy(new ExternalMetadataWriter(glue, JacksonConfig.jsonMapper()));
+    private final ExternalMetadataWriter metadata = spy(new ExternalMetadataWriter(UncheckedGlueCatalog.of(glue), JacksonConfig.jsonMapper()));
     private final ExternalCatalogLocks catalogLocks = new ExternalCatalogLocks();
     private final SpectrumQueryPreparation preparation = new SpectrumQueryPreparation(registry, materializer,
-            new ExternalStatementParser(), glue, metadata, catalogLocks);
+            new ExternalStatementParser(), UncheckedGlueCatalog.of(glue), metadata, catalogLocks);
     private Table table;
 
     @BeforeEach
@@ -54,7 +54,7 @@ class ExternalLifecycleTest {
         table.setPartitionKeys(List.of(key));
         table.setStorageDescriptor(new StorageDescriptor());
         when(glue.getTable("analytics", "sales")).thenReturn(table);
-        doNothing().when(metadata).refresh(any(), anyString(), any());
+        doNothing().when(metadata).refresh(any(), any(), any());
     }
 
     @Test
@@ -66,7 +66,7 @@ class ExternalLifecycleTest {
         assertEquals(List.of("2026-10-17"), captured.getValue().getValues());
         assertEquals("s3://bucket/day/", captured.getValue().getStorageDescriptor().getLocation());
         verify(materializer).invalidateTable(SESSION.clusterKey(), "dev", "lake", "sales");
-        verify(metadata).refresh(backend, SESSION.accountId(), BINDING);
+        verify(metadata).refresh(backend, SESSION.roleCaller(), BINDING);
     }
 
     @Test
@@ -105,7 +105,7 @@ class ExternalLifecycleTest {
         verify(backend).execute("DROP TABLE IF EXISTS \"lake\".\"sales\" RESTRICT");
         verify(glue).deleteTable("analytics", "sales");
         verify(materializer).forget(SESSION.clusterKey(), "dev", "lake", "sales");
-        verify(metadata).refresh(backend, SESSION.accountId(), BINDING);
+        verify(metadata).refresh(backend, SESSION.roleCaller(), BINDING);
         verify(materializer, never()).ensureCurrent(any(), any(), any(), anyString());
     }
 
@@ -287,7 +287,7 @@ class ExternalLifecycleTest {
     @Test
     void rollsBackPartitionsWhenMetadataRefreshFailsWithoutMaskingTheFailure() {
         SpectrumReadException failure = new SpectrumReadException("58030", "refresh failed");
-        doThrow(failure).when(metadata).refresh(backend, SESSION.accountId(), BINDING);
+        doThrow(failure).when(metadata).refresh(backend, SESSION.roleCaller(), BINDING);
         doThrow(new AwsException("InternalServiceException", "cleanup failed", 500)).when(glue)
                 .deletePartition("analytics", "sales", List.of("2026-10-17"));
         assertSame(failure, assertThrows(SpectrumReadException.class, () -> preparation.prepare(ADD, SESSION, backend)));
@@ -301,7 +301,7 @@ class ExternalLifecycleTest {
         when(backend.permitsCachePublication()).thenReturn(false);
         ExternalCatalogLocks shortLocks = new ExternalCatalogLocks(Duration.ofMillis(20));
         SpectrumQueryPreparation timedPreparation = new SpectrumQueryPreparation(registry, materializer,
-                new ExternalStatementParser(), glue, metadata, shortLocks);
+                new ExternalStatementParser(), UncheckedGlueCatalog.of(glue), metadata, shortLocks);
         try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
             ExternalCatalogLocks.Guard mutation = shortLocks.write(BINDING);
             try {
@@ -321,7 +321,7 @@ class ExternalLifecycleTest {
     @Test
     void removesAllNewPartitionsWhenMetadataRefreshFails() {
         SpectrumReadException failure = new SpectrumReadException("58030", "refresh failed");
-        doThrow(failure).when(metadata).refresh(backend, SESSION.accountId(), BINDING);
+        doThrow(failure).when(metadata).refresh(backend, SESSION.roleCaller(), BINDING);
         String sql = ADD + " PARTITION (dt='2026-10-18') LOCATION 's3://bucket/next/'";
 
         assertSame(failure, assertThrows(SpectrumReadException.class,
@@ -358,7 +358,7 @@ class ExternalLifecycleTest {
                 "dev", "alias", "ANALYTICS", BINDING.iamRoleArn());
         when(registry.list(SESSION.accountId(), otherSession.clusterKey(), "dev")).thenReturn(List.of(alias));
         SpectrumQueryPreparation otherPreparation = new SpectrumQueryPreparation(registry, materializer,
-                new ExternalStatementParser(), glue, metadata, catalogLocks);
+                new ExternalStatementParser(), UncheckedGlueCatalog.of(glue), metadata, catalogLocks);
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
             Future<Boolean> first = executor.submit(() -> preparation.prepare(sql, SESSION, backend));
             try {

@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.ServiceCaller;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
@@ -92,14 +94,20 @@ public class RoleSecretReader {
      */
     public RoleSecret read(String roleArn, String accountId, String servicePrincipal, String secretId,
                            String fallbackRegion) {
+        return read(roleArn, accountId, ServiceCaller.of(servicePrincipal, null, accountId), secretId, fallbackRegion);
+    }
+
+    /** As {@link #read(String, String, String, String, String)}, for a service whose call says more of itself. */
+    public RoleSecret read(String roleArn, String accountId, ServiceCaller caller, String secretId,
+                           String fallbackRegion) {
         String region = AwsArnUtils.regionOrDefault(secretId, fallbackRegion);
         String secretArn;
         SecretVersion version;
         try {
             secretArn = RequestScopes.callAsService(accountId, region,
                     () -> secretsManager.describeSecret(secretId, region).getArn());
-            Optional<String> refusal = authorizer.refusal(roleArn, accountId, servicePrincipal, null,
-                    List.of(new Permission("secretsmanager:GetSecretValue", secretArn)));
+            Optional<String> refusal = authorizer.refusal(roleArn, accountId, caller,
+                    List.of(new Permission(IamAuthorizedActions.actionFor("secretsmanager", "GetSecretValue"), secretArn)));
             if (refusal.isPresent()) {
                 throw new SecretReadException(Failure.ACCESS_DENIED, refusal.get());
             }

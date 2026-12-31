@@ -1,15 +1,28 @@
 package io.floci.aws.services.sqs;
 
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.SendMessageBatchRequestEntry;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.floci.aws.core.common.AwsJsonController.CONTENT_TYPE_AWS_JSON_1_0;
+import static io.floci.aws.services.sqs.SqsFifoSendRefusals.INVALID_PARAMETER_TYPE;
+import static io.floci.aws.services.sqs.SqsFifoSendRefusals.MISSING_DEDUPLICATION_ID;
+import static io.floci.aws.services.sqs.SqsFifoSendRefusals.MISSING_GROUP_ID;
+import static io.floci.aws.services.sqs.SqsFifoSendRefusals.invalid;
+import static io.floci.aws.services.sqs.SqsFifoSendRefusals.invalidInBatch;
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -23,6 +36,8 @@ class SqsSendMessageChecksIntegrationTest {
 
     private static final String FORM = "application/x-www-form-urlencoded; charset=utf-8";
     private static final String ROOT = "Root=1-5759e988-bd862e3fe1be46a994272793";
+    private static final String TOO_LONG_ID = "d".repeat(129);
+    private static final String MISSING_PARAMETER_TYPE = "com.amazon.coral.service#MissingRequiredParameterException";
     private static final String MISSING_BODY = "The request must contain the parameter MessageBody.";
     private static final String LIST_SEND = "Message attribute list values in SendMessage operation are not supported.";
     private static final String LIST_BATCH =
@@ -44,6 +59,11 @@ class SqsSendMessageChecksIntegrationTest {
 
     private static ValidatableResponse json(String action, String body) {
         return awsAction("AmazonSQS", action, body, CONTENT_TYPE_AWS_JSON_1_0).then();
+    }
+
+    private static String fifoQueue(String name) {
+        return json("CreateQueue", "{\"QueueName\":\"" + name + "\",\"Attributes\":{\"FifoQueue\":\"true\"}}").statusCode(200)
+                .extract().jsonPath().getString("QueueUrl");
     }
 
     private static String queryQueue(String name) {
@@ -126,15 +146,43 @@ class SqsSendMessageChecksIntegrationTest {
     @Test
     void jsonBatchFailsOnlyTheEntryWithABodyCharacterOutsideTheAllowedSet() {
         String url = jsonQueue("checks-json-batch-characters");
-        json("SendMessageBatch", "{\"QueueUrl\":\"" + url + "\",\"Entries\":["
-                + "{\"Id\":\"a\",\"MessageBody\":\"ok\"},{\"Id\":\"b\",\"MessageBody\":\"a\\u0001b\"}]}")
+        jsonBatchFailure(json("SendMessageBatch", "{\"QueueUrl\":\"" + url + "\",\"Entries\":["
+                + "{\"Id\":\"a\",\"MessageBody\":\"ok\"},{\"Id\":\"b\",\"MessageBody\":\"a\\u0001b\"}]}"),
+                "InvalidMessageContents", SqsServiceTest.invalidBodyCharacter("1"));
+    }
+
+    @Test
+    void standardQueueRefusesADeduplicationIdInJsonAndQuery() {
+        String url = jsonQueue("checks-standard-id-" + UUID.randomUUID());
+        try {
+            String bad = "\"MessageBody\":\"bad\",\"MessageDeduplicationId\":\"order-42\"";
+            jsonError(json("SendMessage", "{\"QueueUrl\":\"" + url + "\"," + bad + "}"),
+                    INVALID_PARAMETER_TYPE, "InvalidParameterValue",
+                    SqsFifoSendRefusals.standardQueue("order-42"));
+            jsonBatchFailure(json("SendMessageBatch", "{\"QueueUrl\":\"" + url + "\",\"Entries\":["
+                    + "{\"Id\":\"a\",\"MessageBody\":\"ok\"},{\"Id\":\"b\"," + bad + "}]}"),
+                    "InvalidParameterValue", SqsFifoSendRefusals.WRONG_QUEUE_TYPE);
+
+            queryError(query("SendMessage", url, params("MessageBody", "bad", "MessageDeduplicationId", "order-42")),
+                    "InvalidParameterValue", SqsFifoSendRefusals.standardQueue("order-42"));
+            String p = "SendMessageBatchRequestEntry.";
+            queryBatchFailure(query("SendMessageBatch", url, params(p + "1.Id", "a", p + "1.MessageBody", "ok",
+                    p + "2.Id", "b", p + "2.MessageBody", "bad", p + "2.MessageDeduplicationId", "order-42")),
+                    "InvalidParameterValue", SqsFifoSendRefusals.WRONG_QUEUE_TYPE);
+        } finally {
+            query("DeleteQueue", url, Map.of()).statusCode(200);
+        }
+    }
+
+    private static void jsonBatchFailure(ValidatableResponse response, String code, String message) {
+        response
                 .statusCode(200)
                 .body("Successful", hasSize(1))
                 .body("Successful[0].Id", equalTo("a"))
                 .body("Failed", hasSize(1))
                 .body("Failed[0].Id", equalTo("b"))
-                .body("Failed[0].Code", equalTo("InvalidMessageContents"))
-                .body("Failed[0].Message", equalTo(SqsServiceTest.invalidBodyCharacter("1")))
+                .body("Failed[0].Code", equalTo(code))
+                .body("Failed[0].Message", equalTo(message))
                 .body("Failed[0].SenderFault", equalTo(true));
     }
 
@@ -142,14 +190,19 @@ class SqsSendMessageChecksIntegrationTest {
     void queryBatchFailsOnlyTheEntryWithABodyCharacterOutsideTheAllowedSet() {
         String url = queryQueue("checks-query-batch-characters");
         String p = "SendMessageBatchRequestEntry.";
+        queryBatchFailure(query("SendMessageBatch", url, params(p + "1.Id", "a", p + "1.MessageBody", "ok",
+                p + "2.Id", "b", p + "2.MessageBody", "a\u0001b")),
+                "InvalidMessageContents", SqsServiceTest.invalidBodyCharacter("1"));
+    }
+
+    private static void queryBatchFailure(ValidatableResponse response, String code, String message) {
         String result = "SendMessageBatchResponse.SendMessageBatchResult.";
-        query("SendMessageBatch", url, params(p + "1.Id", "a", p + "1.MessageBody", "ok",
-                p + "2.Id", "b", p + "2.MessageBody", "a\u0001b"))
+        response
                 .statusCode(200)
                 .body(result + "SendMessageBatchResultEntry.Id", equalTo("a"))
                 .body(result + "BatchResultErrorEntry.Id", equalTo("b"))
-                .body(result + "BatchResultErrorEntry.Code", equalTo("InvalidMessageContents"))
-                .body(result + "BatchResultErrorEntry.Message", equalTo(SqsServiceTest.invalidBodyCharacter("1")))
+                .body(result + "BatchResultErrorEntry.Code", equalTo(code))
+                .body(result + "BatchResultErrorEntry.Message", equalTo(message))
                 .body(result + "BatchResultErrorEntry.SenderFault", equalTo("true"));
     }
 
@@ -343,6 +396,79 @@ class SqsSendMessageChecksIntegrationTest {
                         p + "2.Id", "b", p + "2.MessageBody", "x", p + "2.MessageAttribute.1.Name", "a",
                         p + "2.MessageAttribute.1.Value.StringListValue.1", "v")),
                 "AWS.SimpleQueueService.UnsupportedOperation", LIST_BATCH);
+    }
+
+    @Test
+    void jsonFifoSendsWithAMissingOrInvalidIdAreRefused() {
+        String url = fifoQueue("checks-json-ids.fifo");
+        String send = "{\"QueueUrl\":\"" + url + "\",\"MessageBody\":\"x\"";
+        String group = ",\"MessageGroupId\":\"g\"";
+        jsonError(json("SendMessage", send + "}"), MISSING_PARAMETER_TYPE, "MissingParameter", MISSING_GROUP_ID);
+        jsonError(json("SendMessage", send + ",\"MessageGroupId\":\"\"}"),
+                "MissingParameter", "MissingParameter", MISSING_GROUP_ID);
+        jsonError(json("SendMessage", send + group + "}"),
+                INVALID_PARAMETER_TYPE, "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
+        jsonError(json("SendMessage", send + group + ",\"MessageDeduplicationId\":\"" + TOO_LONG_ID + "\"}"),
+                INVALID_PARAMETER_TYPE, "InvalidParameterValue", invalid("MessageDeduplicationId", TOO_LONG_ID));
+        jsonError(json("SendMessage", send + group + ",\"MessageDeduplicationId\":\"\"}"),
+                "InvalidParameterValue", "InvalidParameterValue", invalid("MessageDeduplicationId", ""));
+        jsonError(json("SendMessage", send + ",\"MessageGroupId\":\"" + TOO_LONG_ID + "\"}"),
+                "InvalidParameterValue", "InvalidParameterValue", invalid("MessageGroupId", TOO_LONG_ID));
+        String batch = "{\"QueueUrl\":\"" + url + "\",\"Entries\":["
+                + "{\"Id\":\"a\",\"MessageBody\":\"x\"" + group + ",\"MessageDeduplicationId\":\"d\"},"
+                + "{\"Id\":\"b\",\"MessageBody\":\"x\"" + group;
+        jsonError(json("SendMessageBatch", batch + "}]}"),
+                INVALID_PARAMETER_TYPE, "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
+        jsonError(json("SendMessageBatch", batch + ",\"MessageDeduplicationId\":\"" + TOO_LONG_ID + "\"}]}"),
+                "InvalidParameterValue", "InvalidParameterValue", invalidInBatch("MessageDeduplicationId"));
+        assertEmpty(url);
+    }
+
+    @Test
+    void sdkKeepsTheQueryCodesForFifoSendRefusals() {
+        try (SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
+            String url = fifoQueue("checks-sdk-" + UUID.randomUUID() + ".fifo");
+            try {
+                assertAwsError("MissingParameter", 400, MISSING_GROUP_ID,
+                        () -> sqs.sendMessage(b -> b.queueUrl(url).messageBody("x")));
+                assertAwsError("InvalidParameterValue", 400, MISSING_DEDUPLICATION_ID,
+                        () -> sqs.sendMessageBatch(b -> b.queueUrl(url).entries(SendMessageBatchRequestEntry.builder()
+                                .id("a").messageBody("x").messageGroupId("g").build())));
+                AwsServiceException error = assertAwsError("InvalidParameterValue", 400,
+                        invalid("MessageDeduplicationId", TOO_LONG_ID),
+                        () -> sqs.sendMessage(b -> b.queueUrl(url).messageBody("x").messageGroupId("g")
+                                .messageDeduplicationId(TOO_LONG_ID)));
+                assertEquals(INVALID_PARAMETER_TYPE, JacksonConfig.jsonMapper()
+                        .readTree(error.awsErrorDetails().rawResponse().asByteArray()).path("__type").asString());
+            } finally {
+                sqs.deleteQueue(b -> b.queueUrl(url));
+            }
+        }
+    }
+
+    @Test
+    void queryFifoSendsWithAMissingOrInvalidIdAreRefused() {
+        String url = fifoQueue("checks-query-ids.fifo");
+        queryError(query("SendMessage", url, params("MessageBody", "x")), "MissingParameter", MISSING_GROUP_ID);
+        queryError(query("SendMessage", url, params("MessageBody", "x", "MessageGroupId", "g")),
+                "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
+        queryError(query("SendMessage", url, params("MessageBody", "x", "MessageGroupId", "g",
+                        "MessageDeduplicationId", TOO_LONG_ID)),
+                "InvalidParameterValue", invalid("MessageDeduplicationId", TOO_LONG_ID));
+        String p = "SendMessageBatchRequestEntry.";
+        queryError(query("SendMessageBatch", url, params(
+                        p + "1.Id", "a", p + "1.MessageBody", "x", p + "1.MessageGroupId", "g",
+                        p + "1.MessageDeduplicationId", "d",
+                        p + "2.Id", "b", p + "2.MessageBody", "x", p + "2.MessageGroupId", "g")),
+                "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
+        assertEmpty(url);
+    }
+
+    private static void assertEmpty(String url) {
+        json("GetQueueAttributes", "{\"QueueUrl\":\"" + url
+                + "\",\"AttributeNames\":[\"ApproximateNumberOfMessages\"]}")
+                .statusCode(200)
+                .body("Attributes.ApproximateNumberOfMessages", equalTo("0"));
     }
 
     private static String jsonBatch(String url, int valueLength) {

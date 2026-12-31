@@ -4,6 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
+import io.floci.aws.services.s3.S3ObjectActions;
+import io.floci.aws.testing.KmsKeyFixtures;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -77,6 +80,7 @@ class ServiceCallAuthorizerTest {
         when(iamConfig.enforcementEnabled()).thenReturn(false);
 
         assertEquals(Decision.ALLOW, sesPublish(CONFIG_SET, OWNER));
+        assertFalse(authorizer.enforces());
     }
 
     @Test
@@ -132,9 +136,9 @@ class ServiceCallAuthorizerTest {
                 ? List.of(new ResourcePolicyProvider.ResourcePolicy(policy, OWNER)) : List.of());
 
         assertEquals(Decision.ALLOW, authorizer.authorize("lambda", "s3:GetObjectVersion", object, null, OWNER,
-                Map.of(IamConditionContextResolver.VERSION_ID, List.of("v2"))));
+                S3ObjectActions.versionConditions("s3:GetObjectVersion", "v2")));
         assertEquals(Decision.DENY, authorizer.authorize("lambda", "s3:GetObjectVersion", object, null, OWNER,
-                Map.of(IamConditionContextResolver.VERSION_ID, List.of("v1"))));
+                S3ObjectActions.versionConditions("s3:GetObjectVersion", "v1")));
         assertEquals(Decision.DENY, authorizer.authorize("lambda", "s3:GetObjectVersion", object, null, OWNER));
     }
 
@@ -226,5 +230,99 @@ class ServiceCallAuthorizerTest {
 
         assertEquals(Decision.ALLOW,
                 authorizer.authorizeAccount(ELB_ACCOUNT, "s3:PutObject", LOG_KEY, LOAD_BALANCER, OWNER));
+    }
+
+    // The AMP user guide's alert manager page: "To use an SNS topic from a non-opt-in Region (such as us-east-1) with
+    // an opt-in Region (such as af-south-1), you need to use the Regional service principal format."
+    private static final String CAPE_TOWN_WORKSPACE = "arn:aws:aps:af-south-1:" + OWNER + ":workspace/ws-cape-town";
+    private static final String VIRGINIA_WORKSPACE = "arn:aws:aps:us-east-1:" + OWNER + ":workspace/ws-virginia";
+    private static final String CAPE_TOWN_TOPIC = "arn:aws:sns:af-south-1:" + OWNER + ":alerts";
+
+    private void alertManagerTopicPolicy(String principal) {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"%s"},
+                  "Action":["sns:Publish","sns:GetTopicAttributes"],"Resource":"arn:aws:sns:*:%s:*",
+                  "Condition":{"StringEquals":{"AWS:SourceAccount":"%s"}}}]}""".formatted(principal, OWNER, OWNER);
+        providers.add((scope, arn) -> arn.startsWith("arn:aws:sns:")
+                ? List.of(new ResourcePolicyProvider.ResourcePolicy(policy, OWNER)) : List.of());
+    }
+
+    private Decision alertManagerPublish(String workspace, String topic) {
+        return authorizer.authorize("aps", "sns:Publish", topic, workspace, OWNER);
+    }
+
+    @Test
+    void aWorkspaceInAnOptInRegionPublishesToATopicInAnotherRegionAsItsRegionalPrincipal() {
+        alertManagerTopicPolicy("af-south-1.aps.amazonaws.com");
+
+        assertEquals(Decision.ALLOW, alertManagerPublish(CAPE_TOWN_WORKSPACE, TOPIC));
+        assertEquals(Decision.DENY, alertManagerPublish(VIRGINIA_WORKSPACE, TOPIC));
+        assertEquals(Decision.DENY, alertManagerPublish(CAPE_TOWN_WORKSPACE, CAPE_TOWN_TOPIC));
+    }
+
+    @Test
+    void aTopicPolicyAllowingTheGlobalPrincipalAdmitsAWorkspaceInItsOwnRegionOrANonOptInOne() {
+        alertManagerTopicPolicy("aps.amazonaws.com");
+
+        assertEquals(Decision.ALLOW, alertManagerPublish(CAPE_TOWN_WORKSPACE, CAPE_TOWN_TOPIC));
+        assertEquals(Decision.ALLOW, alertManagerPublish(VIRGINIA_WORKSPACE, TOPIC));
+        assertEquals(Decision.ALLOW, alertManagerPublish(VIRGINIA_WORKSPACE, CAPE_TOWN_TOPIC));
+        assertEquals(Decision.DENY, alertManagerPublish(CAPE_TOWN_WORKSPACE, TOPIC));
+    }
+
+    @Test
+    void aServiceTheGuidesGiveNoRegionalPrincipalOrACallNamingNoRegionKeepsTheGlobalPrincipal() {
+        assertEquals("af-south-1.aps.amazonaws.com",
+                ServiceCallAuthorizer.principalOf("aps", CAPE_TOWN_WORKSPACE, TOPIC));
+        assertEquals("ses.amazonaws.com", ServiceCallAuthorizer.principalOf("ses",
+                "arn:aws:ses:af-south-1:" + OWNER + ":configuration-set/my-set", TOPIC));
+        assertEquals("aps.amazonaws.com", ServiceCallAuthorizer.principalOf("aps", CAPE_TOWN_WORKSPACE, LOG_KEY));
+        assertEquals("aps.amazonaws.com", ServiceCallAuthorizer.principalOf("aps", null, TOPIC));
+    }
+
+    @Test
+    void aClusterInAnOptInRegionLogsToABucketAsItsRegionalPrincipalWhateverTheBucketsRegion() {
+        String object = "arn:aws:s3:::audit-logs/AWSLogs/log.gz";
+        assertEquals("redshift.af-south-1.amazonaws.com", ServiceCallAuthorizer.principalOf("redshift",
+                "arn:aws:redshift:af-south-1:" + OWNER + ":cluster:my-cluster", object));
+        assertEquals("redshift.amazonaws.com", ServiceCallAuthorizer.principalOf("redshift",
+                "arn:aws:redshift:us-east-1:" + OWNER + ":cluster:my-cluster", object));
+        assertEquals("redshift.amazonaws.com", ServiceCallAuthorizer.principalOf("redshift",
+                "arn:aws:redshift:af-south-1:" + OWNER + ":cluster:my-cluster", TOPIC));
+    }
+
+    @Test
+    void aClustersRegionalPrincipalIsAnotherFormOfItsGlobalOneWhereNoGuideRequiresIt() {
+        alertManagerTopicPolicy("redshift.af-south-1.amazonaws.com");
+
+        assertEquals(Decision.ALLOW, authorizer.authorize("redshift", "sns:Publish", TOPIC,
+                "arn:aws:redshift:af-south-1:" + OWNER + ":cluster:my-cluster", OWNER));
+    }
+
+    private static final String KEY = "arn:aws:kms:eu-west-1:" + OWNER + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+    private static final String WORKSPACE = "arn:aws:aps:eu-west-1:" + OWNER + ":workspace/ws-1";
+
+    @Test
+    void aGrantNamingAServicePrincipalAllowsItsOwnCallsOnTheKeyThatThePolicyDoesNot() {
+        providers.add(KmsKeyFixtures.keyWithGrant(KEY, OWNER, KmsKeyFixtures.defaultPolicy(OWNER),
+                "aps.eu-west-1.amazonaws.com", List.of("GenerateDataKey", "Decrypt")));
+
+        assertEquals(Decision.ALLOW, authorizer.authorize("aps", "kms:GenerateDataKey", KEY, null, null));
+        assertEquals(Decision.ALLOW, authorizer.authorize("aps", "kms:Decrypt", KEY, null, null));
+        assertEquals(Decision.DENY, authorizer.authorize("aps", "kms:ReEncryptFrom", KEY, null, null));
+        assertEquals(Decision.DENY, authorizer.authorize("ses", "kms:Decrypt", KEY, null, null));
+    }
+
+    @Test
+    void anExplicitDenyInTheKeyPolicyRefusesTheServiceWhatItsGrantAllows() {
+        providers.add(KmsKeyFixtures.keyWithGrant(KEY, OWNER, KmsKeyFixtures.denying(OWNER, "aps.amazonaws.com",
+                "kms:Decrypt", "aws:aps:arn", WORKSPACE), "aps.eu-west-1.amazonaws.com",
+                List.of("GenerateDataKey", "Decrypt")));
+
+        assertEquals(Decision.DENY, authorizer.authorize("aps", "kms:Decrypt", KEY, null, null,
+                Map.of("kms:EncryptionContext:aws:aps:arn", List.of(WORKSPACE))));
+        assertEquals(Decision.ALLOW, authorizer.authorize("aps", "kms:Decrypt", KEY, null, null, Map.of(
+                "kms:EncryptionContext:aws:aps:arn", List.of("arn:aws:aps:eu-west-1:" + OWNER + ":workspace/ws-2"))));
+        assertEquals(Decision.ALLOW, authorizer.authorize("aps", "kms:GenerateDataKey", KEY, null, null));
     }
 }

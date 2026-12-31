@@ -27,6 +27,27 @@ class S3DeleteObjectsIntegrationTest {
     }
 
     @Test
+    void deleteObjects_bodyCutOffAfterAnEntry_deletesNothing() {
+        String bucket = createBucket();
+        putObject(bucket, "first.txt");
+
+        given()
+            .contentType("application/xml")
+            .body("<Delete><Object><Key>first.txt</Key></Object><Object><Key>sec")
+        .when()
+            .post("/" + bucket + "?delete")
+        .then()
+            .statusCode(400)
+            .body(containsString("<Code>MalformedXML</Code>"));
+
+        given()
+        .when()
+            .get("/" + bucket + "/first.txt")
+        .then()
+            .statusCode(200);
+    }
+
+    @Test
     void deleteObjects_withKeys_deletesAndReportsResult() {
         String bucket = createBucket();
         putObject(bucket, "keep.txt");

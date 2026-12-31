@@ -20,8 +20,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.time.Instant;
-
 @Path("/")
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
@@ -81,10 +79,35 @@ public class ControlTowerControlController {
         return Response.ok(objectMapper.createObjectNode().put("operationIdentifier", operationId)).build();
     }
 
+    @POST @Path("/disable-control")
+    public Response disable(@Context HttpHeaders headers, String body) {
+        String operationId = service.disable(account(), region(headers), parse(body));
+        return Response.ok(objectMapper.createObjectNode().put("operationIdentifier", operationId)).build();
+    }
+
+    @POST @Path("/list-control-operations")
+    public Response listOperations(@Context HttpHeaders headers, String body) {
+        ControlTowerControlService.OperationsResult result =
+                service.listOperations(account(), region(headers), parse(body));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode array = response.putArray("controlOperations");
+        result.operations().forEach(operation -> array.add(operationNode(operation)));
+        if (result.nextToken() != null) {
+            response.put("nextToken", result.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
     @POST @Path("/get-control-operation")
     public Response operation(@Context HttpHeaders headers, String body) {
         JsonNode request = parse(body);
         ControlTowerControlService.ControlOperation operation = service.operation(account(), region(headers), requireText(request, "operationIdentifier"));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("controlOperation", operationNode(operation));
+        return Response.ok(response).build();
+    }
+
+    private ObjectNode operationNode(ControlTowerControlService.ControlOperation operation) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("operationIdentifier", operation.operationIdentifier());
         node.put("operationType", operation.operationType());
@@ -92,12 +115,9 @@ public class ControlTowerControlController {
         node.put("controlIdentifier", operation.controlIdentifier());
         node.put("enabledControlIdentifier", operation.enabledControlIdentifier());
         node.put("targetIdentifier", operation.targetIdentifier());
-        String now = Instant.now().toString();
-        node.put("startTime", now);
-        node.put("endTime", now);
-        ObjectNode response = objectMapper.createObjectNode();
-        response.set("controlOperation", node);
-        return Response.ok(response).build();
+        node.put("startTime", operation.time().toString());
+        node.put("endTime", operation.time().toString());
+        return node;
     }
 
     private ObjectNode summary(EnabledControl control) {

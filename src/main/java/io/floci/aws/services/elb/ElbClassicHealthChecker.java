@@ -38,7 +38,7 @@ public class ElbClassicHealthChecker implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(ElbClassicHealthChecker.class);
 
-    /** The health of one registered instance, in the {@code InstanceState} shape of the v1 model. */
+    /** The Classic ELB {@code InstanceState} for an instance, including one that has been deregistered. */
     public record InstanceHealth(String state, String reasonCode, String description) {
 
         static InstanceHealth inService() {
@@ -48,6 +48,10 @@ public class ElbClassicHealthChecker implements Resettable {
         static InstanceHealth registering() {
             return new InstanceHealth("OutOfService", "ELB",
                     "Instance registration is still in progress.");
+        }
+
+        static InstanceHealth notRegistered() {
+            return new InstanceHealth("OutOfService", null, "Instance is not currently registered with the LoadBalancer.");
         }
 
         static InstanceHealth failedChecks() {

@@ -40,9 +40,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.core.type.TypeReference;
 
-import java.lang.management.ManagementFactory;
-import java.lang.management.ThreadInfo;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -61,12 +60,14 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static io.floci.aws.services.elbv2.ElbV2PublicationTestSupport.allowPublications;
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -118,6 +119,34 @@ class ElbV2ServiceTest {
         clearInvocations(healthChecker);
         service.modifyTargetGroup(REGION, arn, null, null, null, "/changed", null, null, null, null, null);
         verifyNoInteractions(healthChecker);
+    }
+
+    @Test
+    void multiValueHeadersAttributeMustBeTrueOrFalse() {
+        String arn = createTargetGroup("multi-value-flag");
+        service.modifyTargetGroupAttributes(REGION, arn, Map.of("lambda.multi_value_headers.enabled", "true"));
+
+        assertRefused("ValidationError",
+                "The value of 'lambda.multi_value_headers.enabled' must be 'true' or 'false', but was 'yes'",
+                () -> service.modifyTargetGroupAttributes(REGION, arn,
+                        Map.of("lambda.multi_value_headers.enabled", "yes", "stickiness.enabled", "true")));
+
+        Map<String, String> attributes = service.describeTargetGroupAttributes(REGION, arn);
+        assertEquals("true", attributes.get("lambda.multi_value_headers.enabled"));
+        assertEquals("false", attributes.get("stickiness.enabled"));
+    }
+
+    @Test
+    void targetGroupAttributeUpdateLeavesTheMapAReaderHoldsUntouched() {
+        String arn = createTargetGroup("attribute-snapshot");
+        TargetGroup group = service.getTargetGroup(REGION, arn);
+        Map<String, String> held = group.getAttributes();
+        Map<String, String> before = Map.copyOf(held);
+
+        service.modifyTargetGroupAttributes(REGION, arn, Map.of("stickiness.enabled", "true"));
+
+        assertEquals(before, held);
+        assertEquals("true", group.getAttributes().get("stickiness.enabled"));
     }
 
     @BeforeEach
@@ -968,32 +997,17 @@ class ElbV2ServiceTest {
                 List.of(forwardAction(fallback)), List.of(), Map.of()).getListenerArn();
         Rule rule = "create".equals(change) ? null : service.createRule(REGION, listener,
                 List.of(pathPattern("/app/*")), 10, List.of(forwardAction(first)), Map.of());
-        AtomicReference<Thread> writer = new AtomicReference<>();
-        ExecutorService worker = Executors.newSingleThreadExecutor();
-        try {
-            Future<?> write;
-            synchronized (lb) {
-                write = worker.submit(() -> {
-                    writer.set(Thread.currentThread());
-                    switch (change) {
-                        case "create" -> service.createRule(REGION, listener, List.of(pathPattern("/app/*")), 10,
-                                List.of(forwardAction(first)), Map.of());
-                        case "modify" -> service.modifyRule(REGION, rule.getRuleArn(), null,
-                                List.of(forwardAction(second)));
-                        default -> service.deleteRule(REGION, rule.getRuleArn());
-                    }
-                });
-                ThreadStates.awaitBlockedOrDone(writer, write);
-                assertFalse(write.isDone(), "the rule changed without waiting for its load balancer");
-                ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(writer.get().threadId());
-                assertEquals(Thread.State.BLOCKED, info.getThreadState());
-                assertEquals(Thread.currentThread().threadId(), info.getLockOwnerId());
+
+        assertWaitsFor(lb, () -> {
+            switch (change) {
+                case "create" -> service.createRule(REGION, listener, List.of(pathPattern("/app/*")), 10,
+                        List.of(forwardAction(first)), Map.of());
+                case "modify" -> service.modifyRule(REGION, rule.getRuleArn(), null,
+                        List.of(forwardAction(second)));
+                default -> service.deleteRule(REGION, rule.getRuleArn());
             }
-            write.get(5, TimeUnit.SECONDS);
-        } finally {
-            worker.shutdownNow();
-            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
-        }
+        }, () -> { });
+
         assertEquals(List.of(lb.getLoadBalancerArn()), loadBalancersOf(fallback));
         assertEquals("create".equals(change) ? List.of(lb.getLoadBalancerArn()) : List.of(), loadBalancersOf(first));
         assertEquals("modify".equals(change) ? List.of(lb.getLoadBalancerArn()) : List.of(), loadBalancersOf(second));
@@ -1002,6 +1016,30 @@ class ElbV2ServiceTest {
     private List<String> loadBalancersOf(String targetGroupArn) {
         return service.describeTargetGroups(REGION, null, List.of(targetGroupArn), null).getFirst()
                 .getLoadBalancerArns();
+    }
+
+    /**
+     * Runs {@code change} on a worker while this thread holds {@code lock}, failing unless it blocks behind
+     * this one, and returns once it has gone through. {@code whileBlocked} runs with the worker still waiting.
+     */
+    private void assertWaitsFor(Object lock, Runnable change, Runnable whileBlocked) throws Exception {
+        AtomicReference<Thread> writer = new AtomicReference<>();
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> write;
+            synchronized (lock) {
+                write = worker.submit(() -> {
+                    writer.set(Thread.currentThread());
+                    change.run();
+                });
+                ThreadStates.awaitBlockedBehind(writer::get, Thread.currentThread(), write, Duration.ofSeconds(5));
+                whileBlocked.run();
+            }
+            write.get(5, TimeUnit.SECONDS);
+        } finally {
+            worker.shutdownNow();
+            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
+        }
     }
 
     @ParameterizedTest
@@ -1524,6 +1562,95 @@ class ElbV2ServiceTest {
         verify(healthChecker, times(2)).removeTargets(eq(tgArn), eq(List.of(removal)), any(TargetGroup.class));
     }
 
+    /** Overlapping registrations lose none of their targets, and a read beside them is of a whole list. */
+    @Test
+    void overlappingRegisterTargetsKeepEveryTargetAndLeaveNoHoleInTheList() throws Exception {
+        List<String> ids = List.of("10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5");
+        when(healthChecker.getHealth(anyString(), anyString(), anyInt()))
+                .thenReturn(new ElbV2HealthChecker.TargetHealthStatus("healthy", null, null));
+        ExecutorService workers = Executors.newFixedThreadPool(ids.size() + 1);
+        try {
+            for (int round = 0; round < 40; round++) {
+                String arn = createTargetGroup("overlapping-register-" + round);
+                CountDownLatch start = new CountDownLatch(1);
+                List<Future<?>> calls = new ArrayList<>();
+                for (String id : ids) {
+                    calls.add(workers.submit(() -> {
+                        start.await();
+                        service.registerTargets(REGION, arn, List.of(target(id, 9999)));
+                        return null;
+                    }));
+                }
+                Future<?> reads = workers.submit(() -> {
+                    start.await();
+                    for (int read = 0; read < 50; read++) {
+                        service.describeTargetHealth(REGION, arn, null);
+                    }
+                    return null;
+                });
+                start.countDown();
+                for (Future<?> call : calls) {
+                    call.get(10, TimeUnit.SECONDS);
+                }
+                reads.get(10, TimeUnit.SECONDS);
+                assertEquals(ids, storedGroup(arn).getTargets().stream()
+                        .map(TargetDescription::getId).sorted().toList(), "round " + round);
+            }
+        } finally {
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"register", "deregister"})
+    void aTargetChangeWaitsForItsTargetGroup(String change) throws Exception {
+        String arn = createTargetGroup("target-lock-" + change);
+        TargetDescription registered = target("10.0.0.7", 9999);
+        service.registerTargets(REGION, arn, List.of(registered));
+        TargetGroup group = storedGroup(arn);
+        clearInvocations(healthChecker);
+
+        assertWaitsFor(group, () -> targetOperation(change, arn, List.of("register".equals(change)
+                ? target("10.0.0.8", 9999) : registered)), () -> verifyNoInteractions(healthChecker));
+
+        assertEquals("register".equals(change) ? 2 : 0, storedGroup(arn).getTargets().size());
+    }
+
+    /** A group saved with a hole in its list is restored without it, and the repaired list is saved. */
+    @Test
+    void aTargetGroupSavedWithAHoleInItsListIsRestoredWithoutIt(@TempDir Path dir) {
+        ElbV2Service first = serviceWithStorage(new PersistentStorageFactory(dir), dataPlane, healthChecker);
+        String arn = first.createTargetGroup(REGION, "saved-with-a-hole", "HTTP", "HTTP1", 9999,
+                "vpc-a", "instance", "HTTP", "traffic-port", true, "/v1/ready",
+                30, 5, 5, 2, "200", "ipv4", Map.of()).getTargetGroupArn();
+        first.registerTargets(REGION, arn, List.of(target("10.0.0.9", 9999)));
+        first.describeTargetGroups(REGION, null, List.of(arn), null).getFirst().getTargets().add(null);
+        first.modifyTargetGroup(REGION, arn, null, null, null, "/changed", null, null, null, null, null);
+
+        ElbV2HealthChecker reloadedHealthChecker = mock(ElbV2HealthChecker.class);
+        when(reloadedHealthChecker.getHealth(arn, "10.0.0.9", 9999))
+                .thenReturn(new ElbV2HealthChecker.TargetHealthStatus("healthy", null, null));
+        ElbV2Service reloaded = serviceWithStorage(new PersistentStorageFactory(dir),
+                mock(ElbV2DataPlane.class), reloadedHealthChecker);
+        reloaded.restorePersistedRuntime();
+
+        assertEquals(List.of("10.0.0.9"), registeredIds(reloaded, arn));
+        assertEquals(1, reloaded.describeTargetHealth(REGION, arn, null).size());
+        ArgumentCaptor<List<TargetDescription>> restored = ArgumentCaptor.captor();
+        verify(reloadedHealthChecker).addTargets(eq(arn), restored.capture(), any(TargetGroup.class));
+        assertFalse(restored.getValue().contains(null));
+
+        ElbV2Service afterRepair = serviceWithStorage(new PersistentStorageFactory(dir),
+                mock(ElbV2DataPlane.class), mock(ElbV2HealthChecker.class));
+        assertEquals(List.of("10.0.0.9"), registeredIds(afterRepair, arn));
+    }
+
+    private static List<String> registeredIds(ElbV2Service service, String targetGroupArn) {
+        return service.describeTargetGroups(REGION, null, List.of(targetGroupArn), null).getFirst()
+                .getTargets().stream().map(TargetDescription::getId).toList();
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {0, -1, 65536, Integer.MAX_VALUE})
     void createTargetGroupRejectsOutOfRangePortBeforePublishing(int port) {
@@ -1985,6 +2112,128 @@ class ElbV2ServiceTest {
     }
 
     @Test
+    void http2SwitchMustBeTrueOrFalse() {
+        String lb = service.createLoadBalancer(REGION, "http2-switch", "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of(), Map.of()).getLoadBalancerArn();
+        service.modifyLoadBalancerAttributes(REGION, lb, Map.of("routing.http2.enabled", "false"));
+
+        assertRefused("ValidationError",
+                "The value of 'routing.http2.enabled' must be 'true' or 'false', but was 'flase'",
+                () -> service.modifyLoadBalancerAttributes(REGION, lb,
+                        Map.of("routing.http2.enabled", "flase", "idle_timeout.timeout_seconds", "90")));
+
+        assertEquals(Map.of("routing.http2.enabled", "false"),
+                service.getLoadBalancer(REGION, lb).getAttributes());
+    }
+
+    @Test
+    void anHttpsListenerWhoseRuleForwardsToAGrpcGroupCannotBecomeHttp() {
+        String http1 = createTargetGroup("downgrade-default");
+        Listener listener = createHttpsListener("downgrade", http1);
+        Rule rule = service.createRule(REGION, listener.getListenerArn(), List.of(pathPattern("/grpc/*")), 10,
+                List.of(forwardAction(createGrpcTargetGroup("downgrade-rule"))), Map.of());
+
+        assertHttpRefused(() -> service.modifyListener(REGION, listener.getListenerArn(), "HTTP", 8080, null, null,
+                List.of(forwardAction(createTargetGroup("downgrade-other"))), null));
+
+        assertEquals("HTTPS", listener.getProtocol());
+        assertEquals(9443, listener.getPort());
+        assertEquals(List.of(HELD_CERTIFICATE), listener.servedCertificates());
+        assertEquals(http1, listener.getDefaultActions().getFirst().getTargetGroupArn());
+        service.deleteRule(REGION, rule.getRuleArn());
+        assertEquals("HTTP", service.modifyListener(REGION, listener.getListenerArn(), "HTTP", null, null, null,
+                null, null).getProtocol());
+    }
+
+    @Test
+    void anHttpsListenerWhoseDefaultActionForwardsToAGrpcGroupCannotBecomeHttpUnlessItIsReplaced() {
+        Listener listener = createHttpsListener("downgrade-default-action", createGrpcTargetGroup("grpc-default"));
+        String http1 = createTargetGroup("http1-default");
+
+        assertHttpRefused(() -> service.modifyListener(REGION, listener.getListenerArn(), "HTTP", null, null, null,
+                null, null));
+        assertEquals("HTTPS", listener.getProtocol());
+
+        service.modifyListener(REGION, listener.getListenerArn(), "HTTP", null, null, null,
+                List.of(forwardAction(http1)), null);
+        assertEquals("HTTP", listener.getProtocol());
+    }
+
+    @Test
+    void aRefusedRuleChangeOnAnHttpListenerChangesNothing() {
+        String http1 = createTargetGroup("rule-refusal");
+        String grpc = createGrpcTargetGroup("rule-refusal-grpc");
+        String listener = createListener("rule-refusal", http1);
+        Rule rule = service.createRule(REGION, listener, List.of(pathPattern("/a/*")), 10,
+                List.of(forwardAction(http1)), Map.of());
+
+        assertHttpRefused(() -> service.modifyRule(REGION, rule.getRuleArn(), List.of(pathPattern("/b/*")),
+                List.of(forwardAction(grpc))));
+        assertHttpRefused(() -> service.createRule(REGION, listener, List.of(pathPattern("/c/*")), 20,
+                List.of(forwardAction(grpc)), Map.of()));
+
+        assertEquals(List.of("/a/*"), rule.getConditions().getFirst().getPathPatternValues());
+        assertEquals(http1, rule.getActions().getFirst().getTargetGroupArn());
+        assertEquals(2, service.describeRules(REGION, listener, null).size());
+        assertEquals(List.of(), loadBalancersOf(grpc));
+    }
+
+    /** The change the load balancer takes first decides, whichever call checked its request first. */
+    @ParameterizedTest
+    @ValueSource(strings = {"create", "modify"})
+    void aRuleChangeThatWaitedForADowngradeToHttpSeesIt(String change) throws Exception {
+        String http1 = createTargetGroup("race-" + change);
+        String grpc = createGrpcTargetGroup("race-grpc-" + change);
+        Listener listener = createHttpsListener("race-" + change, http1);
+        String arn = listener.getListenerArn();
+        Rule rule = service.createRule(REGION, arn, List.of(pathPattern("/a/*")), 10,
+                List.of(forwardAction(http1)), Map.of());
+
+        assertWaitsFor(service.getLoadBalancer(REGION, listener.getLoadBalancerArn()), () -> assertHttpRefused(() -> {
+            if ("create".equals(change)) {
+                service.createRule(REGION, arn, List.of(pathPattern("/b/*")), 20, List.of(forwardAction(grpc)),
+                        Map.of());
+            } else {
+                service.modifyRule(REGION, rule.getRuleArn(), null, List.of(forwardAction(grpc)));
+            }
+        }), () -> service.modifyListener(REGION, arn, "HTTP", null, null, null, null, null));
+
+        assertEquals("HTTP", listener.getProtocol());
+        assertEquals(List.of(), loadBalancersOf(grpc));
+    }
+
+    @Test
+    void aDowngradeToHttpThatWaitedForARuleChangeSeesIt() throws Exception {
+        String grpc = createGrpcTargetGroup("race-downgrade-grpc");
+        Listener listener = createHttpsListener("race-downgrade", createTargetGroup("race-downgrade"));
+        String arn = listener.getListenerArn();
+
+        assertWaitsFor(service.getLoadBalancer(REGION, listener.getLoadBalancerArn()),
+                () -> assertHttpRefused(() -> service.modifyListener(REGION, arn, "HTTP", null, null, null, null, null)),
+                () -> service.createRule(REGION, arn, List.of(pathPattern("/a/*")), 10,
+                        List.of(forwardAction(grpc)), Map.of()));
+
+        assertEquals("HTTPS", listener.getProtocol());
+    }
+
+    private static void assertHttpRefused(Executable call) {
+        assertRefused("InvalidLoadBalancerAction", "Listener protocol 'HTTP' is not supported with a target group with "
+                + "the protocol-version 'GRPC'", call);
+    }
+
+    private String createGrpcTargetGroup(String name) {
+        return service.createTargetGroup(REGION, name, "HTTP", "GRPC", 50051, "vpc-a", "ip", null, null, null, null,
+                null, null, null, null, null, null, Map.of()).getTargetGroupArn();
+    }
+
+    private Listener createHttpsListener(String loadBalancerName, String targetGroupArn) {
+        String lbArn = service.createLoadBalancer(REGION, loadBalancerName, "internal", "application", "ipv4",
+                ALB_SUBNETS, List.of("sg-a"), Map.of()).getLoadBalancerArn();
+        return service.createListener(REGION, lbArn, "HTTPS", 9443, null, List.of(HELD_CERTIFICATE),
+                List.of(forwardAction(targetGroupArn)), List.of(), Map.of());
+    }
+
+    @Test
     void restorePreservesGrpcCodesFromOlderCloudFormationSnapshots() {
         TargetGroup group = service.createTargetGroup(REGION, "grpc-rollback", "HTTP", "GRPC", 50051,
                 "vpc-local", "ip", null, null, null, "/grpc.health.v1.Health/Check",
@@ -2021,13 +2270,6 @@ class ElbV2ServiceTest {
 
     private TargetGroup storedGroup(String arn) {
         return service.describeTargetGroups(REGION, null, List.of(arn), null).getFirst();
-    }
-
-    private static void assertRefused(String code, String message, Executable call) {
-        AwsException refusal = assertThrows(AwsException.class, call);
-        assertEquals(code, refusal.getErrorCode());
-        assertEquals(message, refusal.getMessage());
-        assertEquals(400, refusal.getHttpStatus());
     }
 
     private String createTargetGroup(String name) {

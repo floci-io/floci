@@ -89,6 +89,9 @@ The pattern rule is the AWS SDKs' own, so a region AWS launches after the vendor
 refreshed (`eu-south-9`, say) is still served; it is looser than S3's `LocationConstraint` enum,
 which stays published-only. Set `FLOCI_PARTITIONS_ALLOW_UNKNOWN_REGIONS=true`
 (`floci.partitions.allow-unknown-regions`) to serve custom labels with their own namespaces.
+The shared regional storage view uses explicit versioned scopes for these labels; see
+[regional data upgrades and ownership mappings](storage.md#versioned-regional-datasets) for
+records written with older ambiguous prefixes.
 Such a label belongs to the deployment's partition. ARNs minted through Floci's shared region
 resolver use that partition too; services that build their ARNs directly still fall back to
 `aws` for a label no partition publishes.
@@ -104,7 +107,8 @@ a colon in that setting. Existing stored namespaces are not migrated or deleted 
   partition.
 - **DescribeRegions**: the request's partition's regions, with the partition's endpoints.
   As on AWS, a commercial deployment lists the 17 regions that need no opt-in by default and
-  all 34 with `AllRegions=true`, where opt-in regions report `not-opted-in`.
+  all 34 with `AllRegions=true`, where opt-in regions report `not-opted-in`
+  until Account Management `EnableRegion` enables them.
 - **Hostnames**: AWS-shaped hosts in responses (an HTTP API's `ApiEndpoint`, a bucket's
   `RegionalDomainName` and `WebsiteURL`, Cognito and EKS OIDC issuers, EC2 public DNS names)
   use the DNS suffix of their region's partition, so a `cn-north-1` API answers

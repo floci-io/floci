@@ -282,15 +282,25 @@ class IamRestRoutesTest {
     }
 
     @Test
-    void modelsSharingAScopeMustAgreeOnTheDenialStatus() {
-        String document = """
+    void modelsSharingAScopeEachRefuseWithTheirOwnDenialStatus() {
+        IamRestRoutes modelled = routes("""
                 {"models": {
-                   "one": {"credentialScope": "svc", "accessDeniedStatus": 401,
+                   "svc": {"credentialScope": "svc", "accessDeniedStatus": 401,
                            "operations": {"GetOne": {"method": "GET", "requestUri": "/one"}}},
-                   "two": {"credentialScope": "svc", "accessDeniedStatus": 403,
-                           "operations": {"GetTwo": {"method": "GET", "requestUri": "/two"}}}
-                 }}""";
-        assertThrows(IllegalStateException.class, () -> routes(document));
+                   "svc-storage": {"credentialScope": "svc", "accessDeniedStatus": 403,
+                           "operations": {"GetTwo": {"method": "GET", "requestUri": "/two"}}},
+                   "svc-media": {"credentialScope": "svc",
+                           "operations": {"GetThree": {"method": "GET", "requestUri": "/three"}}}
+                 }}""");
+        assertEquals(401, deniedStatus(modelled, "/one"));
+        assertEquals(403, deniedStatus(modelled, "/two"));
+        // A model declaring none, and a request no route takes, are refused as the model named as the scope refuses.
+        assertEquals(401, deniedStatus(modelled, "/three"));
+        assertEquals(401, modelled.accessDeniedStatus("svc", 400));
+    }
+
+    private static int deniedStatus(IamRestRoutes routes, String path) {
+        return routes.accessDeniedStatus("svc", routes.match("svc", "GET", path, null).orElseThrow(), 400);
     }
 
     @Test

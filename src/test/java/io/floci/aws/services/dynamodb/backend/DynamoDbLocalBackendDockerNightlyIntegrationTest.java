@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb.backend;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader.CheckpointLifetime;
@@ -41,6 +42,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The DynamoDB API served by an external DynamoDB Local, reached at FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT. */
@@ -220,7 +222,7 @@ class DynamoDbLocalBackendDockerNightlyIntegrationTest {
                 + "\": [{\"PutRequest\": {\"Item\": {\"pk\": {\"S\": \"a\"}}}}]}}")
             .statusCode(400)
             .body("__type", endsWith("AccessDeniedException"))
-            .body("message", equalTo("Access is denied"));
+            .body("message", equalTo("The caller is not authorized to access the specified resource."));
     }
 
     @Test
@@ -295,12 +297,15 @@ class DynamoDbLocalBackendDockerNightlyIntegrationTest {
     }
 
     @Test
-    void theDirectDeleteRemovesAProtectedTable() {
+    void theTypedDeleteHonoursDeletionProtection() {
         String table = tableName("protected");
         createTable(A_WEST, table, ", \"DeletionProtectionEnabled\": true").statusCode(200);
         dynamoDb(A_WEST, "DeleteTable", "{\"TableName\": \"" + table + "\"}").statusCode(400);
+        Scope scope = new Scope(A_WEST.account(), A_WEST.region());
+        assertThrows(AwsException.class, () -> dynamoDbFacade.tables().deleteTable(scope, table));
 
-        dynamoDbFacade.tables().deleteTable(new Scope(A_WEST.account(), A_WEST.region()), table);
+        dynamoDbFacade.tables().setDeletionProtection(scope, table, false);
+        dynamoDbFacade.tables().deleteTable(scope, table);
         created.clear();
 
         dynamoDb(A_WEST, "DescribeTable", "{\"TableName\": \"" + table + "\"}")

@@ -4,19 +4,31 @@ import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.Map;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class DetectiveIntegrationTest {
     private static final String AUTH = "AWS4-HMAC-SHA256 Credential=AKID/20260904/us-east-1/detective/aws4_request";
+
+    /** A Region of its own, so the graph the organization test leaves behind is not this one. */
+    private static final String OTHER_REGION =
+            "AWS4-HMAC-SHA256 Credential=AKID/20260904/eu-west-1/detective/aws4_request";
 
     @Inject
     OrganizationsService organizationsService;
@@ -89,17 +101,87 @@ class DetectiveIntegrationTest {
     }
 
     @Test
+    void graphAndItsTagsLifecycle() {
+        String arn = create("{\"Tags\":{\"team\":\"floci\"}}");
+        try {
+            assertEquals(arn, create("{}"));
+            send(OTHER_REGION, "/graphs/list", "{}").statusCode(200)
+                    .body("GraphList.Arn", equalTo(List.of(arn)))
+                    .body("GraphList[0].CreatedTime", matchesPattern("\\d{4}-\\d\\d-\\d\\dT[\\d:]{8}\\.\\d{3}Z"))
+                    .body("$", hasKey("NextToken")).body("NextToken", nullValue());
+
+            send(OTHER_REGION, "/tags/" + arn, "{\"Tags\":{\"env\":\"dev\"}}").statusCode(204);
+            tags(arn).body("Tags", equalTo(Map.of("team", "floci", "env", "dev")));
+            signed(OTHER_REGION).when().delete("/tags/" + arn + "?tagKeys=team&tagKeys=missing").then().statusCode(204);
+            tags(arn).body("Tags", equalTo(Map.of("env", "dev")));
+
+            send(OTHER_REGION, "/tags/" + arn, "{\"Tags\":{\"AWS:reserved\":\"v\"}}").statusCode(400)
+                    .body("__type", equalTo("BadRequestException"))
+                    .body("message", equalTo("Invalid tag key. Customers cannot set tag keys starting with aws: "
+                            + "(case insensitive)"));
+            send(OTHER_REGION, "/tags/" + arn, "{\"Tags\":{\"a key\":\"v\"}}").statusCode(400)
+                    .body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo("TagResourceRequest.Tags.key did not match the pattern."));
+            send(OTHER_REGION, "/tags/" + arn, "{}").statusCode(400)
+                    .body("message", equalTo("TagResourceRequest.Tags must not be null."));
+            send(OTHER_REGION, "/tags/" + arn, "[]").statusCode(400)
+                    .body("__type", equalTo("SerializationException"));
+            signed(OTHER_REGION).when().delete("/tags/" + arn).then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"));
+            tags(arn).body("Tags", equalTo(Map.of("env", "dev")));
+        } finally {
+            assertTrue(send(OTHER_REGION, "/graph/removal", graph(arn)).statusCode(200).extract().asString().isEmpty());
+        }
+        send(OTHER_REGION, "/graphs/list", "{}").statusCode(200).body("GraphList", hasSize(0));
+        send(OTHER_REGION, "/graph/removal", graph(arn)).statusCode(404)
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("$", hasKey("message")).body("message", nullValue());
+        send(OTHER_REGION, "/graph/members/list", graph(arn)).statusCode(404)
+                .body("message", equalTo("Graph not found"));
+        signed(OTHER_REGION).when().get("/tags/" + arn).then().statusCode(404);
+    }
+
+    @Test
+    void aMalformedGraphRequestIsRefused() {
+        send(OTHER_REGION, "/graph", "{\"Tags\":{}}").statusCode(400)
+                .body("message", equalTo("CreateGraphRequest.Tags must have between 1 and 50 members."));
+        send(OTHER_REGION, "/graph", "{\"Tags\":{\"k\":1}}").statusCode(400)
+                .body("__type", equalTo("SerializationException"));
+        send(OTHER_REGION, "/graph/removal", graph("not-an-arn")).statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("DeleteGraphRequest.GraphArn did not match the pattern."));
+        send(OTHER_REGION, "/graph/removal", "{}").statusCode(400)
+                .body("message", equalTo("DeleteGraphRequest.GraphArn must not be null."));
+        send(OTHER_REGION, "/graphs/list", "{}").statusCode(200).body("GraphList", hasSize(0));
+    }
+
+    @Test
     void invalidAdminAccountIdReturnsValidationError() {
         post("/orgs/enableAdminAccount", "{\"AccountId\":\"bad\"}")
                 .statusCode(400).body("__type", equalTo("ValidationException"));
     }
 
+    private static String create(String body) {
+        return send(OTHER_REGION, "/graph", body).statusCode(200).extract().path("GraphArn");
+    }
+
+    private static String graph(String arn) {
+        return "{\"GraphArn\":\"" + arn + "\"}";
+    }
+
+    private static ValidatableResponse tags(String arn) {
+        return signed(OTHER_REGION).when().get("/tags/" + arn).then().statusCode(200);
+    }
+
     private static ValidatableResponse post(String path, String body) {
-        return given()
-                .contentType("application/json")
-                .header("Authorization", AUTH)
-                .body(body)
-                .post(path)
-                .then();
+        return send(AUTH, path, body);
+    }
+
+    private static ValidatableResponse send(String authorization, String path, String body) {
+        return signed(authorization).contentType("application/json").body(body).post(path).then();
+    }
+
+    private static RequestSpecification signed(String authorization) {
+        return given().header("Authorization", authorization);
     }
 }

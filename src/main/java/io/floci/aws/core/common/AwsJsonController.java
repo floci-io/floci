@@ -237,7 +237,7 @@ public class AwsJsonController {
                     yield dynamoDbJsonHandler.handleLegacy(action, request, region);
                 }
                 DynamoDbRequestShapes.check(action, request, body);
-                yield dynamoDbJsonHandler.handle(action, request, region);
+                yield dynamoDbJsonHandler.handleCallerRequest(action, request, region);
             }
             case "sqs" -> sqsJsonHandler.handle(action, request, region);
             case "sns" -> snsJsonHandler.handle(action, request, region);

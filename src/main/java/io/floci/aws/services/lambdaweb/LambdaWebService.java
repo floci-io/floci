@@ -5,7 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
-import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.CrossAccountPassRoles;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -18,6 +18,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.PublicAccessConditions;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys;
@@ -27,6 +28,7 @@ import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsService;
 import io.floci.aws.services.lambdaweb.model.WebFunction;
 import io.floci.aws.services.lambdaweb.model.WebFunctionEndpoint;
 import io.floci.aws.services.lambdaweb.model.WebFunctionRevision;
+import io.floci.aws.services.s3.S3ObjectActions;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
@@ -356,7 +358,7 @@ public class LambdaWebService implements Resettable {
                     "The revisionConfig and endpointConfig must be specified.", 400);
         }
         requireValidTags(tags);
-        validateRevisionRules(region, revisionConfig);
+        validateRevisionRules(region, revisionConfig, "CreateWebFunction");
         String accountId = regionResolver.getAccountId();
         WebFunctionEndpoint endpoint = draftEndpoint(region, accountId, functionName, endpointConfig, false);
         if (connectorArn(revisionConfig) != null && !"HomeRegion".equals(endpoint.endpointType)) {
@@ -473,7 +475,7 @@ public class LambdaWebService implements Resettable {
         validateRevisionShape(validation, request, "");
         validation.throwIfAny();
         String functionName = resolveFunctionName(region, functionNameOrArn, "CreateWebFunctionRevision");
-        validateRevisionRules(region, request);
+        validateRevisionRules(region, request, "CreateWebFunctionRevision");
         synchronized (lockFor(region, functionName)) {
             WebFunction fn = function(region, functionName);
             requireUsableConnector(region, request);
@@ -610,19 +612,32 @@ public class LambdaWebService implements Resettable {
         return revision;
     }
 
-    /** The rules a revision request must meet before the function is looked up. */
-    private void validateRevisionRules(String region, JsonNode request) {
+    /**
+     * Raises Lambda's refusal of {@code value}, passed as {@code passed} to {@code operation}, when it is one the
+     * caller's account does not hold, in Lambda's error body.
+     */
+    private void refuseAnotherAccounts(CrossAccountPassRoles.Passed passed, String operation, String value) {
+        CrossAccountPassRoles.ordered(passed, "lambda", operation, value, regionResolver.getAccountId())
+                .ifPresent(refusal -> {
+                    throw LambdaWebAccessDeniedException.CODE.equals(refusal.code())
+                            ? new LambdaWebAccessDeniedException(refusal.message()) : refusal.exception();
+                });
+    }
+
+    /**
+     * The rules a revision request for {@code operation} must meet before the function is looked up, whichever way it
+     * comes: a request or a stack's provisioner.
+     */
+    private void validateRevisionRules(String region, JsonNode request, String operation) {
         JsonNode service = LambdaWebJson.structure(request, "serviceConfig");
         String role = LambdaWebJson.text(service, "executionRoleArn");
-        if (!AwsArnUtils.parse(role).accountId().equals(regionResolver.getAccountId())) {
-            throw new LambdaWebAccessDeniedException("Cross-account pass role is not allowed.");
-        }
+        // A role of another account is refused after the shape checks and the function name.
+        refuseAnotherAccounts(CrossAccountPassRoles.Passed.ROLE, operation, role);
         String connectorArn = connectorArn(request);
         if (connectorArn != null) {
             requireValidConnectorArn(connectorArn);
-            if (!AwsArnUtils.parse(connectorArn).accountId().equals(regionResolver.getAccountId())) {
-                throw new LambdaWebAccessDeniedException("Cross-account pass lambda-network-connector is not allowed.");
-            }
+            // A connector of another account is refused after the cross-account role and the connector ARN's checks.
+            refuseAnotherAccounts(CrossAccountPassRoles.Passed.NETWORK_CONNECTOR, operation, connectorArn);
         }
         Map<String, String> environment = LambdaWebJson.stringMap(service, "environmentVariables", false);
         if (environment != null) {
@@ -842,9 +857,10 @@ public class LambdaWebService implements Resettable {
         AwsArnUtils.Arn function = AwsArnUtils.parse(fn.functionArn);
         String objectArn = AwsArnUtils.Arn.global(function.partition(), "s3", "", build.bucket + "/" + build.key)
                 .toString();
-        return serviceCalls.authorize("lambda", "s3:GetObjectVersion", objectArn, revision.revisionArn,
-                function.accountId(), Map.of(IamConditionContextResolver.VERSION_ID, List.of(versionId)))
-                != Decision.DENY;
+        // The code is read by its version, which the caller always has: the version action of GetObject's.
+        String action = S3ObjectActions.forVersion(IamAuthorizedActions.actionFor("s3", "GetObject"), versionId);
+        return serviceCalls.authorize("lambda", action, objectArn, revision.revisionArn, function.accountId(),
+                S3ObjectActions.versionConditions(action, versionId)) != Decision.DENY;
     }
 
     private static String lambdaCannotRead(WebFunctionRevision.BuildConfig build) {
