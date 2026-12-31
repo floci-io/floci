@@ -299,6 +299,11 @@ class CodeDeployTest {
                 .hasMessageContaining("Instance name contains invalid characters.");
         assertThatThrownBy(() -> codedeploy.batchGetOnPremisesInstances(r -> r.instanceNames(List.of())))
                 .isInstanceOf(InstanceNameRequiredException.class);
+        Tag tag = Tag.builder().key("k").value("v").build();
+        assertThatThrownBy(() -> codedeploy.addTagsToOnPremisesInstances(r -> r.instanceNames(List.of()).tags(tag)))
+                .isInstanceOf(InstanceNameRequiredException.class);
+        assertThatThrownBy(() -> codedeploy.removeTagsFromOnPremisesInstances(r -> r.instanceNames(List.of()).tags(tag)))
+                .isInstanceOf(InstanceNameRequiredException.class);
     }
 
     // ---- Phase 2: Lambda deployment via CodeDeploy ----
