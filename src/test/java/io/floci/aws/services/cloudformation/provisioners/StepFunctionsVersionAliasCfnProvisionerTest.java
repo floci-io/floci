@@ -126,6 +126,43 @@ class StepFunctionsVersionAliasCfnProvisionerTest {
         assertEquals("first", published.getFirst().getDescription());
     }
 
+    /** INITIAL names the revision of a machine that was never updated, so a machine that was is another one. */
+    @Test
+    void theInitialRevisionIsPublishedUntilTheMachineIsUpdated() {
+        ObjectNode props = versionProps().put("StateMachineRevisionId", "INITIAL");
+        StackResource r = version();
+
+        versions.provision(r, props, create());
+        assertEquals(machine + ":1", r.getPhysicalId());
+        machineDefinitionBecomes(CHANGED_DEFINITION);
+
+        AwsRefusals.assertRefused("ConflictException", 409,
+                "The state machine revision does not match revisionId INITIAL",
+                () -> versions.provision(version(), props, create()));
+        assertEquals(List.of(machine + ":1"), versionArns());
+    }
+
+    /** A change of the tags alone makes no revision, so neither it nor its rollback ends the initial one. */
+    @Test
+    void aMachinesRevisionStaysInitialThroughAChangeOfItsTagsAndItsRollback() {
+        StepFunctionsCfnProvisioner machines = new StepFunctionsCfnProvisioner(service, null, mapper);
+        ObjectNode before = mapper.createObjectNode().put("StateMachineName", "shipments").put("RoleArn", ROLE)
+                .put("DefinitionString", DEFINITION);
+        StackResource r = ProvisionContexts.resource("AWS::StepFunctions::StateMachine", null, Map.of());
+        machines.provision(r, before, create());
+        assertEquals("INITIAL", r.getAttributes().get("StateMachineRevisionId"));
+
+        ObjectNode tagged = before.deepCopy();
+        tagged.putArray("Tags").addObject().put("Key", "team").put("Value", "orders");
+        r = updated(machines, r, before, tagged);
+        assertEquals("INITIAL", r.getAttributes().get("StateMachineRevisionId"));
+
+        assertTrue(machines.rollbackUpdate(r));
+
+        assertEquals("INITIAL", r.getAttributes().get("StateMachineRevisionId"));
+        assertEquals(Map.of(), service.describeStateMachine(r.getPhysicalId()).getTags());
+    }
+
     /** Every property is create-only, so a version stays the one it is until the template's properties change. */
     @Test
     void anUnchangedVersionIsKeptWhenItsMachineChanges() {

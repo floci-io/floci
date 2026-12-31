@@ -83,14 +83,8 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
 
     /** Looks up a profile after a role detach reports {@code NoSuchEntity}. */
     private InstanceProfile findProfile(String name) {
-        try {
-            return iamService.getInstanceProfile(name);
-        } catch (AwsException e) {
-            if ("NoSuchEntity".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        return CfnLookups.findOrNull("instance profile", name,
+                () -> iamService.getInstanceProfile(name), "NoSuchEntity");
     }
 
     /**

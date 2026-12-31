@@ -151,14 +151,8 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
 
     /** The key an update starts from, or null when it is gone and the update creates one. */
     private KmsKey liveKey(String keyId, String region) {
-        try {
-            return kmsService.describeKey(keyId, region);
-        } catch (AwsException e) {
-            if ("NotFoundException".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        return CfnLookups.findOrNull("KMS key", keyId,
+                () -> kmsService.describeKey(keyId, region), "NotFoundException");
     }
 
     /**

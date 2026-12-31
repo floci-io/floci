@@ -18,7 +18,6 @@ import java.util.List;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A stack's {@code AWS::StepFunctions::StateMachineVersion} and {@code AWS::StepFunctions::StateMachineAlias}. */
@@ -38,12 +37,15 @@ class StepFunctionsVersionAliasCfnIntegrationTest {
         assertEquals(version, output(created, "VersionArn"));
         assertEquals(machine + ":live", alias);
         assertEquals(alias, output(created, "AliasArn"));
+        assertEquals("INITIAL", output(created, "Revision"));
         assertRouted(alias, "first", version);
 
         Stack updated = stack.update(template("Blue", "second", routing(), ""), "UPDATE_COMPLETE");
 
         String next = output(updated, "VersionRef");
-        assertNotEquals(version, next);
+        assertEquals(machine + ":2", next);
+        assertEquals(sfn().describeStateMachine(request -> request.stateMachineArn(machine)).revisionId(),
+                output(updated, "Revision"));
         assertEquals(alias, output(updated, "AliasRef"));
         assertRouted(alias, "second", next);
         assertEquals(List.of(next), versions(machine));
@@ -127,6 +129,7 @@ class StepFunctionsVersionAliasCfnIntegrationTest {
                   },
                   "Outputs":{
                     "Machine":{"Value":{"Ref":"Machine"}},
+                    "Revision":{"Value":{"Fn::GetAtt":["Machine","StateMachineRevisionId"]}},
                     "VersionRef":{"Value":{"Ref":"Version"}},
                     "VersionArn":{"Value":{"Fn::GetAtt":["Version","Arn"]}},
                     "AliasRef":{"Value":{"Ref":"Alias"}},

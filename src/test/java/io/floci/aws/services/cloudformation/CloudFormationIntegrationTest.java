@@ -9894,16 +9894,6 @@ class CloudFormationIntegrationTest {
             .statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
-        String initialRevision = given()
-            .header("X-Amz-Target", "AWSStepFunctions.DescribeStateMachine")
-            .contentType(SFN_CONTENT_TYPE)
-            .body("{\"stateMachineArn\":\"" + stateMachineArn + "\"}")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .extract().jsonPath().getString("revisionId");
-
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "UpdateStack")
@@ -9924,7 +9914,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("revisionId", equalTo(initialRevision));
+            .body("revisionId", nullValue());
 
         given()
             .header("X-Amz-Target", "AWSStepFunctions.ListTagsForResource")
@@ -10020,16 +10010,6 @@ class CloudFormationIntegrationTest {
             .statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
-        String initialRevision = given()
-            .header("X-Amz-Target", "AWSStepFunctions.DescribeStateMachine")
-            .contentType(SFN_CONTENT_TYPE)
-            .body("{\"stateMachineArn\":\"" + stateMachineArn + "\"}")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .extract().jsonPath().getString("revisionId");
-
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "UpdateStack")
@@ -10074,7 +10054,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body("definition", containsString("marker-v1"))
             .body("definition", not(containsString("marker-v2")))
-            .body("revisionId", not(equalTo(initialRevision)));
+            .body("revisionId", notNullValue());
 
         given()
             .header("X-Amz-Target", "AWSStepFunctions.ListTagsForResource")
@@ -11206,7 +11186,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
-        String initialRevision = given()
+        given()
             .header("X-Amz-Target", "AWSStepFunctions.DescribeStateMachine")
             .contentType(SFN_CONTENT_TYPE)
             .body("{\"stateMachineArn\":\"" + stateMachineArn + "\"}")
@@ -11217,7 +11197,7 @@ class CloudFormationIntegrationTest {
             .body("loggingConfiguration.level", equalTo("OFF"))
             .body("tracingConfiguration.enabled", equalTo(false))
             .body("encryptionConfiguration.type", equalTo("AWS_OWNED_KEY"))
-            .extract().jsonPath().getString("revisionId");
+            .body("revisionId", nullValue());
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -11226,7 +11206,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body(containsString("<OutputValue>" + initialRevision + "</OutputValue>"));
+            .body(containsString("<OutputValue>INITIAL</OutputValue>"));
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -11256,8 +11236,8 @@ class CloudFormationIntegrationTest {
                     equalTo("CUSTOMER_MANAGED_KMS_KEY"))
             .body("encryptionConfiguration.kmsKeyId", equalTo(kmsKey))
             .body("encryptionConfiguration.kmsDataKeyReusePeriodSeconds", equalTo(120))
+            .body("revisionId", notNullValue())
             .extract().jsonPath().getString("revisionId");
-        assertNotEquals(initialRevision, updatedRevision);
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")

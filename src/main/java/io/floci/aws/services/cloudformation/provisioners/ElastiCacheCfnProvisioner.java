@@ -305,14 +305,8 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         if (!found.isEmpty()) {
             return found.getFirst();
         }
-        try {
-            return memcachedService.getCacheCluster(clusterId);
-        } catch (AwsException e) {
-            if ("CacheClusterNotFound".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        return CfnLookups.findOrNull("cache cluster", clusterId,
+                () -> memcachedService.getCacheCluster(clusterId), "CacheClusterNotFound");
     }
 
     private void provisionReplicationGroup(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -462,14 +456,8 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         if (groupId == null || groupId.isBlank()) {
             return null;
         }
-        try {
-            return elastiCacheService.getReplicationGroup(groupId);
-        } catch (AwsException e) {
-            if ("ReplicationGroupNotFoundFault".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        return CfnLookups.findOrNull("replication group", groupId,
+                () -> elastiCacheService.getReplicationGroup(groupId), "ReplicationGroupNotFoundFault");
     }
 
     private void provisionSubnetGroup(StackResource r, JsonNode props, ProvisionContext ctx) {

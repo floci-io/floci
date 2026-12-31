@@ -90,14 +90,8 @@ public class StepFunctionsAliasCfnProvisioner implements CfnSnapshotUndo {
 
     /** The alias an update starts from, or null when it was deleted outside the stack. */
     private StateMachineAlias findAlias(String arn) {
-        try {
-            return stepFunctions.describeStateMachineAlias(arn);
-        } catch (AwsException e) {
-            if ("ResourceNotFound".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        return CfnLookups.findOrNull("Step Functions state machine alias", arn,
+                () -> stepFunctions.describeStateMachineAlias(arn), "ResourceNotFound");
     }
 
     private static List<RoutingConfiguration> routing(JsonNode given) {

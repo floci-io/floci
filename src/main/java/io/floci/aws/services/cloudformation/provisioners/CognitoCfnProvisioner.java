@@ -452,15 +452,8 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private UserPoolClient findClient(String clientId) {
-        try {
-            return cognitoService.describeUserPoolClient(clientId);
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("User pool client {0} does not exist", clientId);
-            return null;
-        }
+        return CfnLookups.findOrNull("user pool client", clientId,
+                () -> cognitoService.describeUserPoolClient(clientId), NOT_FOUND);
     }
 
     private void deleteDomain(String domain, String userPoolId) {
@@ -469,15 +462,8 @@ public class CognitoCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private UserPoolDomain findExisting(String domain) {
-        try {
-            return cognitoService.describeUserPoolDomain(domain);
-        } catch (AwsException e) {
-            if (!NOT_FOUND.equals(e.getErrorCode())) {
-                throw e;
-            }
-            LOG.debugv("User pool domain {0} is gone", domain);
-            return null;
-        }
+        return CfnLookups.findOrNull("user pool domain", domain,
+                () -> cognitoService.describeUserPoolDomain(domain), NOT_FOUND);
     }
 
     /**

@@ -365,16 +365,12 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private Instance findInstance(String region, String instanceId) {
-        List<Reservation> reservations;
-        try {
-            reservations = ec2Service.describeInstances(region, List.of(instanceId), null);
-        } catch (AwsException e) {
-            if ("InvalidInstanceID.NotFound".equals(e.getErrorCode())) {
-                // The prior instance was terminated out of band; treat it as gone so the update
-                // creates a fresh one instead of failing outright, the same way delete() tolerates it.
-                return null;
-            }
-            throw e;
+        List<Reservation> reservations = CfnLookups.findOrNull("EC2 instance", instanceId,
+                () -> ec2Service.describeInstances(region, List.of(instanceId), null), "InvalidInstanceID.NotFound");
+        if (reservations == null) {
+            // The prior instance was terminated out of band; treat it as gone so the update
+            // creates a fresh one instead of failing outright, the same way delete() tolerates it.
+            return null;
         }
         for (Reservation reservation : reservations) {
             for (Instance instance : reservation.getInstances()) {
@@ -812,15 +808,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private boolean isTerminatedOrGone(String region, String instanceId) {
-        List<Reservation> reservations;
-        try {
-            reservations = ec2Service.describeInstances(region, List.of(instanceId), null);
-        } catch (AwsException e) {
-            if ("InvalidInstanceID.NotFound".equals(e.getErrorCode())) {
-                return true;
-            }
-            throw e;
-        }
+        List<Reservation> reservations = CfnLookups.findOrNull("EC2 instance", instanceId,
+                () -> ec2Service.describeInstances(region, List.of(instanceId), null), "InvalidInstanceID.NotFound");
         if (reservations == null) {
             return true;
         }

@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -94,14 +93,8 @@ public class StepFunctionsActivityCfnProvisioner implements CfnResourceProvision
 
     /** The activity an update starts from, or null when it was deleted outside the stack. */
     private Activity findActivity(String arn) {
-        try {
-            return stepFunctions.describeActivity(arn);
-        } catch (AwsException e) {
-            if ("ActivityDoesNotExist".equals(e.getErrorCode())) {
-                return null;
-            }
-            throw e;
-        }
+        return CfnLookups.findOrNull("Step Functions activity", arn,
+                () -> stepFunctions.describeActivity(arn), "ActivityDoesNotExist");
     }
 
     /**
