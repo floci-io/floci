@@ -105,6 +105,19 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"\"https://a.example,https://b.example\"", "{\"Fn::Sub\": \"https://a.example\"}",
+            "{\"Fn::Select\": [0, [\"https://a.example\"]]}"})
+    void corsListWrittenAsAStringIsRefusedBeforeTheApiIsCreated(String origins) throws Exception {
+        StackResource api = provision(mapper.readTree("{\"CorsConfiguration\": {\"AllowOrigins\": " + origins + "}}"),
+                null, Map.of());
+
+        assertEquals("CREATE_FAILED", api.getStatus());
+        assertTrue(api.getStatusReason().contains("Property [AllowOrigins] expected type: JSONArray, found: String"),
+                api.getStatusReason());
+        verify(apiGatewayV2Service, never()).createApi(anyString(), anyMap());
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void conditionalCorsConfigurationTakesTheSelectedBranch(boolean restricted) throws Exception {
         provisioner.provision("HttpApi", "AWS::ApiGatewayV2::Api", mapper.readTree("""

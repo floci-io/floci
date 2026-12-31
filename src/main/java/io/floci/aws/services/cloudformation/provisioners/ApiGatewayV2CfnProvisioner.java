@@ -821,7 +821,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             switch (camel) {
                 case "maxAge" -> out.put(camel, ProvisionContext.resolveOptionalInt(cors, key, engine));
                 case "allowCredentials" -> out.put(camel, Boolean.parseBoolean(engine.resolve(e.getValue())));
-                default -> out.put(camel, engine.resolveStringList(e.getValue()));
+                default -> out.put(camel, CfnPropertyTypes.readStringList(key, e.getValue(), engine));
             }
         });
         return out;
