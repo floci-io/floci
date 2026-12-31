@@ -18,20 +18,13 @@ import request_shapes
 OUTPUT = request_shapes.REPO_ROOT / "src/main/resources/aws/sagemaker-training-job-request-shapes.json"
 MODEL = Path("sagemaker/2017-07-24")
 OPERATIONS = ("CreateTrainingJob",)
-
-
-def environment_only(model: dict) -> dict:
-    """The model with CreateTrainingJob reduced to the member checked by it."""
-    shape = model["shapes"][model["operations"]["CreateTrainingJob"]["input"]["shape"]]
-    shape["members"] = {"Environment": shape["members"]["Environment"]}
-    shape["required"] = []
-    return model
+PREPARE = request_shapes.only_member("CreateTrainingJob", "Environment")
 
 
 def main(argv: list[str] | None = None) -> int:
     return request_shapes.main(argv, script=__file__, model=MODEL, output=OUTPUT,
                                description=__doc__, operations=OPERATIONS,
-                               prepare=environment_only)
+                               prepare=PREPARE)
 
 
 if __name__ == "__main__":
