@@ -215,6 +215,12 @@ class RedshiftEventsIntegrationTest {
                     assertEquals(404, assertThrows(SourceNotFoundException.class, () -> redshift.modifyEventSubscription(
                             request -> request.subscriptionName(name).sourceType(sourceType)
                                     .sourceIds(name + "-absent"))).statusCode());
+                    try (RedshiftClient other = redshift(Region.EU_WEST_1); SnsClient otherSns = sns(Region.EU_WEST_1)) {
+                        String otherTopic = otherSns.createTopic(request -> request.name(name)).topicArn();
+                        assertThrows(SourceNotFoundException.class, () -> other.createEventSubscription(request -> request
+                                .subscriptionName(name).snsTopicArn(otherTopic).sourceType(sourceType).sourceIds(name)));
+                        otherSns.deleteTopic(request -> request.topicArn(otherTopic));
+                    }
                     redshift.deleteScheduledAction(request -> request.scheduledActionName(name));
                     assertThrows(SourceNotFoundException.class, () -> redshift.modifyEventSubscription(request -> request
                             .subscriptionName(name).sourceType(sourceType).sourceIds(name)));

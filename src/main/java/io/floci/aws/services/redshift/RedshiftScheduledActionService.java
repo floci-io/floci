@@ -82,7 +82,7 @@ public class RedshiftScheduledActionService implements Resettable {
     @PostConstruct
     void registerWithClusters() {
         redshift.onClusterRemoved(owned::removeOfCluster);
-        redshift.registerScheduledActionLookup(name -> owned.find(name).isPresent());
+        redshift.registerScheduledActionLookup(this::existsInRequestRegion);
     }
 
     // Observing startup builds this lazy bean at boot, so its removal listener and lookup are registered before
@@ -306,6 +306,12 @@ public class RedshiftScheduledActionService implements Resettable {
             recorded.setLastFailure(outcome.getLastFailure());
             actions.putAllAtomicallyForAccount(accountId, Map.of(key, recorded));
         }
+    }
+
+    private boolean existsInRequestRegion(String name) {
+        return owned.find(name)
+                .filter(action -> regionResolver.getRegion().equals(regionOf(regionResolver.getAccountId(), action)))
+                .isPresent();
     }
 
     /** The region of the target cluster, which its ARN and the role check are scoped to. */

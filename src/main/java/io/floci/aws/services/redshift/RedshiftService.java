@@ -1292,7 +1292,7 @@ public class RedshiftService implements ManagedSecretRotator {
         tagStores.put(resourceType, store);
     }
 
-    /** Registers the check for a scheduled action of a name in the request's account, which another service stores. */
+    /** Registers the check for a scheduled action in the request's account and region, which another service stores. */
     public void registerScheduledActionLookup(Predicate<String> exists) {
         scheduledActionExists = exists;
     }

@@ -71,7 +71,7 @@ come from the [AWS event catalog](https://docs.aws.amazon.com/redshift/latest/mg
 type. It does not advertise hardware failures, maintenance or other conditions Floci
 does not simulate. Security-group and scheduled-action source types are accepted as
 filters, but Floci does not generate events for those source types. A subscription can name
-the scheduled actions of the account in `SourceIds`; cluster security groups are not modeled.
+the scheduled actions of its Region in `SourceIds`; cluster security groups are not modeled.
 
 Use `CreateEventSubscription`, `ModifyEventSubscription`, `DescribeEventSubscriptions`
 and `DeleteEventSubscription` to manage SNS delivery. A subscription can filter source
