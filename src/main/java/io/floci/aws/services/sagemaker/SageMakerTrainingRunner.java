@@ -33,7 +33,6 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -208,20 +207,21 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         return !executor.isShutdown();
     }
 
+    /** The variables of the request, then the ones Floci sets, which keep their value when the request names one too. */
     private List<String> environment(TrainingJobResource job) {
-        List<String> env = new ArrayList<>();
-        env.add("TRAINING_JOB_NAME=" + job.trainingJobName);
-        env.add("TRAINING_JOB_ARN=" + job.trainingJobArn);
-        env.add("SAGEMAKER_REGION=" + job.region);
-        env.add("AWS_REGION=" + job.region);
-        env.add("AWS_DEFAULT_REGION=" + job.region);
-        env.add("AWS_ACCESS_KEY_ID=test");
-        env.add("AWS_SECRET_ACCESS_KEY=test");
-        env.add("AWS_SESSION_TOKEN=test");
+        Map<String, String> env = new LinkedHashMap<>(job.environment);
+        env.put("TRAINING_JOB_NAME", job.trainingJobName);
+        env.put("TRAINING_JOB_ARN", job.trainingJobArn);
+        env.put("SAGEMAKER_REGION", job.region);
+        env.put("AWS_REGION", job.region);
+        env.put("AWS_DEFAULT_REGION", job.region);
+        env.put("AWS_ACCESS_KEY_ID", "test");
+        env.put("AWS_SECRET_ACCESS_KEY", "test");
+        env.put("AWS_SESSION_TOKEN", "test");
         String endpoint = "http://" + resolveEndpointHostname() + ":" + config.port();
-        env.add("AWS_ENDPOINT_URL=" + endpoint);
-        env.add("FLOCI_ENDPOINT=" + endpoint);
-        return env;
+        env.put("AWS_ENDPOINT_URL", endpoint);
+        env.put("FLOCI_ENDPOINT", endpoint);
+        return env.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue()).toList();
     }
 
     private String resolveEndpointHostname() {

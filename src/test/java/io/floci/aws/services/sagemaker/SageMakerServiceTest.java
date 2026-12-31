@@ -8,12 +8,18 @@ import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigRes
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
+import io.floci.aws.testing.StorageTestBackends;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -379,6 +385,82 @@ class SageMakerServiceTest {
         assertEquals(0, byStatus.path("TrainingJobSummaries").size());
     }
 
+    @Test
+    void describeTrainingJobReturnsTheEnvironmentAfterAReload(@TempDir Path directory) throws Exception {
+        Path snapshot = directory.resolve("sagemaker-training-jobs.json");
+        TypeReference<Map<String, TrainingJobResource>> type = new TypeReference<>() {};
+        StorageBackend<String, TrainingJobResource> jobs =
+                StorageTestBackends.create("persistent", snapshot, null, type, 0);
+        SageMakerService service = service(jobs);
+        createTrainingJob(service, "with-env", "{\"MODE\":\"dev\",\"EMPTY\":\"\"}");
+        createTrainingJob(service, "without-env", "{}");
+        JsonNode environment = mapper.readTree("{\"MODE\":\"dev\",\"EMPTY\":\"\"}");
+        assertEquals(environment, describeTrainingJob(service, "with-env").path("Environment"));
+        StorageTestBackends.close(jobs);
+
+        StorageBackend<String, TrainingJobResource> reloaded =
+                StorageTestBackends.create("persistent", snapshot, null, type, 0);
+        reloaded.load();
+        SageMakerService restarted = service(reloaded);
+        assertEquals(environment, describeTrainingJob(restarted, "with-env").path("Environment"));
+        assertFalse(describeTrainingJob(restarted, "without-env").has("Environment"));
+    }
+
+    @Test
+    void createTrainingJobAcceptsAnEnvironmentAtItsLimits() throws Exception {
+        SageMakerService service = service();
+        ObjectNode environment = environmentOfSize(99);
+        environment.put("K".repeat(512), "v".repeat(512));
+        createTrainingJob(service, "at-the-limits", environment.toString());
+        assertEquals(environment, describeTrainingJob(service, "at-the-limits").path("Environment"));
+
+        createTrainingJob(service, "null-environment", "null");
+        assertFalse(describeTrainingJob(service, "null-environment").has("Environment"));
+    }
+
+    @Test
+    void createTrainingJobRejectsAnEnvironmentOutsideItsLimits() {
+        String tooLong = "k".repeat(513);
+        ObjectNode tooMany = environmentOfSize(101);
+        String tooManyText = tooMany.properties().stream()
+                .map(e -> e.getKey() + "=" + e.getValue().asString()).collect(Collectors.joining(", ", "{", "}"));
+        assertEnvironmentRefused(tooMany.toString(), environmentViolation(tooManyText,
+                "Member must have length less than or equal to 100"));
+        String keyRules = "Map keys must satisfy constraint: [Member must have length less than or equal to 512, "
+                + "Member must have length greater than or equal to 0, "
+                + "Member must satisfy regular expression pattern: [a-zA-Z_][a-zA-Z0-9_]*]";
+        assertEnvironmentRefused("{\"MY-MODE\":\"dev\"}", environmentViolation("{MY-MODE=dev}", keyRules));
+        assertEnvironmentRefused("{\"" + tooLong + "\":\"dev\"}",
+                environmentViolation("{" + tooLong + "=dev}", keyRules));
+        assertEnvironmentRefused("{\"MODE\":\"" + tooLong + "\"}", environmentViolation("{MODE=" + tooLong + "}",
+                "Map value must satisfy constraint: [Member must have length less than or equal to 512, "
+                        + "Member must have length greater than or equal to 0, "
+                        + "Member must satisfy regular expression pattern: [\\S\\s]*, "
+                        + "Member must not be null]"));
+    }
+
+    private void assertEnvironmentRefused(String environment, String message) {
+        SageMakerService service = service();
+        AwsException refused = assertThrows(AwsException.class,
+                () -> createTrainingJob(service, "refused", environment));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+        assertThrows(AwsException.class, () -> describeTrainingJob(service, "refused"));
+    }
+
+    private static String environmentViolation(String environment, String constraint) {
+        return "1 validation error detected: Value '" + environment
+                + "' at 'environment' failed to satisfy constraint: " + constraint;
+    }
+
+    private ObjectNode environmentOfSize(int size) {
+        ObjectNode environment = mapper.createObjectNode();
+        for (int i = 0; i < size; i++) {
+            environment.put("KEY_" + i, "value");
+        }
+        return environment;
+    }
+
 
     @Test
     void s3UriParsingCoversPrefixesAndValidation() {
@@ -719,15 +801,27 @@ class SageMakerServiceTest {
     }
 
     private String describeStatus(SageMakerService service, String name) throws Exception {
-        return service.describeTrainingJob(mapper.readTree("{\"TrainingJobName\":\"" + name + "\"}"), "us-east-1")
-                .path("TrainingJobStatus").asString();
+        return describeTrainingJob(service, name).path("TrainingJobStatus").asString();
+    }
+
+    private JsonNode describeTrainingJob(SageMakerService service, String name) throws Exception {
+        return service.describeTrainingJob(mapper.readTree("{\"TrainingJobName\":\"" + name + "\"}"), "us-east-1");
+    }
+
+    private void createTrainingJob(SageMakerService service, String name, String environment) throws Exception {
+        service.createTrainingJob(mapper.readTree("""
+                {"TrainingJobName":"%s",
+                 "AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
+                 "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"},
+                 "Environment":%s}
+                """.formatted(name, environment)), "us-east-1");
     }
 
     private SageMakerService service() {
         return service(new InMemoryStorage<String, TrainingJobResource>());
     }
 
-    private SageMakerService service(InMemoryStorage<String, TrainingJobResource> trainingJobs) {
+    private SageMakerService service(StorageBackend<String, TrainingJobResource> trainingJobs) {
         return new SageMakerService(new InMemoryStorage<String, ModelResource>(),
                 new InMemoryStorage<String, EndpointConfigResource>(),
                 new InMemoryStorage<String, EndpointResource>(),
