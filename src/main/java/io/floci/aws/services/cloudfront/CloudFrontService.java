@@ -8,6 +8,7 @@ import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CloudFrontEdgeDomain;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -1103,7 +1104,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (host == null || host.isBlank()) {
             return null;
         }
-        String hostname = stripPort(host);
+        String hostname = RequestHost.withoutPort(host);
         // Every request gets here once a distribution exists, so this lookup avoids copying strings.
         String rawPrefix = AccountAwareStorageBackend.rawKey(distStore.accountId(), "");
         List<Distribution> distributions = distStore.scanRaw(rawKey -> rawKey.startsWith(rawPrefix)).stream()
@@ -1335,17 +1336,6 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         // marketing.product.example.com. AWS is explicit that names at a level higher or lower
         // than the wildcard are not covered.
         return hostname.lastIndexOf('.', hostname.length() - suffix.length() - 1) < 0;
-    }
-
-    private static String stripPort(String host) {
-        int colon = host.lastIndexOf(':');
-        if (colon > 0) {
-            String maybePort = host.substring(colon + 1);
-            if (!maybePort.isEmpty() && maybePort.chars().allMatch(Character::isDigit)) {
-                return host.substring(0, colon);
-            }
-        }
-        return host;
     }
 
     // ── Connection groups ─────────────────────────────────────────────────────
@@ -2492,9 +2482,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── Invalidations ─────────────────────────────────────────────────────────
 
-    public synchronized Invalidation createInvalidation(String distributionId, Invalidation inv) {
+    public synchronized Invalidation createInvalidation(String distributionId, Supplier<Invalidation> readBatch) {
         getDistribution(distributionId);
-        return appendInvalidation(invalidationStore, distributionId, inv);
+        return appendInvalidation(invalidationStore, distributionId, readBatch.get());
     }
 
     /**
@@ -3255,6 +3245,14 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return oaiStore.get(id).orElseThrow(CloudFrontErrors::noSuchCloudFrontOriginAccessIdentity);
     }
 
+    /**
+     * Whether an origin access identity of {@code id} exists in any account: the principal a bucket policy names one
+     * by carries no account, and S3 resolves it against CloudFront.
+     */
+    public boolean holdsCloudFrontOriginAccessIdentity(String id) {
+        return AccountAwareStorageBackend.entryInAnyAccount(oaiStore, accountId, id, identity -> true).isPresent();
+    }
+
     public synchronized CloudFrontOriginAccessIdentity updateCloudFrontOriginAccessIdentity(
             String id, String ifMatch, CloudFrontOriginAccessIdentity updated) {
         CloudFrontOriginAccessIdentity existing = getCloudFrontOriginAccessIdentity(id);
@@ -3355,7 +3353,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
      */
     private static Pattern lambdaOriginHost(EmulatorConfig config) {
         String authority = URI.create(config.effectiveBaseUrl()).getAuthority();
-        String flociHost = Pattern.quote(authority.replaceFirst(":\\d+$", "")) + "(?::\\d+)?";
+        String flociHost = Pattern.quote(RequestHost.withoutPort(authority)) + "(?::\\d+)?";
         return Pattern.compile(".+\\.(lambda-web|lambda-url)\\.(global|[a-z]{2,4}-[a-z-]+-\\d+)\\.(?:on\\.aws|"
                 + flociHost + ")");
     }

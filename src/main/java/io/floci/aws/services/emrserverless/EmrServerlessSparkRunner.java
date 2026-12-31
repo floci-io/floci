@@ -13,7 +13,6 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLaunches;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
@@ -22,14 +21,15 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
-import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.LabelAliases;
+import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -93,16 +93,24 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // Where a run's secret, which its master, workers and driver share, comes from.
     private static final SecureRandom SECRETS = new SecureRandom();
     private static final String SPARK_SUBMIT = "/usr/lib/spark/bin/spark-submit";
+    // The Docker network mode of a container in another's network namespace, the other's id or name following.
+    private static final String CONTAINER_NETWORK_PREFIX = "container:";
     private static final String HIVE = "/usr/bin/hive";
     // hive's option for a setting, and its single-dash form.
     private static final String HIVECONF_OPTION = "--hiveconf";
     private static final String HIVECONF_SHORT_OPTION = "-hiveconf";
     private static final String SPARK_DEFAULTS_VARIABLE = "FLOCI_SPARK_DEFAULTS";
+    /**
+     * What a command's copy of its Hadoop configuration names the image's own site file by, ahead of its name, which
+     * the file Floci writes in its place takes in through Hadoop's XInclude by that name, relative to the folder.
+     */
+    public static final String ORIGINAL_SITE_PREFIX = "floci-original-";
     private static final String HADOOP_SITE_VARIABLE = "FLOCI_HADOOP_SITE";
     private static final String SPARK_LOG4J2_VARIABLE = "FLOCI_SPARK_LOG4J2";
     private static final String MAPRED_SITE_VARIABLE = "FLOCI_MAPRED_SITE";
     // The copies of a block a cluster's core nodes keep, as an hdfs-site.xml property: there, as the image's own says two
-    // and a Hadoop client reads hdfs-site.xml after core-site.xml.
+    // and a Hadoop client reads hdfs-site.xml after core-site.xml; and the properties its primary node's daemons take
+    // from its security configuration (Storage#hdfsSite), which its HDFS's clients need too.
     private static final String HDFS_SITE_VARIABLE = "FLOCI_HDFS_SITE";
     // Where a step on its cluster's YARN finds the ResourceManager, as a yarn-site.xml property, a Hadoop client reading
     // yarn-site.xml after core-site.xml.
@@ -112,6 +120,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // The folder of a step's image holding the Hadoop its cluster's nodes run from, which its hadoop command runs from
     // on YARN, as the MapReduce home the local job runner uses has no YARN client to speak of.
     private static final String HADOOP_ROOT_VARIABLE = "FLOCI_HADOOP_ROOT";
+    // Where a step on YARN finds the hadoop command of the nodes' Hadoop (see HADOOP_CONF_SETUP).
+    private static final String YARN_HADOOP_BIN = "/tmp/floci-hadoop/bin";
     /**
      * S3A's AWS SDK, in the folder a release keeps it in or in the jar the others keep it in, each harmless where it is
      * not.
@@ -130,11 +140,27 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // The port of a cluster's NameNode, HDFS's own default, which hdfs:// paths and those without a scheme
     // ("hdfs:// (or no prefix)") reach through the cluster's primary node.
     private static final int HDFS_PORT = 8020;
-    /** The ports of a cluster's MapReduce JobHistory server on its primary node, Hadoop's own defaults. */
+    /**
+     * The ports of a cluster's MapReduce JobHistory server on its primary node, Hadoop's own defaults: its RPC one, its
+     * web server's HTTP one, and its HTTPS one, where it serves HTTPS, "19890" (Management Guide, "Understanding
+     * in-transit encryption").
+     */
     public static final int JOB_HISTORY_PORT = 10020;
     public static final int JOB_HISTORY_WEB_PORT = 19888;
-    /** A cluster's Spark History Server's port, "Spark HistoryServer | http://master-public-dns-name:18080/". */
+    public static final int JOB_HISTORY_HTTPS_PORT = 19890;
+    /**
+     * The web ports of a cluster's ResourceManager and YARN timeline server on its primary node, Hadoop's own HTTP
+     * ones, which their HTTPS addresses take where they serve HTTPS, as "Understanding in-transit encryption" lists
+     * them for TLS (EmrService#YARN_HTTP_POLICY).
+     */
+    public static final int RESOURCE_MANAGER_WEB_PORT = 8088;
+    public static final int TIMELINE_WEB_PORT = 8188;
+    /**
+     * A cluster's Spark History Server's port, "Spark HistoryServer | http://master-public-dns-name:18080/", and its
+     * HTTPS one, where it serves HTTPS, "18480" (Management Guide, "Understanding in-transit encryption").
+     */
     public static final int SPARK_HISTORY_WEB_PORT = 18080;
+    public static final int SPARK_HISTORY_HTTPS_PORT = 18480;
     /**
      * Where a cluster's Spark applications keep their event logs, which its Spark History Server reads: "By default,
      * Amazon EMR stores event logs in the /var/log/spark/apps directory of HDFS".
@@ -303,11 +329,10 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             "  site() {",
             "    include=",
             "    if [ -f \"$hadoop_conf/$1\" ]; then",
-            "      mv \"$hadoop_conf/$1\" \"$hadoop_conf/floci-original-$1\"",
-            "      include=\"<xi:include href=\\\"floci-original-$1\\\"/>\"",
+            "      mv \"$hadoop_conf/$1\" \"$hadoop_conf/" + ORIGINAL_SITE_PREFIX + "$1\"",
+            "      include=\"<xi:include href=\\\"" + ORIGINAL_SITE_PREFIX + "$1\\\"/>\"",
             "    fi",
-            "    printf '%s\\n' '<configuration xmlns:xi=\"http://www.w3.org/2001/XInclude\">' \"$include\" \"$2\""
-                    + " '</configuration>' > \"$hadoop_conf/$1\"",
+            "    " + siteFile("\"$include\"", "\"$2\"", "\"$hadoop_conf/$1\""),
             "  }",
             "  site core-site.xml \"$" + HADOOP_SITE_VARIABLE + "\"",
             "  site mapred-site.xml \"$" + MAPRED_SITE_VARIABLE + "\"",
@@ -346,19 +371,24 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             "  export HADOOP_MAPRED_HOME=\"${HADOOP_MAPRED_HOME:-" + MAPRED_HOME + "}\"",
             "  export HADOOP_YARN_HOME=\"${HADOOP_YARN_HOME:-/usr/lib/hadoop}\"",
             // On YARN the hadoop command, and so hadoop-streaming and hdfs dfs, runs from the nodes' Hadoop, its homes
-            // set for it alone, so a spark-submit in the same step keeps the Hadoop the release gives Spark.
+            // set for it alone, so a spark-submit in the same step keeps the Hadoop the release gives Spark. Hive's
+            // launcher, which beeline's is too, takes Hadoop's home from the folder above the first hadoop on the PATH,
+            // and runs that home's bin/hadoop, so the command is in a bin folder of its own (YARN_HADOOP_BIN).
             "  if [ -n \"${" + HADOOP_ROOT_VARIABLE + ":-}\" ]; then",
             "    r=$" + HADOOP_ROOT_VARIABLE,
+            "    mkdir -p " + YARN_HADOOP_BIN,
             "    printf '%s\\n' '#!/bin/bash'"
                     + " \"export HADOOP_HOME=$r/hadoop HADOOP_COMMON_HOME=$r/hadoop"
                     + " HADOOP_LIBEXEC_DIR=$r/hadoop/libexec HADOOP_HDFS_HOME=$r/hadoop-hdfs"
                     + " HADOOP_MAPRED_HOME=$r/hadoop-mapreduce HADOOP_YARN_HOME=$r/hadoop-yarn\""
                     + " 'export HADOOP_CLASSPATH=\"${HADOOP_CLASSPATH:-}:" + String.join(":", AWS_SDK_JARS) + "\"'"
-                    + " \"exec $r/hadoop/bin/hadoop \\\"\\$@\\\"\" > /tmp/floci-bin/hadoop",
+                    + " \"exec $r/hadoop/bin/hadoop \\\"\\$@\\\"\" > " + YARN_HADOOP_BIN + "/hadoop",
             "    printf '%s\\n' '#!/bin/bash'"
-                    + " \"exec /tmp/floci-bin/hadoop jar $r/hadoop-mapreduce/hadoop-streaming.jar \\\"\\$@\\\"\""
+                    + " \"exec " + YARN_HADOOP_BIN + "/hadoop jar $r/hadoop-mapreduce/hadoop-streaming.jar"
+                    + " \\\"\\$@\\\"\""
                     + " > /tmp/floci-bin/hadoop-streaming",
-            "    chmod +x /tmp/floci-bin/hadoop /tmp/floci-bin/hadoop-streaming",
+            "    chmod +x " + YARN_HADOOP_BIN + "/hadoop /tmp/floci-bin/hadoop-streaming",
+            "    export PATH=\"" + YARN_HADOOP_BIN + ":$PATH\"",
             "  fi",
             "fi");
     /**
@@ -449,6 +479,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                     + " -e '/^spark\\.submit\\.customResourceManager/d' \"$conf/spark-defaults.conf\"",
             "printf '\\n%s\\n' \"$" + SPARK_DEFAULTS_VARIABLE + "\" >> \"$conf/spark-defaults.conf\""),
             HADOOP_CONF_SETUP, PIG_CONF_SETUP, HBASE_CONF_SETUP, FLINK_CONF_SETUP);
+    // What a copy of the certificate files of a run's cluster is, in the message of its failure.
+    private static final String CLUSTER_CERTIFICATES = "the certificates of the cluster";
     // The archives a driver needs in its working directory are put in this folder of its container, each in a
     // numbered folder of its own, which the copy creates.
     private static final String ARCHIVES_FOLDER = "/tmp/floci-archives";
@@ -507,8 +539,29 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // output and error.
     private static final List<String> HIVE_ENVIRONMENT = List.of("LOGS_DIR=/tmp/floci-hive-logs");
     private static final String HIVE_SCRATCH_VARIABLE = "FLOCI_HIVE_SCRATCH";
+    // Set for a Hive job that listens on a port: its settings as site properties (see HIVE_WRAPPER).
+    private static final String HIVE_SITE_VARIABLE = "FLOCI_HIVE_SITE";
+    // The copy of Hive's configuration whose hive-site.xml and tez-site.xml have them.
+    private static final String HIVE_CONF = "/tmp/floci-hive-conf";
     // Set for a Hive step on a cluster, whose shell commands (Hive's "!") find the sudo a step has (see SUDO).
     private static final String CLUSTER_STEP_VARIABLE = "FLOCI_CLUSTER_STEP";
+    /**
+     * The Hadoop configuration of an image, which a run on an EMR cluster with in-transit encryption finds the
+     * ssl-server.xml and ssl-client.xml of its nodes' certificates in, where EMR's users read them ({@link
+     * Storage#certificates}).
+     */
+    public static final String HADOOP_CONF = "/etc/hadoop/conf";
+    /**
+     * EMR's folder of a node's key stores and the ssl-server.xml and ssl-client.xml naming them, which a run on a
+     * cluster with in-transit encryption holds too ({@link Storage#certificates}), both files always together.
+     */
+    public static final String SECURITY_CONF = "/usr/share/aws/emr/security/conf";
+    /**
+     * The file in {@link #SECURITY_CONF} of the key store settings a cluster's Hive serves and reaches TLS with, its
+     * HiveServer2's and its metastore's, and the trust store the metastore's clients take, a Hadoop {@code *-site.xml},
+     * which the hive-site.xml of a Hive on the cluster includes where its run holds it.
+     */
+    public static final String HIVE_SSL_SITE = SECURITY_CONF + "/hive-ssl.xml";
     /**
      * Where an EMR cluster's image with Hive keeps its Hive image's Hadoop configuration, which puts Tez on the class
      * path, apart from the one its other steps' Hadoop reads; Hive runs with it where an image has it.
@@ -538,8 +591,14 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // the root of the container for one; so the container starts as root, makes that path its user's, then runs hive
     // as that user, in that user's home, as a Spark image's working directory is: Tez in local mode puts each task's
     // files in the working directory, and the Hive image names none, which leaves the root. In an EMR cluster's image
-    // with Hive, Hive reads its own Hadoop configuration (HIVE_HADOOP_CONF), and a step on a cluster finds SUDO and AWS
-    // first on its PATH, as a Spark step does.
+    // with Hive, Hive reads its own Hadoop configuration (HIVE_HADOOP_CONF), with the ssl-server.xml and ssl-client.xml
+    // of the cluster's certificates where its run holds them (Storage#certificates), and a step on a cluster finds SUDO
+    // and AWS first on its PATH, as a Spark step does. A job with HIVE_SITE_VARIABLE set, or whose run holds the TLS
+    // settings of a cluster's Hive (HIVE_SSL_SITE), reads a copy of Hive's configuration whose hive-site.xml has its
+    // properties after the image's, which it includes by its absolute path, and after those TLS settings where its run
+    // holds them, and whose tez-site.xml has them after Tez's: Hive's configuration folder comes first on its class
+    // path, so that file is the one Tez reads, last, over the session's settings from hive-site.xml, where a
+    // --hiveconf's would stay.
     private static final String HIVE_WRAPPER = String.join("\n",
             "host=$(hostname)",
             "export CLIENT_AM_BIND_ADDRESS=0.0.0.0 TASK_AM_BIND_ADDRESS=0.0.0.0 SHUFFLE_BIND_ADDRESS=0.0.0.0",
@@ -548,7 +607,14 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             "  mkdir -p \"$" + HIVE_SCRATCH_VARIABLE + "\" && chown " + IMAGE_USER + ":" + IMAGE_USER + " \"$"
                     + HIVE_SCRATCH_VARIABLE + "\" || exit",
             "fi",
-            "if [ -d " + HIVE_HADOOP_CONF + " ]; then export HADOOP_CONF_DIR=" + HIVE_HADOOP_CONF + "; fi",
+            "if [ -d " + HIVE_HADOOP_CONF + " ]; then",
+            "  [ ! -f " + SECURITY_CONF + "/ssl-server.xml ] || cp " + SECURITY_CONF + "/ssl-server.xml "
+                    + SECURITY_CONF + "/ssl-client.xml " + HIVE_HADOOP_CONF + " || exit",
+            "  export HADOOP_CONF_DIR=" + HIVE_HADOOP_CONF,
+            "fi",
+            "if [ -n \"${" + HIVE_SITE_VARIABLE + ":-}\" ] || [ -f " + HIVE_SSL_SITE + " ]; then",
+            hiveConfCopy("  ", HIVE_CONF, "\"$" + HIVE_SITE_VARIABLE + "\""),
+            "fi",
             "if [ -n \"${" + CLUSTER_STEP_VARIABLE + ":-}\" ]; then",
             "  mkdir -p /tmp/floci-bin || exit",
             "  " + WRAPPERS,
@@ -626,6 +692,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         Closeable logHandle = null;
         SparkExecutors executors = null;
         SparkExecutors.Capacity capacity = null;
+        // The id of the container of the primary node it runs on, where it runs on one.
+        String primaryNode = null;
         try {
             // A cancel before the run was in launches had nothing to stop, so it is read here.
             if (progress.cancelled()) {
@@ -638,15 +706,18 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             // The deployment that started the driver, which removeLeftoverDrivers() goes by.
             labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
             // A step on its cluster's YARN, whose executors run on the primary node, reaches Floci at Floci's address on
-            // the cluster's network, which its container joins too, and its executors get its AWS environment.
+            // the cluster's network, which its container joins too, and its executors get its AWS environment. A run on
+            // the primary node, and its driver too, reaches it as the node does, with the node's resolver.
             boolean onYarn = onYarn(job);
-            String endpoint = onYarn ? job.storage().flociEndpoint() : awsEnv.flociEndpoint();
+            String endpoint = onPrimaryNode(job) ? job.storage().primaryNode().flociEndpoint()
+                    : onYarn ? job.storage().flociEndpoint() : awsEnv.flociEndpoint();
             List<String> executorEnvironment = onYarn
                     ? awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), endpoint, credentials, job.accountId())
                     : List.of();
             List<Archive> archives = archives(job);
-            List<String> awsEnvironment = awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), credentials,
-                    job.accountId());
+            List<String> awsEnvironment = onPrimaryNode(job)
+                    ? awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), endpoint, credentials, job.accountId())
+                    : awsEnv.sdkBaselineEnv(job.region(), Optional.empty(), credentials, job.accountId());
             // Pulled, when it is not the driver's, before the driver starts rather than while it waits for executors.
             String executorImage = job.executors() != null ? executorImage(job, progress) : null;
             String secret = job.executors() != null ? newSecret() : null;
@@ -663,8 +734,16 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 entrypoint.addAll(job.command() != null ? job.command() : List.of(HIVE));
                 container.withUser("root")
                         .withEntrypoint(entrypoint)
-                        .withCmd(hive)
                         .withEnv(HIVE_ENVIRONMENT);
+                // Hive's CLI applies each --hiveconf to its session; HiveServer2, which a job listening on a port is,
+                // makes only Hive's own of them (HiveConf's ConfVars) its sessions', so it gets them in hive-site.xml,
+                // which its sessions read, as on EMR, whose hive-site classification is in that file, and in the
+                // tez-site.xml its sessions' Tez reads.
+                if (job.listenPort() > 0) {
+                    container.withEnv(HIVE_SITE_VARIABLE, hiveSite(hive)).withCmd(List.of());
+                } else {
+                    container.withCmd(hive);
+                }
                 if (job.storage() != null) {
                     container.withEnv(CLUSTER_STEP_VARIABLE, "1");
                 }
@@ -702,8 +781,9 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                         .withNamedVolume(job.storage().mnt(), "/mnt")
                         .withNamedVolume(job.storage().metricsCollector(), Storage.METRICS_COLLECTOR)
                         .withEnv(INSTANCE_ROLE_VARIABLE, "MASTER");
-                // The primary node's name leads to its HDFS, as the cluster's DNS resolves it.
-                if (job.storage().hdfsHost() != null) {
+                // The primary node's name leads to its HDFS, as the cluster's DNS resolves it; on the node, the hosts
+                // file the node's containers share has it already.
+                if (job.storage().hdfsHost() != null && !onPrimaryNode(job)) {
                     container.withExtraHost(job.storage().hdfsHost(), job.storage().hdfsAddress());
                 }
             }
@@ -713,8 +793,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                         .withEnv(MAPRED_SITE_VARIABLE, mapredSite(job, executorEnvironment));
                 if (onYarn) {
                     container.withEnv(HADOOP_ROOT_VARIABLE, hadoopRoot(job))
-                            .withEnv(YARN_SITE_VARIABLE, siteProperty("yarn.resourcemanager.hostname",
-                                    job.storage().resourceManager()));
+                            .withEnv(YARN_SITE_VARIABLE, yarnSite(job));
                 }
                 if (job.command() != null) {
                     container.withEnv(TEZ_SITE_VARIABLE, tezSite(job, executorEnvironment));
@@ -725,9 +804,13 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                                         Optional.of(instance), job.accountId())));
                     }
                 }
-                if (job.storage() != null && job.storage().replication() > 0) {
-                    container.withEnv(HDFS_SITE_VARIABLE, siteProperty("dfs.replication",
-                            String.valueOf(job.storage().replication())));
+                Map<String, String> hdfsSite = new LinkedHashMap<>();
+                if (job.storage().replication() > 0) {
+                    hdfsSite.put("dfs.replication", String.valueOf(job.storage().replication()));
+                }
+                hdfsSite.putAll(job.storage().hdfsSite());
+                if (!hdfsSite.isEmpty()) {
+                    container.withEnv(HDFS_SITE_VARIABLE, siteProperties(hdfsSite));
                 }
                 if (!job.hadoopLog4j().isEmpty()) {
                     container.withEnv(HADOOP_LOG4J_VARIABLE, hadoopLog4jFile(job));
@@ -736,8 +819,9 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                     container.withEnv(HADOOP_ENV_VARIABLE, hadoopEnvFile(job));
                 }
             }
-            if (job.listenPort() > 0) {
-                // Reached through Floci alone, so published on the host's loopback interface only.
+            if (job.listenPort() > 0 && !onPrimaryNode(job)) {
+                // Reached through Floci alone, so published on the host's loopback interface only; on the primary
+                // node, the node publishes it (ClusterStorage.Yarn#serverPorts).
                 container.withLoopbackPortBinding(job.listenPort(), 0);
             }
             if (servesDriverUi(job)) {
@@ -752,10 +836,24 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                     container.withNamedVolume(volume, EmrServerlessHistories.EVENT_LOGS);
                 }
             }
+            // The primary node's container by its id, which one started again in its place does not have; one that has
+            // stopped already stops the run, as awaitEnd does, so that it starts again with the node in its place.
+            if (onPrimaryNode(job)) {
+                primaryNode = runningContainer(job.storage().primaryNode().container());
+                if (primaryNode == null) {
+                    return primaryNodeStopped(job);
+                }
+            }
+            if (primaryNode != null) {
+                // In the node's network namespace, whose network, names and published ports it shares, so it takes
+                // none of its own, which Docker refuses there.
+                container.withNetworkMode(CONTAINER_NETWORK_PREFIX + primaryNode);
+            } else {
+                container.withDockerNetwork(Optional.ofNullable(job.dockerNetwork()))
+                        .withHostDockerInternalOnLinux()
+                        .withEmbeddedDns();
+            }
             ContainerSpec spec = container
-                    .withDockerNetwork(Optional.ofNullable(job.dockerNetwork()))
-                    .withHostDockerInternalOnLinux()
-                    .withEmbeddedDns()
                     .withLogRotation()
                     .withLabels(labels)
                     .withJavaTrustStore()
@@ -768,10 +866,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             // the driver at the name its container has on it.
             // With an address there, the cluster's instance metadata relay answers it as the cluster's primary node; a
             // cluster that runs no HDFS still has that network, for its metadata.
-            if (onYarn) {
+            // On the primary node it is on the node's networks already.
+            if (onYarn && !onPrimaryNode(job)) {
                 lifecycleManager.ensureConnected(containerId, job.storage().hdfsNetwork(), driverHost(job),
                         job.storage().metadataAddress());
-            } else if (job.storage() != null && job.storage().hdfsNetwork() != null) {
+            } else if (!onPrimaryNode(job) && job.storage() != null && job.storage().hdfsNetwork() != null) {
                 lifecycleManager.connectToNetwork(containerId, job.storage().hdfsNetwork(),
                         job.storage().metadataAddress());
             }
@@ -779,6 +878,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             // in is read now, before the driver starts; one before an archive or while it streams in puts in no
             // more of them.
             BooleanSupplier stopped = () -> launch.stopRequested() || progress.cancelled();
+            // A run on an EMR cluster holds the certificate files of its nodes, as on EMR it runs on the primary node.
+            if (!stopped.getAsBoolean() && job.storage() != null && job.storage().certificates() != null) {
+                RetryingTarCopier.copyStreamed(lifecycleManager.getDockerClient(), containerId, "/",
+                        CLUSTER_CERTIFICATES, job.storage().certificates());
+            }
             putArchives(job, archives, containerId, stopped);
             if (stopped.getAsBoolean()) {
                 return Outcome.halted();
@@ -793,7 +897,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             }
             progress.started();
             if (job.listenPort() > 0) {
-                ContainerLifecycleManager.EndpointInfo listening = info.getEndpoint(job.listenPort());
+                // On the primary node, at the node's own binding of the port, preferring its address on its cluster's
+                // network.
+                ContainerLifecycleManager.EndpointInfo listening = primaryNode != null
+                        ? lifecycleManager.resolveEndpoint(primaryNode, job.listenPort(), job.storage().hdfsNetwork())
+                        : info.getEndpoint(job.listenPort());
                 progress.listening(listening.host(), listening.port());
             }
             if (job.executors() != null) {
@@ -804,7 +912,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                                 awsEnvironment, labels),
                         capacity, System::nanoTime);
             }
-            Outcome outcome = awaitEnd(containerId, job, launch, progress, executors);
+            Outcome outcome = awaitEnd(containerId, job, launch, progress, executors, primaryNode);
             writeLogs(job, launch);
             return outcome;
         } catch (InterruptedException e) {
@@ -815,6 +923,10 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             if (launch.stopRequested()) {
                 // A reset removed the driver while it was being watched.
                 return Outcome.halted();
+            }
+            if (stopped(primaryNode)) {
+                // Its primary node stopped as it started, which Docker then refused to start it in.
+                return primaryNodeStopped(job);
             }
             LOG.warnv(e, "Spark run {0} of {1} could not run", job.runId(), job.service());
             return Outcome.couldNotStart(e.getMessage());
@@ -1122,7 +1234,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
 
     // Whether a container on the network has an address of its own, rather than the host's or another container's.
     private static boolean ownNetwork(String network) {
-        return !"host".equals(network) && (network == null || !network.startsWith("container:"));
+        return !"host".equals(network) && (network == null || !network.startsWith(CONTAINER_NETWORK_PREFIX));
     }
 
     private static String newSecret() {
@@ -1393,6 +1505,23 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return arguments;
     }
 
+    /**
+     * The {@code --hiveconf name=value} settings of {@code hiveArguments}, which has nothing else, as {@code
+     * hive-site.xml} properties, in their order, a later one winning, as a later {@code --hiveconf} does.
+     */
+    static String hiveSite(List<String> hiveArguments) {
+        List<String> properties = new ArrayList<>();
+        for (int i = 0; i < hiveArguments.size(); i += 2) {
+            String setting = i + 1 < hiveArguments.size() ? hiveArguments.get(i + 1) : "";
+            int equals = setting.indexOf('=');
+            if (!HIVECONF_OPTION.equals(hiveArguments.get(i)) || equals < 1) {
+                throw new IllegalArgumentException("Not a --hiveconf setting at " + i + ": " + hiveArguments);
+            }
+            properties.add(siteProperty(setting.substring(0, equals), setting.substring(equals + 1)));
+        }
+        return String.join("\n", properties);
+    }
+
     /** Each of {@code properties} as {@code hive}'s {@code --hiveconf name=value}, in their order. */
     public static List<String> hiveSettings(Map<String, String> properties) {
         List<String> arguments = new ArrayList<>();
@@ -1509,7 +1638,27 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 new SparkSetting("yarn.app.mapreduce.am.resource.mb", "1024"),
                 new SparkSetting("mapreduce.map.memory.mb", "768"),
                 new SparkSetting("mapreduce.reduce.memory.mb", "768"),
-                jobHistory(job), jobHistoryWeb(job));
+                jobHistory(job), jobHistoryWeb(job), jobHistoryHttps(job));
+    }
+
+    /**
+     * The {@code yarn-site.xml} properties a step's YARN clients get on its cluster: its ResourceManager, on the
+     * primary node, with its web server's HTTPS address as the nodes have it, which a job's application master gives
+     * as its web proxy's where the cluster's YARN serves HTTPS, then those its security configuration gave the
+     * cluster ({@link Storage#yarnSite}), which its jobs' application masters take as the nodes' daemons do.
+     */
+    static String yarnSite(Job job) {
+        return siteProperties(yarnProperties(job));
+    }
+
+    // The properties of yarnSite, which a Hive query's client gets as settings of its own.
+    private static Map<String, String> yarnProperties(Job job) {
+        String resourceManager = job.storage().resourceManager();
+        Map<String, String> site = new LinkedHashMap<>();
+        site.put("yarn.resourcemanager.hostname", resourceManager);
+        site.put(HttpsAddress.RESOURCE_MANAGER.property(), HttpsAddress.RESOURCE_MANAGER.on(resourceManager));
+        site.putAll(job.storage().yarnSite());
+        return site;
     }
 
     // The cluster's MapReduce JobHistory server on its primary node, which a MapReduce job's client asks about it once
@@ -1522,6 +1671,12 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     private static SparkSetting jobHistoryWeb(Job job) {
         return new SparkSetting("mapreduce.jobhistory.webapp.address",
                 job.storage().resourceManager() + ":" + JOB_HISTORY_WEB_PORT);
+    }
+
+    // The HTTPS address of its web pages, which a job's links take where it serves HTTPS.
+    private static SparkSetting jobHistoryHttps(Job job) {
+        return new SparkSetting(HttpsAddress.JOB_HISTORY.property(),
+                HttpsAddress.JOB_HISTORY.on(job.storage().resourceManager()));
     }
 
     /**
@@ -1543,27 +1698,45 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     }
 
     // Hive's Tez on the cluster's YARN, sized as its tasks are by Hive's own settings: a task's two virtual cores never
-    // match the one YARN's default scheduler grants, so Tez would give each container back. A query that runs MapReduce
+    // match the one YARN's default scheduler grants, so Tez would give each container back. Its YARN clients take the
+    // properties a Spark step's yarn-site.xml has (yarnSite), its cluster's YARN's HTTP policy among them, as does its
+    // Tez application master, which runs on its client's settings, so that it logs its DAGs to the timeline server
+    // over HTTPS where that serves HTTPS alone. Its Tez shuffles through Tez's own handler where the cluster's
+    // NodeManagers serve it (Storage#tezShuffle), as Hive's does on EMR from emr-6.11.0, over HTTP, rather than through
+    // MapReduce's, which serves its shuffle over TLS alone on a cluster that encrypts it. A query that runs MapReduce
     // instead, its hive.execution.engine set to mr, asks the cluster's JobHistory server about its jobs.
     private static List<SparkSetting> hiveOnYarnSettings(Job job, List<String> executorEnvironment) {
         String root = hadoopRoot(job);
         List<SparkSetting> settings = new ArrayList<>(tezOnYarnSettings(job, executorEnvironment,
                 List.of(root + "/hive/lib/hive-exec.jar"), "HIVE_HOME=" + root + "/hive"));
+        yarnProperties(job).forEach((name, value) -> settings.add(new SparkSetting(name, value)));
+        if (job.storage().tezShuffle() != null) {
+            settings.add(new SparkSetting("tez.am.shuffle.auxiliary-service.id", job.storage().tezShuffle()));
+        }
         settings.add(new SparkSetting("hive.tez.container.size", "768"));
         settings.add(new SparkSetting("hive.tez.cpu.vcores", "1"));
         settings.add(jobHistory(job));
         settings.add(jobHistoryWeb(job));
+        settings.add(jobHistoryHttps(job));
         return settings;
     }
 
     // Tez on the cluster's YARN, its containers given classPath, then Tez's and Hadoop's jars, and variables, then
     // TEZ_HOME. The image's tez-site.xml names EMR Serverless's own plugins, whose stock counterparts are in the same
     // jars, named here as Tez's own defaults are; its port ranges and addresses are placeholders EMR Serverless fills,
-    // and its compression needs a native library the image lacks. An application master says where it is by
+    // and its compression needs a native library the image lacks. Its DAG recovery path is a folder of the container's
+    // own, file:///tmp/tez-am-data-recovery, as each EMR Serverless application master has a host to itself, which
+    // every application master on a cluster's node would share, the second to start failing its recovery ("File
+    // already exists") and ending its session once its DAG ends; the image's Tez reads an empty one as Tez's own, a
+    // folder in the application's staging folder. An application master says where it is by
     // ${env.NM_HOST}, which is left for its own node to fill in: the settings are read on the step's side first, and
-    // $NM_HOST or an env of the step's would be filled in there. Where the cluster's primary node runs the YARN
-    // timeline server, the application master logs its DAGs there, through the timeline server's REST interface, which
-    // the Tez UI reads.
+    // $NM_HOST or an env of the step's would be filled in there. Its containers read the node's Hadoop configuration
+    // too, as the image's tez-site.xml has them take the cluster's Hadoop libraries (tez.use.cluster.hadoop-libs),
+    // whose class path, yarn.application.classpath, starts with it; the jars are named here, so the configuration
+    // alone.
+    // Where the cluster's primary node runs the YARN timeline server, the application master logs its DAGs there,
+    // through the timeline server's REST interface, which the Tez UI reads, at its HTTPS address where the cluster's
+    // YARN serves HTTPS, trusting the cluster's certificates as the configuration's ssl-client.xml says.
     private static List<SparkSetting> tezOnYarnSettings(Job job, List<String> executorEnvironment,
                                                         List<String> classPath, String... variables) {
         String root = hadoopRoot(job);
@@ -1594,18 +1767,21 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 new SparkSetting("tez.shuffle.bind-host", "0.0.0.0"),
                 new SparkSetting("tez.lib.uris", "file://" + root + "/tez/,file://" + root + "/tez/lib/"),
                 new SparkSetting("tez.use.cluster.hadoop-libs", "false"),
+                new SparkSetting("tez.classpath.add-hadoop-conf", "true"),
                 new SparkSetting("tez.cluster.additional.classpath.prefix", String.join(":", containerClassPath)),
                 new SparkSetting("tez.am.launch.env", environment),
                 new SparkSetting("tez.task.launch.env", environment),
                 new SparkSetting("tez.am.resource.memory.mb", "1024"),
                 new SparkSetting("tez.runtime.intermediate-output.should-compress", "false"),
-                new SparkSetting("tez.runtime.intermediate-input.is-compressed", "false")));
+                new SparkSetting("tez.runtime.intermediate-input.is-compressed", "false"),
+                new SparkSetting("tez.dag.recovery.path", "")));
         String timeline = job.storage().timelineServer();
         if (timeline != null) {
             settings.add(new SparkSetting("tez.history.logging.service.class",
                     "org.apache.tez.dag.history.logging.ats.ATSHistoryLoggingService"));
             settings.add(new SparkSetting("yarn.timeline-service.enabled", "true"));
             settings.add(new SparkSetting("yarn.timeline-service.hostname", timeline));
+            settings.add(new SparkSetting(HttpsAddress.TIMELINE.property(), HttpsAddress.TIMELINE.on(timeline)));
         }
         return settings;
     }
@@ -1657,10 +1833,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      * a runtime role's jobs "can't ... use the EC2 instance profile of the cluster".
      */
     static String flinkSite(Job job, String endpoint, List<String> awsEnvironment) {
-        List<String> classPath = new ArrayList<>(List.of("$HADOOP_CONF_DIR"));
-        classPath.addAll(hadoopLayout(hadoopRoot(job)));
         List<String> lines = new ArrayList<>();
-        lines.add("flink.yarn.application.classpath: " + String.join(",", classPath));
+        lines.add("flink.yarn.application.classpath: " + yarnApplicationClassPath(job.releaseLabel()));
         lines.add("jobmanager.archive.fs.dir: hdfs://" + FLINK_COMPLETED_JOBS);
         s3Settings(job.region(), endpoint).forEach((key, value) -> lines.add(key + ": " + value));
         for (String variable : awsEnvironment) {
@@ -1689,10 +1863,25 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return String.join(",", environment);
     }
 
-    // Where the Hadoop of a job's cluster's nodes is in its image: an emr-spark-* release's in the folder EmrReleaseImages
-    // keeps it apart in.
+    /**
+     * The {@code yarn.application.classpath} with which a YARN container on a cluster of {@code releaseLabel} finds
+     * Hadoop in its nodes' layout, which the setting's default does not name: the node's Hadoop configuration, then
+     * Hadoop's folders.
+     */
+    public static String yarnApplicationClassPath(String releaseLabel) {
+        List<String> classPath = new ArrayList<>(List.of("$HADOOP_CONF_DIR"));
+        classPath.addAll(hadoopLayout(hadoopRoot(releaseLabel)));
+        return String.join(",", classPath);
+    }
+
     private static String hadoopRoot(Job job) {
-        return sparkRuntime(job.releaseLabel()) ? "/opt" : "/usr/lib";
+        return hadoopRoot(job.releaseLabel());
+    }
+
+    // Where the Hadoop of a cluster's nodes is in the image of its release: an emr-spark-* release's in the folder
+    // EmrReleaseImages keeps it apart in.
+    private static String hadoopRoot(String releaseLabel) {
+        return sparkRuntime(releaseLabel) ? "/opt" : "/usr/lib";
     }
 
     /** The JVM options that open to Hadoop's classes the packages it reaches into, which Java 8 ignores. */
@@ -1742,10 +1931,48 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return String.join("\n", lines);
     }
 
+    /**
+     * The shell lines, each after {@code indent}, with which a run reads a copy of Hive's configuration in
+     * {@code folder}: its hive-site.xml includes the image's, which it names by its absolute path, then the TLS
+     * settings of a cluster's Hive where the container holds them ({@link #HIVE_SSL_SITE}), then the shell word
+     * {@code properties}; its tez-site.xml includes Tez's, then those; and HIVE_CONF_DIR names it. A cluster's Hive
+     * runs read their settings so (HIVE_WRAPPER), and its metastore its TLS settings.
+     */
+    public static String hiveConfCopy(String indent, String folder, String properties) {
+        List<String> lines = List.of(
+                "hive_conf=\"${HIVE_CONF_DIR:-/etc/hive/conf}\"",
+                "mkdir -p " + folder + " && cp -rL \"$hive_conf/.\" " + folder + " || exit",
+                "for site in \"$hive_conf/hive-site.xml\" \"${TEZ_CONF_DIR:-/etc/tez/conf}/tez-site.xml\"; do",
+                "  include=; [ ! -f \"$site\" ] || include=\"<xi:include href=\\\"file://$site\\\"/>\"",
+                "  tls=; [ \"$site\" != \"$hive_conf/hive-site.xml\" ] || [ ! -f " + HIVE_SSL_SITE
+                        + " ] || tls=\"<xi:include href=\\\"file://" + HIVE_SSL_SITE + "\\\"/>\"",
+                "  " + siteFile("\"$include\" \"$tls\"", properties, folder + "/\"$(basename \"$site\")\"")
+                        + " || exit",
+                "done",
+                "export HIVE_CONF_DIR=" + folder);
+        return indent + String.join("\n" + indent, lines);
+    }
+
+    /**
+     * The shell command writing a Hadoop {@code *-site.xml} at {@code file}: a configuration that takes in the shell
+     * word {@code include}, an XInclude of the site file it builds on or an empty word for none, then the
+     * {@link #siteProperty properties} the shell word {@code properties} gives, which win, as a later property does.
+     */
+    public static String siteFile(String include, String properties, String file) {
+        return "printf '%s\\n' '<configuration xmlns:xi=\"http://www.w3.org/2001/XInclude\">' " + include + " "
+                + properties + " '</configuration>' > " + file;
+    }
+
     /** A property of a Hadoop {@code *-site.xml}, its name and value escaped for XML. */
     public static String siteProperty(String name, String value) {
         return "<property><name>" + XmlBuilder.escape(name) + "</name><value>" + XmlBuilder.escape(value)
                 + "</value></property>";
+    }
+
+    /** The properties of a Hadoop {@code *-site.xml} ({@link #siteProperty}), one to a line. */
+    public static String siteProperties(Map<String, String> site) {
+        return site.entrySet().stream().map(property -> siteProperty(property.getKey(), property.getValue()))
+                .collect(Collectors.joining("\n"));
     }
 
     // A wrapper's script: the lines of each part, in order, then what it runs.
@@ -1824,7 +2051,9 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
 
     // A cluster's HDFS, as Hadoop settings: its NameNode, on the cluster's primary node, which hdfs:// paths without a
     // host, and paths without a scheme, lead to, and, as it is a client that says how many copies of a block it writes
-    // and the image's hdfs-site.xml says two, the copies its core nodes keep; none before it runs.
+    // and the image's hdfs-site.xml says two, the copies its core nodes keep; then those its clients take as its
+    // primary node's daemons do (Storage#hdfsSite), the cipher its block transfers are encrypted with among them; none
+    // before it runs.
     private static List<SparkSetting> hdfsSettings(Storage storage) {
         if (storage == null || storage.hdfsHost() == null) {
             return List.of();
@@ -1834,6 +2063,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         if (storage.replication() > 0) {
             settings.add(new SparkSetting("dfs.replication", String.valueOf(storage.replication())));
         }
+        storage.hdfsSite().forEach((name, value) -> settings.add(new SparkSetting(name, value)));
         return settings;
     }
 
@@ -1922,9 +2152,41 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         return onYarn(job) ? "yarn" : "local[*]";
     }
 
-    // The name a step's container has on its cluster's network, which a client-mode driver is reached at.
+    // The name a step's container has on its cluster's network, which a client-mode driver is reached at: on the
+    // primary node, the node's own.
     static String driverHost(Job job) {
-        return driverHost(job.runId());
+        return onPrimaryNode(job) ? job.storage().hdfsHost() : driverHost(job.runId());
+    }
+
+    // The id of the container of that id or name while it runs; null where it has stopped or gone.
+    private String runningContainer(String container) {
+        try {
+            InspectContainerResponse inspected = lifecycleManager.getDockerClient().inspectContainerCmd(container)
+                    .exec();
+            return inspected.getState() != null && Boolean.TRUE.equals(inspected.getState().getRunning())
+                    ? inspected.getId() : null;
+        } catch (NotFoundException e) {
+            return null;
+        }
+    }
+
+    // Whether the primary node a run runs on, the container primaryNode, null for none, has stopped.
+    private boolean stopped(String primaryNode) {
+        return primaryNode != null && lifecycleManager.probeContainer(primaryNode) == ContainerLiveness.NOT_RUNNING;
+    }
+
+    // A run whose primary node has stopped ends as stopped, not of itself: it starts again with the node in its place.
+    private static Outcome primaryNodeStopped(Job job) {
+        LOG.infov("Run {0} of {1} stops, as the primary node it runs on has stopped", job.runId(), job.service());
+        return Outcome.halted();
+    }
+
+    /**
+     * Whether a job runs on its cluster's primary node, in the network namespace of the node's container ({@link
+     * Job#primaryNode}): one that asks to, on a cluster whose primary node has a namespace of its own.
+     */
+    static boolean onPrimaryNode(Job job) {
+        return job.primaryNode() && job.storage() != null && job.storage().primaryNode() != null;
     }
 
     /**
@@ -1969,6 +2231,36 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     }
 
     private record SparkSetting(String key, String value) {
+    }
+
+    /**
+     * The HTTPS address of a web server of a cluster's YARN on its primary node, which the nodes' daemons serve at and
+     * its steps' clients reach it at where the cluster's YARN serves HTTPS: the property both read it from, and its
+     * port, the ResourceManager's and the timeline server's that of their HTTP addresses, as "Understanding in-transit
+     * encryption" lists them for TLS, and the JobHistory server's Hadoop's own.
+     */
+    public enum HttpsAddress {
+        RESOURCE_MANAGER("yarn.resourcemanager.webapp.https.address", RESOURCE_MANAGER_WEB_PORT),
+        TIMELINE("yarn.timeline-service.webapp.https.address", TIMELINE_WEB_PORT),
+        JOB_HISTORY("mapreduce.jobhistory.webapp.https.address", JOB_HISTORY_HTTPS_PORT);
+
+        private final String property;
+        private final int port;
+
+        HttpsAddress(String property, int port) {
+            this.property = property;
+            this.port = port;
+        }
+
+        /** The property the address is read from. */
+        public String property() {
+            return property;
+        }
+
+        /** The address on {@code host}, the primary node's name, or a shell variable that holds it. */
+        public String on(String host) {
+            return host + ":" + port;
+        }
     }
 
     /**
@@ -2046,9 +2338,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      * exit by itself, as a STREAMING run's does not, and run() then removes the driver: one a run started
      * while a reset's teardown was passing is stopped once the reset has removed its run. Each look at the
      * container is one short control-plane call, so a run holds no Docker connection while its driver runs.
+     * A run on its cluster's primary node, the container {@code primaryNode} (else null), ends with the node, which
+     * has taken its network with it, as stopped, whether or not its driver has exited by then.
      */
     private Outcome awaitEnd(String containerId, Job job, ContainerLaunches.Launch launch, Progress progress,
-                             SparkExecutors executors) throws InterruptedException {
+                             SparkExecutors executors, String primaryNode) throws InterruptedException {
         Instant deadline = job.timeout().isZero() ? null : clock.instant().plus(job.timeout());
         while (!launch.stopRequested() && !progress.cancelled()) {
             if (interrupts.remove(job.runId())) {
@@ -2063,8 +2357,15 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                 if (launch.stopRequested()) {
                     return Outcome.halted();
                 }
+                // One that exited as its node stopped, which took its network with it, did not end of itself.
+                if (stopped(primaryNode)) {
+                    return primaryNodeStopped(job);
+                }
                 Long exitCode = state.getExitCodeLong();
                 return Outcome.exitedWith(exitCode != null ? exitCode.intValue() : -1);
+            }
+            if (stopped(primaryNode)) {
+                return primaryNodeStopped(job);
             }
             if (deadline != null && !clock.instant().isBefore(deadline)) {
                 LOG.infov("Spark run {0} of {1} passed its execution timeout of {2}", job.runId(), job.service(),
@@ -2194,7 +2495,7 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
             try {
                 close();
             } catch (IOException e) {
-                LOG.debugv("Could not close the driver's output: {0}", e.getMessage());
+                LOG.debugv("Could not close the driver''s output: {0}", e.getMessage());
             } finally {
                 deleteFiles();
             }

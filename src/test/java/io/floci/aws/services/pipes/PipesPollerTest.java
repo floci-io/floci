@@ -253,12 +253,15 @@ class PipesPollerTest {
         message.setSequenceNumber(27);
         message.setMessageGroupId("orders");
         message.setMessageDeduplicationId("order-42");
+        message.setDeadLetterQueueSourceArn("arn:aws:sqs:us-east-1:000000000000:orders.fifo");
 
         JsonNode record = deliveredSqsRecord(message);
 
         assertEquals("27", record.at("/attributes/SequenceNumber").asString());
         assertEquals("orders", record.at("/attributes/MessageGroupId").asString());
         assertEquals("order-42", record.at("/attributes/MessageDeduplicationId").asString());
+        assertEquals("arn:aws:sqs:us-east-1:000000000000:orders.fifo",
+                record.at("/attributes/DeadLetterQueueSourceArn").asString());
         assertEquals("fifo-body", record.path("body").asString());
         assertEquals("aws:sqs", record.path("eventSource").asString());
         assertEquals("us-east-1", record.path("awsRegion").asString());
@@ -271,6 +274,7 @@ class PipesPollerTest {
         assertFalse(record.path("attributes").has("SequenceNumber"));
         assertFalse(record.path("attributes").has("MessageGroupId"));
         assertFalse(record.path("attributes").has("MessageDeduplicationId"));
+        assertFalse(record.path("attributes").has("DeadLetterQueueSourceArn"));
     }
 
     @Test

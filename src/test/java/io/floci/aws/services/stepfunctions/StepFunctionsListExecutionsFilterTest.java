@@ -45,7 +45,8 @@ class StepFunctionsListExecutionsFilterTest {
                     execution.setStatus(status);
                     return new StepFunctionsService.ExecutionSnapshot(execution, status);
                 }).toList();
-        when(service.listExecutions(eq(ARN), nullable(String.class), nullable(Integer.class), nullable(String.class)))
+        when(service.listExecutions(eq(ARN), nullable(String.class), eq(false),
+                nullable(Integer.class), nullable(String.class)))
                 .thenAnswer(invocation -> {
                     String status = invocation.getArgument(1);
                     List<StepFunctionsService.ExecutionSnapshot> page = status == null ? executions : executions.stream()
@@ -71,7 +72,7 @@ class StepFunctionsListExecutionsFilterTest {
 
     @Test
     void absentMatchesReturnAnEmptyArray() {
-        when(service.listExecutions(ARN, "RUNNING", null, null)).thenReturn(
+        when(service.listExecutions(ARN, "RUNNING", false, null, null)).thenReturn(
                 new PaginatedResult<>(List.of(), null));
         assertEquals(0, list(request().put("statusFilter", "RUNNING")).size());
     }
@@ -79,7 +80,7 @@ class StepFunctionsListExecutionsFilterTest {
     @Test
     void emittedStatusIsTheSameSnapshotThatMatchedTheFilter() {
         Execution execution = mock(Execution.class);
-        when(service.listExecutions(ARN, "RUNNING", null, null)).thenReturn(
+        when(service.listExecutions(ARN, "RUNNING", false, null, null)).thenReturn(
                 new PaginatedResult<>(List.of(
                         new StepFunctionsService.ExecutionSnapshot(execution, "RUNNING")), null));
         JsonNode executions = list(request().put("statusFilter", "RUNNING"));

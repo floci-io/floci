@@ -99,6 +99,8 @@ class Ec2QueryHandlerTest {
             params.putSingle("GroupDescription", "test");
             params.putSingle("MinCount", "1");
             params.putSingle("MaxCount", "1");
+            // CreateVolume refuses a request with neither a size nor a snapshot before its tags (measured).
+            params.putSingle("Size", "1");
             params.putSingle("KeyName", "test");
             params.putSingle("PublicKeyMaterial",
                     Base64.getEncoder().encodeToString(ED25519_KEY.getBytes(StandardCharsets.UTF_8)));
@@ -638,7 +640,7 @@ class Ec2QueryHandlerTest {
 
     private String describeRegions(RegionResolver regionResolver, String region) {
         Ec2Service service = mock(Ec2Service.class);
-        when(service.describeRegions(any(AwsPartition.class), anyBoolean())).thenCallRealMethod();
+        when(service.describeRegions(any(AwsPartition.class), anyBoolean(), anyList())).thenCallRealMethod();
         Response response = handler(service, regionResolver)
                 .handle("DescribeRegions", new MultivaluedHashMap<>(), region);
         return (String) response.getEntity();

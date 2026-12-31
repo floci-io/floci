@@ -37,9 +37,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * A condition on {@code aws:ResourceTag} reads the tags a service keeps on the resource a request names, for the types
  * the request-resources table gives resource-tag keys: a Config rule, an EFS file system, a Route 53 Resolver rule, a
  * Transfer Family server, an SES configuration set, an SES tenant, a DMS endpoint, a DMS subnet group, a SageMaker
- * model, a BCM Data Exports export and a Rekognition collection. A caller allowed an action only on resources tagged
- * {@code team=blue} may act on the blue one and is refused the red one. A DMS endpoint's tags also fill the key the DMS
- * User Guide names after its resource type, {@code dms:endpoint-tag/}.
+ * model, a BCM Data Exports export, a Textract adapter and a Rekognition collection. A caller allowed an action only on
+ * resources tagged {@code team=blue} may act on the blue one and is refused the red one. A DMS endpoint's tags also
+ * fill the key the DMS User Guide names after its resource type, {@code dms:endpoint-tag/}.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -310,6 +310,25 @@ class StoredResourceTagIamIntegrationTest {
     }
 
     @Test
+    void aTextractAdapterIsCheckedWithItsTags() {
+        String admin = auth(ACCOUNT, REGION.id(), "textract");
+        String[] ids = new String[2];
+        for (int i = 0; i < 2; i++) {
+            String team = i == 0 ? "blue" : "red";
+            String id = json("Textract.CreateAdapter", "{\"AdapterName\":\"" + team + "-" + suffix()
+                    + "\",\"FeatureTypes\":[\"QUERIES\"],\"Tags\":{\"team\":\"" + team + "\"}}", admin)
+                    .statusCode(200).extract().path("AdapterId");
+            cleanup.register(() -> json("Textract.DeleteAdapter", "{\"AdapterId\":\"" + id + "\"}", admin));
+            ids[i] = id;
+        }
+        String caller = auth(user("textract:GetAdapter").accessKeyId(), REGION.id(), "textract");
+        json("Textract.GetAdapter", "{\"AdapterId\":\"" + ids[1] + "\"}", caller)
+                .statusCode(400).body(containsString("not authorized to perform: textract:GetAdapter"));
+        json("Textract.GetAdapter", "{\"AdapterId\":\"" + ids[0] + "\"}", caller)
+                .statusCode(200).body("AdapterId", equalTo(ids[0]));
+    }
+
+    @Test
     void aRekognitionCollectionIsCheckedWithItsTags() {
         String admin = auth(ACCOUNT, REGION.id(), "rekognition");
         String[] ids = new String[2];
@@ -328,6 +347,17 @@ class StoredResourceTagIamIntegrationTest {
                 .statusCode(400).body(containsString("not authorized to perform: rekognition:DescribeCollection"));
         json("RekognitionService.DescribeCollection", "{\"CollectionId\":\"" + ids[0] + "\"}", caller)
                 .statusCode(200).body("CollectionARN", containsString(":collection/" + ids[0]));
+
+        String redArn = json("RekognitionService.DescribeCollection", "{\"CollectionId\":\"" + ids[1] + "\"}", admin)
+                .statusCode(200).extract().path("CollectionARN");
+        json("RekognitionService.TagResource",
+                "{\"ResourceArn\":\"" + redArn + "\",\"Tags\":{\"team\":\"blue\"}}", admin).statusCode(200);
+        json("RekognitionService.DescribeCollection", "{\"CollectionId\":\"" + ids[1] + "\"}", caller)
+                .statusCode(200);
+        json("RekognitionService.UntagResource",
+                "{\"ResourceArn\":\"" + redArn + "\",\"TagKeys\":[\"team\"]}", admin).statusCode(200);
+        json("RekognitionService.DescribeCollection", "{\"CollectionId\":\"" + ids[1] + "\"}", caller)
+                .statusCode(400).body(containsString("not authorized to perform: rekognition:DescribeCollection"));
     }
 
     @Test

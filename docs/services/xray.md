@@ -53,9 +53,19 @@ printf '{"format": "json", "version": 1}\n%s\n' \
 | `DeleteSamplingRule` | Deletes a rule by name or ARN; the `Default` rule cannot be deleted. |
 | `GetSamplingTargets` | Answers the fixed rate and reservoir quota the daemon should sample at. |
 | `PutTelemetryRecords` | Accepts the segment and connection counters the daemon reports. |
-| `TagResource` | Adds or replaces tags on a sampling rule, up to 50 per rule. |
-| `UntagResource` | Removes tags from a sampling rule by key. |
-| `ListTagsForResource` | Lists the tags of a sampling rule. |
+| `TagResource` | Adds or replaces tags on a sampling rule or a group, up to 50 on each. |
+| `UntagResource` | Removes tags from a sampling rule or a group by key. |
+| `ListTagsForResource` | Lists the tags of a sampling rule or a group. |
+| `GetGroups` | Lists the groups of a Region, the `Default` group AWS serves first. |
+| `CreateGroup` | Creates a group from a filter expression, up to 25 per Region. |
+| `GetGroup` | Returns a group by name or ARN. |
+| `UpdateGroup` | Changes a group's filter expression and insights settings, keeping its ARN. |
+| `DeleteGroup` | Deletes a group by name or ARN; the `Default` group cannot be deleted. |
+| `GetEncryptionConfig` | Returns the encryption setting of a Region, `NONE` until it is changed. |
+| `PutEncryptionConfig` | Sets a KMS key for the traces of a Region, or `NONE`. |
+| `PutResourcePolicy` | Creates or replaces a resource policy, up to five per Region. |
+| `ListResourcePolicies` | Lists the resource policies of a Region. |
+| `DeleteResourcePolicy` | Deletes a resource policy by name. |
 <!-- floci:actions:end -->
 
 `PutTraceSegments` accepts up to 100 documents per call and reports the ones it refuses
@@ -64,10 +74,13 @@ under `UnprocessedTraceSegments`, per document, instead of failing the whole req
 
 `GetTraceSummaries` takes a `StartTime`/`EndTime` window and answers one summary per trace,
 with the duration, the outcome flags, the HTTP call, the services the trace touched and the
-root segment's annotations. `FilterExpression` supports `service("name")`, the `ok`, `error`,
-`fault` and `throttle` keywords, `duration`, `responsetime`, `http.status`, `annotation.key`,
-comparisons, `AND`, `OR`, `NOT`, `!` and parentheses; anything outside that set is refused with
-`InvalidRequestException` rather than ignored, so a filter never quietly returns a superset.
+root segment's annotations. `Http` is always present, and empty when no segment recorded an HTTP
+call, so a client that reads it without a null check (such as Grafana's X-Ray data source) works
+against a trace made only of non-HTTP segments. `FilterExpression` supports `service("name")`,
+the `ok`, `error`, `fault` and `throttle` keywords, `duration`, `responsetime`, `http.status`,
+`annotation.key`, `group.name`, `group.arn`, comparisons, `AND`, `OR`, `NOT`, `!` and parentheses; anything outside that set
+is refused with `InvalidRequestException` rather than ignored, so a filter never quietly returns a
+superset.
 
 `GetServiceGraph` and `GetTraceGraph` answer the same shape: one node per service, one edge per
 call a segment made into another, `SummaryStatistics` with ok/error/fault/throttle counts and
@@ -81,18 +94,45 @@ answers each rule's fixed rate with its reservoir size as the quota, renewed eve
 `LastRuleModification` moves when any rule of the Region changes, so a daemon that did not name the
 changed rule still refetches the set.
 
-A sampling rule keeps the `Tags` it was created with, and the tagging operations change them by the
-rule's ARN. IAM reads them for `aws:ResourceTag/<key>` conditions. A key beginning with `aws:` is
+## Groups
+
+A group is the traces its filter expression matches, or every trace when it has none. `GetServiceGraph`
+takes one in `GroupName` or `GroupARN`, and `GetTraceSummaries` in a filter such as
+`group.name = "slow" AND service("orders")`. Groups are applied when traces are read, so a changed
+expression also applies to traces already stored, where AWS applies it to new ones only. An expression
+outside the supported set is stored, and refused when the group is used.
+
+`GetGroups` always lists the `Default` group AWS serves in every Region, whose ARN is
+`arn:aws:xray:<region>:<account>:group/Default`. It holds every trace, its filter expression cannot be
+changed and it takes no tags. A client that checks its connection with `GetGroups`, as Grafana's X-Ray
+data source does, works against Floci. The insights settings of a group are stored, and no insights are
+made from them.
+
+## Encryption and resource policies
+
+`PutEncryptionConfig` takes the ID, alias or ARN of an enabled symmetric key, `alias/aws/xray` included,
+and answers `UPDATING` as AWS does; the setting is in effect at once. Floci's own store is not encrypted
+with the key. With IAM enforcement on, AWS also needs the caller to be allowed `kms:CreateGrant` and
+`kms:DescribeKey` on the key; Floci checks `xray:PutEncryptionConfig` alone.
+
+Each change of a resource policy raises its `PolicyRevisionId` by one. A request that gives another
+revision is refused, and `0` only creates. A policy that denies its caller `xray:PutResourcePolicy` is
+refused unless the request sets `BypassPolicyLockoutCheck`. The policies are stored and listed, but do not
+decide requests: X-Ray calls of another account are not allowed by them.
+
+## Tags
+
+A sampling rule or a group keeps the `Tags` it was created with, and the tagging operations change them by its
+ARN. IAM reads them for `aws:ResourceTag/<key>` conditions. A key beginning with `aws:` is
 refused, as is a 51st tag. `ListTagsForResource` answers every tag in one page and ignores
-`NextToken`. Groups are not served and the `Default` rule is not stored, so their ARNs answer
-`ResourceNotFoundException`.
+`NextToken`. The ARNs of the `Default` group and the `Default` rule answer `ResourceNotFoundException`.
 
 ## Not emulated
 
 Floci stores, serves and aggregates traces; it does not analyse them. Insights, trace retrieval
-jobs, indexing rules and groups are not served: their paths are not claimed by this service, so
-a call to them reaches whatever else claims the path (S3's `/{bucket}` routes) rather than answering
-an AWS-shaped error.
+jobs and indexing rules are not served: their paths are not
+claimed by this service, so a call to them reaches whatever else claims the path (S3's `/{bucket}`
+routes) rather than answering an AWS-shaped error.
 
 The rest of Floci is not instrumented either: the segments are those a client, an SDK or the daemon
 sends. Lambda and API Gateway do not emit segments of their own, so a trace that crosses them shows

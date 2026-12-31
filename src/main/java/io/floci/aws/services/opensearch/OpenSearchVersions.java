@@ -136,11 +136,20 @@ public final class OpenSearchVersions {
     }
 
     private static int majorVersion(String version) {
-        return Integer.parseInt(version.substring("OpenSearch_".length(), version.indexOf('.')));
+        return Integer.parseInt(version.substring(version.indexOf('_') + 1, version.indexOf('.')));
     }
 
     private static int minorVersion(String version) {
         return Integer.parseInt(version.substring(version.indexOf('.') + 1));
+    }
+
+    /** Whether {@code engineVersion} is an OpenSearch version, {@code major.minor} or later. */
+    static boolean isOpenSearchAtLeast(String engineVersion, int major, int minor) {
+        if (!engineVersion.startsWith("OpenSearch_")) {
+            return false;
+        }
+        int own = majorVersion(engineVersion);
+        return own > major || own == major && minorVersion(engineVersion) >= minor;
     }
 
     /** Versions advertised on {@code ListVersions}, newest-first. */
@@ -183,6 +192,27 @@ public final class OpenSearchVersions {
     /** Every {@code (source, targets)} pair in the matrix, in declaration order. */
     public static Map<String, List<String>> compatibilityMatrix() {
         return Map.copyOf(COMPAT_MATRIX);
+    }
+
+    /** Why a domain of {@code local} cannot be connected to one of {@code remote}, empty when it can. */
+    static Optional<String> connectionProblem(String local, String remote, boolean acrossRegions) {
+        boolean elasticsearch = local.startsWith("Elasticsearch_");
+        if (elasticsearch != remote.startsWith("Elasticsearch_")) {
+            return Optional.of("An Elasticsearch domain cannot be connected to an OpenSearch domain.");
+        }
+        if (compare(local, remote) < 0) {
+            return Optional.of("The local domain must be on the same version as the remote domain or a higher one.");
+        }
+        String oldest = acrossRegions ? "7.10" : "6.7";
+        if (elasticsearch && compare(remote, "Elasticsearch_" + oldest) < 0) {
+            return Optional.of("Both domains must be on Elasticsearch " + oldest + " or later.");
+        }
+        return Optional.empty();
+    }
+
+    private static int compare(String version, String other) {
+        int major = Integer.compare(majorVersion(version), majorVersion(other));
+        return major != 0 ? major : Integer.compare(minorVersion(version), minorVersion(other));
     }
 
     /**

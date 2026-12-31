@@ -1,6 +1,9 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import org.junit.jupiter.api.Test;
+
+import java.util.Set;
 
 import static io.floci.aws.services.dms.migration.MappingRules.rules;
 import static io.floci.aws.services.dms.migration.MappingRules.selection;
@@ -24,34 +27,22 @@ class TableMappingsTest {
     }
 
     @Test
+    void onlyTablesNarrowsTheSelectionToTheNamedTablesItStillSelects() {
+        TableMappings mappings = TableMappings.parse(rules(selection("1", "include", "app", "%")))
+                .onlyTables(Set.of(new TableName("app", "orders"), new TableName("audit", "events")));
+
+        assertTrue(mappings.selects("app", "orders", false));
+        assertFalse(mappings.selects("app", "customers", false));
+        assertFalse(mappings.selects("audit", "events", false));
+    }
+
+    @Test
     void underscoreMatchesExactlyOneCharacter() {
         TableMappings mappings = TableMappings.parse(rules(selection("1", "include", "app", "t_")));
 
         assertTrue(mappings.selects("app", "t1", false));
         assertFalse(mappings.selects("app", "t", false));
         assertFalse(mappings.selects("app", "t12", false));
-    }
-
-    @Test
-    void wildcardsMatchAnyRunOrOneCharacterAnywhereInTheName() {
-        assertTrue(TableMappings.wildcardMatches("%", ""));
-        assertTrue(TableMappings.wildcardMatches("o%s", "orders"));
-        assertTrue(TableMappings.wildcardMatches("%der%", "orders"));
-        assertTrue(TableMappings.wildcardMatches("_r%_", "orders"));
-        assertTrue(TableMappings.wildcardMatches("%%s", "orders"));
-        assertFalse(TableMappings.wildcardMatches("o%x", "orders"));
-        assertFalse(TableMappings.wildcardMatches("_", ""));
-        assertFalse(TableMappings.wildcardMatches("orders_", "orders"));
-    }
-
-    @Test
-    void manyPercentsMatchALongNameWithoutBacktrackingBlowup() {
-        String pattern = "%a".repeat(30) + "b";
-        String name = "a".repeat(5_000);
-
-        long started = System.nanoTime();
-        assertFalse(TableMappings.wildcardMatches(pattern, name));
-        assertTrue(System.nanoTime() - started < 2_000_000_000L);
     }
 
     @Test

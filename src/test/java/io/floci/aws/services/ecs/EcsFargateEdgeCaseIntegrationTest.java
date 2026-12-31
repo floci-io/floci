@@ -458,6 +458,49 @@ class EcsFargateEdgeCaseIntegrationTest {
                 .body("tasks[0].tags[0].value", equalTo("platform"));
     }
 
+    @Test
+    void managedTagsNameTheClusterOfAStandaloneTask() {
+        String family = seed("edge-managed-tags");
+
+        call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"" + family
+                + "\",\"launchType\":\"FARGATE\"," + NETWORK + ",\"enableECSManagedTags\":true}", 200)
+                .then()
+                .body("tasks[0].tags.size()", equalTo(1))
+                .body("tasks[0].tags[0].key", equalTo("aws:ecs:clusterName"))
+                .body("tasks[0].tags[0].value", equalTo(CLUSTER));
+    }
+
+    @Test
+    void aCallerCannotSetOrRemoveAManagedTag() {
+        String family = seed("edge-reserved-tags");
+        String task = call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"" + family
+                + "\",\"launchType\":\"FARGATE\"," + NETWORK + ",\"enableECSManagedTags\":true}", 200)
+                .path("tasks[0].taskArn");
+
+        call("TagResource", "{\"resourceArn\":\"" + task
+                + "\",\"tags\":[{\"key\":\"aws:ecs:clusterName\",\"value\":\"other\"}]}", 400)
+                .then().body("message", containsString("reserved for AWS use"));
+        call("UntagResource", "{\"resourceArn\":\"" + task + "\",\"tagKeys\":[\"AWS:ecs:clusterName\"]}", 400)
+                .then().body("message", containsString("reserved for AWS use"));
+
+        call("ListTagsForResource", "{\"resourceArn\":\"" + task + "\"}", 200)
+                .then()
+                .body("tags.size()", equalTo(1))
+                .body("tags[0].value", equalTo(CLUSTER));
+    }
+
+    @Test
+    void aTagValueWithTheReservedPrefixIsRefused() {
+        String cluster = call("CreateCluster", "{\"clusterName\":\"" + CLUSTER + "\"}", 200).path("cluster.clusterArn");
+
+        call("TagResource", "{\"resourceArn\":\"" + cluster
+                + "\",\"tags\":[{\"key\":\"team\",\"value\":\"AWS:something\"}]}", 400)
+                .then().body("message", equalTo("Tag values cannot start with aws:, which is reserved for AWS use."));
+
+        call("ListTagsForResource", "{\"resourceArn\":\"" + cluster + "\"}", 200)
+                .then().body("tags.key", not(hasItems("team")));
+    }
+
     /**
      * Propagating the task definition's tags adds them to the ones the request names rather than replacing them, and
      * a key in both keeps the request's value: the request's tags are the ones a RunTask is authorized for.
@@ -1146,7 +1189,7 @@ class EcsFargateEdgeCaseIntegrationTest {
     }
 
     @Test
-    void aTaskSetOfAServiceNamingAnotherRegionsClusterIsInItsServicesRegion() {
+    void aServiceAndItsTaskSetsTakeNoClusterOfAnotherRegion() {
         String otherClusterArn = given().contentType(CT).header("X-Amz-Target", TARGET + "CreateCluster")
                 .header("Authorization", "AWS4-HMAC-SHA256 Credential=AKID/20260215/us-west-2/ecs/aws4_request, "
                         + "SignedHeaders=host, Signature=abc")
@@ -1155,23 +1198,22 @@ class EcsFargateEdgeCaseIntegrationTest {
                 .then().statusCode(200)
                 .extract().path("cluster.clusterArn");
         assertEquals("arn:aws:ecs:us-west-2:000000000000:cluster/" + CLUSTER, otherClusterArn);
-        // The service and its task sets name the cluster by the other Region's ARN.
-        String family = seed("edge-taskset-region-td");
-        call("CreateService", "{\"cluster\":\"" + otherClusterArn + "\",\"serviceName\":\"edge-taskset-region\","
-                + "\"taskDefinition\":\"" + family + "\",\"desiredCount\":1,"
-                + "\"deploymentController\":{\"type\":\"EXTERNAL\"},"
-                + "\"launchType\":\"FARGATE\"," + NETWORK + "}", 200);
+        String family = seedExternalService("edge-taskset-region");
         String taskSetArns = "arn:aws:ecs:us-east-1:000000000000:task-set/" + CLUSTER + "/edge-taskset-region/";
 
-        for (String cluster : List.of(otherClusterArn, CLUSTER)) {
-            Response created = call("CreateTaskSet", "{\"cluster\":\"" + cluster
-                    + "\",\"service\":\"edge-taskset-region\",\"taskDefinition\":\"" + family + "\"}", 200);
-            created.then().body("taskSet.taskSetArn",
-                    equalTo(taskSetArns + created.jsonPath().getString("taskSet.id")));
-            call("DescribeTaskSets", "{\"cluster\":\"" + cluster + "\",\"service\":\"edge-taskset-region\","
-                    + "\"taskSets\":[\"ecs-svc/0000000000000000001\"]}", 200)
-                    .then().body("failures[0].arn", equalTo(taskSetArns + "ecs-svc/0000000000000000001"));
-        }
+        String members = ",\"taskDefinition\":\"" + family + "\",\"cluster\":\"" + otherClusterArn + "\"}";
+        call("CreateService", "{\"serviceName\":\"edge-taskset-other\"" + members, 400)
+                .then().body("message", equalTo("Invalid Region in ARN"));
+        call("CreateTaskSet", "{\"service\":\"edge-taskset-region\"" + members, 400)
+                .then().body("message", equalTo("Invalid Region in ARN"));
+        call("DescribeTaskSets", "{\"cluster\":\"" + otherClusterArn + "\",\"service\":\"edge-taskset-region\"}", 400)
+                .then().body("message", equalTo("Invalid Region in ARN"));
+        Response created = call("CreateTaskSet", "{\"cluster\":\"" + CLUSTER
+                + "\",\"service\":\"edge-taskset-region\",\"taskDefinition\":\"" + family + "\"}", 200);
+        created.then().body("taskSet.taskSetArn", equalTo(taskSetArns + created.jsonPath().getString("taskSet.id")));
+        call("DescribeTaskSets", "{\"cluster\":\"" + CLUSTER + "\",\"service\":\"edge-taskset-region\","
+                + "\"taskSets\":[\"ecs-svc/0000000000000000001\"]}", 200)
+                .then().body("failures[0].arn", equalTo(taskSetArns + "ecs-svc/0000000000000000001"));
     }
 
     @Test

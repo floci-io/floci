@@ -28,6 +28,7 @@ public class DynamoDbStreamsJsonHandler {
     }
 
     public Response handle(String action, JsonNode request, String region) throws Exception {
+        DynamoDbRequestShapes.checkStreams(action, request);
         Scope scope = new Scope(regionResolver.getAccountId(),
                 region != null ? region : regionResolver.getDefaultRegion());
         return DynamoDbJsonHandler.toResponse(

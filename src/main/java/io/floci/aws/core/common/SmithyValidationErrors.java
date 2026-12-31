@@ -122,6 +122,19 @@ public final class SmithyValidationErrors {
         return null;
     }
 
+    /**
+     * The violation for a list holding a string member outside its length bounds, or {@code null} when
+     * every member is inside. The whole list is quoted and the member rules are nested, as AWS words
+     * it: "Value '[a, ]' at 'names' failed to satisfy constraint: Member must satisfy constraint:
+     * [Member must have length less than or equal to 255, Member must have length greater than or equal to 1]".
+     */
+    public static String memberLengthOutOfRange(String path, List<String> values, int min, int max) {
+        boolean broken = values.stream().mapToInt(v -> v.codePointCount(0, v.length()))
+                .anyMatch(length -> length < min || length > max);
+        return broken ? Violations.QUOTED.constraint(path, values.toString(),
+                "Member must satisfy constraint: " + constraintSet(min, max, null, null)) : null;
+    }
+
     /** Also used by services that reject whitespace-only input as an empty member. */
     public static String lengthTooShort(String path, String value, int min) {
         return Violations.QUOTED.lengthTooShort(path, value, min);
@@ -186,15 +199,20 @@ public final class SmithyValidationErrors {
     public static final class Violations {
 
         /** The offending value quoted beside the member, which is what most services answer. */
-        public static final Violations QUOTED = new Violations(true);
+        public static final Violations QUOTED = new Violations(true, "Value");
 
         /** The member named with no value beside it, which is what IAM answers. */
-        public static final Violations WITHOUT_VALUES = new Violations(false);
+        public static final Violations WITHOUT_VALUES = new Violations(false, "Value");
+
+        /** The member named as one of the input, "Value of the input at 'sortBy'", which is what ACM answers. */
+        public static final Violations OF_THE_INPUT = new Violations(false, "Value of the input");
 
         private final boolean quoted;
+        private final String subject;
 
-        private Violations(boolean quoted) {
+        private Violations(boolean quoted, String subject) {
             this.quoted = quoted;
+            this.subject = subject;
         }
 
         /**
@@ -206,12 +224,12 @@ public final class SmithyValidationErrors {
         public String notNull(String path) {
             return quoted
                     ? SmithyValidationErrors.notNull(path)
-                    : SmithyValidationErrors.notNullWithoutValue(path);
+                    : constraint(path, null, "Member must not be null");
         }
 
         /** One violation naming {@code constraint}, carrying {@code value} where this form does. */
         public String constraint(String path, String value, String constraint) {
-            String member = quoted ? "Value '" + value + "' at '" : "Value at '";
+            String member = subject + (quoted ? " '" + value + "' at '" : " at '");
             return member + path + "' failed to satisfy constraint: " + constraint;
         }
 

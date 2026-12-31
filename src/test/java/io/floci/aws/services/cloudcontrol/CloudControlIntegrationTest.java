@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudcontrol;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AppSyncRequests;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CloudControlWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,14 +13,20 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
+import software.amazon.awssdk.services.iam.model.Role;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.services.cloudcontrol.CloudControlRequests.JSON;
+import static io.floci.aws.services.cloudcontrol.CloudControlRequests.cloudControl;
 import static io.restassured.RestAssured.given;
 import static io.restassured.config.EncoderConfig.encoderConfig;
 import static io.restassured.config.HttpClientConfig.httpClientConfig;
@@ -31,6 +38,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -215,7 +223,7 @@ class CloudControlIntegrationTest {
                 .contentType(ct).header("Authorization", ACCOUNT_B_AUTH)
                 .header("X-Amz-Target", "CloudApiService.GetResourceRequestStatus")
                 .body("{\"RequestToken\":\"" + tokenA + "\"}")
-                .when().post("/").then().statusCode(404)
+                .when().post("/").then().statusCode(400)
                 .body("__type", containsString("RequestTokenNotFoundException"));
 
         deleteThroughCloudControl(ct, ACCOUNT_B_AUTH, vpcA, "FAILED");
@@ -227,7 +235,7 @@ class CloudControlIntegrationTest {
     @Test
     void malformedRequestsReportInvalidRequestException() {
         // InvalidRequestException is the code Cloud Control declares, so an SDK can map it onto a
-        // typed exception. ValidationException is not in the service model.
+        // typed exception.
         String ct = "application/x-amz-json-1.0";
 
         assertErrorCode(ct, "CloudApiService.CreateResource",
@@ -238,10 +246,9 @@ class CloudControlIntegrationTest {
                 "{\"TypeName\":\"AWS::EC2::VPC\"}");
         assertErrorCode(ct, "CloudApiService.ListResources", "{}");
 
-        // GetResourceRequestStatus does not declare InvalidRequestException. Its only declared
-        // error is RequestTokenNotFoundException, which is what an absent token reports.
-        assertErrorCode(ct, "CloudApiService.GetResourceRequestStatus", "{}",
-                404, "RequestTokenNotFoundException");
+        // The operations that take a request token check it against the service model first.
+        assertErrorCode(ct, "CloudApiService.GetResourceRequestStatus", "{}", 400, "ValidationException");
+        assertErrorCode(ct, "CloudApiService.CancelResourceRequest", "{}", 400, "ValidationException");
 
         // DesiredState is a required member of CreateResourceInput. An absent one used to become
         // an empty object and provision anyway.
@@ -251,6 +258,78 @@ class CloudControlIntegrationTest {
                 "{\"TypeName\":\"AWS::EC2::VPC\",\"DesiredState\":\"\"}");
         assertErrorCode(ct, "CloudApiService.CreateResource",
                 "{\"TypeName\":\"AWS::EC2::VPC\",\"DesiredState\":\"not json\"}");
+    }
+
+    @Test
+    void aFinishedCreateIsListedInItsAccountAndRegionAndCannotBeCancelled() {
+        String ct = "application/x-amz-json-1.0";
+        String token = createVpcThroughCloudControl(ct, ACCOUNT_A_AUTH, "10.83.0.0/16");
+        String vpc = awaitIdentifier(token, ct, ACCOUNT_A_AUTH);
+        try {
+            JsonNode listed = listedRequest(token, ACCOUNT_A_AUTH, "SUCCESS");
+            assertEquals("CREATE", listed.path("Operation").asString());
+            assertEquals("AWS::EC2::VPC", listed.path("TypeName").asString());
+            assertEquals(vpc, listed.path("Identifier").asString());
+            assertTrue(listed.path("EventTime").isNumber(), listed::toString);
+            assertTrue(listedRequest(token, ACCOUNT_A_AUTH, "FAILED").isMissingNode());
+            assertTrue(listedRequest(token, ACCOUNT_B_AUTH, "SUCCESS").isMissingNode());
+            assertTrue(listedRequest(token, ACCOUNT_A_AUTH.replace("us-east-1", "eu-west-1"), "SUCCESS")
+                    .isMissingNode());
+
+            trackRequest("CancelResourceRequest", "{\"RequestToken\":\"" + token + "\"}", ACCOUNT_A_AUTH)
+                    .statusCode(400).body("__type", containsString("ValidationException"))
+                    .body("message", equalTo("Request " + token + " is already in status SUCCESS"));
+        } finally {
+            deleteThroughCloudControl(ct, ACCOUNT_A_AUTH, vpc, "SUCCESS");
+        }
+    }
+
+    @Test
+    void requestTrackingAnswersWhatItCannotTakeAsAwsDoes() {
+        trackRequest("CancelResourceRequest", "{\"RequestToken\":\"edge-token+with/slash=\"}", ACCOUNT_A_AUTH)
+                .statusCode(400).body("__type", containsString("RequestTokenNotFoundException"))
+                .body("message", equalTo("Request with token edge-token+with/slash= was not found"));
+        trackRequest("CancelResourceRequest", "{\"RequestToken\":\"\"}", ACCOUNT_A_AUTH).statusCode(400)
+                .body("message", equalTo("2 validation errors detected: Value '' at 'requestToken' failed to satisfy "
+                        + "constraint: Member must satisfy regular expression pattern: [-A-Za-z0-9+/=]+; Value '' at "
+                        + "'requestToken' failed to satisfy constraint: Member must have length greater than or equal "
+                        + "to 1"));
+        trackRequest("ListResourceRequests",
+                "{\"ResourceRequestStatusFilter\":{\"OperationStatuses\":[\"SUCCEEDED\"]}}", ACCOUNT_A_AUTH)
+                .statusCode(400).body("message", equalTo("1 validation error detected: Value '[SUCCEEDED]' at "
+                        + "'resourceRequestStatusFilter.operationStatuses' failed to satisfy constraint: Member must "
+                        + "satisfy constraint: [Member must satisfy enum value set: [CANCEL_IN_PROGRESS, SUCCESS, "
+                        + "IN_PROGRESS, PENDING, FAILED, CANCEL_COMPLETE]]"));
+        trackRequest("ListResourceRequests", "{\"NextToken\":\"c2ltMnJlYWwcHJvYmU\"}", ACCOUNT_A_AUTH)
+                .statusCode(400).body("__type", containsString("ValidationException"))
+                .body("message", equalTo("Invalid NextToken"));
+    }
+
+    private static ValidatableResponse trackRequest(String operation, String body, String auth) {
+        String ct = "application/x-amz-json-1.0";
+        return given().config(config().encoderConfig(encoderConfig().encodeContentTypeAs(ct, TEXT)))
+                .contentType(ct).header("Authorization", auth).header("X-Amz-Target", "CloudApiService." + operation)
+                .body(body).when().post("/").then();
+    }
+
+    /** The summary of the create {@code token} among those in {@code status}, read a page of one at a time. */
+    private static JsonNode listedRequest(String token, String auth, String status) {
+        String next = null;
+        do {
+            String page = trackRequest("ListResourceRequests",
+                    "{\"MaxResults\":1,\"ResourceRequestStatusFilter\":{\"Operations\":[\"CREATE\"],"
+                            + "\"OperationStatuses\":[\"" + status + "\"]}"
+                            + (next == null ? "" : ",\"NextToken\":\"" + next + "\"") + "}", auth)
+                    .statusCode(200).extract().asString();
+            JsonNode answer = MAPPER.readTree(page);
+            for (JsonNode summary : answer.path("ResourceRequestStatusSummaries")) {
+                if (token.equals(summary.path("RequestToken").asString())) {
+                    return summary;
+                }
+            }
+            next = answer.path("NextToken").asString(null);
+        } while (next != null);
+        return MAPPER.missingNode();
     }
 
     @Test
@@ -325,6 +404,50 @@ class CloudControlIntegrationTest {
         assertThat(body, containsString(identifier));
     }
 
+    @Test
+    void updateResourcePatchesTheResourceInItsService() {
+        String queue = "cc-update-" + UUID.randomUUID();
+        ObjectNode request = MAPPER.createObjectNode().put("TypeName", "AWS::SQS::Queue");
+        String token = cloudControl("CreateResource", request.deepCopy().put("DesiredState",
+                MAPPER.createObjectNode().put("QueueName", queue).put("DelaySeconds", 5).toString()), null)
+                .statusCode(200).extract().path("ProgressEvent.RequestToken");
+        String identifier = awaitIdentifier(token, JSON);
+        request.put("Identifier", identifier);
+
+        try {
+            cloudControl("UpdateResource", request.deepCopy().put("PatchDocument", """
+                    [{"op":"replace","path":"/QueueName","value":"other"}]"""), null)
+                    .statusCode(400).body("__type", equalTo("NotUpdatableException"));
+            cloudControl("UpdateResource", request.deepCopy(), null)
+                    .statusCode(400).body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo("1 validation error detected: Value at 'patchDocument' failed to satisfy "
+                            + "constraint: Member must not be null"));
+            String update = cloudControl("UpdateResource", request.deepCopy().put("PatchDocument", """
+                    [{"op":"test","path":"/DelaySeconds","value":5},{"op":"replace","path":"/DelaySeconds","value":7},
+                     {"op":"add","path":"/VisibilityTimeout","value":45}]"""), null)
+                    .statusCode(200)
+                    .body("ProgressEvent.Operation", equalTo("UPDATE"))
+                    .body("ProgressEvent.OperationStatus", equalTo("IN_PROGRESS"))
+                    .body("ProgressEvent.Identifier", equalTo(identifier))
+                    .extract().path("ProgressEvent.RequestToken");
+            JsonNode ended = CloudControlWaits.awaitCreateProgress(update, JSON, null, CREATE_TIMEOUT);
+            assertEquals("SUCCESS", ended.path("OperationStatus").asString(), ended::toString);
+
+            given()
+                    .config(config().encoderConfig(encoderConfig().encodeContentTypeAs(JSON, TEXT)))
+                    .contentType(JSON)
+                    .header("X-Amz-Target", "AmazonSQS.GetQueueAttributes")
+                    .body(MAPPER.createObjectNode().put("QueueUrl", identifier)
+                            .set("AttributeNames", MAPPER.createArrayNode().add("All")).toString())
+                    .when().post("/")
+                    .then().statusCode(200)
+                    .body("Attributes.DelaySeconds", equalTo("7"))
+                    .body("Attributes.VisibilityTimeout", equalTo("45"));
+        } finally {
+            cloudControl("DeleteResource", request, null).statusCode(200);
+        }
+    }
+
     /**
      * A resource is created and deleted in the Region the request is signed for, where its service then finds it: an
      * AppSync API outside the default Region gets the environment variables its create sets with a second call, and
@@ -356,6 +479,67 @@ class CloudControlIntegrationTest {
 
         deleteThroughCloudControl(ct, auth, "AWS::AppSync::GraphQLApi", apiArn, "SUCCESS");
         AppSyncRequests.signed(account, region).get("/v1/apis/" + apiId).then().statusCode(404);
+    }
+
+    @Test
+    void deleteServiceLinkedRoleGoesByTheRoleName() {
+        String type = "AWS::IAM::ServiceLinkedRole";
+        String ct = "application/x-amz-json-1.0";
+        String suffix = UUID.randomUUID().toString().substring(0, 12);
+        String desired = """
+                {"AWSServiceName":"autoscaling.amazonaws.com","CustomSuffix":"%s"}
+                """.formatted(suffix);
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), "111111111111", Region.US_EAST_1)) {
+            String token = startCreate(type, desired, ct, ACCOUNT_A_AUTH);
+            String name = awaitIdentifier(token, ct, ACCOUNT_A_AUTH);
+            try {
+                assertEquals(name, iam.getRole(r -> r.roleName(name)).role().roleName());
+            } finally {
+                deleteThroughCloudControl(ct, ACCOUNT_A_AUTH, type, name, "SUCCESS");
+            }
+            assertThrows(NoSuchEntityException.class, () -> iam.getRole(r -> r.roleName(name)));
+
+            String second = startCreate(type, desired, ct, ACCOUNT_A_AUTH);
+            assertEquals(name, awaitIdentifier(second, ct, ACCOUNT_A_AUTH));
+            iam.deleteServiceLinkedRole(r -> r.roleName(name));
+            Role external = iam.createServiceLinkedRole(r -> r.awsServiceName("autoscaling.amazonaws.com")
+                    .customSuffix(suffix)).role();
+            try {
+                // The delete is given only the name, the schema's primaryIdentifier, so it deletes the role
+                // recreated under it.
+                deleteThroughCloudControl(ct, ACCOUNT_A_AUTH, type, name, "SUCCESS");
+                assertThrows(NoSuchEntityException.class, () -> iam.getRole(r -> r.roleName(name)));
+            } finally {
+                try {
+                    iam.deleteServiceLinkedRole(r -> r.roleName(external.roleName()));
+                } catch (NoSuchEntityException ignored) {
+                    // The successful delete already removed the role.
+                }
+            }
+        }
+    }
+
+    @Test
+    void deleteServiceLinkedRoleByNameWhenAStackCreatedIt() {
+        String suffix = UUID.randomUUID().toString().substring(0, 12);
+        String stack = "cloud-control-" + suffix;
+        String name = "AWSServiceRoleForAutoScaling_" + suffix;
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "111111111111", Region.US_EAST_1);
+             IamClient iam = AwsTestClients.create(IamClient.builder(), "111111111111", Region.US_EAST_1)) {
+            cfn.createStack(r -> r.stackName(stack).capabilitiesWithStrings("CAPABILITY_IAM").templateBody("""
+                    {"Resources":{"Scaling":{"Type":"AWS::IAM::ServiceLinkedRole",
+                     "Properties":{"AWSServiceName":"autoscaling.amazonaws.com","CustomSuffix":"%s"}}}}
+                    """.formatted(suffix)));
+            try {
+                CfnStackWaits.awaitStatus(cfn, stack, "CREATE_COMPLETE");
+                assertEquals(name, iam.getRole(r -> r.roleName(name)).role().roleName());
+                deleteThroughCloudControl("application/x-amz-json-1.0", ACCOUNT_A_AUTH,
+                        "AWS::IAM::ServiceLinkedRole", name, "SUCCESS");
+                assertThrows(NoSuchEntityException.class, () -> iam.getRole(r -> r.roleName(name)));
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
     }
 
     @Test

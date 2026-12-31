@@ -226,6 +226,7 @@ class S3GlobalLegacyListingTest {
     void defaultFirehoseDeliveriesStayInEachStreamsAccount() {
         when(config.services().firehose().enabled()).thenReturn(true);
         when(config.services().firehose().tickIntervalSeconds()).thenReturn(10L);
+        when(config.services().firehose().appendRecordNewline()).thenReturn(true);
         FirehoseService firehose = new FirehoseService(factory, s3, new KinesisService(factory, region),
                 region, Clock.systemUTC(), config, mock(FirehoseParquetConverter.class),
                 mock(FirehoseLambdaTransformer.class));

@@ -104,7 +104,6 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         switch (r.getResourceType()) {
             case DISTRIBUTION -> provisionDistribution(r, props, ctx);
             case RESPONSE_HEADERS_POLICY -> provisionResponseHeadersPolicy(r, props, ctx);
@@ -118,7 +117,6 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
             case DISTRIBUTION_TENANT -> provisionDistributionTenant(r, props, ctx);
             default -> throw new IllegalArgumentException("Unsupported resource type: " + r.getResourceType());
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     /**

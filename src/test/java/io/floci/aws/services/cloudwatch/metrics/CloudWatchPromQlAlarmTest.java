@@ -69,8 +69,9 @@ class CloudWatchPromQlAlarmTest {
         service = new CloudWatchMetricsService(new InMemoryStorage<>(), new InMemoryStorage<>(), regions,
                 new AlarmSnsNotifier(sns, MAPPER));
         json = new CloudWatchMetricsJsonHandler(service, new CloudWatchDashboardsService(new InMemoryStorage<>(),
-                regions), new CloudWatchMetricStreamsService(new InMemoryStorage<>(), regions), MAPPER, null, null);
-        query = new CloudWatchMetricsQueryHandler(service, null, null, null, null);
+                regions), new CloudWatchMetricStreamsService(new InMemoryStorage<>(), regions), MAPPER,
+                        null, null, null, null, null);
+        query = new CloudWatchMetricsQueryHandler(service, null, null, null, null, null, null, null);
     }
 
     @Test
@@ -213,6 +214,16 @@ class CloudWatchPromQlAlarmTest {
         assertEquals("OK", stored("promql").getStateValue());
         assertEquals(PromQlAlarmContributors.NONE_IN_ALARM, stored("promql").getStateReason());
         assertTrue(service.describeAlarmContributors("promql", null, REGION).isEmpty());
+    }
+
+    @Test
+    void aRunIsDroppedWhileAClientsSetAlarmStateHolds() {
+        putPromQl("promql");
+        String first = revision("promql");
+        service.forceAlarmState("promql", "ALARM", "forced", null, REGION);
+
+        assertNull(service.applyPromQlRun("promql", REGION, first, 0, Instant.now().toEpochMilli(), run()));
+        assertEquals("ALARM", stored("promql").getStateValue());
     }
 
     @Test

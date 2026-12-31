@@ -112,6 +112,13 @@ class S3GlobalBucketNamespaceTest {
         assertEquals(new S3AccessLogs.Log(ACCOUNT_A, "eu-west-1", "logged-source",
                 new S3AccessLogTarget("logged-target", "p/", S3AccessLogTarget.KeyFormat.SIMPLE)), log);
         assertFalse(service.ownsBucket("logged-target"));
+        service.createBucket("other-source", "eu-west-1");
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.putBucketLogging("other-source", "<BucketLoggingStatus><LoggingEnabled>"
+                        + "<TargetBucket>logged-target</TargetBucket><TargetPrefix/>"
+                        + "</LoggingEnabled></BucketLoggingStatus>"));
+        assertEquals("InvalidTargetBucketForLogging", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
     }
 
     private Instance<RequestContext> mutableContext() {
@@ -244,6 +251,72 @@ class S3GlobalBucketNamespaceTest {
                 .contains("<ID>" + AwsCanonicalUserId.forAccount(ACCOUNT_A) + "</ID>"));
     }
 
+    /**
+     * A bucket whose ACLs are disabled accepts an upload whose ACL grants nothing beyond what the canned ACL the Object
+     * Ownership page names (bucket-owner-full-control) grants the writer and the bucket owner, and gives the bucket
+     * owner full control: AWS stores the bucket owner's private, bucket-owner-full-control and bucket-owner-read
+     * uploads and refuses a grant to the LogDelivery group (aws-emulator-evaluation-suite,
+     * s3-oc-enforced-accepts-owner-only-canned-acls-on-put-object,
+     * s3-oc-enforced-put-object-with-a-grant-header-rejected).
+     */
+    @Test
+    void aBucketWithoutAclsAcceptsOnlyUploadsGivingTheBucketOwnerFullControl() {
+        S3Service service = globalOwnerService();
+        String bucket = "owner-enforced-acl-forms";
+        String ownerId = AwsCanonicalUserId.forAccount(ACCOUNT_A);
+        caller.set(ACCOUNT_A);
+        createBucketWithOwnership(service, bucket, "BucketOwnerEnforced");
+        for (String accepted : List.of("private", "bucket-owner-full-control", "bucket-owner-read")) {
+            assertDoesNotThrow(() -> putOwnedObject(service, bucket, accepted, accepted), accepted);
+        }
+        assertDoesNotThrow(() -> putWithGrant(service, bucket, "own-grant",
+                new PutObjectOptions().withGrantFullControl("id=\"" + ownerId + "\"")));
+        assertDoesNotThrow(() -> putWithGrant(service, bucket, "own-account-grant",
+                new PutObjectOptions().withGrantFullControl("id=\"" + ACCOUNT_A + "\"")));
+        for (String refused : List.of("public-read", "authenticated-read", "aws-exec-read", "log-delivery-write")) {
+            assertAclsNotSupported(() -> putOwnedObject(service, bucket, refused, refused), refused);
+        }
+        assertAclsNotSupported(() -> putWithGrant(service, bucket, "log-delivery",
+                new PutObjectOptions().withGrantRead("uri=\"http://acs.amazonaws.com/groups/s3/LogDelivery\"")),
+                "a grant to the LogDelivery group");
+        assertAclsNotSupported(() -> putWithGrant(service, bucket, "owner-read",
+                new PutObjectOptions().withGrantRead("id=\"" + ownerId + "\"")), "a READ grant to the owner");
+        assertAclsNotSupported(() -> putWithGrant(service, bucket, "owner-id-as-group",
+                new PutObjectOptions().withGrantFullControl("uri=\"" + ownerId + "\"")),
+                "a grant to a group spelled as the owner's canonical ID");
+        assertAclsNotSupported(() -> putWithGrant(service, bucket, "both",
+                new PutObjectOptions().withAcl("private").withGrantFullControl("id=\"" + ownerId + "\"")),
+                "a canned ACL beside a grant header");
+
+        caller.set(ACCOUNT_B);
+        String writerId = AwsCanonicalUserId.forAccount(ACCOUNT_B);
+        assertDoesNotThrow(() -> putOwnedObject(service, bucket, "writer-full-control", "bucket-owner-full-control"));
+        assertDoesNotThrow(() -> putWithGrant(service, bucket, "writer-owner-grant",
+                new PutObjectOptions().withGrantFullControl("id=\"" + writerId + "\",id=\"" + ownerId + "\"")));
+        assertAclsNotSupported(() -> putOwnedObject(service, bucket, "writer-private", "private"),
+                "another account's private");
+        assertAclsNotSupported(() -> putOwnedObject(service, bucket, "writer-read", "bucket-owner-read"),
+                "another account's bucket-owner-read");
+
+        // Once ACLs are enabled again, an ACL accepted while they were disabled reads back as the owner's
+        // FULL_CONTROL alone, whichever form it came in.
+        caller.set(ACCOUNT_A);
+        setOwnership(service, bucket, "ObjectWriter");
+        String grantHeaderForm = service.getObjectAcl(bucket, "writer-owner-grant", null);
+        assertEquals(service.getObjectAcl(bucket, "writer-full-control", null), grantHeaderForm);
+        assertFalse(grantHeaderForm.contains(writerId), grantHeaderForm);
+        assertTrue(grantHeaderForm.contains("<ID>" + ownerId + "</ID>"), grantHeaderForm);
+    }
+
+    private static void putWithGrant(S3Service service, String bucket, String key, PutObjectOptions options) {
+        service.putObject(bucket, key, "payload".getBytes(UTF_8), "text/plain", Map.of(), options);
+    }
+
+    private static void assertAclsNotSupported(Runnable upload, String what) {
+        AwsException refused = assertThrows(AwsException.class, upload::run, what);
+        assertEquals("AccessControlListNotSupported", refused.getErrorCode(), what);
+    }
+
     @Test
     void deletingOwnershipControlsRestoresWriterOwnershipForNewObjects() {
         S3Service service = globalOwnerService();
@@ -279,6 +352,37 @@ class S3GlobalBucketNamespaceTest {
         assertObjectOwner(service, "owner-copy-mpu-bucket", "source.txt", ACCOUNT_B);
         assertObjectOwner(service, "owner-copy-mpu-bucket", "copy.txt", ACCOUNT_B);
         assertObjectOwner(service, "owner-copy-mpu-bucket", "multipart.txt", ACCOUNT_B);
+    }
+
+    /**
+     * A WRITE grant on a bucket lets another account delete an object it owns there, and no other: the S3 user guide's
+     * ACL overview allows "the bucket and object owners of existing objects" their deletions, which the DeleteObject
+     * page says always need {@code s3:DeleteObject}. It gives no version deletion, and an account the bucket no longer
+     * grants WRITE deletes nothing, even an object it owns.
+     */
+    @Test
+    void aWriteGrantLetsAnotherAccountDeleteOnlyAnObjectItOwns() {
+        S3Service service = globalOwnerService();
+        String bucket = "owner-delete-bucket";
+        String grantee = "id=\"" + AwsCanonicalUserId.forAccount(ACCOUNT_B) + "\"";
+        String delete = S3ObjectActions.forOperation("DeleteObject");
+        caller.set(ACCOUNT_A);
+        createBucketWithOwnership(service, bucket, "ObjectWriter");
+        putOwnedObject(service, bucket, "owners.txt", null);
+        service.putBucketAcl(bucket, null, null, null, grantee, null, null, null);
+        caller.set(ACCOUNT_B);
+        putOwnedObject(service, bucket, "writers.txt", null);
+        caller.set(ACCOUNT_A);
+
+        assertTrue(service.aclGrantsAccount(bucket, "writers.txt", null, delete, ACCOUNT_B));
+        assertFalse(service.aclGrantsAccount(bucket, "owners.txt", null, delete, ACCOUNT_B));
+        assertFalse(service.aclGrantsAccount(bucket, "missing.txt", null, delete, ACCOUNT_B));
+        assertFalse(service.aclGrantsAccount(bucket, null, null, delete, ACCOUNT_B));
+        assertFalse(service.aclGrantsAccount(bucket, "writers.txt", "v1",
+                S3ObjectActions.forVersion(delete, "v1"), ACCOUNT_B));
+
+        service.putBucketAcl(bucket, null, null, grantee, null, null, null, null);
+        assertFalse(service.aclGrantsAccount(bucket, "writers.txt", null, delete, ACCOUNT_B));
     }
 
     private S3Service globalOwnerService() {
@@ -480,7 +584,8 @@ class S3GlobalBucketNamespaceTest {
         globalNs.createBucket("central-logs-bucket", "us-east-1");
 
         caller.set(DEFAULT_ACCT);
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":\"*\","
+                + "\"Action\":\"s3:DeleteBucket\",\"Resource\":\"arn:aws:s3:::central-logs-bucket\"}]}";
         assertDoesNotThrow(() -> globalNs.putBucketPolicy("central-logs-bucket", policy));
         assertEquals(policy, globalNs.getBucketPolicy("central-logs-bucket"));
 

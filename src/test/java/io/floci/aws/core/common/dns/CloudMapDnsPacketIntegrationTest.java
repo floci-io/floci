@@ -8,6 +8,7 @@ import io.floci.aws.services.route53.Route53DnsRecordSource;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
+import io.floci.core.dns.DnsPackets;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -253,7 +254,7 @@ class CloudMapDnsPacketIntegrationTest {
             assertEquals(5, packet.getShort(request.length + 2));
             assertEquals(45, packet.getInt(request.length + 6));
             packet.position(request.length + 12);
-            assertEquals("backend.example.com", EmbeddedDnsServer.readName(packet, response));
+            assertEquals("backend.example.com", DnsPackets.readName(packet, response));
         }
     }
 
@@ -272,7 +273,7 @@ class CloudMapDnsPacketIntegrationTest {
         assertEquals(1, packet.getShort());
         assertEquals(1, packet.getShort());
         assertEquals(8080, packet.getShort());
-        assertEquals("task-1.typed." + namespace, EmbeddedDnsServer.readName(packet, response));
+        assertEquals("task-1.typed." + namespace, DnsPackets.readName(packet, response));
         byte[] address = query(serverForVpc(List.of(cloudMapDnsRecordSource)),
                 DnsTestQuery.query("task-1.typed." + namespace, 28, 0x1234));
         assertEquals(1, ByteBuffer.wrap(address).getShort(6));
@@ -339,7 +340,7 @@ class CloudMapDnsPacketIntegrationTest {
         ByteBuffer packet = ByteBuffer.wrap(response);
         packet.position(questionEnd);
         for (int i = 0; i < count; i++) {
-            EmbeddedDnsServer.readName(packet, response);
+            DnsPackets.readName(packet, response);
             packet.getShort();
             packet.getShort();
             packet.getInt();
@@ -362,12 +363,10 @@ class CloudMapDnsPacketIntegrationTest {
     }
 
     private byte[] query(EmbeddedDnsServer dns, byte[] request) throws Exception {
-        DatagramSocket server = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
+        DatagramSocket server = dns.bind(vertx, "127.0.0.1", 0, true)
+                .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         DatagramSocket client = vertx.createDatagramSocket(new DatagramSocketOptions().setIpV6(false));
         try {
-            server.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            server.handler(packet -> dns.handleQuery(vertx, server, packet.data().getBytes(),
-                    packet.sender().host(), packet.sender().port(), "127.0.0.1"));
             client.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
             CompletableFuture<byte[]> received = new CompletableFuture<>();
             client.handler(packet -> received.complete(packet.data().getBytes()));

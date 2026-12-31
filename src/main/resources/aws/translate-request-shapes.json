@@ -1,0 +1,204 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_translate_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "DeleteTerminology": "DeleteTerminologyRequest",
+    "GetTerminology": "GetTerminologyRequest",
+    "ImportTerminology": "ImportTerminologyRequest",
+    "ListTerminologies": "ListTerminologiesRequest",
+    "ListTagsForResource": "ListTagsForResourceRequest",
+    "TagResource": "TagResourceRequest",
+    "UntagResource": "UntagResourceRequest"
+  },
+  "shapes": {
+    "DeleteTerminologyRequest": {
+      "type": "structure",
+      "required": [
+        "Name"
+      ],
+      "members": {
+        "Name": "ResourceName"
+      }
+    },
+    "Description": {
+      "type": "string",
+      "max": 256,
+      "pattern": "[\\P{M}\\p{M}]{0,256}"
+    },
+    "Directionality": {
+      "type": "string",
+      "enum": [
+        "UNI",
+        "MULTI"
+      ]
+    },
+    "EncryptionKey": {
+      "type": "structure",
+      "required": [
+        "Type",
+        "Id"
+      ],
+      "members": {
+        "Type": "EncryptionKeyType",
+        "Id": "EncryptionKeyID"
+      }
+    },
+    "EncryptionKeyID": {
+      "type": "string",
+      "min": 1,
+      "max": 400,
+      "pattern": "(arn:aws((-us-gov)|(-iso)|(-iso-b)|(-cn))?:kms:)?([a-z]{2}-[a-z]+(-[a-z]+)?-\\d:)?(\\d{12}:)?(((key/)?[a-zA-Z0-9-_]+)|(alias/[a-zA-Z0-9:/_-]+))"
+    },
+    "EncryptionKeyType": {
+      "type": "string",
+      "enum": [
+        "KMS"
+      ]
+    },
+    "GetTerminologyRequest": {
+      "type": "structure",
+      "required": [
+        "Name"
+      ],
+      "members": {
+        "Name": "ResourceName",
+        "TerminologyDataFormat": "TerminologyDataFormat"
+      }
+    },
+    "ImportTerminologyRequest": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "MergeStrategy",
+        "TerminologyData"
+      ],
+      "members": {
+        "Name": "ResourceName",
+        "MergeStrategy": "MergeStrategy",
+        "Description": "Description",
+        "TerminologyData": "TerminologyData",
+        "EncryptionKey": "EncryptionKey",
+        "Tags": "TagList"
+      }
+    },
+    "ListTagsForResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn"
+      ],
+      "members": {
+        "ResourceArn": "ResourceArn"
+      }
+    },
+    "ListTerminologiesRequest": {
+      "type": "structure",
+      "members": {
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResultsInteger"
+      }
+    },
+    "MaxResultsInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 500
+    },
+    "MergeStrategy": {
+      "type": "string",
+      "enum": [
+        "OVERWRITE"
+      ]
+    },
+    "NextToken": {
+      "type": "string",
+      "max": 8192,
+      "pattern": "\\p{ASCII}{0,8192}"
+    },
+    "ResourceArn": {
+      "type": "string",
+      "min": 1,
+      "max": 512
+    },
+    "ResourceName": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "^([A-Za-z0-9-]_?)+$"
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value"
+      ],
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "TagKeyList": {
+      "type": "list",
+      "min": 0,
+      "max": 200,
+      "member": "TagKey"
+    },
+    "TagList": {
+      "type": "list",
+      "min": 0,
+      "max": 200,
+      "member": "Tag"
+    },
+    "TagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn",
+        "Tags"
+      ],
+      "members": {
+        "ResourceArn": "ResourceArn",
+        "Tags": "TagList"
+      }
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256
+    },
+    "TerminologyData": {
+      "type": "structure",
+      "required": [
+        "File",
+        "Format"
+      ],
+      "members": {
+        "Format": "TerminologyDataFormat",
+        "Directionality": "Directionality"
+      }
+    },
+    "TerminologyDataFormat": {
+      "type": "string",
+      "enum": [
+        "CSV",
+        "TMX",
+        "TSV"
+      ]
+    },
+    "UntagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn",
+        "TagKeys"
+      ],
+      "members": {
+        "ResourceArn": "ResourceArn",
+        "TagKeys": "TagKeyList"
+      }
+    }
+  }
+}

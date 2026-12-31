@@ -54,9 +54,16 @@ import java.util.Map;
  *   running {@value #BEDROCK_CLI_FIXTURE_RESOURCE}, answers Converse and ConverseStream through that
  *   fixture, whose behavior depends on the model ID. Its {@code cli-slow} model writes the pid of the
  *   child it leaves running to {@link #BEDROCK_CLI_CHILD_PID_FILE}.
- *   {@code BedrockRuntimeCliIntegrationTest} relies on them. They are left out on Windows, which has no
- *   {@code /bin/sh}, so the startup check for the command cannot stop the other classes there; that
- *   test does not run on Windows.</li>
+ *   {@code BedrockRuntimeCliIntegrationTest} relies on them.
+ *   {@code floci.services.bedrock-runtime.guardrails.enabled} applies a Converse request's {@code guardrailConfig}
+ *   and an InvokeModel request's guardrail headers; {@code ConverseGuardrailIntegrationTest} and
+ *   {@code InvokeModelGuardrailIntegrationTest} rely on it, and {@code BedrockRuntimeCliIntegrationTest} sends none.
+ *   {@code floci.services.bedrock-runtime.guardrails.semantic-checks=cli}, with the model id
+ *   {@value #BEDROCK_SEMANTIC_CHECKS_MODEL}, has the same fixture classify denied topics, content filters, contextual
+ *   grounding and the PII types that need context, answering from markers in the text;
+ *   {@code GuardrailSemanticChecksIntegrationTest} relies on it, and so do the semantic cases of the two classes above.
+ *   They are left out on Windows, which has no {@code /bin/sh}, so the startup check for the command cannot
+ *   stop the other classes there; that test does not run on Windows.</li>
  * </ul>
  *
  * <p>Each is inert for the other classes. The three ECS classes, Lambda leftovers class and Lambda
@@ -75,10 +82,11 @@ import java.util.Map;
  * default account's outbound web identity federation, which no class here but
  * {@code FixedOutboundFederationIssuerIntegrationTest} enables, and that class reaches only IAM, STS
  * and the unauthenticated discovery routes, so the ECS, Docker, CORS, partition and EC2 settings
- * above never answer one of its requests differently. Only {@code BedrockRuntimeCliIntegrationTest}
- * calls bedrock-runtime, so the cli backend reaches no other class; its requests are signed for
- * {@code us-east-1}, carry no {@code Origin} header and reach no ECS, EC2 or IAM route, so none of the
- * other settings answers them differently.
+ * above never answer one of its requests differently. Only {@code BedrockRuntimeCliIntegrationTest},
+ * {@code ConverseGuardrailIntegrationTest}, {@code InvokeModelGuardrailIntegrationTest} and
+ * {@code GuardrailSemanticChecksIntegrationTest} call bedrock-runtime, so
+ * the cli backend reaches no other class; their requests are signed for {@code us-east-1}, carry no {@code Origin}
+ * header and reach no ECS, EC2 or IAM route, so none of the other settings answers them differently.
  *
  * <p>A class joins if every setting here is either one it relies on or one that never reaches its
  * requests, and if any setting it adds never reaches the requests of a class already here.
@@ -93,6 +101,9 @@ public class ScopedServiceSettingsProfile implements QuarkusTestProfile {
 
     /** The script the bedrock-runtime cli backend runs, under {@code /bin/sh}. */
     static final String BEDROCK_CLI_FIXTURE_RESOURCE = "src/test/resources/bedrock-runtime/cli-fixture.sh";
+
+    /** The model id the semantic guardrail checks ask the cli fixture to classify with. */
+    static final String BEDROCK_SEMANTIC_CHECKS_MODEL = "cli-guardrail-judge";
 
     /** Where the cli fixture's {@code cli-slow} model writes the pid of the child it leaves running. */
     public static final Path BEDROCK_CLI_CHILD_PID_FILE =
@@ -123,6 +134,10 @@ public class ScopedServiceSettingsProfile implements QuarkusTestProfile {
             overrides.put("floci.services.bedrock-runtime.cli.args",
                     Path.of(BEDROCK_CLI_FIXTURE_RESOURCE).toAbsolutePath() + "," + BEDROCK_CLI_CHILD_PID_FILE);
             overrides.put("floci.services.bedrock-runtime.cli.request-timeout-seconds", "30");
+            overrides.put("floci.services.bedrock-runtime.guardrails.enabled", "true");
+            overrides.put("floci.services.bedrock-runtime.guardrails.semantic-checks", "cli");
+            overrides.put("floci.services.bedrock-runtime.guardrails.semantic-checks-model-id",
+                    BEDROCK_SEMANTIC_CHECKS_MODEL);
         }
         return Map.copyOf(overrides);
     }

@@ -94,6 +94,33 @@ class MarketplaceAgreementServiceTest {
     }
 
     @Test
+    void listAgreementChargesPreservesPageSizeBoundsAndDefaultParsing() throws Exception {
+        for (int index = 1; index <= 2; index++) {
+            payments.put("pr-" + index, mapper.readTree("""
+                    {"paymentRequestId":"pr-%d","chargeId":"ch-%d","agreementId":"agr-1",
+                     "status":"APPROVED","createdAt":%d}
+                    """.formatted(index, index, index)));
+        }
+        JsonNode first = service.handle("ListAgreementCharges",
+                mapper.readTree("{\"maxResults\":1}"), "us-east-1");
+        assertEquals(1, first.path("items").size());
+        assertEquals("1", first.path("nextToken").asString());
+        for (String body : new String[] {"{}", "{\"maxResults\":null}",
+                "{\"maxResults\":\"1\"}", "{\"maxResults\":50}"}) {
+            JsonNode page = service.handle("ListAgreementCharges", mapper.readTree(body), "us-east-1");
+            assertEquals(2, page.path("items").size(), body);
+        }
+        for (int value : new int[] {0, 51}) {
+            AwsException invalid = assertThrows(AwsException.class,
+                    () -> service.handle("ListAgreementCharges",
+                            mapper.readTree("{\"maxResults\":" + value + "}"), "us-east-1"));
+            assertEquals("ValidationException", invalid.getErrorCode());
+            assertEquals(400, invalid.getHttpStatus());
+            assertEquals("maxResults must be between 1 and 50.", invalid.getMessage());
+        }
+    }
+
+    @Test
     void searchAgreementsDefaultsToEndTimeDescending() throws Exception {
         agreements.put("agr-early", mapper.readTree("""
                 {"agreementId":"agr-early","agreementType":"PurchaseAgreement","status":"ACTIVE",

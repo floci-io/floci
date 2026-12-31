@@ -12,6 +12,8 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 
 /**
@@ -38,7 +40,10 @@ import java.util.Set;
  *
  * <p>Beside them, the file's {@code sessionLimits} give what a session {@code GetFederationToken} or
  * {@code GetSessionToken} creates cannot call, from the API reference sentences
- * {@code tools/aws/fetch_sts_session_limits.py} vendors.
+ * {@code tools/aws/fetch_sts_session_limits.py} vendors, and its {@code mfaMembers}, by action, the members a request
+ * passes an MFA device and its code in, as the model documents them. Its {@code policyArnLimits} give, by
+ * operation, how many managed policy ARNs a request may name, as botocore documents the member taking them ("You can
+ * provide up to 10 managed policy ARNs.").
  */
 final class StsRequestShapes {
 
@@ -48,15 +53,39 @@ final class StsRequestShapes {
             SmithyValidationErrors.Violations.QUOTED);
 
     /**
-     * What a session an operation creates can call of IAM and STS: whether MFA information in its request lets it call
+     * Whether an operation creating a session takes long-term credentials alone, and what the session can call of IAM
+     * and STS: whether MFA information in its request lets it call
      * IAM's operations, and the STS operations it can call, every other one of STS's being refused.
      */
-    record SessionLimit(boolean iamWithMfa, Set<String> stsOperations) {
+    record SessionLimit(boolean longTermCaller, boolean iamWithMfa, Set<String> stsOperations) {
+    }
+
+    /** The members of a request passing MFA information: the device's, and the code's it gives. */
+    record MfaMembers(String device, String code) {
+    }
+
+    /** The namespaces a session limit's IAM operations and its STS operations are authorized under. */
+    record SessionNamespaces(String iam, String sts) {
+    }
+
+    private static final class Namespaces {
+        static final SessionNamespaces OF_LIMITS = VendoredResources.read(RESOURCE, DESCRIPTION,
+                in -> sessionNamespaces(JacksonConfig.jsonMapper().readTree(in)));
     }
 
     private static final class Limits {
         static final Map<String, SessionLimit> BY_OPERATION = VendoredResources.read(RESOURCE, DESCRIPTION,
                 in -> sessionLimits(JacksonConfig.jsonMapper().readTree(in)));
+    }
+
+    private static final class Mfa {
+        static final Map<String, MfaMembers> BY_ACTION = VendoredResources.read(RESOURCE, DESCRIPTION,
+                in -> mfaMembers(JacksonConfig.jsonMapper().readTree(in)));
+    }
+
+    private static final class PolicyArns {
+        static final Map<String, Integer> LIMITS = VendoredResources.read(RESOURCE, DESCRIPTION,
+                in -> policyArnLimits(JacksonConfig.jsonMapper().readTree(in)));
     }
 
     private StsRequestShapes() {
@@ -98,18 +127,83 @@ final class StsRequestShapes {
         return limit;
     }
 
+    /** Whether the API reference has {@code operation} called with long-term credentials alone. */
+    static boolean longTermCaller(String operation) {
+        SessionLimit limit = Limits.BY_OPERATION.get(operation);
+        return limit != null && limit.longTermCaller();
+    }
+
+    /** The namespaces the session limits' IAM operations and STS operations are authorized under. */
+    static SessionNamespaces sessionNamespaces() {
+        return Namespaces.OF_LIMITS;
+    }
+
+    /** How many managed policy ARNs {@code operation}'s request may name; empty for an operation taking none. */
+    static OptionalInt policyArnLimit(String operation) {
+        Integer limit = PolicyArns.LIMITS.get(operation);
+        return limit == null ? OptionalInt.empty() : OptionalInt.of(limit);
+    }
+
+    private static Map<String, Integer> policyArnLimits(JsonNode root) {
+        Map<String, Integer> limits = new HashMap<>();
+        root.path("policyArnLimits").properties().forEach(operation -> {
+            JsonNode limit = operation.getValue();
+            if (!limit.path("member").isString() || !limit.path("limit").isInt()) {
+                throw new IllegalStateException(RESOURCE + " has a malformed managed policy ARN limit for "
+                        + operation.getKey());
+            }
+            limits.put(operation.getKey(), limit.path("limit").intValue());
+        });
+        if (limits.isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " has no managed policy ARN limits");
+        }
+        return Map.copyOf(limits);
+    }
+
+    private static SessionNamespaces sessionNamespaces(JsonNode root) {
+        JsonNode named = root.path("sessionNamespaces");
+        if (!named.path("iam").isString() || !named.path("sts").isString()) {
+            throw new IllegalStateException(RESOURCE + " has no session limit namespaces");
+        }
+        return new SessionNamespaces(JsonNodes.asText(named.get("iam")), JsonNodes.asText(named.get("sts")));
+    }
+
+    /**
+     * The members {@code action}'s request passes MFA information in; empty for an action whose request passes none.
+     */
+    static Optional<MfaMembers> mfaMembers(String action) {
+        return Optional.ofNullable(action == null ? null : Mfa.BY_ACTION.get(action));
+    }
+
+    private static Map<String, MfaMembers> mfaMembers(JsonNode root) {
+        Map<String, MfaMembers> members = new HashMap<>();
+        root.path("mfaMembers").properties().forEach(action -> {
+            JsonNode named = action.getValue();
+            if (!named.path("device").isString() || !named.path("code").isString()) {
+                throw new IllegalStateException(RESOURCE + " has malformed MFA members for " + action.getKey());
+            }
+            members.put(action.getKey(), new MfaMembers(JsonNodes.asText(named.get("device")),
+                    JsonNodes.asText(named.get("code"))));
+        });
+        if (members.isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " has no MFA members");
+        }
+        return Map.copyOf(members);
+    }
+
     private static Map<String, SessionLimit> sessionLimits(JsonNode root) {
         Map<String, SessionLimit> limits = new HashMap<>();
         root.path("sessionLimits").properties().forEach(operation -> {
             JsonNode limit = operation.getValue();
-            if (!limit.path("iamWithMfa").isBoolean() || !limit.path("stsOperations").isArray()) {
+            if (!limit.path("longTermCaller").isBoolean() || !limit.path("iamWithMfa").isBoolean()
+                    || !limit.path("stsOperations").isArray()) {
                 throw new IllegalStateException(RESOURCE + " has a malformed session limit for "
                         + operation.getKey());
             }
             Set<String> reached = new LinkedHashSet<>();
             limit.path("stsOperations").forEach(name -> reached.add(JsonNodes.asText(name)));
-            limits.put(operation.getKey(), new SessionLimit(limit.path("iamWithMfa").booleanValue(),
-                    Set.copyOf(reached)));
+            limits.put(operation.getKey(), new SessionLimit(limit.path("longTermCaller").booleanValue(),
+                    limit.path("iamWithMfa").booleanValue(), Set.copyOf(reached)));
         });
         if (limits.isEmpty()) {
             throw new IllegalStateException(RESOURCE + " has no session limits");

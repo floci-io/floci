@@ -446,7 +446,8 @@ class EmrBootstrapRunnerTest {
         // The action's lines that write them and put them first on its PATH, in a folder of the test's.
         int start = action.indexOf("mkdir -p /tmp/floci-bin");
         int end = action.indexOf("\n", action.indexOf("export PATH=\"/tmp/floci-bin:$PATH\"", start));
-        String lines = action.substring(start, end).replace("/tmp/floci-bin", bin.toString());
+        String lines = FakeAwsCli.forHost(action.substring(start, end)
+                .replace("/tmp/floci-bin", bin.toString()), bin);
         ProcessBuilder shell = FakeAwsCli.command(List.of("bash", "-c",
                 lines + "\nsudo -u hadoop aws s3 cp s3://bucket/key /tmp/"), image + ":/usr/bin:/bin",
                 "http://floci:4566", directory);

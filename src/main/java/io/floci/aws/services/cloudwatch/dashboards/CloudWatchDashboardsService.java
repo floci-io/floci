@@ -394,7 +394,7 @@ public class CloudWatchDashboardsService {
             return arn;
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        return new AwsArnUtils.Arn(parsed.partition(), parsed.service(), "", parsed.accountId(), parsed.resource())
+        return AwsArnUtils.Arn.global(parsed.partition(), parsed.service(), parsed.accountId(), parsed.resource())
                 .toString();
     }
 }

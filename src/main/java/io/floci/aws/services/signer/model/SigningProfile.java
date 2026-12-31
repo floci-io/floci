@@ -85,6 +85,8 @@ public class SigningProfile {
     private String status;
     private String statusReason;
     private Long revocationEffectiveFrom;
+    /** When the revocation of each earlier version takes effect, in epoch seconds. */
+    private Map<String, Long> revokedVersions = new LinkedHashMap<>();
     private Long revokedAt;
     private String revokedBy;
     private String revisionId;
@@ -200,6 +202,14 @@ public class SigningProfile {
 
     public void setStatusReason(String statusReason) {
         this.statusReason = statusReason;
+    }
+
+    public Map<String, Long> getRevokedVersions() {
+        return revokedVersions;
+    }
+
+    public void setRevokedVersions(Map<String, Long> revokedVersions) {
+        this.revokedVersions = revokedVersions == null ? new LinkedHashMap<>() : revokedVersions;
     }
 
     public Long getRevocationEffectiveFrom() {

@@ -17,6 +17,11 @@ public class StreamResourcePolicy {
     public StreamResourcePolicy() {
     }
 
+    public StreamResourcePolicy(String policy, String revisionId) {
+        this.policy = policy;
+        this.revisionId = revisionId;
+    }
+
     public String getPolicy() { return policy; }
     public void setPolicy(String policy) { this.policy = policy; }
 

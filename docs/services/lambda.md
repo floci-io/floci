@@ -12,7 +12,7 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `CreateFunction` | Deploy a Lambda function |
 | `GetFunction` | Get function details and download URL |
 | `GetFunctionConfiguration` | Get runtime configuration |
-| `ListFunctions` | List all functions |
+| `ListFunctions` | List all functions. `FunctionVersion=ALL` also lists each published version, under its qualified ARN, with `$LATEST` as `<function ARN>:$LATEST`; any other value is a `ValidationException`. A marker from one listing is refused by the other |
 | `UpdateFunctionCode` | Upload new code; with `DryRun`, answers with the function as it is, changing nothing and publishing no version, once the function, its `RevisionId`, the architectures and the code source pass the real call's checks: an inline ZIP's size, an S3 object that can be read, a hot-reload path that may be mounted. A ZIP's contents are read only by the real call |
 | `UpdateFunctionConfiguration` | Update runtime, handler, memory, timeout, environment, architectures, tracing, layers, and more |
 | `DeleteFunction` | Remove a function |
@@ -132,30 +132,66 @@ shared deployment bucket for subsequent functions.
 With [IAM enforcement](iam.md#resource-based-policies) on, the statements `AddPermission` adds take
 part in authorizing calls to the function:
 
+- A statement's condition is written as Lambda writes it: `SourceArn` under `ArnLike` as
+  `AWS:SourceArn`, and `SourceAccount` under `StringEquals` as `AWS:SourceAccount`, as the developer
+  guide's `add-permission` examples print the statement Lambda added (the
+  [AWS IoT page](https://docs.aws.amazon.com/lambda/latest/dg/services-iot.html) gives both).
+  `lambda-permission-conditions.json` gives each member's operator and key, generated from those
+  examples.
+
 - An invoke of a function named by a full or partial ARN runs the function in the account in the
   ARN. An invoke of another account's function needs its function policy to allow the caller as
   well as the caller's own identity policy.
 - A Step Functions Lambda task is authorized the same way, as the state machine's execution role or
   the role the task's `Credentials` name; see
   [Step Functions](step-functions.md#lambda-tasks-under-iam-enforcement).
-- `GetFunction`, `GetFunctionConfiguration` and `ListDurableExecutionsByFunction`, given a full ARN
-  with a version or alias, read the function in the account in the ARN, and need its function
-  policy to allow the caller in the same way.
-- Provisioned-concurrency configuration operations also act in the account named by the function
-  reference. Cross-account access requires that function's policy to allow the caller.
+- An SNS topic invokes a subscribed function only when the function policy allows
+  `sns.amazonaws.com` for the topic, as `AddPermission --principal sns.amazonaws.com --source-arn
+  <topic-arn>` grants; see [SNS to SQS fan-out](sns.md#sns-sqs-fan-out).
+- Each operation the guide lists under
+  ["Supported API actions"](https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html)
+  of a resource-based policy, given a full or partial ARN of another account's function, acts on that
+  function and is checked on it alone: its function policy has to allow the caller beside the
+  caller's own policy, and the caller's function of that name counts for nothing. A function missing
+  in the ARN's account is not found. They are `Invoke` (and `InvokeWithResponseStream`, authorized as
+  the same `lambda:InvokeFunction`), `GetFunction`, `GetFunctionConfiguration`, `UpdateFunctionCode`,
+  `DeleteFunction`, `GetPolicy`, `PublishVersion`, `ListVersionsByFunction`, the alias operations,
+  and those on reserved concurrency, provisioned concurrency and event-invoke configurations.
+  A version or alias the name ends in is the one a request is checked on, and where botocore documents
+  the `FunctionName` as taking one, the one it acts on: `DeleteFunction` of a version's ARN deletes that
+  version, and the event-invoke configuration operations act on that version's configuration. The guide's
+  table of operations limited to a version does not list the others, which act on the whole function:
+  given another account's function, they refuse a name ending in a version or alias.
+  `UpdateFunctionCode` reads the `S3Bucket` it names in the caller's account, with `DryRun` too, so a
+  caller deploys from its own bucket, never from one of that name in the function's account.
+  `ListTags`, `TagResource` and `UntagResource`, which name their resource by a full ARN alone, do
+  the same for a function; the Resource Groups Tagging API acts in the caller's account only.
+  `lambda-cross-account-actions.json` holds the guide's list, which the generated table reads.
+- `ListDurableExecutionsByFunction` and `GetFunctionUrlConfig`, given a full or partial ARN, read the
+  function in the account in the ARN too, and need its function policy to allow the caller. The guide
+  does not list them, so they are also authorized against the caller's own function of that name.
 - Other operations act on the caller's own function of the name the ARN gives, whatever account
   the ARN names, and are authorized against both the function the ARN names and the caller's own
-  function of that name. Floci does not serve them on another account's function, which AWS allows
-  through a function policy.
+  function of that name.
 - Within one account, a statement naming the caller grants on its own. One naming only the
   account, as `AddPermission --principal <account-id>` writes it, delegates to the account, so the
   caller's identity policy has to allow the call too.
 - A version or alias written into the function name is part of the function an operation is
   authorized against, so a grant added with `Qualifier` covers a call naming that version or alias,
-  and a grant on the function does not. `Qualifier` itself names a version or alias only for the
-  provisioned-concurrency configuration operations, which act on it; every other operation is
-  authorized against the function as its name gives it, as the Service Reference lists the function
-  alone for those actions.
+  and a grant on the function does not. `Qualifier` names a version or alias the same way, `$LATEST`
+  included, for the operations the Lambda Developer Guide restricts to one (`Invoke`,
+  `InvokeWithResponseStream`, `AddPermission`, `RemovePermission`, the function URL configuration
+  operations, `ListDurableExecutionsByFunction` and `StopDurableExecutionsByFunction`), and for the
+  provisioned-concurrency configuration operations, which act on it. A name that already names a
+  version or alias is authorized against it, whatever `Qualifier` gives. Where the two disagree,
+  Floci authorizes the call against the name's before it refuses it with 400
+  `InvalidParameterValueException`, while AWS refuses it before authorizing, so a caller denied the
+  name's alias gets 403 here and 400 on AWS. A malformed `Qualifier` (`a b`, or longer than 128
+  characters) is authorized against the version or alias it would name too, so a caller granted
+  only the function gets 403 here, where AWS answers 400 `ValidationException` before authorizing.
+  Both are deviations: the generated table reads which version or alias the two members name, not
+  whether they agree or are well formed. Every other operation is authorized against the function
+  as its name gives it, as the Service Reference lists the function alone for those actions.
 - A statement conditioned on `InvokedViaFunctionUrl` does not admit a direct `Invoke`.
 - A function URL checks its caller before it invokes the function, as Lambda's guide to function URL
   access control says. Under `AWS_IAM` the request has to be signed for `lambda`, and the caller,
@@ -172,6 +208,9 @@ part in authorizing calls to the function:
   AccessDeniedException` and `{"Message": "Forbidden. For troubleshooting Function URL authorization
   issues, see: https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html"}`. A CORS preflight the
   URL answers itself invokes nothing and is not checked; this was not measured on AWS.
+  A request to an `AWS_IAM` URL that is signed for another service gets a 403 with `x-amzn-ErrorType:
+  InvalidSignatureException` and `{"message": "Credential should be scoped to correct service:
+  'lambda'. "}`, with IAM enforcement or with `floci.auth.validate-signatures` on.
   `CreateFunctionUrlConfig` and `UpdateFunctionUrlConfig` carry the `AuthType` they set as
   `lambda:FunctionUrlAuthType`, so a policy can allow or deny configuring URLs of one auth type, as
   the guide's examples do. `CreateFunctionUrlConfig` requires `AuthType`, as the Lambda API models
@@ -202,11 +241,22 @@ part in authorizing calls to the function:
 
 ### Qualified reads
 
+`Invoke` and `GetFunction` accept `function:NAME` in the caller's account.
+Use `function:NAME:live` or pass `live` as the `Qualifier` to select the alias.
+
 `GetFunction` and `GetFunctionConfiguration` preserve an alias in the returned
 `FunctionArn`, while `Version` identifies that alias's primary published version.
 This applies to a `Qualifier` parameter and aliases embedded in a name, full ARN
 or partial ARN. Reading an alias does not change the stored version or the
 identities returned by subsequent unqualified and numeric-version reads.
+
+### Invoke payload
+
+`Invoke` and `InvokeWithResponseStream` refuse a payload that is not JSON with
+`InvalidRequestContentException`, after the `Qualifier` and size checks and before the function is
+looked up. The message is the one AWS returns from its Jackson 2 parser, location included. An
+empty payload is accepted, a payload of only white space is not, and text after the first JSON
+value is ignored. A field name may be up to 131072 bytes long.
 
 ### Reserved Concurrency
 
@@ -431,6 +481,9 @@ This allows you to update your Lambda code by simply re-uploading your ZIP to S3
 Published versions retain their own code snapshots. Reactive sync updates only `$LATEST`;
 publication and extraction share the per-function lock so a version cannot capture a partial update.
 
+A function another account's `UpdateFunctionCode` deployed from its own bucket follows that bucket: an
+upload to a bucket of the same name in the function's own account does not redeploy it.
+
 ### Example
 
 ```bash
@@ -629,6 +682,12 @@ rejected with `InvalidParameterValueException`. A version referenced by an alias
 version or in `AdditionalVersionWeights`, returns `ResourceConflictException`. Deleting a version that
 does not exist succeeds silently.
 
+Lambda [never reuses a version number](https://docs.aws.amazon.com/lambda/latest/dg/configuration-versions.html),
+and neither does Floci. A function deleted and created again under the same name goes on with the
+number after the last one published, also after a restart with persistent storage. A stack that is
+deleted and deployed again therefore publishes the next version, not version 1. For this Floci keeps
+one counter per account, Region and function name that has published a version.
+
 **Layers:** `PublishLayerVersion`, `GetLayerVersion`, `GetLayerVersionByArn`, `ListLayerVersions`,
 `ListLayers`, and `DeleteLayerVersion` are implemented, with real local storage under
 `{lambda.codePath}/layers/{name}/{version}`. `ListLayers` and `ListLayerVersions` honour
@@ -702,8 +761,10 @@ caller's, as Lambda never substitutes one.
 **GetFunction's tags under IAM enforcement:** `GetFunction` returns `Tags` only to a caller allowed
 `lambda:ListTags` on the function, as the API reference says ("Lambda returns tag data only if you
 have explicit allow permissions for lambda:ListTags"); a caller allowed `GetFunction` alone, or
-denied `lambda:ListTags`, reads the function without them. `TagsError` is not set, as no recording
-of AWS's error for that case gives its code and message.
+denied `lambda:ListTags`, reads the function without them. For another account's function,
+`lambda:ListTags` is checked on that function, which its policy decides as it does the read, not on
+the caller's function of that name. `TagsError` is not set, as no recording of AWS's error for that
+case gives its code and message.
 
 ## Provisioned concurrency
 
@@ -812,6 +873,8 @@ attached functions with marker pagination. `PutFunctionCodeSigningConfig` and th
 Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 `ResourceNotFoundException` for an unknown configuration. A malformed ARN or out-of-range
 `MaxItems` is rejected with `InvalidParameterValueException` first.
+
+`PutResourcePolicy`, `GetResourcePolicy` and `DeleteResourcePolicy` serve Lambda web functions only. A function's whole resource policy can be written through CloudFormation (`AWS::Lambda::ResourcePolicy`) and read with `GetPolicy`, but not through these three operations. Floci also does not advance a policy `RevisionId` on each write, as AWS does; `GetPolicy` returns the function's revision. For a policy written through CloudFormation, `GetPolicy` also reports `"Version": "2012-10-17"` and `"Id": "default"` whatever the document says, where AWS returns the document's own `Version` and `Id`, and no `Id` when it has none. What `AWS::Lambda::ResourcePolicy` checks, and where it differs from AWS: [Lambda resource policies](cloudformation.md#lambda-resource-policies).
 
 ## Configuration
 
@@ -1592,6 +1655,10 @@ For both stream sources, the first retry waits twice `FLOCI_SERVICES_LAMBDA_POLL
 
 For SQS mappings, a function error returns every delivered message to the queue with the queue's `VisibilityTimeout`, so it is received again after that timeout and the queue's `RedrivePolicy` applies as usual. With `FunctionResponseTypes: ["ReportBatchItemFailures"]`, only the messages the function reports are returned and the rest are deleted; a malformed response returns the whole batch.
 
+With [IAM enforcement](iam.md) on, `CreateEventSourceMapping` maps a queue only when the function's execution role is allowed `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:GetQueueAttributes` on it, whether the mapping is enabled or not. These are the queue actions of `AWSLambdaSQSQueueExecutionRole`, the managed policy the Lambda developer guide names for reading a queue, generated into `iam-authorized-actions.json` (`eventSourceMappingRoleActions`). Otherwise it fails with an `InvalidParameterValueException` naming the first of the three, in that order, that the role lacks: `The function execution role does not have permissions to call ReceiveMessage on SQS`. A mapping to a published version or an alias is checked against the role that version was published with, not the role `$LATEST` has now. Kinesis and DynamoDB Streams mappings are not checked this way.
+
+With IAM enforcement on, a discarded Kinesis or DynamoDB Streams batch is written to an S3 `OnFailure` destination only when the execution role of the function that failed it may do so: `s3:PutObject` on the object, `s3:ListBucket` on the bucket and, for a bucket that encrypts with a customer managed KMS key, `kms:GenerateDataKey` on that key. Otherwise nothing is written: Floci logs the refusal and discards the batch, as for any destination that refuses it. A role IAM does not hold is refused as well. The S3 actions are those the Lambda developer guide lists for an S3 destination, generated into `iam-authorized-actions.json` (`onFailureDestinationRoleActions`). A key KMS does not hold is not checked either, as for the role's own `PutObject`, which Floci's S3 accepts under such a key. SQS and SNS `OnFailure` destinations are not checked against the role.
+
 A DynamoDB Streams mapping created with `StartingPosition: LATEST` delivers only records written after it is created, so a stream that is empty at creation delivers everything written later. After a restart it still resumes from the trim horizon, because native stream records are volatile. Deleting or disabling a mapping stops any poll that has not yet invoked the function. An invocation already running completes, but its checkpoint is not saved: a deleted mapping is never recreated and its result is dropped, and a disabled mapping re-reads that batch when it is enabled again.
 
 ```bash
@@ -1608,6 +1675,12 @@ aws lambda create-event-source-mapping \
   --batch-size 10 \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
+
+`ListEventSourceMappings` accepts `MaxItems` from 1 to 10,000 and returns at most 100
+mappings in each response, as AWS does, with `NextMarker` when more remain. Pass that
+value as `Marker` to continue listing. Markers are signed and scoped to the account,
+region, `FunctionName` and `EventSourceArn` of the listing that issued them; the final
+page omits `NextMarker`.
 
 ### MaximumBatchingWindowInSeconds (SQS)
 
@@ -1653,12 +1726,13 @@ Validation mirrors AWS: values outside 2–1000 are rejected with
 source (Kinesis / DynamoDB Streams) is also rejected. Those services
 use `ParallelizationFactor` instead, which is a separate field.
 
-!!! note "Enforcement status"
-    The configured `MaximumConcurrency` is persisted and returned on the
-    wire, but the SQS poller does not yet cap concurrent invocations at
-    this value (the poller today serializes invocations per ESM to one
-    at a time regardless). Real parallel dispatch capped by
-    `MaximumConcurrency` is tracked as a follow-up.
+An SQS mapping runs up to `MaximumConcurrency` invocations at once. On a FIFO queue a message group
+is still delivered one batch at a time, so the number of groups can keep it lower, as on AWS.
+
+!!! note "Differences from AWS"
+    A mapping with no `MaximumConcurrency` invokes one batch at a time, where AWS starts at five
+    concurrent batches and scales up. Each poll interval (`poll-interval-ms`, one second by default)
+    starts at most `MaximumConcurrency` batches.
 
 ### ParallelizationFactor (Kinesis and DynamoDB Streams only)
 

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
 import static io.restassured.RestAssured.given;
@@ -93,6 +94,48 @@ class CloudFormationEc2NetworkingIntegrationTest {
         cloudFormation(ROLLBACK_STACK, "DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(ROLLBACK_STACK);
         ec2("DeleteVpc", Map.of("VpcId", vpcId));
+    }
+
+    /** A subnet placed by zone id. */
+    private static String zoneIdTemplate(String vpcId, String cidr, String zoneId) {
+        return """
+        {
+          "Resources": {
+            "Subnet": {"Type": "AWS::EC2::Subnet",
+                       "Properties": {"VpcId": "%s", "CidrBlock": "%s", "AvailabilityZoneId": "%s"}}
+          },
+          "Outputs": {"SubnetId": {"Value": {"Ref": "Subnet"}},
+                      "ZoneId": {"Value": {"Fn::GetAtt": ["Subnet", "AvailabilityZoneId"]}}}
+        }
+        """.formatted(vpcId, cidr, zoneId);
+    }
+
+    @Test
+    void aSubnetIsPlacedInTheZoneItsAvailabilityZoneIdNamesAndReplacedWhenTheIdChanges() {
+        String stack = "ec2-subnet-zone-id-" + UUID.randomUUID().toString().substring(0, 8);
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.52.0.0/16")), "<vpcId>", "</vpcId>");
+        try {
+            cloudFormation(stack, "CreateStack", zoneIdTemplate(vpcId, "10.52.0.0/24", "use1-az2"));
+            Map<String, String> created = XmlParser.extractPairs(describeStacks(stack, "CREATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            String subnet = subnetXml(created.get("SubnetId"));
+            assertTrue(subnet.contains("<availabilityZone>us-east-1b</availabilityZone>")
+                    && subnet.contains("<availabilityZoneId>use1-az2</availabilityZoneId>"), subnet);
+            assertEquals("use1-az2", created.get("ZoneId"));
+
+            cloudFormation(stack, "UpdateStack", zoneIdTemplate(vpcId, "10.52.1.0/24", "use1-az3"));
+
+            Map<String, String> moved = XmlParser.extractPairs(describeStacks(stack, "UPDATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue");
+            assertFalse(created.get("SubnetId").equals(moved.get("SubnetId")), "a new zone id replaces the subnet");
+            String replacement = subnetXml(moved.get("SubnetId"));
+            assertTrue(replacement.contains("<availabilityZone>us-east-1c</availabilityZone>")
+                    && replacement.contains("<availabilityZoneId>use1-az3</availabilityZoneId>"), replacement);
+        } finally {
+            cloudFormation(stack, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(stack);
+            ec2("DeleteVpc", Map.of("VpcId", vpcId));
+        }
     }
 
     private static final String REMOVAL_STACK = "ec2-networking-removal-it";

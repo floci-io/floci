@@ -1,0 +1,53 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP_quotas.html",
+    "generator": "tools/aws/regen_aps_quotas.py",
+    "retrieved": "2026-12-19",
+    "note": "Every row of the page's table of quotas, in its order: the default every Region has, whether it is adjustable, the code of its Service Quotas console link, and its description; and each sentence of the page's additional limits on ingested data. Copied as the page gives them."
+  },
+  "quotas": [
+    {"name": "Active metrics with metadata per workspace", "value": 20000, "adjustable": false, "quotaCode": null, "description": "The number of unique active metrics with metadata per workspace. Note: If the limit is reached, metric sample is recorded, but metadata over the limit is dropped."},
+    {"name": "Active series per workspace", "value": 50000000, "adjustable": true, "quotaCode": "L-5A151448", "description": "The number of unique active series per workspace (up to a maximum of 2 billion). A series is active if a sample has been reported in the past 2 hours. Capacity from 2 M to 50 M is automatically adjusted based on the last 30 min of usage."},
+    {"name": "Alert aggregation group size in alert manager definition file", "value": 1000, "adjustable": true, "quotaCode": "L-BDF9895D", "description": "The maximum size of an alert aggregation group in alert manager definition file. Each label value combination of group_by would create an aggregation group."},
+    {"name": "Alert manager definition file size", "value": 1000000, "adjustable": false, "quotaCode": null, "description": "The maximum size of an alert manager definition file, in bytes."},
+    {"name": "Alert payload size in Alert Manager", "value": 20000000, "adjustable": false, "quotaCode": null, "description": "The maximum alert payload size of all Alert Manager alerts per workspace, in bytes. Alert size is dependent on labels and annotations."},
+    {"name": "Alerts in Alert Manager", "value": 1000, "adjustable": true, "quotaCode": "L-E9CD1A4F", "description": "The maximum number of concurrent Alert Manager alerts per workspace."},
+    {"name": "HA tracker clusters", "value": 500, "adjustable": false, "quotaCode": null, "description": "The maximum number of clusters that HA tracker will keep track of for ingested samples per workspace."},
+    {"name": "Ingestion rate per workspace", "value": 1666666, "adjustable": true, "quotaCode": "L-F4BCE0BA", "description": "Metric sample ingestion rate per workspace per second. The limit is automatically adjusted to be 1/30 of the active series per workspace limit, up to 1,666,666."},
+    {"name": "Inhibition rules in alert manager definition file", "value": 100, "adjustable": true, "quotaCode": "L-46D5E194", "description": "The maximum number of inhibition rules in alert manager definition file."},
+    {"name": "Label size", "value": 7, "adjustable": false, "quotaCode": null, "description": "The maximum combined size of all labels and label values accepted for a series, in kilobytes."},
+    {"name": "LabelSet limits per workspace", "value": 100, "adjustable": true, "quotaCode": "L-2C2449DB", "description": "The maximum number of labelset limits that can be created per workspace."},
+    {"name": "Labels per metric series", "value": 150, "adjustable": true, "quotaCode": "L-CDA4AB0F", "description": "Number of labels per metric series."},
+    {"name": "Max Native Histogram bucket count", "value": 200, "adjustable": false, "quotaCode": null, "description": "The maximum total number of buckets allowed in a Native Histogram sample. The resolution of a histogram with more buckets will be reduced until the number of buckets is within the limit."},
+    {"name": "Metadata length", "value": 1, "adjustable": false, "quotaCode": null, "description": "The maximum length accepted for metric metadata, in kilobytes. Metadata refers to Metric Name, Type, Unit and Help Text."},
+    {"name": "Metadata per metric", "value": 10, "adjustable": false, "quotaCode": null, "description": "The number of metadata per metric. Note: If the limit is reached, metric sample is recorded, but metadata over the limit is dropped."},
+    {"name": "Native Histogram active series per workspace", "value": 5000000, "adjustable": true, "quotaCode": "L-EDA8C93C", "description": "The number of unique Native Histogram active series per workspace. A series is active if a sample has been reported in the past 2 hours. The limit is automatically adjusted to be 10-percent of the workspaces active series limit, or the default, whichever is greater."},
+    {"name": "Native Histogram ingestion rate per workspace", "value": 166666, "adjustable": true, "quotaCode": "L-E8D7B0D8", "description": "Native Histogram sample ingestion rate per workspace per second. The limit is automatically adjusted to be 10-percent of the workspaces ingestion rate limit, or the default, whichever is greater."},
+    {"name": "Nodes in alert manager routing tree", "value": 100, "adjustable": true, "quotaCode": "L-E3E60B3E", "description": "The maximum number of nodes in the alert manager routing tree."},
+    {"name": "Number of API operations per region in transactions per second", "value": 10, "adjustable": true, "quotaCode": "L-8491EB93", "description": "The maximum number of API operations per second per region for all Amazon Managed Service for Prometheus APIs, including workspace CRUD APIs, tagging APIs, rule groups namespace CRUD APIs, and alert manager definition CRUD APIs."},
+    {"name": "Number of GetSeries, GetLabels and GetMetricMetadata API operations per workspace in transactions per second", "value": 10, "adjustable": false, "quotaCode": null, "description": "The maximum number of GetSeries, GetLabels and GetMetricMetadata Prometheus-compatible API operations per second per workspace."},
+    {"name": "Number of QueryMetrics API operations per workspace in transactions per second", "value": 300, "adjustable": true, "quotaCode": "L-D5FD0534", "description": "The maximum number of QueryMetrics Prometheus-compatible API operations per second per workspace."},
+    {"name": "Number of RemoteWrite API operations per workspace in transactions per second", "value": 3000, "adjustable": true, "quotaCode": "L-4340E931", "description": "The maximum number of RemoteWrite Prometheus-compatible API operations per second per workspace."},
+    {"name": "Number of other Prometheus-compatible API operations per workspace in transactions per second", "value": 100, "adjustable": false, "quotaCode": null, "description": "The maximum number of API operations per second per workspace for all other Prometheus-compatible APIs including ListAlerts, ListRules, etc."},
+    {"name": "Out of order ingestion rate per workspace", "value": 83333, "adjustable": true, "quotaCode": "L-81B61A4A", "description": "Out of order samples ingestion rate per workspace per second. Unless overwritten, the limit is automatically adjusted to be 5-percent of the ingestion rate per workspace limit."},
+    {"name": "Out of order time window per workspace", "value": 600, "adjustable": true, "quotaCode": "L-719BEE64", "description": "The maximum time window for out of order samples per workspace, in seconds. The default out-of-order time window when a new workspace is created is 60 seconds, and it can be configured up to a maximum of 600 seconds."},
+    {"name": "Query bytes for instant queries", "value": 5, "adjustable": false, "quotaCode": null, "description": "The maximum bytes that can be scanned by a single instant query, in gigabytes."},
+    {"name": "Query bytes for range queries", "value": 5, "adjustable": false, "quotaCode": null, "description": "The maximum bytes that can be scanned per 24-hour interval in a single range query, in gigabytes."},
+    {"name": "Query samples", "value": 50000000, "adjustable": false, "quotaCode": null, "description": "The maximum number of samples that can be scanned per 24-hour interval in a single range query, or a single instant query."},
+    {"name": "Query series fetched", "value": 12000000, "adjustable": false, "quotaCode": null, "description": "The maximum number of series that can be scanned per 24-hour interval in a single range query, or a single instant query."},
+    {"name": "Query time range in days", "value": 95, "adjustable": false, "quotaCode": null, "description": "The maximum time range of QueryMetrics, GetSeries, and GetLabels APIs."},
+    {"name": "Request size", "value": 1, "adjustable": false, "quotaCode": null, "description": "The maximum request size for ingestion or query, in megabytes."},
+    {"name": "Rule evaluation interval", "value": 30, "adjustable": true, "quotaCode": "L-8DEDEE8E", "description": "The minimum rule evaluation interval of a rule group per workspace, in seconds."},
+    {"name": "Rule group namespace definition file size", "value": 1000000, "adjustable": false, "quotaCode": null, "description": "The maximum size of a rule group namespace definition file, in bytes."},
+    {"name": "Rules per workspace", "value": 2000, "adjustable": true, "quotaCode": "L-3D15CDB4", "description": "The maximum number of rules per workspace."},
+    {"name": "Silences per workspace", "value": 1000, "adjustable": true, "quotaCode": "L-C15FCA36", "description": "Maximum number of silences, including expired, active, and pending silences, per workspace."},
+    {"name": "Templates in alert manager definition file", "value": 100, "adjustable": true, "quotaCode": "L-0F151AA2", "description": "The maximum number of templates in the alert manager definition file."},
+    {"name": "Workspaces per region per account", "value": 25, "adjustable": true, "quotaCode": "L-8873DB23", "description": "The maximum number of workspaces per region."}
+  ],
+  "ingestLimits": [
+    "Metric samples older than 1 hour are refused from being ingested.",
+    "Every sample and metadata must have a metric name.",
+    "Native histogram samples must have a schema value between -4 and 8. Samples with a schema outside this range are discarded.",
+    "Native histogram samples must not exceed 2048 bytes in size. Samples that exceed this limit are discarded."
+  ]
+}

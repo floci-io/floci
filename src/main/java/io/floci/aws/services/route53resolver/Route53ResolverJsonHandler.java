@@ -2,6 +2,7 @@ package io.floci.aws.services.route53resolver;
 
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -44,6 +45,8 @@ public class Route53ResolverJsonHandler {
                         service.createFirewallDomainList(request, region, accountId));
                 case "DeleteFirewallDomainList" -> firewallDomainListResponse(
                         service.deleteFirewallDomainList(text(request, "FirewallDomainListId"), region));
+                case "UpdateFirewallDomains" -> Response.ok(service.updateFirewallDomains(request, region)).build();
+                case "ListFirewallDomains" -> Response.ok(service.listFirewallDomains(request, region)).build();
                 case "GetFirewallConfig" -> firewallConfigResponse(
                         service.getFirewallConfig(text(request, "ResourceId"), region, accountId));
 
@@ -67,7 +70,9 @@ public class Route53ResolverJsonHandler {
                         service.deleteResolverRule(text(request, "ResolverRuleId"), region));
                 case "GetResolverRule" -> resolverRuleResponse(
                         service.getResolverRule(text(request, "ResolverRuleId"), region));
-                case "ListResolverRules" -> handleListResolverRules(request, region);
+                case "ListResolverRules" -> Response.ok(service.listResolverRules(
+                        request.get("Filters"), request.get("MaxResults"), text(request, "NextToken"),
+                        region)).build();
                 case "UpdateResolverRule" -> resolverRuleResponse(
                         service.updateResolverRule(text(request, "ResolverRuleId"), request.path("Config"), region));
 
@@ -107,6 +112,9 @@ public class Route53ResolverJsonHandler {
                         .build();
             };
         } catch (AwsException e) {
+            if (e.getExtendedData() != null) {
+                return JsonErrorResponseUtils.createErrorResponse(e);
+            }
             return Response.status(e.getHttpStatus())
                     .entity(new AwsErrorResponse(e.jsonType(), e.getMessage())).build();
         }
@@ -179,15 +187,6 @@ public class Route53ResolverJsonHandler {
 
     private Response resolverRuleResponse(ObjectNode rule) {
         return Response.ok(objectMapper.createObjectNode().set("ResolverRule", rule)).build();
-    }
-
-    private Response handleListResolverRules(JsonNode request, String region) {
-        ObjectNode result = objectMapper.createObjectNode();
-        ArrayNode rules = result.putArray("ResolverRules");
-        for (ObjectNode rule : service.listResolverRules(request.get("Filters"), region)) {
-            rules.add(rule);
-        }
-        return Response.ok(result).build();
     }
 
     // ---------- Resolver rule associations ----------

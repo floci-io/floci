@@ -42,8 +42,13 @@ public final class CfnTestStack implements AfterEachCallback {
 
     /** Creates the stack from {@code template} and waits for CREATE_COMPLETE. */
     public Stack create(String template) {
+        return create(template, "CREATE_COMPLETE");
+    }
+
+    /** Creates the stack from {@code template} and waits for {@code expectedStatus}. */
+    public Stack create(String template, String expectedStatus) {
         created = true;
-        return CfnStackWaits.createStack(client(CloudFormationClient.builder()), name, template, "CREATE_COMPLETE");
+        return CfnStackWaits.createStack(client(CloudFormationClient.builder()), name, template, expectedStatus);
     }
 
     /** Updates the stack to {@code template} and waits for {@code expectedStatus}. */

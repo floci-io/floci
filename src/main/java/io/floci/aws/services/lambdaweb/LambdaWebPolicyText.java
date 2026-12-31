@@ -20,15 +20,13 @@ import java.util.TreeMap;
 /**
  * A resource policy as Lambda writes it back (measured, us-east-1). PutResourcePolicy answers and keeps the
  * document in its own compact form: the elements in a fixed order, a missing Version as {@code 2008-10-17}, a
- * statement object as a list of one, the effect capitalized, a list of one value written as the value, condition
- * values as text with numbers as written, an operator without keys left out, and the operators in the order a
- * {@link HashMap} filled in name order holds them. GetResourcePolicy also names an account id by its root ARN and
+ * statement object as a list of one, a principal's types in name order, the effect capitalized, a list of one value
+ * written as the value, condition values as text with numbers as written, an operator without keys left out, and the
+ * operators in the order a {@link HashMap} filled in name order holds them. GetResourcePolicy also names an account id by its root ARN and
  * drops repeated principals. AWS orders the keys of a condition, and in GetResourcePolicy the principals, at random
  * on every call, so the keys stay as written and the principals as PutResourcePolicy writes them.
  */
 final class LambdaWebPolicyText {
-
-    private static final List<String> PRINCIPAL_TYPES = List.of("AWS", "CanonicalUser", "Federated", "Service");
 
     private LambdaWebPolicyText() {
     }
@@ -81,12 +79,14 @@ final class LambdaWebPolicyText {
         if (!principal.isObject()) {
             return principal;
         }
-        ObjectNode kept = mapper.createObjectNode();
-        for (String type : PRINCIPAL_TYPES) {
-            if (principal.has(type)) {
-                kept.set(type, values(mapper, principal.get(type)));
+        Map<String, JsonNode> byType = new TreeMap<>();
+        principal.properties().forEach(type -> {
+            if (StoredPolicyForm.principalTypes().contains(type.getKey())) {
+                byType.put(type.getKey(), values(mapper, type.getValue()));
             }
-        }
+        });
+        ObjectNode kept = mapper.createObjectNode();
+        byType.forEach(kept::set);
         return kept;
     }
 

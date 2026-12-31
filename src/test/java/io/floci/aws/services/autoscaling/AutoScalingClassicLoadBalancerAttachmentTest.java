@@ -96,8 +96,10 @@ class AutoScalingClassicLoadBalancerAttachmentTest {
 
         service.deleteAutoScalingGroup(REGION, GROUP, true);
 
-        verify(classic).deregisterInstances(REGION, "lb-attached", List.of(IN_SERVICE, STANDBY));
-        verify(classic).deregisterInstances(REGION, "lb-source", List.of(IN_SERVICE, STANDBY));
+        for (String member : List.of(IN_SERVICE, STANDBY)) {
+            verify(classic).deregisterInstances(REGION, "lb-attached", List.of(member));
+            verify(classic).deregisterInstances(REGION, "lb-source", List.of(member));
+        }
     }
 
     @Test

@@ -33,6 +33,7 @@ import static org.assertj.core.api.Assertions.*;
  *   #228 — AccessToken contains client_id claim
  *   #229 — InitiateAuth rejects auth when no password hash is set
  *   #233 — ListUsers respects Filter parameter
+ *   #11471: ListUsers returns only the attributes in AttributesToGet
  *   #235 — AdminSetUserPassword(Permanent=false) changes the password
  *   #1505 — CreateUserPoolClient must not return empty {} for unset optional blocks
  *
@@ -436,6 +437,19 @@ class CognitoFeaturesTest {
                 .userPoolId(poolId)
                 .filter("email = \"nobody@nowhere.invalid\""));
         assertThat(resp.users()).isEmpty();
+    }
+
+    @Test
+    @Order(55)
+    void listUsersReturnsOnlyAttributesToGet() {
+        ListUsersResponse resp = cognito.listUsers(b -> b
+                .userPoolId(poolId)
+                .filter("email = \"" + USERNAME + "\"")
+                .attributesToGet("email"));
+        assertThat(resp.users()).hasSize(1);
+        assertThat(resp.users().get(0).attributes())
+                .extracting(AttributeType::name, AttributeType::value)
+                .containsExactly(tuple("email", USERNAME));
     }
 
     @Test

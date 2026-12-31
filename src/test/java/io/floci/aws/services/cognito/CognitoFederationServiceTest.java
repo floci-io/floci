@@ -16,6 +16,7 @@ import io.floci.aws.services.cognito.model.RevokedTokenInfo;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SamlMetadata;
 import io.floci.core.storage.InMemoryStorage;
@@ -24,6 +25,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -61,9 +64,11 @@ class CognitoFederationServiceTest {
 
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-09-16T00:00:00Z"), ZoneOffset.UTC);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String CLIENT_ID = "cognito-client";
 
     private HttpServer oidcServer;
     private CognitoService cognitoService;
+    private InMemoryStorage<String, CognitoUser> userStore;
     private CognitoFederationStateStore stateStore;
     private CognitoFederationService federationService;
     private UserPool pool;
@@ -81,13 +86,14 @@ class CognitoFederationServiceTest {
         oidcServer.createContext("/userinfo", this::handleClaims);
         oidcServer.start();
 
+        userStore = new InMemoryStorage<>();
         cognitoService = new CognitoService(
                 new InMemoryStorage<String, UserPool>(),
                 new InMemoryStorage<String, UserPoolClient>(),
                 new InMemoryStorage<String, ResourceServer>(),
                 new InMemoryStorage<String, UserPoolDomain>(),
                 new InMemoryStorage<String, IdentityProvider>(),
-                new InMemoryStorage<String, CognitoUser>(),
+                userStore,
                 new InMemoryStorage<String, CognitoGroup>(),
                 new InMemoryStorage<String, RevokedTokenInfo>(),
                 "http://localhost:4566",
@@ -463,9 +469,9 @@ class CognitoFederationServiceTest {
     @Test
     void googleProvisioningUsesSubjectAndReconcilesTheSameUser() throws Exception {
         IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
-        CognitoUser first = cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+        CognitoUser first = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of("email", "first@example.test"));
-        CognitoUser second = cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+        CognitoUser second = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of("email", "updated@example.test"));
 
         assertEquals("Google_google-subject", first.getUsername());
@@ -484,7 +490,7 @@ class CognitoFederationServiceTest {
                 "Password123!");
 
         AwsException failure = assertThrows(AwsException.class, () -> cognitoService.provisionFederatedUser(
-                pool.getId(), provider, "google-subject", null, Map.of("email", "external@example.test")));
+                pool.getId(), CLIENT_ID, provider, "google-subject", null, Map.of("email", "external@example.test")));
 
         assertEquals("UsernameExistsException", failure.getErrorCode());
         assertEquals("local@example.test", cognitoService.adminGetUser(pool.getId(), "Google_google-subject")
@@ -538,6 +544,26 @@ class CognitoFederationServiceTest {
         assertNotNull(claimsRequest.get());
     }
 
+    /** Also when the user's identities attribute, which a deployment may have stored without it, does not name it. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aNewUserCannotTakeTheIdentityAFederatedUserSignsInWith(boolean recorded) {
+        IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
+        CognitoUser federated = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider,
+                "google-subject", null, Map.of());
+        String identities = federated.getAttributes().get("identities");
+        if (!recorded) {
+            CognitoUserFixtures.changeStoredUser(cognitoService, userStore, pool.getId(), federated.getUsername(),
+                    user -> user.getAttributes().remove("identities"));
+        }
+
+        AwsRefusals.assertRefused("InvalidParameterException", "Cannot modify the non-mutable attribute identities",
+                () -> cognitoService.adminCreateUser(pool.getId(), "alice", Map.of("identities", identities),
+                        "Password123!"));
+        assertEquals(federated.getUsername(), cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider,
+                "google-subject", null, Map.of()).getUsername());
+    }
+
     @Test
     void signInKeepsTheLinkedIdentityAsRecorded() {
         IdentityProvider provider = createProvider("ExampleSaml", "SAML",
@@ -546,7 +572,7 @@ class CognitoFederationServiceTest {
         cognitoService.adminLinkProviderForUser(pool.getId(), "alice", "ExampleSaml", "saml-subject");
         String linked = cognitoService.adminGetUser(pool.getId(), "alice").getAttributes().get("identities");
 
-        CognitoUser signedIn = cognitoService.provisionFederatedUser(pool.getId(), provider, "saml-subject",
+        CognitoUser signedIn = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "saml-subject",
                 "https://idp.example.test", Map.of());
 
         assertEquals("alice", signedIn.getUsername());
@@ -564,7 +590,7 @@ class CognitoFederationServiceTest {
         IdentityProvider provider = createProvider("ExampleSaml", "SAML",
                 Map.of("MetadataFile", SamlMetadata.forEntity("https://idp.example.test")), Map.of());
 
-        CognitoUser signedIn = cognitoService.provisionFederatedUser(pool.getId(), provider, "saml-subject",
+        CognitoUser signedIn = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "saml-subject",
                 "https://idp.example.test", Map.of());
 
         JsonNode identities = MAPPER.readTree(signedIn.getAttributes().get("identities"));
@@ -576,14 +602,15 @@ class CognitoFederationServiceTest {
     @Test
     void signInKeepsTheValuesOfAnIdentityStoredWithBooleanAndNumber() {
         IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
-        String username = cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+        String username = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of()).getUsername();
-        cognitoService.adminUpdateUserAttributes(pool.getId(), username, Map.of("identities", """
+        CognitoUserFixtures.changeStoredUser(cognitoService, userStore, pool.getId(), username,
+                user -> user.getAttributes().put("identities", """
                 [{"userId":"google-subject","providerName":"Google","providerType":"Google","issuer":null,
                   "primary":false,"dateCreated":1642699117273}]
                 """));
 
-        CognitoUser signedIn = cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+        CognitoUser signedIn = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of());
 
         assertEquals(MAPPER.readTree("""
@@ -598,7 +625,7 @@ class CognitoFederationServiceTest {
         cognitoService.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.test"), "Password123!");
         cognitoService.adminLinkProviderForUser(pool.getId(), "alice", "Google", "google-subject");
 
-        CognitoUser reconciled = cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+        CognitoUser reconciled = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of("email", "updated@example.test"));
 
         assertEquals("alice", reconciled.getUsername());
@@ -619,12 +646,12 @@ class CognitoFederationServiceTest {
         cognitoService.adminLinkProviderForUser(pool.getId(), "alice", "Google", "google-subject");
 
         // First federated sign-in.
-        CognitoUser first = cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+        CognitoUser first = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of("email", "updated@example.test"));
         String statusAfterFirst = first.getUserStatus();
 
         // Second federated sign-in.
-        CognitoUser second = cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+        CognitoUser second = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of("email", "updated2@example.test"));
 
         assertEquals("alice", second.getUsername());
@@ -635,7 +662,7 @@ class CognitoFederationServiceTest {
     @Test
     void googleProvisioningPreservesPermanentPasswordStatusOnResignIn() throws Exception {
         IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
-        CognitoUser first = cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+        CognitoUser first = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of("email", "user@example.test"));
         cognitoService.adminSetUserPassword(pool.getId(), first.getUsername(), "PermanentPass1!", true);
 
@@ -643,7 +670,7 @@ class CognitoFederationServiceTest {
         assertEquals("CONFIRMED", afterPassword.getUserStatus());
 
         // Re-sign-in via federation must not revert to EXTERNAL_PROVIDER.
-        CognitoUser second = cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+        CognitoUser second = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of("email", "user2@example.test"));
 
         assertEquals("CONFIRMED", second.getUserStatus(),
@@ -657,7 +684,7 @@ class CognitoFederationServiceTest {
                 Map.of("email", "pre-created@example.test"), "Password123!");
         cognitoService.adminLinkProviderForUser(pool.getId(), "Google_google-subject", "Google", "google-subject");
 
-        CognitoUser reconciled = cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+        CognitoUser reconciled = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of("email", "reconciled@example.test"));
 
         assertEquals("Google_google-subject", reconciled.getUsername());
@@ -674,7 +701,7 @@ class CognitoFederationServiceTest {
         cognitoService.adminDisableUser(pool.getId(), "alice");
 
         AwsException ex = assertThrows(AwsException.class, () ->
-                cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+                cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                         Map.of("email", "updated@example.test")));
 
         assertEquals("NotAuthorizedException", ex.getErrorCode());
@@ -685,7 +712,7 @@ class CognitoFederationServiceTest {
     @Test
     void disabledFederatedUserCannotReauthenticate() throws Exception {
         IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
-        CognitoUser provisioned = cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+        CognitoUser provisioned = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of("email", "alice@example.test"));
         assertEquals("Google_google-subject", provisioned.getUsername());
         assertTrue(provisioned.isEnabled());
@@ -694,7 +721,7 @@ class CognitoFederationServiceTest {
         assertFalse(cognitoService.adminGetUser(pool.getId(), provisioned.getUsername()).isEnabled());
 
         AwsException ex = assertThrows(AwsException.class, () ->
-                cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+                cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                         Map.of("email", "updated@example.test")));
 
         assertEquals("NotAuthorizedException", ex.getErrorCode());
@@ -747,7 +774,7 @@ class CognitoFederationServiceTest {
             Future<?> federatedTask = executor.submit(() -> {
                 try {
                     start.await();
-                    cognitoService.provisionFederatedUser(racePool.getId(), provider, "concurrent-subject", null,
+                    cognitoService.provisionFederatedUser(racePool.getId(), CLIENT_ID, provider, "concurrent-subject", null,
                             Map.of("email", "federated@example.test"));
                     successes.incrementAndGet();
                 } catch (AwsException e) {

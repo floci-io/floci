@@ -338,13 +338,15 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
                 () -> row(duck, "SELECT with_timezone(TIMESTAMP '2026-12-02 08:22:50', 'Nowhere/Zone') AS t"));
     }
 
-    /** Athena reads the timestamp as a UTC instant and shows it in the zone, where DuckDB reads it as the zone's wall time. */
+    /**
+     * Athena reads the timestamp as a UTC instant and shows it in the zone, where DuckDB reads it as the zone's
+     * wall time. The value is still that instant, so it equals the timestamp it was made from.
+     */
     @Test
     void atTimeZoneShowsATimestampWithoutAZoneReadAsUtcInTheZone() {
         Map<String, Object> row = row(duck, "SELECT "
-                + "TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo' = TIMESTAMP '2026-12-03 05:00:00' AS ahead, "
-                + "TIMESTAMP '2026-07-01 12:00:00.946' AT TIME ZONE 'America/New_York'"
-                + " = TIMESTAMP '2026-07-01 08:00:00.946' AS behind, "
+                + "TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo' = TIMESTAMP '2026-12-02 20:00:00' AS ahead, "
+                + "hour(TIMESTAMP '2026-07-01 12:00:00.946' AT TIME ZONE 'America/New_York') = 8 AS behind, "
                 + "TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'UTC' = TIMESTAMP '2026-12-02 20:00:00' AS utc, "
                 + "date(TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo') = DATE '2026-12-03' AS day, "
                 + "hour(TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo') = 5 AS hour");
@@ -359,10 +361,9 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
     @Test
     void atTimeZoneShowsAZonedTimestampInTheZone() {
         Map<String, Object> row = row(duck, "SELECT "
-                + "with_timezone(TIMESTAMP '2026-12-02 20:00:00', 'UTC') AT TIME ZONE 'Asia/Tokyo'"
-                + " = TIMESTAMP '2026-12-03 05:00:00' AS from_utc, "
+                + "hour(with_timezone(TIMESTAMP '2026-12-02 20:00:00', 'UTC') AT TIME ZONE 'Asia/Tokyo') = 5 AS from_utc, "
                 + "with_timezone(TIMESTAMP '2026-12-02 15:00:00', 'America/New_York') AT TIME ZONE 'Asia/Tokyo'"
-                + " = TIMESTAMP '2026-12-03 05:00:00' AS from_another_zone, "
+                + " = with_timezone(TIMESTAMP '2026-12-02 15:00:00', 'America/New_York') AS from_another_zone, "
                 + "date(from_iso8601_timestamp('2026-12-02T20:00:00Z') AT TIME ZONE 'Asia/Tokyo') = DATE '2026-12-03' AS day");
 
         assertEquals(true, row.get("from_utc"));
@@ -385,9 +386,9 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
     @Test
     void atTimezoneIsTheOperatorAsAFunction() {
         Map<String, Object> row = row(duck, "SELECT "
-                + "at_timezone(TIMESTAMP '2026-12-02 20:00:00', 'Asia/Tokyo') = TIMESTAMP '2026-12-03 05:00:00' AS plain, "
-                + "at_timezone(with_timezone(TIMESTAMP '2026-12-02 20:00:00', 'UTC'), 'Asia/Tokyo')"
-                + " = TIMESTAMP '2026-12-03 05:00:00' AS zoned");
+                + "at_timezone(TIMESTAMP '2026-12-02 20:00:00', 'Asia/Tokyo')"
+                + " = TIMESTAMP '2026-12-02 20:00:00' AT TIME ZONE 'Asia/Tokyo' AS plain, "
+                + "hour(at_timezone(with_timezone(TIMESTAMP '2026-12-02 20:00:00', 'UTC'), 'Asia/Tokyo')) = 5 AS zoned");
 
         assertEquals(true, row.get("plain"));
         assertEquals(true, row.get("zoned"));
@@ -526,7 +527,10 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
         assertEquals("1880-01-01T00:00:00.000Z", row.get("shown"));
     }
 
-    /** DuckDB lets a grouped query name no column outside its grouping expressions, so most of these stay in UTC. */
+    /**
+     * DuckDB lets a grouped query name no column outside its grouping expressions, so a zone that is computed
+     * stays in UTC there.
+     */
     @Test
     void toIso8601OfAGroupingExpressionStillRuns() {
         String rows = " FROM (VALUES (TIMESTAMP '2026-12-02 17:22:50', 'Asia/Tokyo', '2026-12-02T17:22:50+09:00'))"
@@ -538,7 +542,7 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
                 + rows + "with_timezone(created, zone)").get("v"));
         assertEquals("2026-12-02T08:22:50.000Z", row(duck, "SELECT to_iso8601(from_iso8601_timestamp(text)) AS v"
                 + rows + "from_iso8601_timestamp(text)").get("v"));
-        assertEquals("2026-12-03T02:22:50.000Z", row(duck, "SELECT to_iso8601(created AT TIME ZONE 'Asia/Tokyo') AS v"
+        assertEquals("2026-12-03T02:22:50.000+09:00", row(duck, "SELECT to_iso8601(created AT TIME ZONE 'Asia/Tokyo') AS v"
                 + rows + "created AT TIME ZONE 'Asia/Tokyo'").get("v"));
     }
 

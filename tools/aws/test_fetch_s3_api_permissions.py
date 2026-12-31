@@ -128,11 +128,93 @@ def test_a_response_element_returned_only_with_a_permission_is_read_with_its_act
 
 
 def test_sentences_needing_nothing_beside_the_operations_own_action_and_condition_keys_give_nothing():
-    # The version choice, the bypass header's own permission, another operation's permission and the s3:BucketTag
-    # condition key are read and left out.
+    # The version choice, the bypass header's own permission (kept apart), another operation's permission and the
+    # s3:BucketTag condition key are read and left out.
     required = f.build(REFERENCE, INDEX, PAGES)["required"]
     assert {entry["operation"] for entry in required} == {"CopyObject", "CreateBucket"}
     assert len(required) == 3
+
+
+def test_a_request_headers_own_permission_is_kept_with_its_element():
+    assert f.build(REFERENCE, INDEX, PAGES)["headerPermissions"] == [{
+        "operation": "HeadObject", "element": "BypassGovernanceRetention",
+        "sentence": "To use this header, you must have the s3:BypassGovernanceRetention permission.",
+        "action": "s3:BypassGovernanceRetention"}]
+
+
+ATTRIBUTES = ("<p>Retrieves all of the metadata from an object.</p><p>If you pass a version ID in your request, you need both the <code>s3:GetObjectVersion</code> and "
+              "<code>s3:GetObjectVersionAttributes</code> permissions. If you do not pass a version ID in your request, "
+              "you need the <code>s3:GetObject</code> and <code>s3:GetObjectAttributes</code> permissions.</p>")
+
+
+def test_what_each_choice_of_version_needs_is_kept_with_both_its_actions():
+    actions = {"s3:GetObject", "s3:GetObjectAttributes", "s3:GetObjectVersion", "s3:GetObjectVersionAttributes"}
+    assert f.version_permissions("GetObjectAttributes", page("GetObjectAttributes", ATTRIBUTES), actions) == [
+        {"operation": "GetObjectAttributes", "versionId": True,
+         "sentence": "If you pass a version ID in your request, you need both the s3:GetObjectVersion and "
+                     "s3:GetObjectVersionAttributes permissions.",
+         "actions": ["s3:GetObjectVersion", "s3:GetObjectVersionAttributes"]},
+        {"operation": "GetObjectAttributes", "versionId": False,
+         "sentence": "If you do not pass a version ID in your request, you need the s3:GetObject and "
+                     "s3:GetObjectAttributes permissions.",
+         "actions": ["s3:GetObject", "s3:GetObjectAttributes"]}]
+    with pytest.raises(ValueError, match="which the Service Reference does not list"):
+        f.version_permissions("GetObjectAttributes", page("GetObjectAttributes", ATTRIBUTES), actions - {
+            "s3:GetObjectAttributes"})
+
+
+MISSING = ("<p>Retrieves an object from Amazon S3.</p><p>If the object that you request doesn\u2019t exist, the error that Amazon S3 returns depends on whether you "
+           "also have the <code>s3:ListBucket</code> permission.</p><ul><li><p>If you have the <code>s3:ListBucket"
+           "</code> permission on the bucket, Amazon S3 returns an HTTP status code <code>404 Not Found</code> error."
+           "</p></li><li><p>If you don\u2019t have the <code>s3:ListBucket</code> permission, Amazon S3 returns an HTTP "
+           "status code <code>403 Access Denied</code> error.</p></li></ul>")
+
+
+def test_what_tells_a_missing_object_apart_is_kept_with_the_resource_it_is_needed_on():
+    assert f.missing_object_permissions("GetObject", page("GetObject", MISSING), {"s3:ListBucket"}) == [
+        {"operation": "GetObject",
+         "sentence": "If the object that you request doesn\u2019t exist, the error that Amazon S3 returns depends on "
+                     "whether you also have the s3:ListBucket permission.",
+         "resourceSentence": "If you have the s3:ListBucket permission on the bucket, Amazon S3 returns an HTTP status "
+                             "code 404 Not Found error.",
+         "action": "s3:ListBucket", "resource": "bucket"}]
+    with pytest.raises(ValueError, match="without naming the resource"):
+        f.missing_object_permissions("GetObject", page("GetObject", MISSING.replace(" on the bucket", "")),
+                                     {"s3:ListBucket"})
+    with pytest.raises(ValueError, match="which the Service Reference does not list"):
+        f.missing_object_permissions("GetObject", page("GetObject", MISSING), {"s3:GetObject"})
+
+METHODS = ('<p>Sets the ACL of an object.</p><dl><dt>Permissions</dt><dd><p>You can set access permissions using one of '
+           'the following methods:</p><div class="itemizedlist"><ul class="itemizedlist"><li class="listitem">\n<p>Specify '
+           'a canned ACL with the <code>x-amz-acl</code> request header. Amazon S3 supports a set of predefined ACLs.'
+           '</p>\n</li><li class="listitem">\n<p>Specify access permissions explicitly with the <code>x-amz-grant-read'
+           '</code>, <code>x-amz-grant-read-acp</code>, and <code>x-amz-grant-full-control</code> headers. You specify '
+           'the grantee as a type=value pair:</p><div class="itemizedlist"><ul class="itemizedlist">'
+           '<li class="listitem">\n<p>id – if the value specified is the canonical user ID of an AWS account</p>\n</li>'
+           '</ul></div>\n</li></ul></div></dd></dl>')
+
+
+def test_each_way_a_page_sets_access_permissions_is_kept_with_its_headers():
+    assert f.setting_methods("PutObjectAcl", page("PutObjectAcl", METHODS)) == [
+        {"operation": "PutObjectAcl", "sentence": "You can set access permissions using one of the following methods:",
+         "methods": [
+             {"sentence": "Specify a canned ACL with the x-amz-acl request header.", "headers": ["x-amz-acl"]},
+             {"sentence": "Specify access permissions explicitly with the x-amz-grant-read, x-amz-grant-read-acp, and "
+                          "x-amz-grant-full-control headers.",
+              "headers": ["x-amz-grant-read", "x-amz-grant-read-acp", "x-amz-grant-full-control"]}]}]
+    with pytest.raises(ValueError, match="names its headers in no wording it used"):
+        f.setting_methods("PutObjectAcl", page("PutObjectAcl", METHODS.replace("Specify a canned ACL with the",
+                                                                               "Send a canned ACL in the")))
+
+def test_the_ways_to_set_access_permissions_are_read_from_the_page_of_each_action_authorizing_an_operation_too():
+    index = INDEX.replace("</ul>", '<li><a href="./API_PutBucketAcl.html">PutBucketAcl</a></li></ul>')
+    assert f.operations(REFERENCE, index) == ["CopyObject", "CreateBucket", "HeadObject"]
+    assert f.setting_operations(REFERENCE, index) == ["CopyObject", "CreateBucket", "HeadObject", "PutBucketAcl"]
+    by_using = METHODS.replace("set access permissions using", "set access permissions by using")
+    built = f.build(REFERENCE, index, {**PAGES, "PutBucketAcl": page("PutBucketAcl", by_using)})
+    assert [(each["operation"], each["sentence"]) for each in built["settingMethods"]] == [
+        ("PutBucketAcl", "You can set access permissions by using one of the following methods:")]
+    assert f.API_PAGE.format(operation="PutBucketAcl") in built["_source"]["pages"]
 
 
 def test_a_sentence_naming_an_action_in_a_wording_the_reference_has_not_used_is_refused():

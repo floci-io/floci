@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>The GSI case here matches the issue's own reproduction (base table HASH-only, GSI with a
  * HASH+RANGE key schema). The LSI and base-table-composite-key cases share the identical root
- * cause (getSortKeyNames() added to all three model classes together in #2114) and are covered at
+ * cause (#2114 added getSortKeyNames() to all three model classes) and are covered at
  * the model level by {@code SortKeyNamesJacksonRoundTripTest}.
  */
 class DynamoDbGsiSortKeyRestartTest {
@@ -89,6 +89,7 @@ class DynamoDbGsiSortKeyRestartTest {
         handler.handle("CreateTable", createTableWithGsiSortKeyRequest(), REGION);
         ObjectNode plainTable = mapper.createObjectNode();
         plainTable.put("TableName", "plain-table");
+        plainTable.put("BillingMode", "PAY_PER_REQUEST");
         plainTable.putArray("KeySchema").addObject().put("AttributeName", "id").put("KeyType", "HASH");
         plainTable.putArray("AttributeDefinitions").addObject()
                 .put("AttributeName", "id").put("AttributeType", "S");

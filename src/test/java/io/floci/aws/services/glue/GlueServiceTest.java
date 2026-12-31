@@ -41,6 +41,7 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.aws.testing.StorageFactories;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
@@ -56,7 +57,9 @@ import tools.jackson.databind.JsonNode;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -142,7 +145,7 @@ class GlueServiceTest {
         tableVersionStore = new InMemoryStorage<>();
         columnStatisticsStore = new InMemoryStorage<>();
         partitionStore = partitions;
-        ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null);
+        ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null, regionResolver);
         GlueCustomEntityService customEntities = new GlueCustomEntityService(storageFactory, regionResolver, JacksonConfig.jsonMapper(), tagging);
         glueService = new GlueService(
                 databaseStore,
@@ -217,6 +220,7 @@ class GlueServiceTest {
         databaseStore.put("legacy-db", legacy);
 
         assertEquals(ACCOUNT_ID, glueService.getDatabase("legacy-db").getCatalogId());
+        assertNull(glueService.getDatabase("legacy-db").getCreateTime());
         assertEquals(ACCOUNT_ID, glueService.getDatabases().stream()
                 .filter(database -> "legacy-db".equals(database.getName()))
                 .findFirst().orElseThrow().getCatalogId());
@@ -294,9 +298,7 @@ class GlueServiceTest {
 
     @Test
     void tableCursorIgnoresInsertionsBeforeAndDeletionOfItsItem() {
-        for (String name : List.of("alpha", "charlie", "echo")) {
-            glueService.createTable("db1", paginationTable(name));
-        }
+        createTables("alpha", "charlie", "echo");
         GlueService.Page<Table> first = glueService.getTables("db1", 2, null);
         assertEquals(List.of("alpha", "charlie"), first.items().stream().map(Table::getName).toList());
         glueService.deleteTable("db1", "charlie");
@@ -367,9 +369,7 @@ class GlueServiceTest {
 
     @Test
     void getTablesWithExpressionFiltersBeforePaginating() {
-        for (String name : List.of("alpha", "beta", "bravo")) {
-            glueService.createTable("db1", paginationTable(name));
-        }
+        createTables("alpha", "beta", "bravo");
 
         GlueService.Page<Table> first = glueService.getTables("db1", "b.*", 1, null);
         assertEquals(List.of("beta"), first.items().stream().map(Table::getName).toList());
@@ -420,6 +420,108 @@ class GlueServiceTest {
     }
 
     @Test
+    void getTablesReadsAStarInTheExpressionAsAnyCharacters() {
+        createTables("ev", "ev_", "ev_one", "ev_two", "evx");
+
+        assertEquals(List.of("ev", "ev_", "ev_one", "ev_two", "evx"), tableNames("*"));
+        assertEquals(List.of("ev_", "ev_one", "ev_two"), tableNames("ev_*"));
+        assertEquals(List.of("ev_one"), tableNames("*one"));
+        assertEquals(List.of("ev_one", "ev_two"), tableNames("*_*o*"));
+        assertEquals(List.of("ev_one", "ev_two"), tableNames("ev_.*"));
+        assertEquals(List.of("ev", "ev_", "ev_one", "ev_two", "evx"), tableNames(".*"));
+    }
+
+    @Test
+    void getTablesKeepsTheRestOfTheExpressionARegularExpressionForTheWholeName() {
+        createTables("ev", "ev_", "ev_one", "ev_two", "evx");
+
+        assertEquals(List.of("ev"), tableNames("ev?"));
+        assertEquals(List.of("ev_", "evx"), tableNames("ev[_x]"));
+        assertEquals(List.of("ev_", "evx"), tableNames("ev."));
+        assertEquals(List.of("ev_one"), tableNames("^ev_one$"));
+        assertEquals(List.of("ev_one", "ev_two"), tableNames("ev_\\w{3}"));
+        assertEquals(List.of(), tableNames("one"));
+        assertEquals(List.of(), tableNames("EV_ONE"));
+        assertEquals(List.of(), tableNames("EV*"));
+        assertEquals(List.of("ev_one"), tableNames("(?i)EV_ONE"));
+    }
+
+    @Test
+    void getTablesDividesTheExpressionIntoPatternsAtEachBar() {
+        createTables("ev", "ev_", "ev_one", "ev_two", "evx");
+
+        assertEquals(List.of("ev_one", "evx"), tableNames("ev_one|evx"));
+        assertEquals(List.of("ev_one", "ev_two", "evx"), tableNames("*one|*two|evx"));
+        assertEquals(List.of("ev"), tableNames("|ev|"));
+
+        assertExpressionRefused("ev_(one|two)", "Unclosed group near index 7\nev_(one");
+    }
+
+    @Test
+    void getTablesKeepsAnEscapedOrBracketedStarAndBarLiteral() {
+        createTables("a*b", "a.b", "a|b", "axb");
+
+        assertEquals(List.of("a*b"), tableNames("a\\*b"));
+        assertEquals(List.of("a*b"), tableNames("a[*]b"));
+        assertEquals(List.of("a|b"), tableNames("a\\|b"));
+        assertEquals(List.of("a*b", "a|b"), tableNames("a[*|]b"));
+        assertEquals(List.of("a*b"), tableNames("\\Qa*b\\E"));
+    }
+
+    @Test
+    void getTablesPagesThroughAStarPattern() {
+        createTables("other", "sales", "sales_2020");
+
+        GlueService.Page<Table> first = glueService.getTables("db1", "sales*", 1, null);
+        assertEquals(List.of("sales"), first.items().stream().map(Table::getName).toList());
+        GlueService.Page<Table> second = glueService.getTables("db1", "sales*", 1, first.nextToken());
+        assertEquals(List.of("sales_2020"), second.items().stream().map(Table::getName).toList());
+        assertNull(second.nextToken());
+    }
+
+    @Test
+    void getTablesRefusesAMalformedExpressionWithTheMessageAwsGives() {
+        assertExpressionRefused("andes_[", "Unclosed character class near index 6\nandes_[\n      ^");
+        assertExpressionRefused("andes_3_0_(data|events)", "Unclosed group near index 15\nandes_3_0_(data");
+        assertExpressionRefused("t[b-a]", "Illegal character range near index 4\nt[b-a]\n    ^");
+    }
+
+    @Test
+    void getTablesBoundsTheSizeOfAllPatternsTogether() {
+        String pattern = "a{1000}";
+        createTables("a".repeat(100));
+
+        assertEquals(List.of(), tableNames(String.join("|", Collections.nCopies(9, pattern))));
+        assertExpressionRefused(String.join("|", Collections.nCopies(11, pattern)),
+                "Invalid table expression: expression too large");
+    }
+
+    @Test
+    void getTablesMatchesNestedRepeatsWithoutBacktracking() {
+        createTables("a".repeat(200));
+
+        assertEquals(List.of(), tableNames("(a+)+b"));
+        assertEquals(List.of(), tableNames("*a".repeat(200) + "b"));
+    }
+
+    private void createTables(String... names) {
+        for (String name : names) {
+            glueService.createTable("db1", paginationTable(name));
+        }
+    }
+
+    private List<String> tableNames(String expression) {
+        return glueService.getTables("db1", expression, 100, null).items().stream().map(Table::getName).toList();
+    }
+
+    private void assertExpressionRefused(String expression, String message) {
+        AwsException refused = assertThrows(AwsException.class, () -> tableNames(expression));
+        assertEquals("InvalidInputException", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals(message, refused.getMessage());
+    }
+
+    @Test
     void getTablesWithHexEscapeRepeatMatchesTable() {
         String longName = "a".repeat(200);
         glueService.createTable("db1", paginationTable(longName));
@@ -434,9 +536,7 @@ class GlueServiceTest {
 
     @Test
     void getTablesRejectsNextTokenWhenExpressionChanges() {
-        for (String name : List.of("alpha", "beta", "bravo")) {
-            glueService.createTable("db1", paginationTable(name));
-        }
+        createTables("alpha", "beta", "bravo");
         GlueService.Page<Table> filteredFirst = glueService.getTables("db1", "b.*", 1, null);
         assertNotNull(filteredFirst.nextToken());
 
@@ -983,7 +1083,7 @@ class GlueServiceTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> glueService.updatePartition("db1", "plain", List.of("missing"), missing));
         assertEquals("EntityNotFoundException", ex.getErrorCode());
-        assertEquals("Partition not found.", ex.getMessage());
+        assertEquals("Partition [missing] not found", ex.getMessage());
     }
 
     @Test
@@ -1141,12 +1241,43 @@ class GlueServiceTest {
     }
 
     @Test
+    void internalTableLookupNamesTheMissingTableButTheApiAndVersionReadsKeepTheConstant() {
+        AwsException internal = assertThrows(AwsException.class, () -> glueService.getTable("db1", "ghost"));
+        assertEquals("EntityNotFoundException", internal.getErrorCode());
+        assertEquals("Table ghost not found.", internal.getMessage());
+
+        assertEquals("Entity Not Found", assertThrows(AwsException.class,
+                () -> glueService.getTableEntity("db1", "ghost")).getMessage());
+        assertEquals("Entity Not Found", assertThrows(AwsException.class,
+                () -> glueService.getTableVersions("db1", "ghost")).getMessage());
+    }
+
+    @Test
+    void deleteCreatedTableLeavesATableOfTheSameNameCreatedSince() {
+        Table created = new Table();
+        created.setName("taken_back");
+        glueService.createTable("db1", created);
+        glueService.deleteTable("db1", "taken_back");
+        glueService.deleteCreatedTable("db1", created);
+
+        Table replacement = new Table();
+        replacement.setName("taken_back");
+        replacement.setCreateTime(created.getCreateTime().plusMillis(1));
+        glueService.createTable("db1", replacement);
+        glueService.deleteCreatedTable("db1", created);
+        assertEquals(replacement.getCreateTime(), glueService.getTable("db1", "taken_back").getCreateTime());
+
+        glueService.deleteCreatedTable("db1", replacement);
+        assertThrows(AwsException.class, () -> glueService.getTable("db1", "taken_back"));
+    }
+
+    @Test
     void deleteTableForMissingTableThrows() {
         AwsException ex = assertThrows(AwsException.class,
                 () -> glueService.deleteTable("db1", "missing_table"));
 
         assertEquals("EntityNotFoundException", ex.getErrorCode());
-        assertTrue(ex.getMessage().contains("db1.missing_table"));
+        assertEquals("Table missing_table not found.", ex.getMessage());
     }
 
     @Test
@@ -1578,10 +1709,30 @@ class GlueServiceTest {
     }
 
     @Test
+    void getUserDefinedFunctionsWithoutMaxResultsReturnsAllFunctions() {
+        for (int i = 0; i < 101; i++) {
+            UserDefinedFunction function = new UserDefinedFunction();
+            function.setFunctionName("function_%03d".formatted(i));
+            glueService.createUserDefinedFunction("db1", function);
+        }
+
+        GlueService.UserDefinedFunctionPage unbounded =
+                glueService.getUserDefinedFunctions("db1", ".*", null, null, null);
+        assertEquals(101, unbounded.functions().size());
+        assertNull(unbounded.nextToken());
+
+        GlueService.UserDefinedFunctionPage bounded =
+                glueService.getUserDefinedFunctions("db1", ".*", null, 100, null);
+        assertEquals(100, bounded.functions().size());
+        assertNotNull(bounded.nextToken());
+    }
+
+    @Test
     void getUserDefinedFunctionsRejectsInvalidPagingInput() {
         AwsException maxResultsEx = assertThrows(AwsException.class,
                 () -> glueService.getUserDefinedFunctions("db1", ".*", null, 101, null));
         assertEquals("InvalidInputException", maxResultsEx.getErrorCode());
+        assertEquals("MaxResults must be between 1 and 100", maxResultsEx.getMessage());
 
         AwsException nextTokenEx = assertThrows(AwsException.class,
                 () -> glueService.getUserDefinedFunctions("db1", ".*", null, 1, "invalid"));
@@ -2036,6 +2187,24 @@ class GlueServiceTest {
     }
 
     @Test
+    void aTableWithNoVersionIdYetReportsAMissInsteadOfCrashingOnAVersionLookup() {
+        // VersionId is set on create/update (see updateTableIncrementsMissingVersionId); a table
+        // restored from an older on-disk format with no such field would still have none.
+        Table noVersionYet = namedTable("plain");
+        noVersionYet.setDatabaseName("db1");
+        tableStore.put("db1:plain", noVersionYet);
+
+        AwsException missing = assertThrows(AwsException.class,
+                () -> glueService.getTableVersion("db1", "plain", "9"));
+        assertEquals("EntityNotFoundException", missing.getErrorCode());
+        assertEquals("Version not found.", missing.getMessage());
+
+        List<GlueService.TableVersionError> errors =
+                glueService.batchDeleteTableVersions("db1", "plain", List.of("9"));
+        assertEquals("EntityNotFoundException", errors.get(0).errorDetail().errorCode());
+    }
+
+    @Test
     void batchDeletePartitionDeletesWhatExistsAndReportsTheRest() {
         Table table = namedTable("events");
         table.setPartitionKeys(List.of(new Column("dt", "string")));
@@ -2307,23 +2476,51 @@ class GlueServiceTest {
         assertNull(second.nextToken());
     }
 
+    /** Creates one connection per name, then runs BatchDeleteConnection with namesToDelete. */
+    private GlueService.BatchDeleteConnectionResult batchDeleteAfterCreating(
+            List<String> toCreate, List<String> namesToDelete) {
+        toCreate.forEach(name -> glueService.createConnection(jdbcConnection(name), null, REGION));
+        return glueService.batchDeleteConnections(namesToDelete, REGION);
+    }
+
     @Test
     void batchDeleteConnectionReportsTheMissingNamesAndDeletesTheRest() {
-        glueService.createConnection(jdbcConnection("keep-a"), null, REGION);
-        glueService.createConnection(jdbcConnection("keep-b"), null, REGION);
-
-        GlueService.BatchDeleteConnectionResult result =
-                glueService.batchDeleteConnections(List.of("keep-a", "absent", "keep-b"), REGION);
+        GlueService.BatchDeleteConnectionResult result = batchDeleteAfterCreating(
+                List.of("keep-a", "keep-b"), List.of("keep-a", "absent", "keep-b"));
 
         assertEquals(List.of("keep-a", "keep-b"), result.succeeded());
         assertEquals(1, result.errors().size());
-        assertEquals("EntityNotFoundException", result.errors().get("absent").errorCode());
+        assertEquals("InternalException", result.errors().get("absent").errorCode());
         assertTrue(glueService.getConnections(null, null, null, false, null, null).items().isEmpty());
 
         // The reference caps ConnectionNameList at 25 entries.
         List<String> twentySix = IntStream.rangeClosed(1, 26).mapToObj(i -> "c" + i).toList();
         assertEquals("InvalidInputException",
                 assertThrows(AwsException.class, () -> glueService.batchDeleteConnections(twentySix, REGION)).getErrorCode());
+    }
+
+    @Test
+    void batchDeleteConnectionTreatsABlankNameAsAnOrdinaryMissRatherThanAbortingTheBatch() {
+        GlueService.BatchDeleteConnectionResult result = batchDeleteAfterCreating(
+                List.of("keep-a", "keep-b"), List.of("keep-a", "", "keep-b"));
+
+        assertEquals(List.of("keep-a", "keep-b"), result.succeeded());
+        assertEquals(1, result.errors().size());
+        assertEquals("InternalException", result.errors().get("").errorCode());
+        assertTrue(glueService.getConnections(null, null, null, false, null, null).items().isEmpty());
+    }
+
+    @Test
+    void batchDeleteConnectionRejectsANullMemberBeforeDeletingAnything() {
+        glueService.createConnection(jdbcConnection("keep-a"), null, REGION);
+        glueService.createConnection(jdbcConnection("null"), null, REGION);
+
+        AwsException rejected = assertThrows(AwsException.class, () -> glueService.batchDeleteConnections(
+                Arrays.asList("keep-a", null, "absent"), REGION));
+
+        assertEquals("SerializationException", rejected.getErrorCode());
+        assertNotNull(glueService.getConnection("keep-a", false), "nothing is deleted once any member is null");
+        assertNotNull(glueService.getConnection("null", false), "the connection named 'null' must survive");
     }
 
     @Test
@@ -2555,20 +2752,28 @@ class GlueServiceTest {
         PersistentStorage<String, UserDefinedFunction> reloaded = new PersistentStorage<>(file, new TypeReference<>() {});
         reloaded.load();
         // As GlueService's own constructor builds it: the Region view over the account store.
-        setUp(new InMemoryStorage<>(), new RegionScopedStorage<>(
-                new AccountAwareStorageBackend<>(reloaded, null, ACCOUNT_ID), new RegionResolver(REGION, ACCOUNT_ID)));
+        StorageFactory regionalFactory = StorageFactories.open(tempDir, "persistent", ACCOUNT_ID);
+        RegionScopedStorage<UserDefinedFunction> functions = new RegionScopedStorage<>(regionalFactory,
+                new RegionResolver(REGION, ACCOUNT_ID), "glue", "functions.json", new TypeReference<>() {});
+        setUp(new InMemoryStorage<>(), functions);
+        try {
+            glueService.deleteDatabase("db1");
+            glueService.createDatabase(new Database("db1"));
 
-        glueService.deleteDatabase("db1");
-        glueService.createDatabase(new Database("db1"));
-
-        AwsException missing = assertThrows(AwsException.class,
-                () -> glueService.getUserDefinedFunction("db1", "legacy"));
-        assertEquals("EntityNotFoundException", missing.getErrorCode());
-        assertTrue(glueService.getUserDefinedFunctions("db1", ".*").isEmpty());
-        reloaded.load();
-        assertEquals(Set.of("111111111111/db1:legacy", ACCOUNT_ID + "/db1:neighbor:legacy"), reloaded.keys());
-        glueService.createUserDefinedFunction("db1", function("db1", "legacy"));
-        assertEquals("legacy", glueService.getUserDefinedFunction("db1", "legacy").getFunctionName());
+            AwsException missing = assertThrows(AwsException.class,
+                    () -> glueService.getUserDefinedFunction("db1", "legacy"));
+            assertEquals("EntityNotFoundException", missing.getErrorCode());
+            assertTrue(glueService.getUserDefinedFunctions("db1", ".*").isEmpty());
+            reloaded.load();
+            assertEquals(Set.of("db1:legacy", ACCOUNT_ID + "/db1:current", "111111111111/db1:legacy",
+                    ACCOUNT_ID + "/db1:neighbor:legacy"), reloaded.keys(), "legacy backup remains intact");
+            assertTrue(functions.readInAccount("111111111111", REGION, "db1:legacy").isPresent());
+            assertTrue(functions.readInAccount(ACCOUNT_ID, REGION, "db1:neighbor:legacy").isPresent());
+            glueService.createUserDefinedFunction("db1", function("db1", "legacy"));
+            assertEquals("legacy", glueService.getUserDefinedFunction("db1", "legacy").getFunctionName());
+        } finally {
+            regionalFactory.shutdownAll();
+        }
     }
 
     @Test

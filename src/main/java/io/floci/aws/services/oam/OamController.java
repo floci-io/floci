@@ -130,9 +130,9 @@ public class OamController {
     }
 
     @POST @Path("/UpdateLink")
-    public Response updateLink(Map<String, Object> request) {
+    public Response updateLink(@Context HttpHeaders headers, Map<String, Object> request) {
         OamLink link = service.updateLink(string(request, "Identifier"), stringList(request.get("ResourceTypes")),
-                objectMap(request.get("LinkConfiguration")));
+                objectMap(request.get("LinkConfiguration")), region(headers));
         return Response.ok(linkBody(link, boolDefaultTrue(request, "IncludeTags"))).build();
     }
 

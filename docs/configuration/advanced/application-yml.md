@@ -139,6 +139,7 @@ floci:
     breaker-failure-threshold: 3             # Consecutive Docker call attempts (each retry counts) failing at the transport before Floci pings the daemon and fails calls fast if it is gone; 0 = off
     breaker-probe-interval-seconds: 5        # Seconds between pings while the daemon is unreachable
     max-concurrent-launches: 0               # Most container creates and starts at once; 0 = twice the CPUs, at least 4
+    # launch-slot-timeout-seconds:           # How long one more waits before it fails; unset = connection-request-timeout-seconds
     events-exit-detection: false             # Watch Lambda exits through one Docker events stream instead of a wait per container
     log-poll-interval-millis: 1000           # How often a long-lived service container's log is read (it is not followed)
     log-driver-mode: false                   # Opt-in: service containers push their logs over GELF; needs a daemon that can reach Floci
@@ -272,6 +273,7 @@ floci:
     cloudwatchlogs:
       enabled: true
       max-events-per-query: 10000
+      cloudwatch-metrics-enabled: true
       max-stored-events: 20000   # per account; oldest events are evicted once the store exceeds this
 
     cloudwatchmetrics:
@@ -305,7 +307,7 @@ floci:
 
     acm:
       enabled: true
-      validation-wait-seconds: 0              # Seconds before transitioning PENDING_VALIDATION → ISSUED
+      validation-wait-seconds: 0              # Seconds before PENDING_VALIDATION → ISSUED (0 = at once, -1 = never, as on AWS)
 
     ses:
       enabled: true
@@ -343,6 +345,7 @@ floci:
         enabled: false                        # vend real task IAM role credentials to task containers
         ttl-seconds: 21600                    # six hours, matching AWS
         port: 51679                           # Floci-side port; containers always use 169.254.170.2:80
+        # host: 127.0.0.1                     # unset: only where the per-network proxies forward, never 0.0.0.0 natively
 
     appsync:
       enabled: true

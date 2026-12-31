@@ -63,6 +63,9 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     /** The error a bad page size or a bad token is refused with. */
     private static final String PAGINATION_ERROR = "ValidationException";
 
+    /** The member of ListAliases' answer naming each alias listed for a key, as botocore names it. */
+    private static final String ALIAS_NAMES = "Aliases.AliasName";
+
     /** The only class this service makes material for. */
     private static final String SUPPORTED_CLASS = "SYMMETRIC_KEY";
 
@@ -1478,6 +1481,32 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
      */
     public Optional<String> storedResourcePolicy(String arn) {
         return storedKey(arn).map(PaymentCryptographyKey::getResourcePolicy);
+    }
+
+    /**
+     * What ListAliases answers for the key {@code arn} names, found as {@link #storedTags} finds it: the name of each
+     * alias associated with it in the account and Region the ARN names, sorted, in {@code Aliases.AliasName}, left out
+     * where it has none; read in place, whichever account asks. Empty for an ARN naming no key, and for any other
+     * member, which the request resources table reads of no record of this service.
+     */
+    @Override
+    public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+        Optional<PaymentCryptographyKey> key = storedKey(arn);
+        if (key.isEmpty() || !members.contains(ALIAS_NAMES)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        // Only the ARN's Region's aliases are read, and those stored under their name alone before the key held the
+        // Region (findAliasRecord), whose own Region the filter checks.
+        String inRegion = aliasKey("", parsed.region());
+        List<String> names = AccountAwareStorageBackend.readAllInAccount(aliasStore, parsed.accountId(),
+                        stored -> stored.startsWith(inRegion) || stored.indexOf('\u0000') < 0)
+                .stream()
+                .filter(alias -> parsed.region().equals(alias.getRegion()) && arn.equals(alias.getKeyArn()))
+                .map(PaymentCryptographyAlias::getAliasName)
+                .sorted()
+                .toList();
+        return names.isEmpty() ? Map.of() : Map.of(ALIAS_NAMES, names);
     }
 
     /** The key {@code arn} names in the account and Region it names, a pre-Region one read in place. */

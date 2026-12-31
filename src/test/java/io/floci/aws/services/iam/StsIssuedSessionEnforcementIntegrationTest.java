@@ -105,6 +105,30 @@ class StsIssuedSessionEnforcementIntegrationTest {
                         equalTo("arn:aws:iam::" + ACCOUNT + ":user/token-reader-" + suffix));
     }
 
+    /**
+     * The operations botocore documents as needing no permission run under a policy denying them: GetCallerIdentity's
+     * "If an administrator attaches a policy to your identity that explicitly denies access to the
+     * sts:GetCallerIdentity action, you can still perform this operation", and GetSessionToken's "You cannot use
+     * policies to control authentication operations." An action no such sentence is written of stays denied.
+     */
+    @Test
+    void anOperationNeedingNoPermissionRunsUnderAnExplicitDeny() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        S3RequestSigner denied = userWithPolicy("denied-" + suffix, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"sts:*","Resource":"*"},
+                  {"Effect":"Deny","Action":["sts:GetCallerIdentity","sts:GetSessionToken",
+                    "sts:GetFederationToken"],"Resource":"*"}]}""");
+
+        given().filter(denied).formParam("Action", "GetCallerIdentity").when().post("/")
+                .then().statusCode(200)
+                .body("GetCallerIdentityResponse.GetCallerIdentityResult.Arn",
+                        equalTo("arn:aws:iam::" + ACCOUNT + ":user/denied-" + suffix));
+        sessionToken(denied);
+        given().filter(denied).formParam("Action", "GetFederationToken").formParam("Name", "Eve" + suffix)
+                .when().post("/").then().statusCode(403);
+    }
+
     @Test
     void bothKindsOfSessionStayWithinTheUsersPermissionsBoundary() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);

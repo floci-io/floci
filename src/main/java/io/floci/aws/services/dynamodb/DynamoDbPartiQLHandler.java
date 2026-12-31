@@ -2,7 +2,18 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.*;
+import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Assign;
+import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Cond;
+import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Operand;
+import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.OrderTerm;
+import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.PVal;
+import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Path;
+import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Returning;
+import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Seg;
+import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.SetAdd;
+import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.SetClause;
+import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.SetDelete;
+import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Stmt;
 import io.floci.aws.services.dynamodb.model.ConditionalCheckFailedException;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
@@ -10,13 +21,22 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -43,6 +63,20 @@ class DynamoDbPartiQLHandler {
             case Stmt.Delete s -> executeDelete(s, ctx.returnValuesOnConditionCheckFailure(), region);
             case Stmt.Exists ignored -> throw new IllegalStateException("EXISTS is parsed only in a transaction");
         };
+    }
+
+    static void requireValidNames(Stmt stmt) {
+        String index = switch (stmt) {
+            case Stmt.Select select -> select.index();
+            case Stmt.Insert ignored -> null;
+            case Stmt.Update update -> update.index();
+            case Stmt.Delete delete -> delete.index();
+            case Stmt.Exists exists -> exists.select().index();
+        };
+        if (!DynamoDbTableNames.isValidName(stmt.table())
+                || index != null && !DynamoDbTableNames.isValidName(index)) {
+            throw new AwsException("ValidationException", DynamoDbPartiQLParser.INVALID_TABLE_NAME, 400);
+        }
     }
 
     // --- SELECT ---
@@ -796,11 +830,7 @@ class DynamoDbPartiQLHandler {
     }
 
     private String assignExpr(Assign assign, ExprAttrBuilder eav, ExprAttrNameBuilder ean) {
-        String assignment = ean.alias(assign.path()) + " = " + operandExpr(assign.left(), eav, ean);
-        if (assign.op() == null) {
-            return assignment;
-        }
-        return assignment + " " + assign.op() + " " + operandExpr(assign.right(), eav, ean);
+        return ean.alias(assign.path()) + " = " + operandExpr(assign.value(), eav, ean);
     }
 
     private String operandExpr(Operand operand, ExprAttrBuilder eav, ExprAttrNameBuilder ean) {
@@ -809,6 +839,10 @@ class DynamoDbPartiQLHandler {
             case Operand.Attribute attribute -> ean.alias(attribute.path());
             case Operand.ListAppend append -> "list_append(" + operandExpr(append.first(), eav, ean)
                     + ", " + operandExpr(append.second(), eav, ean) + ")";
+            case Operand.IfNotExists missing -> "if_not_exists(" + ean.alias(missing.path())
+                    + ", " + operandExpr(missing.fallback(), eav, ean) + ")";
+            case Operand.Binary binary -> "(" + operandExpr(binary.left(), eav, ean) + " " + binary.op() + " "
+                    + operandExpr(binary.right(), eav, ean) + ")";
         };
     }
 
@@ -908,28 +942,29 @@ class DynamoDbPartiQLHandler {
                 + joinOperands(filters, " AND ", eav, ean);
     }
 
-    JsonNode toTypedNode(PVal val) {
+    static JsonNode toTypedNode(PVal val) {
         return switch (val) {
-            case PVal.Str s  -> mapper.createObjectNode().put("S", s.v());
-            case PVal.Num n  -> mapper.createObjectNode().put("N", DynamoDbNumberUtils.validateAndNormalize(n.v()));
-            case PVal.Bool b -> mapper.createObjectNode().put("BOOL", b.v());
-            case PVal.Null ignored -> mapper.createObjectNode().put("NULL", true);
+            case PVal.Str s  -> JsonNodeFactory.instance.objectNode().put("S", s.v());
+            case PVal.Num n  -> JsonNodeFactory.instance.objectNode()
+                    .put("N", DynamoDbNumberUtils.validateAndNormalize(n.v()));
+            case PVal.Bool b -> JsonNodeFactory.instance.objectNode().put("BOOL", b.v());
+            case PVal.Null ignored -> JsonNodeFactory.instance.objectNode().put("NULL", true);
             case PVal.Av av -> av.node();
             case PVal.ListOf list -> {
-                ObjectNode node = mapper.createObjectNode();
+                ObjectNode node = JsonNodeFactory.instance.objectNode();
                 ArrayNode items = node.putArray("L");
                 list.items().forEach(item -> items.add(toTypedNode(item)));
                 yield node;
             }
             case PVal.Tuple tuple -> {
-                ObjectNode node = mapper.createObjectNode();
+                ObjectNode node = JsonNodeFactory.instance.objectNode();
                 ObjectNode fields = node.putObject("M");
                 tuple.fields().forEach((name, value) -> fields.set(name, toTypedNode(value)));
                 yield node;
             }
             case PVal.Attribute ignored -> throw new IllegalStateException("A path has no value to convert");
             case PVal.Bag bag -> {
-                ObjectNode node = mapper.createObjectNode();
+                ObjectNode node = JsonNodeFactory.instance.objectNode();
                 ArrayNode members = node.putArray(bag.type());
                 bag.members().forEach(member -> members.add(toTypedNode(member).path(bag.type().substring(0, 1))));
                 yield node;

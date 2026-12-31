@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -316,7 +317,7 @@ public class EmrServerlessCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static String apiName(String name) {
-        return "LogTypeMap".equals(name) ? "logTypes" : CfnApiShapeConverter.lowerFirst(name);
+        return "LogTypeMap".equals(name) ? "logTypes" : ApiShapeConverter.lowerFirst(name);
     }
 
     private static ObjectNode keyed(JsonNode entries) {

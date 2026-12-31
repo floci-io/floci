@@ -391,8 +391,9 @@ class ElastiCacheCfnProvisionerTest {
     void unnamedClusterWithChangedPortIsReplacedAndTheOldOneDeletedWhenTheUpdateCompletes() throws Exception {
         existingRedisCluster("old-id");
         StackResource r = resource("AWS::ElastiCache::CacheCluster", "Cluster");
+        r.setPhysicalId("old-id");
 
-        provisioner.provision(r, props(REDIS_CLUSTER.formatted(",\"Port\":6380")),
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props(REDIS_CLUSTER.formatted(",\"Port\":6380")),
                 ctx("old-id", REDIS_CLUSTER.formatted(",\"Port\":6379")));
 
         assertNotEquals("old-id", r.getPhysicalId());
@@ -408,15 +409,19 @@ class ElastiCacheCfnProvisionerTest {
     void clusterWithChangedSnapshotNameIsReplaced() throws Exception {
         existingRedisCluster("old-id");
         StackResource r = resource("AWS::ElastiCache::CacheCluster", "Cluster");
+        r.setPhysicalId("old-id");
 
-        provisioner.provision(r, props(REDIS_CLUSTER.formatted(",\"SnapshotName\":\"snap-2\"")),
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props(REDIS_CLUSTER.formatted(",\"SnapshotName\":\"snap-2\"")),
                 ctx("old-id", REDIS_CLUSTER.formatted(",\"SnapshotName\":\"snap-1\"")));
 
         assertNotEquals("old-id", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
 
         StackResource arns = resource("AWS::ElastiCache::CacheCluster", "Cluster");
-        provisioner.provision(arns, props(REDIS_CLUSTER.formatted(",\"SnapshotArns\":[\"arn:aws:s3:::b/2.rdb\"]")),
+        arns.setPhysicalId("old-id");
+        arns = ProvisionContexts.provisionUpdate(provisioner, arns,
+                props(REDIS_CLUSTER.formatted(",\"SnapshotArns\":[\"arn:aws:s3:::b/2.rdb\"]")),
                 ctx("old-id", REDIS_CLUSTER.formatted(",\"SnapshotArns\":[\"arn:aws:s3:::b/1.rdb\"]")));
 
         assertNotEquals("old-id", arns.getPhysicalId());
@@ -886,8 +891,10 @@ class ElastiCacheCfnProvisionerTest {
         when(created.getName()).thenReturn("new-sng");
         when(cache.createCacheSubnetGroup(eq("new-sng"), any(), any(), any())).thenReturn(created);
         StackResource r = resource("AWS::ElastiCache::SubnetGroup", "Sng");
+        r.setPhysicalId("old-sng");
 
-        provisioner.provision(r, props("{\"CacheSubnetGroupName\":\"new-sng\",\"Description\":\"d\",\"SubnetIds\":[\"s-1\"]}"),
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{\"CacheSubnetGroupName\":\"new-sng\",\"Description\":\"d\",\"SubnetIds\":[\"s-1\"]}"),
                 ctx("old-sng"));
 
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -904,8 +911,10 @@ class ElastiCacheCfnProvisionerTest {
         created.setStatus("active");
         when(cache.createUserGroup("new-team", "redis", List.of(), "us-east-1")).thenReturn(created);
         StackResource r = resource("AWS::ElastiCache::UserGroup", "Group");
+        r.setPhysicalId("old-team");
 
-        provisioner.provision(r, props("{\"UserGroupId\":\"new-team\",\"Engine\":\"redis\",\"UserIds\":[]}"), ctx("old-team"));
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{\"UserGroupId\":\"new-team\",\"Engine\":\"redis\",\"UserIds\":[]}"), ctx("old-team"));
 
         assertTrue(provisioner.hasReplacementUpdate(r));
         provisioner.completeUpdate(r);

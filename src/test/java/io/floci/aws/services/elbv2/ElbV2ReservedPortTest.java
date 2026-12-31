@@ -25,6 +25,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.net.NetServerOptions;
 import io.vertx.core.net.ServerSSLOptions;
 import org.junit.jupiter.api.Test;
@@ -242,6 +243,36 @@ class ElbV2ReservedPortTest {
             ArgumentCaptor<IntPredicate> claims = ArgumentCaptor.forClass(IntPredicate.class);
             verify(proxy).routeServerNames(claims.capture(), any());
             return claims.getValue();
+        }
+    }
+
+    @Test
+    void changingDedicatedTlsToHttpsKeepsTheExistingProxySocketOpen() {
+        ProxiedPort fixture = new ProxiedPort();
+        try {
+            fixture.publish();
+            Listener node = new Listener();
+            node.setListenerArn(fixture.listener.getListenerArn().replace("/app/", "/net/"));
+            node.setLoadBalancerArn(fixture.listener.getLoadBalancerArn().replace("/app/", "/net/"));
+            node.setPort(443);
+            node.setProtocol("TLS");
+            node.setDefaultCertificate(fixture.listener.getDefaultCertificate());
+            ElbV2DataPlane plane = fixture.dataPlane;
+            when(plane.elbV2Service.hasNetworkNodes("us-west-2", node.getLoadBalancerArn())).thenReturn(true);
+            CertificateMaterial material = plane.certificateResolver.publishedMaterial(
+                    fixture.listener.getListenerArn(), "us-west-2", node.getDefaultCertificate());
+            when(plane.certificateResolver.publishedMaterial(node.getListenerArn(), "us-west-2",
+                    node.getDefaultCertificate())).thenReturn(material);
+            publishRuntime(plane, node, "us-west-2", null, List.of(fixedRule("node")));
+
+            node.setProtocol("HTTPS");
+            publishRuntime(plane, node, "us-west-2", 443, List.of(fixedRule("node")));
+
+            verify(fixture.local, never()).close();
+            assertEquals(new ServerNameTarget(50443, fixture.listener.getListenerArn()),
+                    fixture.route().resolve(443, "lb-1.elb.example.test", false));
+        } finally {
+            fixture.dataPlane.shutdown();
         }
     }
 
@@ -705,6 +736,7 @@ class ElbV2ReservedPortTest {
         ArgumentCaptor<Handler<HttpServerRequest>> handler = ArgumentCaptor.captor();
         verify(server).requestHandler(handler.capture());
         HttpServerRequest request = mock(HttpServerRequest.class);
+        when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
         HttpServerResponse response = mock(HttpServerResponse.class);
         when(request.getHeader("Host")).thenReturn(host);
         when(request.response()).thenReturn(response);

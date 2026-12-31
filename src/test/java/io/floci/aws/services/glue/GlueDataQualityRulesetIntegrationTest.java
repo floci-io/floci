@@ -1,6 +1,7 @@
 package io.floci.aws.services.glue;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.GlueRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -8,7 +9,6 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
-import java.util.UUID;
 
 import static io.floci.aws.testing.GlueRequests.call;
 import static org.hamcrest.Matchers.contains;
@@ -41,7 +41,7 @@ class GlueDataQualityRulesetIntegrationTest {
     @Test
     void aRulesetRoundTripsThroughCreateGetUpdateListAndDelete() {
         String account = "000000000071";
-        String name = unique("orders");
+        String name = GlueRequests.unique("orders");
         call("CreateDataQualityRuleset", account, REGION, """
                 {"Name":"%s","Description":"orders checks","Ruleset":%s,
                  "TargetTable":{"TableName":"orders","DatabaseName":"sales"},
@@ -108,7 +108,7 @@ class GlueDataQualityRulesetIntegrationTest {
     @Test
     void theListCountsTopLevelRulesWithACompositeRuleAsOne() {
         String account = "000000000072";
-        String name = unique("composite");
+        String name = GlueRequests.unique("composite");
         create(account, REGION, name, "Rules = [ (ColumnValues \"code\" in [1, 2]) or (IsComplete \"id\"), "
                 + "RowCount > 0, IsComplete \"name\" ]", null, null);
 
@@ -120,8 +120,8 @@ class GlueDataQualityRulesetIntegrationTest {
     @Test
     void theListFiltersByTableTagsAndTime() throws Exception {
         String account = "000000000073";
-        String first = "a-" + unique("first");
-        String second = "b-" + unique("second");
+        String first = "a-" + GlueRequests.unique("first");
+        String second = "b-" + GlueRequests.unique("second");
         create(account, REGION, first, RULESET, "{\"TableName\":\"orders\",\"DatabaseName\":\"sales\"}",
                 "{\"team\":\"data\"}");
         String firstBody = call("GetDataQualityRuleset", account, REGION, "{\"Name\":\"" + first + "\"}")
@@ -165,8 +165,8 @@ class GlueDataQualityRulesetIntegrationTest {
     @Test
     void theTargetTableFilterMatchesTheCatalogWhenOneIsGiven() {
         String account = "000000000077";
-        String own = "a-" + unique("own");
-        String shared = "b-" + unique("shared");
+        String own = "a-" + GlueRequests.unique("own");
+        String shared = "b-" + GlueRequests.unique("shared");
         create(account, REGION, own, RULESET, "{\"TableName\":\"orders\",\"DatabaseName\":\"sales\"}", null);
         create(account, REGION, shared, RULESET,
                 "{\"TableName\":\"orders\",\"DatabaseName\":\"sales\",\"CatalogId\":\"111111111111\"}", null);
@@ -182,17 +182,17 @@ class GlueDataQualityRulesetIntegrationTest {
     @Test
     void requestsTheModelRefusesUseItsErrors() {
         String account = "000000000074";
-        String name = unique("errors");
+        String name = GlueRequests.unique("errors");
         create(account, REGION, name, RULESET, null, null);
 
         call("CreateDataQualityRuleset", account, REGION,
                 "{\"Name\":\"" + name + "\",\"Ruleset\":" + json(RULESET) + "}")
                 .statusCode(400)
                 .body("__type", equalTo("AlreadyExistsException"));
-        call("CreateDataQualityRuleset", account, REGION, "{\"Name\":\"" + unique("no-rules") + "\"}")
+        call("CreateDataQualityRuleset", account, REGION, "{\"Name\":\"" + GlueRequests.unique("no-rules") + "\"}")
                 .statusCode(400)
                 .body("__type", equalTo("InvalidInputException"));
-        call("CreateDataQualityRuleset", account, REGION, "{\"Name\":\"" + unique("no-db") + "\",\"Ruleset\":"
+        call("CreateDataQualityRuleset", account, REGION, "{\"Name\":\"" + GlueRequests.unique("no-db") + "\",\"Ruleset\":"
                 + json(RULESET) + ",\"TargetTable\":{\"TableName\":\"orders\"}}")
                 .statusCode(400)
                 .body("__type", equalTo("InvalidInputException"));
@@ -200,10 +200,10 @@ class GlueDataQualityRulesetIntegrationTest {
                 "{\"Name\":\"" + "n".repeat(256) + "\",\"Ruleset\":" + json(RULESET) + "}")
                 .statusCode(400)
                 .body("__type", equalTo("InvalidInputException"));
-        call("UpdateDataQualityRuleset", account, REGION, "{\"Name\":\"" + unique("missing") + "\"}")
+        call("UpdateDataQualityRuleset", account, REGION, "{\"Name\":\"" + GlueRequests.unique("missing") + "\"}")
                 .statusCode(400)
                 .body("__type", equalTo("EntityNotFoundException"));
-        call("DeleteDataQualityRuleset", account, REGION, "{\"Name\":\"" + unique("missing") + "\"}")
+        call("DeleteDataQualityRuleset", account, REGION, "{\"Name\":\"" + GlueRequests.unique("missing") + "\"}")
                 .statusCode(400)
                 .body("__type", equalTo("EntityNotFoundException"));
         call("UpdateDataQualityRuleset", account, REGION,
@@ -217,7 +217,7 @@ class GlueDataQualityRulesetIntegrationTest {
 
     @Test
     void rulesetsAreIsolatedByAccountAndRegion() {
-        String name = unique("isolated");
+        String name = GlueRequests.unique("isolated");
         create("000000000075", REGION, name, RULESET, null, null);
 
         call("GetDataQualityRuleset", "000000000076", REGION, "{\"Name\":\"" + name + "\"}")
@@ -256,7 +256,4 @@ class GlueDataQualityRulesetIntegrationTest {
         return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
-    private static String unique(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
-    }
 }

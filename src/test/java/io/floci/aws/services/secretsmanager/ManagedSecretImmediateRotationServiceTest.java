@@ -3,11 +3,14 @@ package io.floci.aws.services.secretsmanager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -43,6 +46,29 @@ class ManagedSecretImmediateRotationServiceTest {
             assertEquals("new", backend.get());
             assertNotEquals(previous, secret.getCurrentVersionId());
             assertEquals(previous, service.getSecretValue(secret.getArn(), null, "AWSPREVIOUS", REGION).getVersionId());
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    /** The restored value is still encrypted under the key its alias named when it was written. */
+    @Test
+    void publicationFailureKeepsTheKeyTheRestoredValueWasWrittenUnder() {
+        String alias = "alias/managed";
+        String first = "arn:aws:kms:us-east-1:000000000000:key/first";
+        KmsService kms = Mockito.mock(KmsService.class);
+        Mockito.when(kms.findKeyArnOfAccount(alias, "000000000000", REGION)).thenReturn(Optional.of(first));
+        FailingStore store = new FailingStore();
+        SecretsManagerService service = service(store, kms);
+        try {
+            Secret secret = service.createSecret("managed", "old", null, null, alias, null, "rds", REGION);
+            Mockito.when(kms.findKeyArnOfAccount(alias, "000000000000", REGION))
+                    .thenReturn(Optional.of("arn:aws:kms:us-east-1:000000000000:key/second"));
+            store.failNext = true;
+            assertThrows(IllegalStateException.class, () -> service.rotateManagedSecretAfter(secret.getArn(), "rds",
+                    REGION, () -> "new", () -> { }));
+
+            assertEquals(Optional.of(first), service.recorded(secret.getArn(), "KmsKeyId"));
         } finally {
             service.shutdown();
         }
@@ -102,8 +128,12 @@ class ManagedSecretImmediateRotationServiceTest {
     }
 
     private static SecretsManagerService service(FailingStore store) {
+        return service(store, null);
+    }
+
+    private static SecretsManagerService service(FailingStore store, KmsService kms) {
         return new SecretsManagerService(store, 30, new RegionResolver(REGION, "000000000000"),
-                null, JacksonConfig.jsonMapper(), null, List.of());
+                null, JacksonConfig.jsonMapper(), kms, List.of());
     }
 
     private static Secret create(SecretsManagerService service) {

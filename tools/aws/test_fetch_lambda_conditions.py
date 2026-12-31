@@ -34,12 +34,12 @@ def test_a_key_on_what_the_request_specifies_is_read_with_the_member_its_words_n
     assert "stored" not in request
 
 
-def test_a_key_on_what_a_resource_is_configured_with_is_read_with_the_resource():
+def test_a_key_on_what_a_resource_is_configured_with_is_read_with_the_resource_and_the_member():
     stored = {entry["key"]: entry for entry in f.build(lambda url: page())["keys"]}[
         "lambda:Resource/WebFunctionAuthType"]
     assert stored["stored"] == "web function endpoint"
     assert stored["operations"] == ["InvokeWebFunctionEndpoint", "GetWebFunctionEndpoint"]
-    assert "member" not in stored
+    assert stored["member"] == "authType"
 
 
 def test_a_row_in_neither_form_is_not_read():

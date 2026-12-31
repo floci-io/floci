@@ -6,8 +6,8 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Base64;
-import java.util.UUID;
 
+import static io.floci.aws.services.s3.S3RestFixtures.createBucket;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -172,12 +172,6 @@ class S3ContentMd5IntegrationTest {
     private static String md5(String value) throws Exception {
         byte[] digest = MessageDigest.getInstance("MD5").digest(value.getBytes(StandardCharsets.UTF_8));
         return Base64.getEncoder().encodeToString(digest);
-    }
-
-    private static String createBucket(String prefix) {
-        String bucket = prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
-        given().when().put("/" + bucket).then().statusCode(200);
-        return bucket;
     }
 
     private static void assertObjectBody(String bucket, String key, String body) {

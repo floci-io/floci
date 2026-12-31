@@ -2,6 +2,7 @@ package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshiftserverless.model.ScheduledAction;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.TcpListenerProbe;
 import io.quarkus.test.junit.QuarkusTest;
@@ -24,6 +25,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -60,8 +62,8 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
      * server in its own per-test callback, so a {@code @BeforeAll} would still see the default port.
      */
     @BeforeEach
-    void ensureWorkgroup() {
-        Assumptions.assumeTrue(dockerAvailable(), "Docker is required for Redshift Serverless runtime tests");
+    void ensureWorkgroup() throws InterruptedException {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for Redshift Serverless runtime tests");
         RestAssuredJsonUtils.configureAwsContentTypes();
         if (created) {
             return;
@@ -83,16 +85,6 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
         if (created) {
             service.deleteWorkgroup(WORKGROUP, REGION);
             service.deleteNamespace(NAMESPACE, REGION);
-        }
-    }
-
-    private static boolean dockerAvailable() {
-        try {
-            Process p = new ProcessBuilder("docker", "version", "--format", "{{.Server.Version}}")
-                    .redirectErrorStream(true).start();
-            return p.waitFor() == 0;
-        } catch (Exception e) {
-            return false;
         }
     }
 
@@ -120,14 +112,7 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
                 {"Sql": "%s", "WorkgroupName": "%s", "Database": "dev"}
                 """.formatted(sql, workgroup)).then().statusCode(200)
                 .extract().path("Id");
-        Awaitility.await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofMillis(250)).until(() -> {
-                    String status = RestAssuredJsonUtils.awsAction("RedshiftData", "DescribeStatement",
-                            "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract().path("Status");
-                    assertFalse("FAILED".equals(status) || "ABORTED".equals(status),
-                            () -> "statement " + id + " ended " + status);
-                    return "FINISHED".equals(status);
-                });
+        awaitStatementFinished(id);
         return id;
     }
 
@@ -209,13 +194,75 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
     }
 
     @Test
-    void theDataApiRejectsAWrongDatabaseAndBothIdentifiers() {
-        RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
-                {"Sql": "select 1", "WorkgroupName": "%s", "Database": "other"}
-                """.formatted(WORKGROUP)).then().statusCode(400);
+    void theDataApiReportsMissingDatabasesAsFailedStatementsAndRejectsBothIdentifiers() {
+        String id = RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
+                {"Sql": "select 1", "WorkgroupName": "%s", "Database": "sl_missing"}
+                """.formatted(WORKGROUP)).then().statusCode(200).extract().path("Id");
+        Awaitility.await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(250)).until(() -> {
+            ExtractableResponse<Response> described = RestAssuredJsonUtils.awsAction("RedshiftData", "DescribeStatement",
+                    "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract();
+            if ("FAILED".equals(described.path("Status"))) {
+                String error = described.path("Error");
+                assertNotNull(error);
+                assertTrue(error.contains("sl_missing") && error.contains("does not exist"), error);
+                return true;
+            }
+            assertFalse("FINISHED".equals(described.path("Status")));
+            return false;
+        });
         RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
                 {"Sql": "select 1", "WorkgroupName": "%s", "ClusterIdentifier": "wh", "Database": "dev"}
                 """.formatted(WORKGROUP)).then().statusCode(400);
+    }
+
+    @Test
+    void theDataApiReachesUserCreatedDatabasesInDirectAndRetainedSessions() throws SQLException {
+        for (String database : List.of("sl_secondary", " ")) {
+            try (Connection admin = connect("admin", ADMIN_PASSWORD);
+                 Statement statement = admin.createStatement()) {
+                statement.execute("CREATE DATABASE \"" + database + "\"");
+                try {
+                    String id = RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
+                            {"Sql":"SELECT current_database()", "WorkgroupName":"%s","Database":"%s","WaitTimeSeconds":30}
+                            """.formatted(WORKGROUP, database)).then().statusCode(200).extract().path("Id");
+                    assertStatementDatabase(id, database);
+
+                    ExtractableResponse<Response> retained = RestAssuredJsonUtils.awsAction("RedshiftData",
+                            "ExecuteStatement", """
+                            {"Sql":"SELECT current_database()", "WorkgroupName":"%s","Database":"%s",
+                             "WaitTimeSeconds":30,"SessionKeepAliveSeconds":60}
+                            """.formatted(WORKGROUP, database)).then().statusCode(200).extract();
+                    String session = retained.path("SessionId");
+                    assertNotNull(session);
+                    assertStatementDatabase(retained.path("Id"), database);
+                    String reused = RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
+                            {"Sql":"SELECT current_database()", "SessionId":"%s","WaitTimeSeconds":30}
+                            """.formatted(session)).then().statusCode(200).extract().path("Id");
+                    assertStatementDatabase(reused, database);
+                } finally {
+                    statement.execute("DROP DATABASE \"" + database + "\" WITH (FORCE)");
+                }
+            }
+        }
+    }
+
+    private void awaitStatementFinished(String id) {
+        Awaitility.await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO)
+                .pollInterval(Duration.ofMillis(250)).until(() -> {
+                    ExtractableResponse<Response> described = RestAssuredJsonUtils.awsAction("RedshiftData",
+                            "DescribeStatement", "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract();
+                    String status = described.path("Status");
+                    assertFalse("FAILED".equals(status) || "ABORTED".equals(status),
+                            () -> "statement " + id + " ended " + status + ": " + described.path("Error"));
+                    return "FINISHED".equals(status);
+                });
+    }
+
+    private void assertStatementDatabase(String id, String database) {
+        awaitStatementFinished(id);
+        String actual = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
+                "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract().path("Records[0][0].stringValue");
+        assertEquals(database, actual);
     }
 
     @Test
@@ -356,14 +403,7 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
                 {"Sql": "%s", "WorkgroupName": "%s", "Database": "dev", "SecretArn": "%s"}
                 """.formatted(sql, workgroup, secretArn)).then().statusCode(200)
                 .extract().path("Id");
-        Awaitility.await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofMillis(250)).until(() -> {
-                    String status = RestAssuredJsonUtils.awsAction("RedshiftData", "DescribeStatement",
-                            "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract().path("Status");
-                    assertFalse("FAILED".equals(status) || "ABORTED".equals(status),
-                            () -> "statement " + id + " ended " + status);
-                    return "FINISHED".equals(status);
-                });
+        awaitStatementFinished(id);
         return id;
     }
 }

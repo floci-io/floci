@@ -1,0 +1,389 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_acm_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "ListCertificateDomainValidations": "ListCertificateDomainValidationsRequest",
+    "ListTagsForResource": "ListTagsForResourceRequest",
+    "SearchCertificates": "SearchCertificatesRequest",
+    "TagResource": "TagResourceRequest",
+    "UntagResource": "UntagResourceRequest"
+  },
+  "shapes": {
+    "AcmCertificateMetadataFilter": {
+      "type": "structure",
+      "members": {
+        "Status": "CertificateStatus",
+        "RenewalStatus": "RenewalStatus",
+        "Type": "CertificateType",
+        "InUse": "NullableBoolean",
+        "Exported": "NullableBoolean",
+        "ExportOption": "CertificateExport",
+        "ManagedBy": "CertificateManagedBy",
+        "ValidationMethod": "ValidationMethod",
+        "CertificateKeyPairOrigin": "CertificateKeyPairOrigin",
+        "AcmeEndpointArn": "Arn",
+        "AcmeAccountId": "AcmeAccountId",
+        "RootHierarchyType": "RootHierarchyType"
+      }
+    },
+    "AcmeAccountId": {
+      "type": "string",
+      "min": 36,
+      "max": 36
+    },
+    "Arn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "arn:[\\w+=/,.@-]+:acm:[\\w+=/,.@-]*:[0-9]+:[\\w+=,.@-]+(/[\\w+=,.@-]+)*"
+    },
+    "CertificateArn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "arn:[\\w+=/,.@-]+:acm:[\\w+=/,.@-]*:[0-9]+:certificate/[\\w+=,.@-]+.*"
+    },
+    "CertificateExport": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "DISABLED"
+      ]
+    },
+    "CertificateFilter": {
+      "type": "structure",
+      "members": {
+        "CertificateArn": "Arn",
+        "X509AttributeFilter": "X509AttributeFilter",
+        "AcmCertificateMetadataFilter": "AcmCertificateMetadataFilter"
+      }
+    },
+    "CertificateFilterStatement": {
+      "type": "structure",
+      "members": {
+        "And": "CertificateFilterStatementList",
+        "Or": "CertificateFilterStatementList",
+        "Not": "CertificateFilterStatement",
+        "Filter": "CertificateFilter"
+      }
+    },
+    "CertificateFilterStatementList": {
+      "type": "list",
+      "min": 1,
+      "max": 15,
+      "member": "CertificateFilterStatement"
+    },
+    "CertificateKeyPairOrigin": {
+      "type": "string",
+      "enum": [
+        "AWS_MANAGED",
+        "ACME",
+        "CUSTOMER_PROVIDED"
+      ]
+    },
+    "CertificateManagedBy": {
+      "type": "string",
+      "enum": [
+        "CLOUDFRONT"
+      ]
+    },
+    "CertificateStatus": {
+      "type": "string",
+      "enum": [
+        "VALIDATION_TIMED_OUT",
+        "PENDING_VALIDATION",
+        "EXPIRED",
+        "INACTIVE",
+        "ISSUED",
+        "FAILED",
+        "REVOKED"
+      ]
+    },
+    "CertificateType": {
+      "type": "string",
+      "enum": [
+        "PRIVATE",
+        "IMPORTED",
+        "AMAZON_ISSUED"
+      ]
+    },
+    "CommonNameFilter": {
+      "type": "structure",
+      "required": [
+        "Value",
+        "ComparisonOperator"
+      ],
+      "members": {
+        "Value": "FilterString",
+        "ComparisonOperator": "ComparisonOperator"
+      }
+    },
+    "ComparisonOperator": {
+      "type": "string",
+      "enum": [
+        "CONTAINS",
+        "EQUALS"
+      ]
+    },
+    "DnsNameFilter": {
+      "type": "structure",
+      "required": [
+        "Value",
+        "ComparisonOperator"
+      ],
+      "members": {
+        "Value": "FilterString",
+        "ComparisonOperator": "ComparisonOperator"
+      }
+    },
+    "ExtendedKeyUsageName": {
+      "type": "string",
+      "enum": [
+        "TLS_WEB_SERVER_AUTHENTICATION",
+        "TLS_WEB_CLIENT_AUTHENTICATION",
+        "CODE_SIGNING",
+        "EMAIL_PROTECTION",
+        "TIME_STAMPING",
+        "OCSP_SIGNING",
+        "IPSEC_END_SYSTEM",
+        "IPSEC_TUNNEL",
+        "IPSEC_USER",
+        "ANY",
+        "NONE",
+        "CUSTOM"
+      ]
+    },
+    "FilterString": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "KeyAlgorithm": {
+      "type": "string",
+      "enum": [
+        "RSA_1024",
+        "RSA_2048",
+        "RSA_3072",
+        "RSA_4096",
+        "EC_prime256v1",
+        "EC_secp384r1",
+        "EC_secp521r1"
+      ]
+    },
+    "KeyUsageName": {
+      "type": "string",
+      "enum": [
+        "DIGITAL_SIGNATURE",
+        "NON_REPUDIATION",
+        "KEY_ENCIPHERMENT",
+        "DATA_ENCIPHERMENT",
+        "KEY_AGREEMENT",
+        "CERTIFICATE_SIGNING",
+        "CRL_SIGNING",
+        "ENCIPHER_ONLY",
+        "DECIPHER_ONLY",
+        "ANY",
+        "CUSTOM"
+      ]
+    },
+    "ListCertificateDomainValidationsRequest": {
+      "type": "structure",
+      "required": [
+        "CertificateArn"
+      ],
+      "members": {
+        "CertificateArn": "CertificateArn",
+        "NextToken": "NextToken",
+        "MaxItems": "MaxItems"
+      }
+    },
+    "ListTagsForResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn"
+      ],
+      "members": {
+        "ResourceArn": "Arn"
+      }
+    },
+    "MaxItems": {
+      "type": "integer",
+      "min": 1,
+      "max": 1000
+    },
+    "NextToken": {
+      "type": "string",
+      "min": 1,
+      "max": 10000,
+      "pattern": "[\\u0009\\u000A\\u000D\\u0020-\\u00FF]*"
+    },
+    "NullableBoolean": {
+      "type": "boolean"
+    },
+    "RenewalStatus": {
+      "type": "string",
+      "enum": [
+        "PENDING_AUTO_RENEWAL",
+        "PENDING_VALIDATION",
+        "SUCCESS",
+        "FAILED"
+      ]
+    },
+    "RootHierarchyType": {
+      "type": "string",
+      "enum": [
+        "N2_AMAZON_MANAGED",
+        "N2_SFG2_AMAZON_MANAGED"
+      ]
+    },
+    "SearchCertificatesRequest": {
+      "type": "structure",
+      "members": {
+        "FilterStatement": "CertificateFilterStatement",
+        "MaxResults": "SearchMaxResults",
+        "NextToken": "NextToken",
+        "SortBy": "SearchCertificatesSortBy",
+        "SortOrder": "SearchCertificatesSortOrder"
+      }
+    },
+    "SearchCertificatesSortBy": {
+      "type": "string",
+      "enum": [
+        "EXPORT_OPTION",
+        "CERTIFICATE_KEY_PAIR_ORIGIN",
+        "RENEWAL_ELIGIBILITY",
+        "VALIDATION_METHOD",
+        "ISSUED_AT",
+        "CREATED_AT",
+        "NOT_BEFORE",
+        "IN_USE",
+        "IMPORTED_AT",
+        "KEY_ALGORITHM",
+        "NOT_AFTER",
+        "ACME_ACCOUNT_ID",
+        "STATUS",
+        "EXPORTED",
+        "REVOKED_AT",
+        "CERTIFICATE_ARN",
+        "MANAGED_BY",
+        "ACME_ENDPOINT_ARN",
+        "RENEWAL_STATUS",
+        "TYPE",
+        "COMMON_NAME"
+      ]
+    },
+    "SearchCertificatesSortOrder": {
+      "type": "string",
+      "enum": [
+        "ASCENDING",
+        "DESCENDING"
+      ]
+    },
+    "SearchMaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 500
+    },
+    "SerialNumber": {
+      "type": "string",
+      "min": 2,
+      "max": 59,
+      "pattern": "[0-9a-f]{2}(:[0-9a-f]{2}){1,19}"
+    },
+    "SubjectAlternativeNameFilter": {
+      "type": "structure",
+      "members": {
+        "DnsName": "DnsNameFilter"
+      }
+    },
+    "SubjectFilter": {
+      "type": "structure",
+      "members": {
+        "CommonName": "CommonNameFilter"
+      }
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "Key"
+      ],
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "TagKeyList": {
+      "type": "list",
+      "min": 1,
+      "max": 50,
+      "member": "TagKey"
+    },
+    "TagList": {
+      "type": "list",
+      "min": 1,
+      "max": 50,
+      "member": "Tag"
+    },
+    "TagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn",
+        "Tags"
+      ],
+      "members": {
+        "ResourceArn": "Arn",
+        "Tags": "TagList"
+      }
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "TimestampRange": {
+      "type": "structure",
+      "members": {}
+    },
+    "UntagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn",
+        "TagKeys"
+      ],
+      "members": {
+        "ResourceArn": "Arn",
+        "TagKeys": "TagKeyList"
+      }
+    },
+    "ValidationMethod": {
+      "type": "string",
+      "enum": [
+        "EMAIL",
+        "DNS",
+        "HTTP"
+      ]
+    },
+    "X509AttributeFilter": {
+      "type": "structure",
+      "members": {
+        "Subject": "SubjectFilter",
+        "SubjectAlternativeName": "SubjectAlternativeNameFilter",
+        "ExtendedKeyUsage": "ExtendedKeyUsageName",
+        "KeyUsage": "KeyUsageName",
+        "KeyAlgorithm": "KeyAlgorithm",
+        "SerialNumber": "SerialNumber",
+        "NotAfter": "TimestampRange",
+        "NotBefore": "TimestampRange"
+      }
+    }
+  }
+}

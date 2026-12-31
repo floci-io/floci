@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -141,7 +142,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
         request.setAccessConfig(createSetting(props, "AccessConfig", ctx, new TypeReference<>() { }));
         request.setLogging(logging(props, ctx));
         request.setUpgradePolicy(createSetting(props, "UpgradePolicy", ctx, new TypeReference<>() { }));
-        Cluster created = eksService.createCluster(request);
+        // CloudFormation creates the cluster for the stack operation's caller, its creator.
+        Cluster created = eksService.createClusterFor(request, ctx.callerPrincipalArn());
         // The cluster this resource named before is gone or replaced; publish writes only what the
         // new one has, so its endpoint and certificate must not outlive it.
         CLUSTER_ATTRIBUTES.forEach(r.getAttributes()::remove);
@@ -171,7 +173,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         try {
-            return MAPPER.convertValue(CfnApiShapeConverter.convert(resolved, CfnApiShapeConverter.OMIT_NULL_PROPERTIES),
+            return MAPPER.convertValue(ApiShapeConverter.convert(resolved, ApiShapeConverter.OMIT_NULL_PROPERTIES),
                     type);
         } catch (IllegalArgumentException | JacksonException e) {
             throw new AwsException("ValidationError", "AWS::EKS::Cluster " + name + " is not valid: "
@@ -211,8 +213,9 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     private void publish(StackResource r, Cluster cluster) {
         r.setPhysicalId(cluster.getName());
         r.getAttributes().put("Arn", cluster.getArn());
-        if (cluster.getEndpoint() != null) {
-            r.getAttributes().put("Endpoint", cluster.getEndpoint());
+        String endpoint = cluster.getEndpoint() == null ? null : eksService.stackEndpoint(cluster);
+        if (endpoint != null) {
+            r.getAttributes().put("Endpoint", endpoint);
         }
         if (cluster.getResourcesVpcConfig() != null
                 && cluster.getResourcesVpcConfig().getClusterSecurityGroupId() != null) {
@@ -268,6 +271,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                 }, () -> {
                     if (configRequest != null) {
                         applyConfig(live.getName(), configRequest);
+                        // The endpoint a stack reads follows the endpoint access the update set.
+                        publish(r, currentOr(live));
                     }
                     if (unstoredPolicy != null) {
                         eksService.restoreClusterConfig(live.getName(), null, null, null, unstoredPolicy);
@@ -412,7 +417,7 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     || desired.getEndpointPublicAccess();
             boolean privateAccess = desired != null && Boolean.TRUE.equals(desired.getEndpointPrivateAccess());
             List<String> cidrs = desired == null || desired.getPublicAccessCidrs() == null
-                    ? List.of("0.0.0.0/0") : desired.getPublicAccessCidrs();
+                    ? EksService.defaultPublicAccessCidrs(live) : desired.getPublicAccessCidrs();
             List<String> subnets = desired == null ? null
                     : desired.getSubnetIds() == null ? List.of() : desired.getSubnetIds();
             List<String> securityGroups = desired == null ? null
@@ -596,9 +601,8 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restore(StackResource r, JsonNode snapshot, String keysAttr) {
-        List<String> touched = new ArrayList<>();
-        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
-        converge(CfnRollback.snapshotText(snapshot, "arn"), CfnRollback.snapshotTags(snapshot), touched);
+        converge(CfnRollback.snapshotText(snapshot, "arn"), CfnRollback.snapshotTags(snapshot),
+                Ec2Tags.touchedKeys(snapshot));
         String name = CfnRollback.snapshotText(snapshot, "name");
         if (name != null && (snapshot.has("endpoint") || snapshot.has("logging") || snapshot.has("authenticationMode")
                 || snapshot.has("upgradePolicy"))) {
@@ -616,6 +620,11 @@ public class EksCfnProvisioner implements CfnResourceProvisioner {
                     MAPPER.convertValue(autoMode.get("loadBalancing"), ElasticLoadBalancing.class));
         }
         Ec2Tags.restoreRecord(r, keysAttr, snapshot);
+        Cluster restored = name != null && snapshot.has("endpoint") ? liveCluster(name) : null;
+        if (restored != null) {
+            // The endpoint a stack reads follows the endpoint access restored.
+            publish(r, restored);
+        }
     }
 
     private static String snapshotAttr(StackResource resource) {

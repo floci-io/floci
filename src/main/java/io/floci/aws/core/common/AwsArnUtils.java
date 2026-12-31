@@ -210,11 +210,19 @@ public final class AwsArnUtils {
      * <p>The partition-tolerant replacement for a {@code startsWith("arn:aws:")} probe.
      */
     public static boolean isArn(String value) {
-        if (value == null || value.isBlank()) {
-            return false;
+        return looksLikeArn(value) && afterColons(value, 0, 5) >= 0;
+    }
+
+    /** Returns the offset after the requested delimiters, or -1 when a delimiter is missing. */
+    private static int afterColons(String value, int start, int count) {
+        for (int i = 0; i < count; i++) {
+            int colon = value.indexOf(':', start);
+            if (colon < 0) {
+                return -1;
+            }
+            start = colon + 1;
         }
-        String[] parts = value.split(":", 6);
-        return parts.length == 6 && "arn".equals(parts[0]);
+        return start;
     }
 
     /**
@@ -234,7 +242,22 @@ public final class AwsArnUtils {
      * DynamoDB {@code TableName} that clients are allowed to give either way.
      */
     public static boolean isArnFor(String value, String service) {
-        return isArn(value) && value.split(":", 6)[2].equals(service);
+        return resourceStartForService(value, service) >= 0;
+    }
+
+    private static int resourceStartForService(String value, String service) {
+        if (service == null || !looksLikeArn(value)) {
+            return -1;
+        }
+        int serviceStart = afterColons(value, 0, 2);
+        if (serviceStart < 0) {
+            return -1;
+        }
+        int serviceEnd = value.indexOf(':', serviceStart);
+        if (serviceEnd < 0 || serviceEnd - serviceStart != service.length() || !value.startsWith(service, serviceStart)) {
+            return -1;
+        }
+        return afterColons(value, serviceEnd + 1, 2);
     }
 
     /**
@@ -253,10 +276,8 @@ public final class AwsArnUtils {
      * {@code substring} of that literal's length.
      */
     public static Optional<String> resourceIfArnFor(String value, String service) {
-        if (!isArnFor(value, service)) {
-            return Optional.empty();
-        }
-        return Optional.of(value.split(":", 6)[5]);
+        int start = resourceStartForService(value, service);
+        return start < 0 ? Optional.empty() : Optional.of(value.substring(start));
     }
 
     /**

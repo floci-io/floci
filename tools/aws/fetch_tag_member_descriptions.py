@@ -44,6 +44,12 @@ StartChangeSet's `ChangeSetTags` says only "A list of objects specifying each ke
 ChangeSetTags property.", and the AWS Marketplace Catalog API's access control page says "This request adds a tag to
 the change set that's created with this request by including the tag in the ChangeSetTags property."
 
+Where no guide does either, the CloudFormation schema of what the operation creates may (`SCHEMAS`), as AWS's own
+statement of the property that holds a resource's tags: CreateInvoiceUnit's `ResourceTags` says only "The tag structure
+that contains a tag key and value.", and the schema of `AWS::Invoicing::InvoiceUnit`, whose create handler calls
+`invoicing:CreateInvoiceUnit`, tags it on creation through `/properties/ResourceTags`. The property is copied as
+`tagProperty`.
+
 A tagging action the Service Reference lists for an operation may be checked only for one member of its request, which
 its API reference does not say either. Each page in `SCOPED_PAGES` is read for a paragraph saying so (`SCOPED_RE`),
 copied as it stands, each operation it names given that action and member (`scopedTagging`): the Batch User Guide's
@@ -84,6 +90,11 @@ ATTACHES_RES = (
                r"(?:tag )?key-value pairs) (?:(?:to assign to|to attach to|to associate with|"
                r"that are assigned to|associated with|to be added to|to add to) \S|to add(?: or update)?\.)"),
     re.compile(r"^A complex type that contains a list of the tags that you want to add to the specified \S"),
+    re.compile(r"^The tags to apply to (?:the|this) [\w ]+ resource(?: for [\w ]+)?\.$"),
+    re.compile(r"^A list of key value map specifying tags associated to the [\w ]+ being created\.$"),
+    re.compile(r"^A list of tag key value pairs that are associated with the resource\.$"),
+    re.compile(r"^Adds a tag to a resource\.$"),
+    re.compile(r"^The key-value pairs that can be used to tag and organize the \w+\.$"),
 )
 # A description whose first sentence gives the tags to something else: what may use the resource, or what it allows.
 OTHER_RES = (
@@ -91,16 +102,36 @@ OTHER_RES = (
     re.compile(r"^The list of tags that an? [\w ]+ uses to restrict access to \S"),
     re.compile(r"^Tags to apply to [\w ]+ issued through this \S"),
     re.compile(r"^The [\w -]+ tags on which to filter\.$"),
+    re.compile(r"^The tags to apply when the resource provider's resource targets are created\.$"),
+    re.compile(r"^The tags to apply to the IAM roles provisioned in \S"),
+    re.compile(r"^A set of tags to be associated with all resources created in the replication staging area\b"),
+    re.compile(r"^Request to configure Staging Area tags during [\w ]+ creation\.$"),
+    re.compile(r"^The tags that Image Builder applies to the Image Builder image resource that this pipeline's \S"),
+    re.compile(r"^Tags that are applied to the AMI that Image Builder creates \S"),
+    re.compile(r"^The metadata tags to assign to the Amazon EC2 instance that Image Builder launches \S"),
+    re.compile(r"^A map of the key-value pairs of the tag or tags to assign to the newly created devices for \S"),
+    # Application Migration Service's network migration definitions hold these beside the `tags` "to assign to the
+    # network migration definition".
+    re.compile(r"^Scope tags for the [\w ]+ to control access and organization\.$"),
 )
 # A description whose first sentence lists the keys of the tags the operation removes.
 KEYS_RES = (
     re.compile(r"^(?:A list of |The (?:list of )?)?tag keys(?:\.$| to remove\.$| that are associated with the "
                r"resource \S| associated with tags that need to be removed from \S)"),
-    re.compile(r"^(?:Specifies the|The) keys (?:in|of) the tags (?:that you want to remove|to be removed)\.$"),
+    re.compile(r"^(?:Specifies the|The) keys (?:in|of) the tags (?:that you want to remove|to be removed|"
+               r"to remove from the [\w ]+ resource)\.$"),
+    re.compile(r"^Keys for the tags to be removed\.$"),
+    re.compile(r"^Tag keys that you remove from a resource\.$"),
     re.compile(r"^The key that's associated with the tag\.$"),
     re.compile(r"^(?:The t|T)ags to remove(?: from (?:this|the) \w+)?\.$"),
     re.compile(r"^A complex type that contains a list of the tags that you want to delete from the specified \S"),
 )
+# A description that says of a list of tag keys what it says of the tags themselves, as Billing's UntagResource does of
+# its `resourceTagKeys`. It lists the keys of the tags removed only for an operation that untags, in a member named as
+# tag keys (`UNTAGS_RE`, `NAMED_KEYS_RE`).
+PAIRS_RE = re.compile(r"^A list of tag key value pairs that are associated with the resource\.$")
+UNTAGS_RE = re.compile(r"^Untag[A-Z]")
+NAMED_KEYS_RE = re.compile(r"[Tt]agKeys$")
 # A description whose first sentence lists something other than tag keys.
 OTHER_KEYS_RES = (
     re.compile(r"^A list of request parameters whose values [\w ]+ caches\.$"),
@@ -108,6 +139,11 @@ OTHER_KEYS_RES = (
     re.compile(r"^A list of public keys to be used by [\w ]+ for authentication\.$"),
     re.compile(r"^A list of tags keys that [\w ]+ copy to [\w ]+\.$"),
     re.compile(r"^A list of keys for session tags that you want to set as transitive\.$"),
+    re.compile(r"^Enter the existing custom tag keys for custom applications in your system\.$"),
+    re.compile(r"^The tag keys whose values are synchronized from external resources to their resource targets\.$"),
+    re.compile(r"^The public key portion of one or more key pairs used for SSH access to \S"),
+    re.compile(r"^The tags keys to propagate to the S3 objects associated with \S"),
+    re.compile(r"^To have the tags that you apply to this \w+ also be applied to the \S"),
 )
 # A sentence saying the tags a create carries need either of two tagging actions.
 EITHER_RE = re.compile(r"^To assign tags when you create an? (?P<resource>[\w ]+), you must have either the "
@@ -121,6 +157,12 @@ NEEDS_RE = re.compile(r"^You must have the (?P<first>[a-z0-9-]+:[A-Za-z]+) permi
 GUIDE_PAGES = {
     "aws-marketplace:StartChangeSet":
         "https://docs.aws.amazon.com/marketplace/latest/developerguide/catalog-api-access-control.html",
+}
+# The CloudFormation schema of the resource an operation creates, which names the property holding the resource's tags,
+# where neither the operation's API reference nor a guide says whether a member holds them.
+SCHEMAS = {
+    "invoicing:CreateInvoiceUnit":
+        "https://schema.cloudformation.us-east-1.amazonaws.com/aws-invoicing-invoiceunit.json",
 }
 # The guide pages saying a tagging action is checked only when a request carries one member.
 SCOPED_PAGES = (
@@ -205,6 +247,17 @@ def guide_attaches(operation: str, parameter: str, page: str, url: str) -> str |
     return None
 
 
+def schema_attaches(operation: str, parameter: str, schema: str) -> str | None:
+    """The property AWS's CloudFormation schema tags its resource through on creation, where it goes by `parameter`'s
+    name and the schema's create handler calls `operation`."""
+    described = json.loads(schema)
+    tagging = described.get("tagging", {})
+    created = operation in described.get("handlers", {}).get("create", {}).get("permissions", [])
+    if created and tagging.get("tagOnCreate") is True and tagging.get("tagProperty") == f"/properties/{parameter}":
+        return tagging["tagProperty"]
+    return None
+
+
 def scoped_tagging(page: str, url: str) -> list[dict]:
     """The tagging actions the guide says are checked only when a request carries one member, for each operation it
     names, in the action's namespace; a page saying it of none is refused."""
@@ -222,11 +275,17 @@ def scoped_tagging(page: str, url: str) -> list[dict]:
     return scoped
 
 
+def elsewhere(operation: str) -> str | None:
+    """The page that answers for `operation` what its API reference does not, a guide's or a schema, if it has one."""
+    return GUIDE_PAGES.get(operation) or SCHEMAS.get(operation)
+
+
 def answer(request: dict, page: str, guide: str | None = None) -> dict | None:
     """What the page says to `request`'s question about its parameter: whether the tags go to what the operation
     makes (`attaches`), which tagging actions the tags need either of (`eitherOf`), or which they need (`needs`); None
     where a page gives no tagging actions. Where the API reference says neither of `attaches`, the guide page of the
-    operation (`GUIDE_PAGES`), given as `guide`, may say it holds them."""
+    operation (`GUIDE_PAGES`), or the schema of what it creates (`SCHEMAS`), given as `guide`, may say it holds
+    them."""
     operation, parameter, url = request["operation"], request["parameter"], request["page"]
     described = parameters(page, url, operation.split(":", 1)[1]).get(parameter)
     if not described:
@@ -234,7 +293,9 @@ def answer(request: dict, page: str, guide: str | None = None) -> dict | None:
     head = {"operation": operation, "parameter": parameter, "page": url}
     if request["question"] == "keys":
         first = sentences(described[0])[0] if described[0] else ""
-        if any(pattern.match(first) for pattern in KEYS_RES):
+        if (any(pattern.match(first) for pattern in KEYS_RES)
+                or (PAIRS_RE.match(first) and UNTAGS_RE.match(operation.split(":", 1)[1])
+                    and NAMED_KEYS_RE.search(parameter))):
             return {**head, "keys": True, "sentence": first}
         if any(pattern.match(first) for pattern in OTHER_KEYS_RES):
             return {**head, "keys": False, "sentence": first}
@@ -246,7 +307,12 @@ def answer(request: dict, page: str, guide: str | None = None) -> dict | None:
             return {**head, "attaches": True, "sentence": first}
         if any(pattern.match(first) for pattern in OTHER_RES):
             return {**head, "attaches": False, "sentence": first}
-        said = None if guide is None else guide_attaches(operation, parameter, guide, GUIDE_PAGES[operation])
+        if guide is not None and operation in SCHEMAS:
+            tagged = schema_attaches(operation, parameter, guide)
+            if tagged is not None:
+                return {**head, "page": SCHEMAS[operation], "attaches": True, "tagProperty": tagged}
+        said = (guide_attaches(operation, parameter, guide, GUIDE_PAGES[operation])
+                if guide is not None and operation in GUIDE_PAGES else None)
         if said is not None:
             return {**head, "page": GUIDE_PAGES[operation], "attaches": True, "sentence": said}
         raise ValueError(f"{url} says neither that {parameter} holds the tags of what {operation} makes nor that it "
@@ -276,7 +342,7 @@ def build(requests: list[dict], fetch, scoped_pages: tuple[str, ...] = SCOPED_PA
     for request in sorted(requests, key=lambda item: (item["operation"], item["parameter"], item["question"])):
         if request["page"] not in pages:
             pages[request["page"]] = fetch(request["page"])
-        guide = GUIDE_PAGES.get(request["operation"])
+        guide = elsewhere(request["operation"])
         if guide is not None and guide not in pages:
             pages[guide] = fetch(guide)
         found = answer(request, pages[request["page"]], None if guide is None else pages[guide])
@@ -295,7 +361,7 @@ def build(requests: list[dict], fetch, scoped_pages: tuple[str, ...] = SCOPED_PA
             "note": "The sentence of each tag member's API reference description saying whether it holds the tags "
                     "of what the operation makes, whether it lists the keys of the tags the operation removes, which "
                     "tagging actions the tags need either of, or which they need, copied as it stands, and the guide "
-                    "pages' sentences answering what an API reference does not.",
+                    "pages' sentences and the CloudFormation schema's tag property answering what an API reference does not.",
         },
         "requests": [{key: request[key] for key in ("operation", "parameter", "question", "page")}
                      for request in sorted(requests, key=lambda item: (item["operation"], item["parameter"],

@@ -35,6 +35,8 @@ import java.util.function.Predicate;
 public final class SigV4aSignature {
 
     public static final String ALGORITHM = "AWS4-ECDSA-P256-SHA256";
+    /** The header, or presigned query parameter, naming the Regions a SigV4a signature is valid in. */
+    public static final String REGION_SET = "X-Amz-Region-Set";
 
     private static final String KDF_LABEL = "AWS4-ECDSA-P256-SHA256";
     private static final int MAX_COUNTER = 254;

@@ -10,7 +10,9 @@ import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.ConfigValue;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 
+import java.io.IOException;
 import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.net.UnknownHostException;
 import java.util.Optional;
 import java.util.regex.Pattern;
@@ -51,12 +53,21 @@ public class NetworkExposureGuard {
         requireConsent(publicHost(mpConfig), config.security());
         requirePublishConsent(config.docker().publishedPortBindAddress().orElse(null), config.security());
         requireImdsConsent(configuredImdsHost(config), config.security());
+        requireTaskCredentialsConsent(configuredTaskCredentialsHost(config), config.security());
     }
 
     private static String configuredImdsHost(EmulatorConfig config) {
         EmulatorConfig.ServicesConfig services = config.services();
         EmulatorConfig.Ec2ServiceConfig ec2 = services == null ? null : services.ec2();
         Optional<String> host = ec2 == null ? null : ec2.imdsHost();
+        return host == null ? null : host.orElse(null);
+    }
+
+    private static String configuredTaskCredentialsHost(EmulatorConfig config) {
+        EmulatorConfig.ServicesConfig services = config.services();
+        EmulatorConfig.EcsServiceConfig ecs = services == null ? null : services.ecs();
+        EmulatorConfig.EcsTaskRoleCredentialsConfig credentials = ecs == null ? null : ecs.taskRoleCredentials();
+        Optional<String> host = credentials == null ? null : credentials.host();
         return host == null ? null : host.orElse(null);
     }
 
@@ -125,19 +136,42 @@ public class NetworkExposureGuard {
      * unset, needs nothing: the server then follows Floci's own listener, which {@link #requireConsent} already judged.
      */
     public static void requireImdsConsent(String configured, EmulatorConfig.SecurityConfig security) {
+        requireServiceHostConsent(configured, security, "serve instance metadata", "the instance credentials it serves",
+                "floci.services.ec2.imds-host (FLOCI_SERVICES_EC2_IMDS_HOST) to follow Floci's own listener");
+    }
+
+    /**
+     * Refuses a configured {@code floci.services.ecs.task-role-credentials.host} that is malformed, or outside loopback
+     * without consent: the credentials server has no authentication of its own, so anyone who can reach it and learns
+     * a task's path can read that task's role credentials. Null, the key unset, needs nothing: the server then
+     * listens only where the task networks' proxies forward to.
+     */
+    public static void requireTaskCredentialsConsent(String configured, EmulatorConfig.SecurityConfig security) {
+        requireServiceHostConsent(configured, security, "serve ECS task-role credentials",
+                "the task-role credentials it serves", "floci.services.ecs.task-role-credentials.host"
+                        + " (FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_HOST) to listen only where the task networks'"
+                        + " proxies forward");
+    }
+
+    /**
+     * Refuses the address a credential-serving listener is configured with when it is malformed, or outside loopback
+     * without consent. {@code serve} says what the listener does, {@code reads} what anyone reaching it can read, and
+     * {@code unset} names its key and what leaving it unset does.
+     */
+    private static void requireServiceHostConsent(String configured, EmulatorConfig.SecurityConfig security,
+                                                  String serve, String reads, String unset) {
         if (configured == null) {
             return;
         }
         if (!isValidHost(configured)) {
-            throw new IllegalStateException("Refusing to serve instance metadata on malformed host: " + configured);
+            throw new IllegalStateException("Refusing to " + serve + " on malformed host: " + configured);
         }
         if (isLoopback(configured) || security.allowUnsafeNetworkExposure()) {
             return;
         }
-        throw new IllegalStateException("Refusing to serve instance metadata on " + configured.strip()
-                + ": it is not a loopback address, so anyone who can reach it can read the instance credentials it"
-                + " serves. Unset floci.services.ec2.imds-host (FLOCI_SERVICES_EC2_IMDS_HOST) to follow Floci's"
-                + " own listener, set it to 127.0.0.1, or set floci.security.allow-unsafe-network-exposure"
+        throw new IllegalStateException("Refusing to " + serve + " on " + configured.strip()
+                + ": it is not a loopback address, so anyone who can reach it can read " + reads + "."
+                + " Unset " + unset + ", set it to 127.0.0.1, or set floci.security.allow-unsafe-network-exposure"
                 + " (FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE) to true to allow it.");
     }
 
@@ -153,6 +187,15 @@ public class NetworkExposureGuard {
         try {
             return InetAddress.getByName(literal).isAnyLocalAddress();
         } catch (UnknownHostException e) {
+            return false;
+        }
+    }
+
+    /** Whether {@code address}, an IP literal, is assigned to one of this host's network interfaces. */
+    public static boolean isAddressOfThisHost(String address) {
+        try {
+            return NetworkInterface.getByInetAddress(InetAddress.getByName(address)) != null;
+        } catch (IOException e) {
             return false;
         }
     }

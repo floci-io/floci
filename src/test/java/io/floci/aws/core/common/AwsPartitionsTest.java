@@ -170,6 +170,8 @@ class AwsPartitionsTest {
         assertTrue(AwsPartitions.endpointPrefixes("bedrock").contains("bedrock-runtime"));
         assertEquals(Set.of(), AwsPartitions.endpointPrefixes("sqs"));
         assertEquals(Set.of(), AwsPartitions.endpointPrefixes(null));
+        assertEquals(Set.of("appconfig"), AwsPartitions.signingNames("appconfigdata"));
+        assertEquals(Set.of(), AwsPartitions.signingNames("sqs"));
 
         assertTrue(AwsPartitions.commercial().offersSigningName("ecr"));
         assertTrue(AwsPartitions.byId("aws-cn").offersSigningName("ecr"));

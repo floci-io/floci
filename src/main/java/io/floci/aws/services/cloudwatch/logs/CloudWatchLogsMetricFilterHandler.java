@@ -109,7 +109,7 @@ class CloudWatchLogsMetricFilterHandler {
         CloudWatchLogsMetricFilterService.DescribeMetricFiltersResult result = metricFilters.describeMetricFilters(
                 text(request, "logGroupName"), text(request, "filterNamePrefix"), text(request, "metricName"),
                 text(request, "metricNamespace"), text(request, "nextToken"),
-                CloudWatchLogsHandler.describeLimit(request, 50), region);
+                CloudWatchLogsHandler.describeLimit(request, "DescribeMetricFilters", 50), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode filters = response.putArray("metricFilters");
         result.metricFilters().forEach(filter -> filters.add(render(filter)));

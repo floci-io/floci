@@ -1,5 +1,6 @@
 package com.floci.test;
 
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.*;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.*;
@@ -238,6 +239,23 @@ class Ec2Tests {
     void describeRegions() {
         DescribeRegionsResponse resp = ec2.describeRegions();
         assertThat(resp.regions()).isNotEmpty();
+    }
+
+    @Test
+    @DisplayName("DescribeRegions - region-name and opt-in-status filters")
+    void describeRegionsFilters() {
+        String name = ec2.describeRegions().regions().get(0).regionName();
+        DescribeRegionsResponse byName = ec2.describeRegions(r -> r.filters(
+                Filter.builder().name("region-name").values(name).build()));
+        assertThat(byName.regions()).extracting(Region::regionName).containsExactly(name);
+
+        List<String> optIn = ec2.describeRegions(r -> r.allRegions(true)).regions().stream()
+                .filter(region -> "not-opted-in".equals(region.optInStatus()))
+                .map(Region::regionName).toList();
+        DescribeRegionsResponse notOptedIn = ec2.describeRegions(r -> r.allRegions(true).filters(
+                Filter.builder().name("opt-in-status").values("not-opted-in").build()));
+        assertThat(notOptedIn.regions()).extracting(Region::regionName)
+                .containsExactlyInAnyOrderElementsOf(optIn);
     }
 
     @Test
@@ -619,6 +637,57 @@ class Ec2Tests {
                     assertThat(ec2Ex.awsErrorDetails().errorCode()).isEqualTo("MissingParameter");
                     assertThat(ec2Ex.statusCode()).isEqualTo(400);
                 });
+    }
+
+    private static void quietly(Runnable cleanup) {
+        try {
+            cleanup.run();
+        } catch (RuntimeException e) {
+            LOG.log(Level.FINE, "cleanup failed", e);
+        }
+    }
+
+    private static void assertEc2Error(ThrowingCallable call, String code) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(Ec2Exception.class, e -> {
+            assertThat(e.statusCode()).isEqualTo(400);
+            assertThat(e.awsErrorDetails().errorCode()).isEqualTo(code);
+        });
+    }
+
+    @Test
+    @Order(53)
+    @DisplayName("InternetGateway - attach, detach and delete dependency errors")
+    void internetGatewayDependencyErrors() {
+        String vpc1 = ec2.createVpc(CreateVpcRequest.builder().cidrBlock("198.51.100.0/24").build()).vpc().vpcId();
+        String vpc2 = ec2.createVpc(CreateVpcRequest.builder().cidrBlock("198.51.101.0/24").build()).vpc().vpcId();
+        String gw1 = ec2.createInternetGateway().internetGateway().internetGatewayId();
+        String gw2 = ec2.createInternetGateway().internetGateway().internetGatewayId();
+        try {
+            ec2.attachInternetGateway(r -> r.internetGatewayId(gw1).vpcId(vpc1));
+
+            assertEc2Error(() -> ec2.attachInternetGateway(r -> r.internetGatewayId(gw1).vpcId(vpc2)),
+                    "Resource.AlreadyAssociated");
+            assertEc2Error(() -> ec2.attachInternetGateway(r -> r.internetGatewayId(gw2).vpcId(vpc1)),
+                    "InvalidParameterValue");
+            assertEc2Error(() -> ec2.detachInternetGateway(r -> r.internetGatewayId(gw1).vpcId(vpc2)),
+                    "Gateway.NotAttached");
+            assertEc2Error(() -> ec2.detachInternetGateway(r -> r.internetGatewayId(gw1).vpcId("vpc-0123456789abcdef0")),
+                    "InvalidVpcID.NotFound");
+            assertEc2Error(() -> ec2.deleteInternetGateway(r -> r.internetGatewayId(gw1)), "DependencyViolation");
+            assertEc2Error(() -> ec2.deleteInternetGateway(r -> {}), "MissingParameter");
+
+            ec2.detachInternetGateway(r -> r.internetGatewayId(gw1).vpcId(vpc1));
+            ec2.deleteInternetGateway(r -> r.internetGatewayId(gw1));
+            assertEc2Error(() -> ec2.describeInternetGateways(r -> r.internetGatewayIds(gw1)),
+                    "InvalidInternetGatewayID.NotFound");
+        } finally {
+            // Best effort: a cleanup failure must not replace the assertion failure above.
+            quietly(() -> ec2.detachInternetGateway(r -> r.internetGatewayId(gw1).vpcId(vpc1)));
+            quietly(() -> ec2.deleteInternetGateway(r -> r.internetGatewayId(gw1)));
+            quietly(() -> ec2.deleteInternetGateway(r -> r.internetGatewayId(gw2)));
+            quietly(() -> ec2.deleteVpc(r -> r.vpcId(vpc1)));
+            quietly(() -> ec2.deleteVpc(r -> r.vpcId(vpc2)));
+        }
     }
 
     @Test

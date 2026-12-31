@@ -11,6 +11,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -20,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -117,6 +120,64 @@ class ProxyEventPathParametersTest {
 
         assertEquals(List.of("rest"), keysOf(pp));
         assertEquals("img/logo.png", pp.get("rest").asString());
+    }
+
+    /**
+     * Measured in us-east-1: a REST API gives a proxy integration the path as the caller encoded it, in
+     * {@code path}, {@code requestContext.path} and {@code pathParameters} alike, an encoded slash included.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "/files/a/b/c, /files/a%2Fb/c, /files/{proxy+}, proxy, a%2Fb/c",
+            "/files/a/b, /files/a%2fb, /files/{proxy+}, proxy, a%2fb",
+            "/files/a%2Fb, /files/a%252Fb, /files/{proxy+}, proxy, a%252Fb",
+            "/files/café/x, /files/caf%C3%A9/x, /files/{proxy+}, proxy, caf%C3%A9/x",
+            "/items/a b, /items/a%20b, /items/{id}, id, a%20b",
+            "/items/a?b, /items/a%3Fb, /items/{id}, id, a%3Fb",
+            "/items/a+b, /items/a+b, /items/{id}, id, a+b",
+            "/café/a b, /caf%C3%A9/a%20b, /café/{id}, id, a%20b"})
+    void theEventKeepsThePathAsTheCallerEncodedIt(String decoded, String received, String resourcePath,
+                                                  String parameter, String value) throws Exception {
+        when(uriInfo.getRequestUri()).thenReturn(new URI("http://localhost:4566/execute-api/api1/v1" + received));
+
+        JsonNode event = MAPPER.readTree(controller.buildProxyEvent(
+                "us-east-1", "api1", "GET", decoded, resourcePath, "res1", "v1", null,
+                headers, uriInfo, null, "req-1", null, null, null, null));
+
+        assertEquals(received, event.path("path").asString());
+        assertTrue(event.path("requestContext").path("path").asString().endsWith(received));
+        assertEquals(value, event.path("pathParameters").path(parameter).asString());
+    }
+
+    @Test
+    void aTrailingSlashStaysOnThePathButNotOnTheParameter() throws Exception {
+        when(uriInfo.getRequestUri()).thenReturn(new URI("http://localhost:4566/execute-api/api1/v1/files/a%2Fb/"));
+
+        JsonNode event = MAPPER.readTree(controller.buildProxyEvent(
+                "us-east-1", "api1", "GET", "/files/a/b", "/files/{proxy+}", "res1", "v1", null,
+                headers, uriInfo, null, "req-1", null, null, null, null));
+
+        assertEquals("/files/a%2Fb/", event.path("path").asString());
+        assertEquals("a%2Fb", event.path("pathParameters").path("proxy").asString());
+    }
+
+    /**
+     * Both paths decode to {@code /files/a/b/c}. {@code /files/a%2Fb/c} matches the resource as received, so its
+     * captures are kept, as on AWS. In {@code /files%2Fa/b/c}, which AWS refuses, the encoded slash moves the literal
+     * {@code files} out of place, so the parameters keep the values the decoded path was routed with.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "/files/a%2Fb/c, a%2Fb, c",
+            "/files%2Fa/b/c, a, b/c"})
+    void theReceivedCapturesAreKeptWhenTheReceivedPathMatchesTheResource(String received, String kind, String rest)
+            throws Exception {
+        when(uriInfo.getRequestUri()).thenReturn(new URI("http://localhost:4566/execute-api/api1/v1" + received));
+
+        JsonNode pp = pathParametersFor("/files/a/b/c", "/files/{kind}/{rest+}");
+
+        assertEquals(kind, pp.path("kind").asString());
+        assertEquals(rest, pp.path("rest").asString());
     }
 
     @Test

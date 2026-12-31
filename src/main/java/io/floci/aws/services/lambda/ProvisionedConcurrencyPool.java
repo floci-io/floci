@@ -6,8 +6,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SignedMarkers;
-import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
@@ -44,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.valuesInEveryAccount;
 
 /**
  * Owns initialized environments separately from the on-demand idle pool.
@@ -152,9 +151,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
     @PostConstruct
     void start() {
         synchronized (lock) {
-            List<Configuration> stored = storage instanceof AccountAwareStorageBackend<Configuration> aware
-                    ? aware.scanAllAccounts() : storage.scan(ignored -> true);
-            for (Configuration configuration : stored) {
+            for (Configuration configuration : valuesInEveryAccount(storage, key -> true)) {
                 allocations.put(configuration.key(), new Allocation(configuration));
             }
         }
@@ -259,13 +256,13 @@ public class ProvisionedConcurrencyPool implements Resettable {
 
     public PaginatedResult<ListedConfiguration> list(String region, String name, String account,
                                                     String maxItems, String marker) {
-        List<String> errors = new ArrayList<>();
-        Integer limit = LambdaPagination.parseMaxItems(maxItems, 50, errors);
-        if (!errors.isEmpty()) {
-            throw SmithyValidationErrors.validationException(errors);
-        }
+        Integer limit = LambdaPagination.requireMaxItems(maxItems, 50);
         LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolveWithRegion(region, name, null);
         String owner = ref.account() == null ? account : ref.account();
+        if (ref.qualifier() != null && !owner.equals(account)) {
+            throw invalid("The function name of another account's function does not end in a version or alias here: "
+                    + name);
+        }
         String functionArn = AwsArnUtils.Arn.of("lambda", region, owner, "function:" + ref.name()).toString();
         functions.getForAccount(owner, region, ref.name())
                 .orElseThrow(() -> missing("Function not found: " + functionArn));

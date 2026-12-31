@@ -1,5 +1,6 @@
 package io.floci.aws.services.sns;
 
+import com.sun.management.ThreadMXBean;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
@@ -10,6 +11,7 @@ import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
+import io.floci.aws.services.sns.model.SentSms;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
@@ -26,14 +28,20 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -66,6 +74,25 @@ class SnsServiceTest {
             null,
             null
         );
+    }
+
+    @Test
+    void getSentMessages_listsOldestFirstWhateverTheStoreOrder() {
+        InMemoryStorage<String, SentSms> smsStore = new InMemoryStorage<>();
+        SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), smsStore,
+                new RegionResolver(REGION, ACCOUNT), null, null, BASE_URL, new ObjectMapper());
+        Instant base = Instant.parse("2026-12-19T20:31:27Z");
+        int[] sentAtSeconds = {0, 5, 3, 1, 4, 2};
+        for (int i = 0; i < sentAtSeconds.length; i++) {
+            String id = "message-" + sentAtSeconds[i];
+            smsStore.put("sms::" + REGION + "::" + id, new SentSms(id, REGION, "+61400000001",
+                    "message " + sentAtSeconds[i], null, base.plusSeconds(sentAtSeconds[i])));
+        }
+
+        List<String> order = service.getSentMessages().stream().map(SentSms::getMessage).toList();
+
+        assertEquals(List.of("message 0", "message 1", "message 2", "message 3", "message 4", "message 5"), order);
     }
 
     @Test
@@ -142,7 +169,7 @@ class SnsServiceTest {
     @Test
     void createTopic_fifoWithContentBasedDeduplication() {
         Topic topic = snsService.createTopic("my-topic.fifo",
-                Map.of("ContentBasedDeduplication", "true"), null, REGION);
+                Map.of("FifoTopic", "true", "ContentBasedDeduplication", "true"), null, REGION);
         assertEquals("true", topic.getAttributes().get("ContentBasedDeduplication"));
         assertEquals("true", topic.getAttributes().get("FifoTopic"));
     }
@@ -215,6 +242,31 @@ class SnsServiceTest {
     }
 
     @Test
+    void purgingAnAccountForgetsOnlyTheDeduplicationIdsOfItsTopics() {
+        SqsService sqs = mock(SqsService.class);
+        SnsService service = new SnsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, ACCOUNT), sqs, null);
+        String topicArn = service.createTopic("purged.fifo", Map.of("FifoTopic", "true"), null, REGION).getTopicArn();
+        service.subscribe(topicArn, "sqs", "arn:aws:sqs:us-east-1:000000000000:purged-queue.fifo", REGION, Map.of());
+        Runnable publish = () -> service.publish(topicArn, null, null, "payload", null, null, "group", "same-id",
+                REGION);
+        publish.run();
+
+        service.purgeAccount("111111111111");
+        publish.run();
+        verifyDeliveries(sqs, 1);
+        service.purgeAccount(ACCOUNT);
+        publish.run();
+
+        verifyDeliveries(sqs, 2);
+    }
+
+    private static void verifyDeliveries(SqsService sqs, int deliveries) {
+        verify(sqs, times(deliveries)).sendMessage(eq(BASE_URL + "/" + ACCOUNT + "/purged-queue.fifo"), anyString(),
+                isNull(), eq("group"), eq("same-id"), anyMap(), isNull(), eq(ServicePrincipals.of("sns")), eq(REGION));
+    }
+
+    @Test
     void listTopics_returnsCreatedTopics() {
         snsService.createTopic("topic-a", null, null, REGION);
         snsService.createTopic("topic-b", null, null, REGION);
@@ -241,9 +293,24 @@ class SnsServiceTest {
     }
 
     @Test
-    void deleteTopic_throwsForMissing() {
-        assertThrows(AwsException.class,
+    void deleteTopic_succeedsForMissing() {
+        assertDoesNotThrow(
             () -> snsService.deleteTopic("arn:aws:sns:us-east-1:000000000000:nonexistent", REGION));
+        assertDoesNotThrow(
+            () -> snsService.deleteTopic("arn:aws:sns:us-east-1:000000000000:nonexistent.fifo", REGION));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "nonexistent",
+        "arn:::::topic",
+        "arn:bogus:sns:us-east-1:000000000000:topic",
+        "arn:aws:sqs:us-east-1:000000000000:queue"
+    })
+    void deleteTopic_rejectsValueThatIsNotAnSnsArn(String topicArn) {
+        AwsException error = assertThrows(AwsException.class,
+            () -> snsService.deleteTopic(topicArn, REGION));
+        assertEquals("InvalidParameter", error.getErrorCode());
     }
 
     @Test
@@ -674,6 +741,26 @@ class SnsServiceTest {
     }
 
     @Test
+    void aTopicHoldsAtMostFiftyTags() {
+        Map<String, String> fifty = IntStream.range(0, 50).boxed()
+                .collect(Collectors.toMap(i -> "key" + i, i -> "value"));
+        Map<String, String> tooMany = new HashMap<>(fifty);
+        tooMany.put("one-more", "value");
+        AwsException refusedCreate = assertThrows(AwsException.class,
+                () -> snsService.createTopic("too-many-tags", null, tooMany, REGION));
+        assertEquals("TagLimitExceeded", refusedCreate.getErrorCode());
+        assertTrue(snsService.listTopics(REGION).isEmpty());
+
+        String arn = snsService.createTopic("fifty-tags", null, fifty, REGION).getTopicArn();
+        snsService.tagResource(arn, Map.of("key0", "changed"), REGION);
+        AwsException refusedTag = assertThrows(AwsException.class,
+                () -> snsService.tagResource(arn, Map.of("one-more", "value"), REGION));
+        assertEquals("TagLimitExceeded", refusedTag.getErrorCode());
+        assertEquals(50, snsService.listTagsForResource(arn, REGION).size());
+        assertEquals("changed", snsService.listTagsForResource(arn, REGION).get("key0"));
+    }
+
+    @Test
     void untagResource_removesTags() {
         Topic topic = snsService.createTopic("my-topic", null, null, REGION);
         snsService.tagResource(topic.getTopicArn(), Map.of("env", "test", "team", "ops"), REGION);
@@ -794,6 +881,19 @@ class SnsServiceTest {
         }
     }
 
+    /**
+     * The bytes {@code action} allocates on this thread, which unlike a timing does not depend on the
+     * machine. The test is skipped where the JVM does not count them.
+     */
+    private static long allocatedBy(Runnable action) {
+        ThreadMXBean threads = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        assumeTrue(threads.isThreadAllocatedMemorySupported() && threads.isThreadAllocatedMemoryEnabled(),
+                "thread allocation tracking is unavailable");
+        long before = threads.getCurrentThreadAllocatedBytes();
+        action.run();
+        return threads.getCurrentThreadAllocatedBytes() - before;
+    }
+
     @Test
     void filterPolicy_messageBody_topLevelStringMatch() {
         Subscription sub = subscriptionWithPolicy("{\"store\":[\"shoes\"]}", "MessageBody");
@@ -865,6 +965,43 @@ class SnsServiceTest {
         Subscription twoEmpty = subscriptionWithPolicy("{\"a...b\":[\"x\"]}", "MessageBody");
         assertTrue(snsService.matchesFilterPolicy(twoEmpty, body("{\"a\":{\"\":{\"\":{\"b\":\"x\"}}}}"), null));
         assertTrue(snsService.matchesFilterPolicy(twoEmpty, body("{\"a...b\":\"x\"}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_aLongDottedBodyKeyIsCutOncePerLevel() {
+        // 49,999 characters, under Jackson's 50,000-character name limit, with 24,999 dots. Indexing it
+        // by every dot would copy over a billion characters; cutting it once per level the policy
+        // descends copies about two keys' worth.
+        String key = "a.".repeat(24_999) + "z";
+        Subscription sub = subscriptionWithPolicy("{\"a\":{\"a\":[\"x\"]},\"b\":{\"c\":[\"y\"]}}", "MessageBody");
+        JsonNode message = body("{\"" + key + "\":\"x\"}");
+
+        long allocated = allocatedBy(() -> assertFalse(snsService.matchesFilterPolicy(sub, message, null)));
+
+        assertTrue(allocated < 20_000_000, "the match allocated " + allocated + " bytes");
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedKeysUnderASegmentNoPolicyReadsAreNotCopied() {
+        // 100 dotted keys of 40,000 characters under segments the policy never reads: copying what
+        // follows their dots would allocate about 4 MB per subscription.
+        StringBuilder json = new StringBuilder("{\"a\":{\"b\":\"x\"}");
+        for (int i = 0; i < 100; i++) {
+            json.append(",\"k").append(i).append('.').append("x".repeat(40_000)).append("\":1");
+        }
+        Subscription sub = subscriptionWithPolicy("{\"a\":{\"b\":[\"x\"]}}", "MessageBody");
+        JsonNode message = body(json.append('}').toString());
+
+        long allocated = allocatedBy(() -> assertTrue(snsService.matchesFilterPolicy(sub, message, null)));
+
+        assertTrue(allocated < 1_000_000, "the match allocated " + allocated + " bytes");
+    }
+
+    @Test
+    void filterPolicy_messageBody_aKeyEndingWithADotReadsTheDottedKeysUnderIt() {
+        Subscription sub = subscriptionWithPolicy("{\"a.\":{\"b\":[\"x\"]}}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a..b\":\"x\"}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"a.\":{\"c\":\"x\"}}"), null));
     }
 
     @Test

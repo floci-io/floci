@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestConnection;
+import io.floci.aws.services.apigateway.AuthorizerResultCache.Invocation;
 import io.floci.aws.services.apigatewayv2.AuthorizerPolicyFixtures;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import org.junit.jupiter.api.BeforeEach;
@@ -108,8 +109,8 @@ class RestLambdaAuthorizerTest {
         RestLambdaAuthorizer.CacheKey target = key("account", "region", "api", "stage", "deployment", "token", 300);
         RestLambdaAuthorizer.CacheKey other = key("account", "region", "api", "other", "deployment", "token", 300);
         RestLambdaAuthorizer.Result result = new RestLambdaAuthorizer.Result("principal", "{}", Map.of());
-        try (RestLambdaAuthorizer.Invocation beforeFlush = authorizer.beginInvocation(target);
-             RestLambdaAuthorizer.Invocation unaffected = authorizer.beginInvocation(other)) {
+        try (Invocation<RestLambdaAuthorizer.Result> beforeFlush = authorizer.beginInvocation(target);
+             Invocation<RestLambdaAuthorizer.Result> unaffected = authorizer.beginInvocation(other)) {
             authorizer.flush(target.scope());
             cache(target, result);
             beforeFlush.cache(new RestLambdaAuthorizer.Result("stale", "{}", Map.of()));
@@ -122,21 +123,21 @@ class RestLambdaAuthorizerTest {
     @Test
     void closedInvocationCannotInsertResult() {
         RestLambdaAuthorizer.CacheKey key = key("account", "region", "api", "stage", "deployment", "token", 300);
-        RestLambdaAuthorizer.Invocation invocation = authorizer.beginInvocation(key);
+        Invocation<RestLambdaAuthorizer.Result> invocation = authorizer.beginInvocation(key);
         invocation.close();
         invocation.cache(new RestLambdaAuthorizer.Result("principal", "{}", Map.of()));
         assertNull(authorizer.get(key));
     }
 
     private void cache(RestLambdaAuthorizer.CacheKey key, RestLambdaAuthorizer.Result result) {
-        try (RestLambdaAuthorizer.Invocation invocation = authorizer.beginInvocation(key)) {
+        try (Invocation<RestLambdaAuthorizer.Result> invocation = authorizer.beginInvocation(key)) {
             invocation.cache(result);
         }
     }
 
     private static RestLambdaAuthorizer.CacheKey key(String account, String region, String api, String stage,
                                                      String deployment, String token, int ttl) {
-        return new RestLambdaAuthorizer.CacheKey(new RestLambdaAuthorizer.Scope(account, region, api, stage),
+        return new RestLambdaAuthorizer.CacheKey(new StageScope(account, region, api, stage),
                 deployment, "authorizer", "uri", "TOKEN", "method.request.header.Authorization", ttl, List.of(token));
     }
 }

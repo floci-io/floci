@@ -1,6 +1,6 @@
 package io.floci.aws.core.common;
 
-import java.util.regex.Pattern;
+import io.netty.handler.codec.http.HttpHeaderValidationUtil;
 
 /**
  * What a header field must be to go on the wire as one header line (RFC 9110, section 5).
@@ -13,18 +13,15 @@ import java.util.regex.Pattern;
  */
 public final class HttpHeaderFields {
 
-    /** An RFC 9110 field name: a token, so it cannot carry a separator or a line break. */
-    private static final Pattern TOKEN = Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
-
     private static final char HORIZONTAL_TAB = '\t';
     private static final char DELETE = 0x7F;
 
     private HttpHeaderFields() {
     }
 
-    /** Whether {@code name} is an RFC 9110 field name. */
+    /** Whether {@code name} is an RFC 9110 field name: a token, so it cannot carry a separator or a line break. */
     public static boolean isValidName(String name) {
-        return name != null && TOKEN.matcher(name).matches();
+        return name != null && !name.isEmpty() && HttpHeaderValidationUtil.validateToken(name) == -1;
     }
 
     /** Whether {@code value} holds no control character other than horizontal tab. */

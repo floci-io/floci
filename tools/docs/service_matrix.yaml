@@ -88,6 +88,12 @@ action_count_sources:
   amazonmq:
     sources:
       - { path: services/amazonmq/AmazonMqController.java, mode: rest }
+      - { path: services/amazonmq/AmazonMqConfigurationController.java, mode: rest }
+      - { path: services/amazonmq/AmazonMqTagHandler.java, mode: tag_handler }
+    rename_actions:
+      TagResource: CreateTags
+      UntagResource: DeleteTags
+      ListTagsForResource: ListTags
     exclude_actions:                    # BadRequestException for RabbitMQ brokers, as on AWS
       - CreateUser
       - DescribeUser
@@ -158,6 +164,7 @@ action_count_sources:
   backup:
     sources:
       - { path: services/backup/BackupController.java, mode: rest }
+      - { path: services/backup/BackupRestoreTestingController.java, mode: rest }
       - { path: services/backup/BackupTagHandler.java, mode: tag_handler }
     rename_actions:
       ListTagsForResource: ListTags
@@ -189,6 +196,7 @@ action_count_sources:
   cloudwatch: services/cloudwatch/logs/CloudWatchLogsHandler.java  # the CloudWatch Logs row; it routes the nested handlers by name
   cloudwatch#metrics:
     sources:
+      - services/cloudwatch/metrics/CloudWatchDetectorsAndRulesHandler.java
       - services/cloudwatch/metrics/CloudWatchMetricsJsonHandler.java
       - services/cloudwatch/metrics/CloudWatchMetricsQueryHandler.java
   codebuild: services/codebuild/CodeBuildJsonHandler.java
@@ -337,6 +345,8 @@ action_count_sources:
   managed-prometheus:
     sources:
       - { path: services/aps/ApsController.java, mode: rest }
+      - { path: services/aps/ApsScraperController.java, mode: rest }
+      - { path: services/aps/ApsAnomalyDetectorController.java, mode: rest }
       - { path: services/aps/ApsService.java, mode: tag_handler }
   msk:
     sources:
@@ -357,6 +367,10 @@ action_count_sources:
     sources:
       - { path: services/opensearch/OpenSearchController.java, mode: rest }
       - { path: services/opensearch/ElasticsearchController.java, mode: rest }
+      - { path: services/opensearch/OpenSearchConnectionController.java, mode: rest }
+      - { path: services/opensearch/ElasticsearchConnectionController.java, mode: rest }
+      - { path: services/opensearch/OpenSearchPackageController.java, mode: rest }
+      - { path: services/opensearch/ElasticsearchPackageController.java, mode: rest }
   pipes:
     sources:
       - { path: services/pipes/PipesController.java, mode: rest }
@@ -371,6 +385,15 @@ action_count_sources:
   rum:
     sources:
       - { path: services/rum/RumController.java, mode: rest }
+      - { path: core/common/SharedTagsController.java, mode: rest }
+    rename_actions:
+      ListTags: ListTagsForResource
+      TagResourcePost: TagResource
+    exclude_actions:
+      - ListTagsByQuery
+      - TagResourceByBody
+      - TagResourcePut
+      - UntagResourceByQuery
   s3tables:
     sources:
       - { path: services/s3tables/S3TablesController.java, mode: rest }
@@ -399,6 +422,7 @@ action_count_sources:
       - { path: services/ses/SesImportJobController.java, mode: rest }
       - { path: services/ses/SesInsightsController.java, mode: rest }
       - { path: services/ses/SesMetricsController.java, mode: rest }
+      - { path: services/ses/SesMultiRegionEndpointController.java, mode: rest }
       - { path: services/ses/SesRecommendationController.java, mode: rest }
       - { path: services/ses/SesReputationEntityController.java, mode: rest }
       - { path: services/ses/SesSendController.java, mode: rest }

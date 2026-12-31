@@ -719,7 +719,7 @@ class SesEventPublishingV2IntegrationTest {
 
     @Test
     @Order(17)
-    void firehose_unknownStreamArn_sendStillSucceedsAndDoesNotCrash() throws Exception {
+    void firehose_unknownStreamArn_isRefusedAndTheSetStillSends() throws Exception {
         String csUnknown = "ses-events-firehose-cs-unknown";
         String bogusStreamArn =
                 "arn:aws:firehose:us-east-1:000000000000:deliverystream/does-not-exist";
@@ -748,9 +748,11 @@ class SesEventPublishingV2IntegrationTest {
         .when()
                 .post("/v2/email/configuration-sets/" + csUnknown + "/event-destinations")
         .then()
-                .statusCode(200);
+                .statusCode(400)
+                .body("__type", equalTo("BadRequestException"))
+                .body("message", equalTo("Kinesis Firehose Stream <" + bogusStreamArn + "> not found."));
 
-        // SendEmail must still succeed even though the Firehose dispatch hits a missing stream.
+        // The refused destination is not stored, so a send through the set still succeeds.
         sendEmailToConfigSet(csUnknown, "recipient@example.com", "fh-unknown");
 
         // Sanity: the main stream's S3 contents are unchanged by this test.

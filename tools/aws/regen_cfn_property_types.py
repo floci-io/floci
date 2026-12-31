@@ -41,10 +41,11 @@ import argparse
 import io
 import json
 import sys
-import urllib.request
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+
+import vendored_sources
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/cfn-property-types.json"
@@ -52,16 +53,26 @@ ARCHIVE_URL = "https://schema.cloudformation.us-east-1.amazonaws.com/Cloudformat
 FETCH_TIMEOUT_SECONDS = 60
 
 # The resource types whose provisioners read their properties through CfnPropertyTypes.
-RESOURCE_TYPES = ["AWS::AutoScaling::LaunchConfiguration", "AWS::CloudWatch::OTelEnrichment",
+RESOURCE_TYPES = ["AWS::Amplify::App", "AWS::Amplify::Branch", "AWS::Amplify::Domain", "AWS::Amplify::Webhook",
+                  "AWS::AmplifyGen3::App", "AWS::AmplifyGen3::DomainAssociation",
+                  "AWS::AmplifyGen3::Environment", "AWS::AmplifyGen3::IntegrationConfiguration",
+                  "AWS::AmplifyGen3::IntegrationConnection", "AWS::AmplifyGen3::NetworkConnector",
+                  "AWS::AmplifyUIBuilder::Component", "AWS::AmplifyUIBuilder::Form", "AWS::AmplifyUIBuilder::Theme",
+                  "AWS::ApiGateway::DocumentationPart", "AWS::ApiGateway::DocumentationVersion",
+                  "AWS::AutoScaling::LaunchConfiguration", "AWS::CloudWatch::OTelEnrichment",
                   "AWS::CloudWatch::ResourceMetricsConfiguration", "AWS::DSQL::Cluster", "AWS::EC2::Instance",
-                  "AWS::EC2::LaunchTemplate", "AWS::ECS::TaskDefinition", "AWS::EKS::Cluster",
+                  "AWS::EC2::LaunchTemplate", "AWS::ECR::PullTimeUpdateExclusion",
+                  "AWS::ECR::RegistryScanningConfiguration", "AWS::ECR::ReplicationConfiguration",
+                  "AWS::ECS::TaskDefinition", "AWS::EKS::Cluster",
                   "AWS::EMR::Cluster", "AWS::EMR::InstanceFleetConfig", "AWS::EMR::InstanceGroupConfig",
                   "AWS::EMR::SecurityConfiguration", "AWS::EMR::Step", "AWS::EMR::Studio",
                   "AWS::EMR::StudioSessionMapping",
                   "AWS::EMRContainers::VirtualCluster", "AWS::EMRServerless::Application",
                   "AWS::Events::Connection", "AWS::Events::Rule", "AWS::EventsV2::ResourcePolicy",
-                  "AWS::Lambda::Function", "AWS::Lambda::LayerVersion",
-                  "AWS::ObservabilityAdmin::TelemetryEnrichment", "AWS::SES::ConfigurationSetEventDestination"]
+                  "AWS::Lambda::Function", "AWS::Lambda::LayerVersion", "AWS::Lambda::ResourcePolicy",
+                  "AWS::MWAA::Environment",
+                  "AWS::ObservabilityAdmin::TelemetryEnrichment", "AWS::SES::ConfigurationSetEventDestination",
+                  "AWS::SQS::QueuePolicy"]
 
 # The shared shape each unconstrained scalar body is written as, inline; a definition keeps its own name.
 SCALAR_SHAPES = {"string": "String", "integer": "Integer", "boolean": "Boolean", "double": "Double", "json": "Json"}
@@ -124,8 +135,7 @@ def fetch_schemas(source_dir: Path | None) -> tuple[dict[str, dict], str]:
     if source_dir is not None:
         return ({resource_type: json.loads((source_dir / file_name(resource_type)).read_text(encoding="utf-8"))
                  for resource_type in RESOURCE_TYPES}, f"--source-dir {source_dir}")
-    with urllib.request.urlopen(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS) as response:
-        archive = zipfile.ZipFile(io.BytesIO(response.read()))
+    archive = zipfile.ZipFile(io.BytesIO(vendored_sources.fetch_bytes(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS)))
     schemas = {}
     for resource_type in RESOURCE_TYPES:
         try:
@@ -211,7 +221,12 @@ def body_of(schema: dict, resource_type: str, name: str, node: dict, shapes: dic
 
 
 def render(document: dict) -> str:
-    return json.dumps(document, indent=2) + "\n"
+    """The document with each shape on a line of its own, so a changed shape is a changed line."""
+    lines = ["{", f'  "_source": {json.dumps(document["_source"])},']
+    for key in ("operations", "shapes"):
+        lines += [f'  "{key}": {{', *vendored_sources.member_lines(document[key], "    "),
+                  "  }," if key == "operations" else "  }"]
+    return "\n".join([*lines, "}"]) + "\n"
 
 
 def validate(document: dict) -> list[str]:

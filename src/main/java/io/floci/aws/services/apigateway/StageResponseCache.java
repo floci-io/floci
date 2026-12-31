@@ -10,22 +10,20 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 final class StageResponseCache {
 
-    record Scope(String accountId, String region, String apiId, String stageName) { }
-
     /** A cached integration response and when it expires, in epoch milliseconds. */
     record CachedResponse(int status, Object entity, Map<String, String> headers, long expiresAt) { }
 
-    private final Map<Scope, Map<String, CachedResponse>> stages = new ConcurrentHashMap<>();
+    private final Map<StageScope, Map<String, CachedResponse>> stages = new ConcurrentHashMap<>();
 
     /**
      * The entries of the stage's current cache. A request that took them before the cache was dropped stores
      * its response in the dropped map, which nothing reads again, so it cannot refill the new cache.
      */
-    Map<String, CachedResponse> entries(Scope scope) {
+    Map<String, CachedResponse> entries(StageScope scope) {
         return stages.computeIfAbsent(scope, ignored -> new ConcurrentHashMap<>());
     }
 
-    void drop(Scope scope) {
+    void drop(StageScope scope) {
         stages.remove(scope);
     }
 

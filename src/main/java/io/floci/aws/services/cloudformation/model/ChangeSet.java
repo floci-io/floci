@@ -32,7 +32,11 @@ public class ChangeSet {
     // AWS change sets carry no stack policy; this is the policy a CreateStack or UpdateStack
     // applies with its change set.
     private String stackPolicyBody;
+    private String roleArn;
 
+    /** The {@code RoleARN} the request creating this change set named, which its execution gives the stack. */
+    public String getRoleArn() { return roleArn; }
+    public void setRoleArn(String roleArn) { this.roleArn = roleArn; }
     public String getChangeSetId() { return changeSetId; }
     public void setChangeSetId(String changeSetId) { this.changeSetId = changeSetId; }
     public String getChangeSetName() { return changeSetName; }

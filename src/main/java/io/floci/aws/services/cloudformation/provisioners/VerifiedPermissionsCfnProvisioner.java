@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -14,12 +15,12 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+
+import static io.floci.aws.core.common.Strings.blankToNull;
 
 /**
  * Provisions {@code AWS::VerifiedPermissions::PolicyStore}, {@code AWS::VerifiedPermissions::PolicyTemplate}
@@ -41,7 +42,7 @@ import java.util.Set;
  * resource's failure.
  */
 @ApplicationScoped
-public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner {
+public class VerifiedPermissionsCfnProvisioner implements CfnSnapshotUndo {
 
     private static final String POLICY_STORE = "AWS::VerifiedPermissions::PolicyStore";
     private static final String POLICY_TEMPLATE = "AWS::VerifiedPermissions::PolicyTemplate";
@@ -201,7 +202,6 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
     }
 
     private void provisionPolicyTemplate(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         String policyStoreId = required(ctx.resolveOptional(props, "PolicyStoreId"), "PolicyStoreId", r);
         String statement = required(ctx.resolveOptional(props, "Statement"), "Statement", r);
         String description = ctx.resolveOptional(props, "Description");
@@ -215,7 +215,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         putOrClear(request, "description", description, changes.kindOf("Description"), "");
         putOrClear(request, "name", name, changes.kindOf("Name"), "");
         PolicyTemplate template;
-        if (updatesInPlace(ctx, changes, attributesBefore)) {
+        if (updatesInPlace(ctx, changes, r.getAttributes())) {
             String priorStoreId = storeOf(ctx.priorPhysicalId());
             String templateId = entityOf(ctx.priorPhysicalId());
             PolicyTemplate current = verifiedPermissions.getPolicyTemplate(priorStoreId, templateId, region);
@@ -235,11 +235,9 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
 
         r.setPhysicalId(template.policyStoreId() + "|" + template.policyTemplateId());
         r.getAttributes().put("PolicyTemplateId", template.policyTemplateId());
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     private void provisionPolicy(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         String policyStoreId = required(ctx.resolveOptional(props, "PolicyStoreId"), "PolicyStoreId", r);
         JsonNode definition = requiredObject(props, "Definition", r, ctx);
         String name = ctx.resolveOptional(props, "Name");
@@ -248,10 +246,10 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         PropertyChanges changes = ctx.changes(POLICY, props);
         ObjectNode request = MAPPER.createObjectNode();
         request.put("policyStoreId", policyStoreId);
-        request.set("definition", CfnApiShapeConverter.convert(definition, CfnApiShapeConverter.OMIT_NULL_PROPERTIES));
+        request.set("definition", ApiShapeConverter.convert(definition, ApiShapeConverter.OMIT_NULL_PROPERTIES));
         putOrClear(request, "name", name, changes.kindOf("Name"), "");
         Policy policy;
-        if (updatesInPlace(ctx, changes, attributesBefore)) {
+        if (updatesInPlace(ctx, changes, r.getAttributes())) {
             String policyId = policyIdOf(ctx.priorPhysicalId());
             Policy current = verifiedPermissions.getPolicy(policyStoreId, policyId, region);
             if ("TEMPLATE_LINKED".equals(current.policyType())) {
@@ -289,7 +287,6 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         r.setPhysicalId(policy.policyId());
         r.getAttributes().put("PolicyId", policy.policyId());
         r.getAttributes().put("PolicyType", policy.policyType());
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     /**
@@ -318,56 +315,17 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
     }
 
     @Override
-    public boolean hasReplacementUpdate(StackResource resource) {
-        return ReplacementCleanup.hasReplacement(resource);
+    public String snapshotAttribute() {
+        return SNAPSHOT_ATTR;
     }
 
-    @Override
-    public String updateCleanupPhysicalId(StackResource resource) {
-        return ReplacementCleanup.cleanupPhysicalId(resource);
-    }
-
-    @Override
-    public UpdateCleanupResult completeUpdate(StackResource resource) {
-        // The update committed, so what an in-place change snapshotted for a rollback is spent.
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
-        return ReplacementCleanup.complete(resource, this::delete);
-    }
-
-    @Override
-    public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
-        ReplacementCleanup.clear(resource);
-    }
-
-    @Override
-    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT_ATTR);
-    }
-
-    /**
-     * Undoes this update when a later resource failed it: a replacement is deleted and the prior
-     * entity named again, an in-place change is written back from its snapshot. An update that changed
-     * nothing in place, a template-linked policy left as it was, has nothing to undo.
-     */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (ReplacementCleanup.rollback(resource, this::delete)) {
-            return true;
-        }
-        restoreSnapshot(resource);
-        return true;
+        return undoUpdate(resource);
     }
 
-    /**
-     * Writes back what the snapshot holds, if the resource carries one. It is spent only once the
-     * restore succeeded: a restore that throws leaves it in place for the next attempt.
-     */
-    private void restoreSnapshot(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
-        if (snapshot == null) {
-            return;
-        }
+    @Override
+    public void restore(StackResource resource, JsonNode snapshot) {
         String region = JsonNodes.asText(snapshot.path("region"));
         String policyStoreId = JsonNodes.asText(snapshot.path("policyStoreId"));
         switch (resource.getResourceType()) {
@@ -384,11 +342,9 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
                     verifiedPermissions.putSchema(schemaRequest(policyStoreId, schema == null ? EMPTY_SCHEMA : schema),
                             region);
                 }
-                Set<String> touched = new LinkedHashSet<>();
-                snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
                 Map<String, String> priorTags = new LinkedHashMap<>();
                 snapshot.path("tags").properties().forEach(tag -> priorTags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
-                reconcileTags(restored.arn(), touched, priorTags, region);
+                reconcileTags(restored.arn(), Ec2Tags.touchedKeys(snapshot), priorTags, region);
                 Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, snapshot);
             }
             case POLICY_TEMPLATE -> {
@@ -409,7 +365,6 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
             default -> throw new IllegalStateException(
                     "VerifiedPermissionsCfnProvisioner cannot restore " + resource.getResourceType());
         }
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
     }
 
     private static ObjectNode entitySnapshot(String region, String policyStoreId, String statement, String description,
@@ -533,10 +488,6 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
             return null;
         }
         return new EntityIdentifier(JsonNodes.asText(node.path("entityType")), JsonNodes.asText(node.path("entityId")));
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private static String storeOf(String templatePhysicalId) {

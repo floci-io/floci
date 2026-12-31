@@ -1,6 +1,18 @@
 package io.floci.aws.services.sagemaker;
 
+import io.floci.aws.core.common.AwsException;
+
 record S3Uri(String bucket, String key) {
+
+    /** The location a request gives as {@code member}, refused with {@code errorCode} when it is not one. */
+    static S3Uri requested(String member, String location, String errorCode) {
+        try {
+            return parse(location);
+        } catch (IllegalArgumentException e) {
+            throw new AwsException(errorCode, member + " must be an s3:// location: " + location, 400);
+        }
+    }
+
     static S3Uri parse(String uri) {
         if (uri == null || !uri.startsWith("s3://")) {
             throw new IllegalArgumentException("Expected s3:// URI");

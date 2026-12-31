@@ -90,7 +90,6 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(USER_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(USER_GROUP_UPDATE_SNAPSHOT_ATTR);
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         switch (r.getResourceType()) {
             case CACHE_CLUSTER -> provisionCacheCluster(r, props, ctx);
             case REPLICATION_GROUP -> provisionReplicationGroup(r, props, ctx);
@@ -100,7 +99,6 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             default -> throw new IllegalStateException(
                     "ElastiCacheCfnProvisioner cannot provision " + r.getResourceType());
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     @Override

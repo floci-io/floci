@@ -21,7 +21,8 @@ names:
 - "the <words> specified in the request", with the member those words name: the words joined in camel case
   (`auth type`, a request's `authType`), which regen_request_condition_keys.py reads, letter case aside, as the one
   member of that name each operation's request carries, at any depth.
-- "the <words> configured on the <resource> resource", with the resource, whose stored value the key is.
+- "the <words> configured on the <resource> resource", with the resource, and the member those words name of it
+  (`auth type`, an endpoint's `authType`), whose stored value the key is.
 
 A row in neither form is not read here. Nothing in the output is written by hand.
 
@@ -38,7 +39,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fetch_eks_conditions import fetch_url, key_rows
+from fetch_eks_conditions import SEPARATOR_RE, fetch_url, key_rows
 
 PAGE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -51,8 +52,6 @@ REQUEST_RE = re.compile(rf"^Filters access by the (?P<named>{WORDS}) specified i
 # A row giving the key's value as what a resource is configured with, in the operations it names.
 STORED_RE = re.compile(rf"^Filters access by the (?P<named>{WORDS}) configured on the (?P<resource>{WORDS}) "
                        rf"resource\. Available during (?P<operations>.+) operations$")
-# The separators of a list of operations: "A, B, and C".
-SEPARATOR_RE = re.compile(r",? and |, ")
 KEY_RE = re.compile(r"^lambda:[A-Za-z/]+$")
 OPERATION_RE = re.compile(r"^[A-Z][A-Za-z]+$")
 
@@ -73,10 +72,8 @@ def build(fetch) -> dict:
         operations = SEPARATOR_RE.split(found.group("operations"))
         if not all(OPERATION_RE.match(operation) for operation in operations):
             raise ValueError(f"{PAGE} names {key}'s operations as '{found.group('operations')}': its layout changed")
-        entry = {"key": key, "operations": operations}
-        if requested:
-            entry["member"] = camel_case(requested.group("named"))
-        else:
+        entry = {"key": key, "operations": operations, "member": camel_case(found.group("named"))}
+        if stored:
             entry["stored"] = stored.group("resource")
         keys.append({**entry, "row": row})
     if not keys:
@@ -89,7 +86,7 @@ def build(fetch) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each Lambda key whose row of the page's table of condition keys filters on what the request "
                     "specifies, with the member its words name, or on what a resource is configured with, with the "
-                    "resource, each with the operations the row names and the row, copied as it stands.",
+                    "resource and the member of it the words name, each with the operations the row names and the row, copied as it stands.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
     }

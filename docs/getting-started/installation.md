@@ -109,7 +109,8 @@ gh attestation verify "$ASSET" --repo floci-io/floci
   SSH, user data or SSM commands unless security-group enforcement is on, which makes a launch fail), or
   fail the request that needs one (Lambda, ECS, CodeBuild, Batch, SageMaker, AppSync JavaScript resolvers, Pipes with Kafka
   sources, MWAA, Amazon MQ, Managed Flink, Redshift, Redshift Serverless, the RDS Data API, Athena, the ECR
-  registry, CodeArtifact, Verified Permissions). Floci logs one
+  registry, CodeArtifact, Verified Permissions, the builds and servers of AWS Amplify and Amplify Gen 3, the
+  backends of Amplify Gen 3, and the code generation of Amplify UI Builder). Floci logs one
   warning at startup naming the affected services when Docker is unreachable. With Docker, the binary finds
   the daemon the way the Docker CLI does: `DOCKER_HOST`, then the active Docker context (Docker Desktop,
   OrbStack, Colima, Podman), then the default socket. A daemon on another machine named by an `ssh://`

@@ -22,6 +22,12 @@ def model(protocol: str, members: dict[str, dict]) -> dict:
 QUERY = model("query", {"QueueName": {"shape": "String"},
                         "Attributes": {"shape": "Attributes", "locationName": "Attribute"},
                         "tags": {"shape": "Tags", "locationName": "Tag"}})
+QUERY["shapes"].update({
+    "Attributes": {"type": "map", "key": {"shape": "String", "locationName": "Name"},
+                   "value": {"shape": "String", "locationName": "Value"}, "flattened": True},
+    "Tags": {"type": "map", "key": {"shape": "String", "locationName": "Key"},
+             "value": {"shape": "String", "locationName": "Value"}, "flattened": True},
+})
 JSON = model("json", {"QueueName": {"shape": "String"}, "Attributes": {"shape": "Attributes"},
                       "tags": {"shape": "Tags"}})
 
@@ -41,7 +47,10 @@ def releases(**models: dict):
 def test_the_last_release_speaking_query_gives_each_member_its_query_name():
     built = f.build({"sqs": "2012-11-05"}, releases(r1_34_89=QUERY, r1_34_90=JSON))
     assert built["clients"] == {"sqs": {"release": "1.34.89", "next": "1.34.90", "apiVersion": "2012-11-05",
-                                        "operations": {"CreateQueue": {"Attributes": "Attribute", "tags": "Tag"}}}}
+                                        "operations": {"CreateQueue": {"Attributes": "Attribute", "tags": "Tag"}},
+                                        "numbering": {"CreateQueue": {
+                                            "Attributes": {"flattened": True, "key": "Name", "value": "Value"},
+                                            "tags": {"flattened": True, "key": "Key", "value": "Value"}}}}}
     assert built["_source"]["models"] == [
         "https://raw.githubusercontent.com/boto/botocore/1.34.89/botocore/data/sqs/2012-11-05/service-2.json"]
 
@@ -65,6 +74,22 @@ def test_a_flattened_list_naming_its_elements_goes_by_their_name():
     query["shapes"]["Nested"] = {"type": "list", "member": {"shape": "String", "locationName": "Name"}}
     query["shapes"]["BareFlat"] = {"type": "list", "member": {"shape": "String"}, "flattened": True}
     assert f.query_names(query) == {"CreateQueue": {"Bare": "Plain", "TagKeys": "TagKey"}}
+
+
+def test_a_renamed_list_or_map_is_given_how_the_serializer_numbers_it():
+    """botocore's Query serializer numbers a flattened list or map right under its name, else under `member` or
+    `entry`, and a map's entries' key and value under their shapes' locationName, else `key` and `value`."""
+    query = model("query", {"TagKeys": {"shape": "Flat"}, "Names": {"shape": "Nested", "locationName": "Name"},
+                            "Pairs": {"shape": "Pairs", "locationName": "Pair"},
+                            "Label": {"shape": "String", "locationName": "Text"}})
+    query["shapes"]["Flat"] = {"type": "list", "member": {"shape": "String", "locationName": "TagKey"},
+                               "flattened": True}
+    query["shapes"]["Nested"] = {"type": "list", "member": {"shape": "String"}}
+    query["shapes"]["Pairs"] = {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}}
+    names = f.query_names(query)
+    assert f.query_numbering(query, names) == {"CreateQueue": {
+        "Names": {"flattened": False}, "Pairs": {"flattened": False, "key": "key", "value": "value"},
+        "TagKeys": {"flattened": True}}}
 
 
 def test_ec2_s_protocol_is_a_query_protocol():

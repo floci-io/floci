@@ -184,6 +184,70 @@ class Ec2SecurityGroupCfnProvisionerTest {
     }
 
     @Test
+    void anInlinePortThatIsNoIntegerFailsBeforeAllocatingASecurityGroup() throws Exception {
+        StackResource r = resource("WebSg");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"GroupName": "web", "GroupDescription": "web tier", "VpcId": "vpc-1",
+                 "SecurityGroupIngress": [
+                   {"IpProtocol": "tcp", "FromPort": "https", "ToPort": 443, "CidrIp": "10.0.0.0/16"}
+                 ]}
+                """), ctx(null)));
+
+        assertEquals("ValidationError", failure.getErrorCode());
+        assertEquals("Value of property FromPort must be an integer.", failure.getMessage());
+        verifyNoInteractions(ec2);
+    }
+
+    @Test
+    void anInlinePortThatIsNoIntegerFailsAReplacementBeforeItMakesTheNewGroup() throws Exception {
+        StackResource r = resource("WebSg");
+        r.setPhysicalId("sg-1");
+
+        AwsException failure = assertThrows(AwsException.class, () -> provisioner.provision(r, props("""
+                {"GroupName": "web", "GroupDescription": "new description", "VpcId": "vpc-1",
+                 "SecurityGroupEgress": [
+                   {"IpProtocol": "tcp", "FromPort": 443, "ToPort": "https", "CidrIp": "10.0.0.0/16"}
+                 ]}
+                """), ctx("sg-1")));
+
+        assertEquals("Value of property ToPort must be an integer.", failure.getMessage());
+        assertEquals("sg-1", r.getPhysicalId());
+        verifyNoInteractions(ec2);
+    }
+
+    @Test
+    void anUpdateReplacesOnlyItsOwnRuleStoredWithPortZero() throws Exception {
+        // A port given as a Ref used to be stored, and recorded as this resource's, with port 0.
+        when(ec2.createSecurityGroup("us-east-1", "web", "web tier", "vpc-1"))
+                .thenReturn(group("sg-1", "web", "web tier", "vpc-1"));
+        String template = """
+                {"GroupName": "web", "GroupDescription": "web tier", "VpcId": "vpc-1",
+                 "SecurityGroupIngress": [
+                   {"IpProtocol": "tcp", "FromPort": 0, "ToPort": 0, "CidrIp": "10.1.0.0/16"}
+                 ]}
+                """;
+        StackResource r = resource("WebSg");
+        provisioner.provision(r, props(template), ctx(null));
+        SecurityGroup existing = group("sg-1", "web", "web tier", "vpc-1");
+        existing.getIpPermissions().add(tcp(0, "10.1.0.0/16"));
+        existing.getIpPermissions().add(tcp(0, "10.9.0.0/16"));
+        when(ec2.describeSecurityGroups("us-east-1", List.of("sg-1"), List.of(), Map.of()))
+                .thenReturn(List.of(existing));
+
+        ProvisionContext update = ctx("sg-1");
+        JsonNode portRef = props("{\"Ref\": \"Port\"}");
+        when(update.engine().resolve(portRef)).thenReturn("8000");
+
+        provisioner.provision(r, props(template.replace("Port\": 0", "Port\": {\"Ref\": \"Port\"}")), update);
+
+        verify(ec2).authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-1"), argThat(port(8000)));
+        verify(ec2, times(1)).revokeSecurityGroupIngress(anyString(), anyString(), anyList());
+        verify(ec2).revokeSecurityGroupIngress(eq("us-east-1"), eq("sg-1"),
+                argThat(perms -> "10.1.0.0/16".equals(perms.getFirst().getIpRanges().getFirst().getCidrIp())));
+    }
+
+    @Test
     void inlineRuleTheGroupAlreadyCarriesIsNotAuthorizedAgain() throws Exception {
         SecurityGroup existing = group("sg-1", "web", "web tier", "vpc-1");
         existing.getIpPermissions().add(tcp(80, "0.0.0.0/0"));

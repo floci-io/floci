@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -37,7 +38,7 @@ import static org.mockito.Mockito.when;
  * {@code Name} reach the child {@code StartExecution} correctly. Verifies the fix: a
  * {@code States.JsonToString} Input is passed as JSON text (child {@code $} becomes an object), a plain
  * string stays a string, {@code Name}/{@code Name.$} are honored (previously ignored), and a supplied
- * {@code Name} that does not resolve to a non-empty string fails rather than silently generating one.
+ * {@code Name} that does not resolve to a string fails rather than silently generating one.
  *
  * <p>CI-only: constructing {@link AslExecutor} pulls in Vert.x, unavailable in the offline sandbox. The
  * encoding/provenance logic itself is covered locally by {@link NestedExecutionInputTest}.
@@ -141,6 +142,41 @@ class AslExecutorNestedStartExecutionTest {
         assertEquals("hello", mapper.readTree(captured[1]).asString());
     }
 
+    private static String jsonataParent(String inputExpression) {
+        return "{\"QueryLanguage\":\"JSONata\",\"StartAt\":\"Nest\",\"States\":{\"Nest\":{\"Type\":\"Task\","
+                + "\"Resource\":\"arn:aws:states:::states:startExecution\","
+                + "\"Arguments\":{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input\":" + inputExpression + "},"
+                + "\"End\":true}}}";
+    }
+
+    @Test
+    void jsonataStringOfAnObjectReachesTheChildAsThatObject() throws Exception {
+        String[] captured = captureChildStart(jsonataParent("\"{% $string($states.input) %}\""), "{\"a\":1}");
+        assertTrue(mapper.readTree(captured[1]).isObject(), "$string of the input must reach the child as an object");
+        assertEquals(1, mapper.readTree(captured[1]).get("a").asInt());
+    }
+
+    @Test
+    void jsonataObjectInputStaysObject() throws Exception {
+        String[] captured = captureChildStart(jsonataParent("\"{% $states.input %}\""), "{\"a\":1}");
+        assertTrue(mapper.readTree(captured[1]).isObject());
+    }
+
+    @Test
+    void jsonataStringThatIsNotJsonStaysString() throws Exception {
+        String[] captured = captureChildStart(jsonataParent("\"hello\""), "{}");
+        assertEquals("hello", mapper.readTree(captured[1]).asString());
+    }
+
+    @Test
+    void jsonataBlankAndTrailingTextStringsStayStrings() throws Exception {
+        for (String text : new String[]{"", "   ", "{} {}"}) {
+            String[] captured = captureChildStart(jsonataParent("\"{% '" + text + "' %}\""), "{}");
+            assertEquals(text, mapper.readTree(captured[1]).asString(), "'" + text + "' stays a JSON string");
+            clearInvocations(childSfn);
+        }
+    }
+
     @Test
     void nameDollarIsHonored() throws Exception {
         String[] captured = captureChildStart(
@@ -151,7 +187,7 @@ class AslExecutorNestedStartExecutionTest {
 
     @Test
     void suppliedNonStringNameFailsExecutionAndDoesNotLaunch() {
-        // A supplied Name that does not resolve to a non-empty string is a runtime error, not a silent
+        // A supplied Name that does not resolve to a string is a runtime error, not a silent
         // fall-through to a generated name; the child must not be launched.
         Execution exec = runParent(
                 parent("{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input\":{},\"Name\":{}}"),
@@ -159,6 +195,24 @@ class AslExecutorNestedStartExecutionTest {
         assertEquals("FAILED", exec.getStatus());
         assertEquals("States.Runtime", exec.getError());
         verify(childSfn, never()).startExecution(any(), any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "bad name"})
+    void aStringNameReachesTheChildStartAsItIs(String name) {
+        String[] captured = captureChildStart(
+                parent("{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input\":{},\"Name.$\":\"$.nm\"}"),
+                "{\"nm\":\"" + name + "\"}");
+        assertEquals(name, captured[0]);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"Name\":null", "\"Name.$\":\"$.nm\""})
+    void aNullNameIsLeftToTheChildStart(String nameParameter) {
+        String[] captured = captureChildStart(
+                parent("{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input\":{}," + nameParameter + "}"),
+                "{\"nm\":null}");
+        assertNull(captured[0]);
     }
 
     // ── Nested StartExecution refusal → typed, catchable error on the optimized states:startExecution

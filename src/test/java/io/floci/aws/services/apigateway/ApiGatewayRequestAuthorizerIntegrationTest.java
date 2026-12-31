@@ -23,6 +23,7 @@ import java.util.concurrent.Future;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import static io.floci.aws.testing.ApiGatewayRequests.rootResourceId;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -117,10 +118,7 @@ class ApiGatewayRequestAuthorizerIntegrationTest {
     @Test
     @Order(4)
     void getResources() {
-        rootId = given()
-                .when().get("/restapis/" + apiId + "/resources")
-                .then().statusCode(200)
-                .extract().path("item[0].id");
+        rootId = rootResourceId(apiId);
         assertNotNull(rootId);
     }
 
@@ -392,10 +390,7 @@ class ApiGatewayRequestAuthorizerIntegrationTest {
                 .then().statusCode(201)
                 .extract().path("id");
 
-        String tokenRootId = given()
-                .when().get("/restapis/" + tokenApiId + "/resources")
-                .then().statusCode(200)
-                .extract().path("item[0].id");
+        String tokenRootId = rootResourceId(tokenApiId);
 
         String secureResourceId = given()
                 .contentType(ContentType.JSON)
@@ -492,10 +487,7 @@ class ApiGatewayRequestAuthorizerIntegrationTest {
                 .then().statusCode(201)
                 .extract().path("id");
 
-        String noneRootId = given()
-                .when().get("/restapis/" + noneApiId + "/resources")
-                .then().statusCode(200)
-                .extract().path("item[0].id");
+        String noneRootId = rootResourceId(noneApiId);
 
         String openResourceId = given()
                 .contentType(ContentType.JSON)
@@ -578,10 +570,7 @@ class ApiGatewayRequestAuthorizerIntegrationTest {
                 .then().statusCode(201)
                 .extract().path("id");
 
-        String denyRootId = given()
-                .when().get("/restapis/" + denyApiId + "/resources")
-                .then().statusCode(200)
-                .extract().path("item[0].id");
+        String denyRootId = rootResourceId(denyApiId);
 
         String protectedResourceId = given()
                 .contentType(ContentType.JSON)
@@ -682,10 +671,7 @@ class ApiGatewayRequestAuthorizerIntegrationTest {
                 .then().statusCode(201)
                 .extract().path("id");
 
-        String svRootId = given()
-                .when().get("/restapis/" + stageVarApiId + "/resources")
-                .then().statusCode(200)
-                .extract().path("item[0].id");
+        String svRootId = rootResourceId(stageVarApiId);
 
         String resourceId = given()
                 .contentType(ContentType.JSON)
@@ -799,10 +785,7 @@ class ApiGatewayRequestAuthorizerIntegrationTest {
                 .then().statusCode(201)
                 .extract().path("id");
 
-        String akRootId = given()
-                .when().get("/restapis/" + apiKeyApiId + "/resources")
-                .then().statusCode(200)
-                .extract().path("item[0].id");
+        String akRootId = rootResourceId(apiKeyApiId);
 
         String resourceId = given()
                 .contentType(ContentType.JSON)

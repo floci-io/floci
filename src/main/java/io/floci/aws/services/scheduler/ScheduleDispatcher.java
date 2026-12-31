@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
@@ -68,7 +69,7 @@ public class ScheduleDispatcher implements Resettable {
 
     static final int DEFAULT_MAXIMUM_EVENT_AGE_SECONDS = 86400;
     static final int DEFAULT_MAXIMUM_RETRY_ATTEMPTS = 185;
-    private static final String DEFAULT_ERROR_CODE = "AWS.Scheduler.InternalServerError";
+    static final String DEFAULT_ERROR_CODE = "AWS.Scheduler.InternalServerError";
     private static final String EXHAUSTED_BY_ATTEMPTS = "MaximumRetryAttempts";
     private static final String EXHAUSTED_BY_AGE = "MaximumEventAgeInSeconds";
 
@@ -344,9 +345,18 @@ public class ScheduleDispatcher implements Resettable {
         attributes.put("TARGET_ARN", stringAttribute(target.getArn()));
 
         String body = invalidPayload ? "{}" : requestBody;
+        // A dead letter that cannot be sent is logged, never thrown: the occurrence is resolved all the same.
         try {
-            sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(queueArn, baseUrl), body, null, null, null,
-                    attributes, AwsArnUtils.regionOrDefault(queueArn, regionOf(schedule)));
+            String queueUrl = AwsArnUtils.arnToQueueUrl(queueArn, baseUrl);
+            String queueRegion = AwsArnUtils.regionOrDefault(queueArn, regionOf(schedule));
+            // Sent as the execution role, as AWS sends it: a role that may not send to the queue leaves nothing there.
+            Optional<String> refused = invoker.deadLetterRefusal(schedule, queueUrl, body, queueRegion);
+            if (refused.isPresent()) {
+                LOG.warnv("Schedule {0} sent nothing to its dead-letter queue {1}: {2}", schedule.getArn(), queueArn,
+                        refused.get());
+                return;
+            }
+            sqsService.sendMessage(queueUrl, body, null, null, null, attributes, queueRegion);
         } catch (Exception e) {
             LOG.warnv("Dead-letter delivery failed for schedule {0}: {1}", schedule.getArn(), e.getMessage());
         }
@@ -363,14 +373,14 @@ public class ScheduleDispatcher implements Resettable {
         return now.isAfter(occurrence.scheduledAt().plusSeconds(maximumEventAgeSeconds(schedule)));
     }
 
-    private static int maximumEventAgeSeconds(Schedule schedule) {
+    static int maximumEventAgeSeconds(Schedule schedule) {
         RetryPolicy retryPolicy = schedule.getTarget().getRetryPolicy();
         return retryPolicy != null && retryPolicy.getMaximumEventAgeInSeconds() != null
                 ? retryPolicy.getMaximumEventAgeInSeconds()
                 : DEFAULT_MAXIMUM_EVENT_AGE_SECONDS;
     }
 
-    private static int maximumRetryAttempts(Schedule schedule) {
+    static int maximumRetryAttempts(Schedule schedule) {
         RetryPolicy retryPolicy = schedule.getTarget().getRetryPolicy();
         return retryPolicy != null && retryPolicy.getMaximumRetryAttempts() != null
                 ? retryPolicy.getMaximumRetryAttempts()

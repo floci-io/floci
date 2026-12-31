@@ -22,6 +22,7 @@ served by the shared tag routes.
 | `ListProfilePermissions` | Lists the permissions granted on a profile. |
 | `RemoveProfilePermission` | Removes a permission, requiring the profile's current revision id. |
 | `StartSigningJob` | Records a signing job against a profile and completes it. |
+| `SignPayload` | Signs a Notation payload and returns its signature envelope. |
 | `ListSigningJobs` | Lists signing jobs with the status, platform and revocation filters. |
 | `DescribeSigningJob` | Returns one signing job with its S3 source, destination and revocation record. |
 | `RevokeSignature` | Marks a signing job's signature revoked, recording the reason. |
@@ -45,9 +46,15 @@ The signing platforms are `AWSLambda-SHA384-ECDSA`, `Notation-OCI-SHA384-ECDSA` 
 `ValidationException`, and so is an override or signing parameter the platform does not accept: a
 `SHA-256` hash on the Lambda platform, for instance.
 
-`GetRevocationStatus` always answers with an empty `revokedEntities` list. It reports on signatures
-whose bytes a caller already holds, and Floci produces none (see below), so there is nothing that
-could have been revoked.
+`SignPayload` signs a Notation payload and answers a real signature: a JWS envelope of the Notary
+Project's `notary.x509.signingAuthority` scheme, with the signed attributes AWS Signer sets, on a
+profile of the `Notation-OCI-SHA384-ECDSA` platform. The certificate chain ends at Floci's local CA
+instead of AWS Signer's root, so a verifier such as the Notation CLI needs the CA from
+`GET /_floci/ca.pem` in its `signingAuthority` trust store. The job is recorded as `Succeeded`.
+
+`GetRevocationStatus` reports the job whose signature `RevokeSignature` revoked, and the profile
+version `RevokeSigningProfile` revoked when the signature's time is at or after the revocation's
+effective time. A certificate is never reported, as nothing revokes one.
 
 Both list operations paginate with the model's `maxResults` (1 to 25) and an opaque `nextToken`
 that names the last item returned, so a page stays resumable when profiles or jobs are added
@@ -68,18 +75,13 @@ Java and Go SDKs reject the whole response, so the compatibility suite asserts t
 
 ## Not emulated
 
-Floci records a signing job but does not sign, and it says so instead of reporting a success
-nothing backs. `StartSigningJob` validates the profile and its S3 source and destination and
+`StartSigningJob` records a job but signs no S3 object, and it says so instead of reporting a success
+nothing backs. It validates the profile and its S3 source and destination and
 completes the job as `Failed`, with a `statusReason` naming the object that was not written, so no
 caller downloads a key that is not there; `RevokeSignature` refuses a job that has no signature to
 revoke. `FLOCI_SERVICES_SIGNER_MOCK_SIGNING_JOBS=true` records jobs as `Succeeded` and echoes the
 destination as `signedObject`, for tools that only read job metadata; that mode is a mock, and the
 artifact still does not exist.
-
-`SignPayload` is not served: it answers an AWS-shaped error rather than a signature, because a
-payload signature is the one thing the metadata model cannot approximate. A profile permission can
-still name `signer:SignPayload`, which AWS lists with the other profile actions: the grant is policy
-metadata and is accepted, only the operation itself is not served.
 
 Cancelling a profile keeps it, as AWS does: it stays readable through `GetSigningProfile` with the
 same ARN and version and the status `Canceled`, it stops accepting jobs, and `ListSigningProfiles`

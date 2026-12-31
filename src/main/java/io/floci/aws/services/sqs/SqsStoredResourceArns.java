@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -42,6 +43,25 @@ public class SqsStoredResourceArns implements StoredResourceArns {
             return Optional.empty();
         }
         return sqs.heldQueueArn(names.getFirst(), region);
+    }
+
+    /**
+     * What the message move task a request names by its {@code TaskHandle} records in {@code described}, as
+     * botocore names the members of the task ListMessageMoveTasks lists: its {@code SourceArn}, the queue it moves
+     * messages out of, or its {@code DestinationArn}, where it names one. None for another member, or a handle naming
+     * no task, which CancelMessageMoveTask refuses.
+     */
+    @Override
+    public Optional<String> described(String member, String value, String described, JsonNode request,
+                                      String region) {
+        if (!"TaskHandle".equals(member)) {
+            return Optional.empty();
+        }
+        return sqs.moveTask(value).map(task -> switch (described) {
+            case "SourceArn" -> task.sourceArn();
+            case "DestinationArn" -> task.destinationArn();
+            default -> null;
+        });
     }
 
     /**

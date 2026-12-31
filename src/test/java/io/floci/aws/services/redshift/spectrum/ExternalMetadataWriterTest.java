@@ -24,7 +24,7 @@ import static org.mockito.Mockito.mock;
 class ExternalMetadataWriterTest {
     private static final ExternalSchemaBinding BINDING = new ExternalSchemaBinding("000000000000",
             "000000000000:c", "dev", "analytics", "lake", "arn:aws:iam::000000000000:role/R");
-    private final ExternalMetadataWriter writer = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
+    private final ExternalMetadataWriter writer = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)), JacksonConfig.jsonMapper());
 
     @Test
     void refreshSqlCallsPrivilegedWriterWithGlueMetadataPayload() {
@@ -285,7 +285,7 @@ class ExternalMetadataWriterTest {
         };
 
         SpectrumReadException exception = assertThrows(SpectrumReadException.class,
-                () -> writer.refresh(missingTable, BINDING.accountId(), BINDING));
+                () -> writer.refresh(missingTable, null, BINDING));
 
         assertEquals("42P01", exception.sqlState());
     }
@@ -306,5 +306,19 @@ class ExternalMetadataWriterTest {
         String payloadEnd = "'::jsonb)";
         String escapedJson = sql.substring(prefix.length(), sql.lastIndexOf(payloadEnd));
         return JacksonConfig.jsonMapper().readTree(escapedJson.replace("''", "'").replace("\\\\", "\\"));
+    }
+
+    @Test
+    void schemaOptionsNameTheCatalogRoleWhenTheSchemaHasOne() throws Exception {
+        String catalogRole = "arn:aws:iam::000000000000:role/C,arn:aws:iam::111122223333:role/Catalog";
+        ExternalSchemaBinding binding = new ExternalSchemaBinding(BINDING.accountId(), BINDING.clusterKey(), "dev",
+                "analytics", "lake", BINDING.iamRoleArn(), catalogRole);
+
+        JsonNode with = refreshPayload("analytics", writer.refreshSql(binding, List.of(), Map.of()));
+        JsonNode without = refreshPayload("analytics", writer.refreshSql(BINDING, List.of(), Map.of()));
+
+        assertEquals(catalogRole, JacksonConfig.jsonMapper().readTree(with.path("esoptions").asString())
+                .path("CATALOG_ROLE").asString());
+        assertEquals("{\"IAM_ROLE\":\"" + BINDING.iamRoleArn() + "\"}", without.path("esoptions").asString());
     }
 }

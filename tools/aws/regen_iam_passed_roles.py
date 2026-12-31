@@ -24,8 +24,8 @@ cannot:
   operations: the same service's API under another SDK client, whose request is checked as the same
   action. OpenSearch Service's `opensearch` client signs as `es`, as the `es` client the reference
   lists does, and its `AssociatePackage` names the role its `AssociationConfiguration` passes, which
-  the `es` client's does not. An operation the reference lists for a client Floci reads REST routes
-  for (`regen_rest_routes.MODELS`) is read under the namespace that client's requests are authorized
+  the `es` client's does not. An operation the reference lists for a client whose REST routes are read
+  (`regen_rest_routes.model_names`) is read under the namespace that client's requests are authorized
   under, its credential scope, where the reference lists it under another: it lists the `opensearch`
   client's operations in an `opensearch` document of their own, named after `es` actions, while the
   client signs as `es`, so Floci authorizes its `CreateDomain` as `es:CreateDomain`.
@@ -33,7 +33,9 @@ cannot:
 A member of the operation's request is read as a role it passes when its name ends in `Role`,
 `RoleArn`, `RoleName`, the plural of one, or one of those followed by `Update` or `Override`
 (`RoleARNUpdate`, `serviceRoleOverride`), and it is a string or a list of strings without an enum. That
-leaves out `RoleSessionName` and `AmbiguousRoleResolution`, which name no role. A member whose own
+leaves out `RoleSessionName` and `AmbiguousRoleResolution`, which name no role. A member a REST request carries
+outside its body is read from there (`in`): DataZone's `AssociateEnvironmentRole` names its role in the path and
+Device Advisor's `GetEndpoint` in the query. A member whose own
 documentation says it takes a role by name as well as by ARN is marked `byName`, and Floci resolves the
 name in the request's account, as the services do. A REST-XML request's members are read from its XML
 body by the elements botocore serializes them as (S3's `PutBucketReplication`, the `Role` of its
@@ -89,7 +91,7 @@ byte-identical. The two gates split along the sources:
   Its namespaces, the reasons it gives for those it does not read, and its other namespaces must be
   the generator's, so a namespace taken out of `NAMESPACES` without the file regenerated fails.
 - `--verify` is online, and reads the pinned botocore only for the credential scope of each model
-  Floci reads REST routes for, exiting 3 without it. Every operation the file carries must still list
+  whose REST routes are read, exiting 3 without it. Every operation the file carries must still list
   `iam:PassRole`, to the same services, for the same SDK clients. An operation AWS has added is
   reported without failing: until the next sync it passes roles unchecked, which is where it was
   before this file existed.
@@ -123,37 +125,23 @@ from regen_iam_authorized_actions import fetch_references
 from regen_partitions import resolve_botocore_data
 from regen_query_services import client_of, load_model, versioned_models
 from regen_rest_routes import scopes as rest_scopes
+from served_namespaces import reference_namespaces
+from vendored_sources import member_lines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-passed-roles.json"
 
-PASSED_TO_SERVICE = "iam:PassedToService"
 SERVICE_SUFFIX = ".amazonaws.com"
 
-# The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
-# protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
-# `lex` is read ahead of its service: a Lex V2 bot names the role it runs as, a service role now that
-# Lex V2 moves bots off service-linked roles, and the check on passing it applies as soon as Floci
-# serves the bot operations.
-NAMESPACES = (
-    "access-analyzer", "airflow", "apigateway", "appconfig", "application-autoscaling", "aps", "appsync", "athena",
-    "autoscaling", "aws-marketplace", "backup", "batch", "bedrock", "bedrock-agentcore", "budgets", "cloudformation",
-    "cloudfront",
-    "cloudtrail",
-    "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito-identity", "cognito-idp",
-    "comprehend", "config", "datasync", "dlm", "dms", "dsql", "ec2", "ecr", "ecs", "eks",
-    "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce", "es",
-    "emr-containers", "emr-serverless", "events", "firehose", "fis", "glue", "guardduty", "iam", "iot", "kafka", "kinesis",
-    "kinesisanalytics", "lambda", "lex", "macie2",
-    "logs", "mq", "observabilityadmin", "pipes", "quicksight",
-    "rds", "redshift", "redshift-serverless", "rekognition", "resource-groups", "rum", "s3", "s3tables", "sagemaker",
-    "scheduler", "secretsmanager", "servicecatalog", "ses", "sns", "ssm", "states", "swf", "textract",
-    "transcribe", "transfer", "translate", "wafv2",
-)
-
-# Namespaces Floci serves whose operations list iam:PassRole but are not read here yet, each with
-# why. `PassedRolesCoverageTest` fails for a namespace Floci serves that is in neither list.
+# Namespaces whose operations list iam:PassRole but are not read here yet, each with why.
+# `PassedRoleNamespacesIntegrationTest` fails for a namespace Floci serves that the file neither reads nor names here,
+# one added since the file was generated.
 NOT_COVERED: dict[str, str] = {}
+
+# The IAM namespaces whose operations this file reads: every one the Service Reference lists (`reference_namespaces`),
+# whether Floci serves it or not, so the roles a service's requests pass are there when Floci adds the service, but
+# those `NOT_COVERED` names.
+NAMESPACES = tuple(namespace for namespace in reference_namespaces() if namespace not in NOT_COVERED)
 
 # A member that names a role: Role, RoleArn, RoleName, their plurals, and an Update or Override of one.
 ROLE_MEMBER_RE = re.compile(r"role(arn|name)?s?(update|override)?$", re.IGNORECASE)
@@ -187,6 +175,10 @@ RUNBOOK_VARIABLE_RE = re.compile(r"^global:[A-Z_]+$")
 RUNBOOK_VARIABLE_VALUES = ("account", "partition")
 
 BODY_LOCATIONS = (None, "")
+# Where a REST request carries a member outside its body, as RequestResources reads it: a path label, `{name}`, a query
+# parameter, `?name`, or a header, `^name`.
+LOCATED = {"uri": "{%s}", "querystring": "?%s", "header": "^%s"}
+LOCATED_RE = re.compile(r"\{[A-Za-z][A-Za-z0-9_-]*\}|[?^][A-Za-z][A-Za-z0-9_-]*")
 
 NO_ROLE_MEMBER = "no member of the request names a role"
 # For an operation whose request names roles, none of them one it passes: each is one the vendored role source says it
@@ -202,7 +194,11 @@ NOT_IN_BOTOCORE = "the pinned botocore does not have the operation yet, so its r
 MEMBER_NOT_IN_BOTOCORE = "the pinned botocore does not have the member naming the role yet, so it cannot be read"
 
 # Operations whose request names no role this file can read.
-NOT_READ: dict[str, str] = {}
+NOT_READ: dict[str, str] = {
+    f"context:{operation}": "not read yet: the AWS Context user guide passes a connection's ingestion role to AWS Glue "
+                            "or to Amazon Bedrock by the type of the connection's data source, which the request "
+                            "holds in a structure of its own (dataSource.type) or, on an update, not at all"
+    for operation in ("CreateConnection", "UpdateConnection")}
 
 # ROLE_SOURCES: the namespaces whose documentation says which role a request member names and the service that role is
 # for, where the reference passes an operation's roles to several services without saying which member's goes where, and
@@ -308,9 +304,29 @@ ROLE_FETCHERS = {
 # --------------------------------------------------------------------------- #
 # The Service Reference: which operations pass a role, to which services
 # --------------------------------------------------------------------------- #
+def role_passing(documents: list[dict]) -> dict[str, str]:
+    """The action that passes a role and the condition key naming the service it is passed to, as the reference gives
+    them: the one key any operation's authorized action carries a `Context` of (`iam:PassedToService`, "the AWS service
+    to which this role is passed"), and the one action carrying it (`iam:PassRole`). A reference giving another key, or
+    the key to another action, fails rather than leaving which one passes a role to a guess."""
+    found: set[tuple[str, str]] = set()
+    for document in documents:
+        for operation in document.get("Operations", []):
+            for entry in (operation.get("AuthorizedActions") or []) if isinstance(operation, dict) else []:
+                context = entry.get("Context") if isinstance(entry, dict) else None
+                for key in context if isinstance(context, dict) else ():
+                    found.add((f"{entry.get('Service')}:{entry.get('Name')}", key))
+    if len(found) != 1:
+        raise ValueError(f"the reference gives the context keys {sorted(found)}, not one key of one action")
+    action, key = found.pop()
+    return {"action": action, "serviceKey": key}
+
+
 def passed_role_operations(documents: list[dict]) -> dict[str, dict]:
-    """Every operation of every namespace that lists iam:PassRole, with the services the role goes
-    to, as `<service>` without `.amazonaws.com`, and the SDK clients it is listed for."""
+    """Every operation of every namespace that lists the action passing a role (`role_passing`), with the services the
+    role goes to, as `<service>` without `.amazonaws.com`, and the SDK clients it is listed for."""
+    passing = role_passing(documents)
+    passing_service, passing_name = passing["action"].split(":", 1)
     found: dict[str, dict] = {}
     for document in documents:
         namespace = document.get("Name")
@@ -324,15 +340,15 @@ def passed_role_operations(documents: list[dict]) -> dict[str, dict]:
             if not isinstance(authorized, list) or not all(isinstance(entry, dict) for entry in authorized):
                 raise ValueError(f"{namespace}:{name}: 'AuthorizedActions' is not a list of objects")
             passes = [entry for entry in authorized
-                      if entry.get("Service") == "iam" and entry.get("Name") == "PassRole"]
+                      if entry.get("Service") == passing_service and entry.get("Name") == passing_name]
             if not passes:
                 continue
             services: set[str] = set()
             for entry in passes:
                 context = entry.get("Context") or {}
                 if not isinstance(context, dict):
-                    raise ValueError(f"{namespace}:{name}: iam:PassRole 'Context' is not an object")
-                for service in context.get(PASSED_TO_SERVICE, []):
+                    raise ValueError(f"{namespace}:{name}: {passing['action']} 'Context' is not an object")
+                for service in context.get(passing["serviceKey"], []):
                     if not isinstance(service, str) or not service.endswith(SERVICE_SUFFIX):
                         raise ValueError(f"{namespace}:{name}: {service!r} is not a service principal")
                     services.add(service[:-len(SERVICE_SUFFIX)])
@@ -349,7 +365,7 @@ def passed_role_operations(documents: list[dict]) -> dict[str, dict]:
 
 def under_route_scopes(upstream: dict[str, dict], scopes: dict[str, str]) -> dict[str, dict]:
     """`upstream` with each operation read under the namespace each of its clients' requests are authorized under: the
-    credential scope `scopes` gives a model Floci reads REST routes for, and the namespace the reference lists the
+    credential scope `scopes` gives a model whose REST routes are read, and the namespace the reference lists the
     operation in for any other client. The reference lists OpenSearch Service's `opensearch` client's operations in an
     `opensearch` document, named after `es` actions, while the client signs as `es`, so its `CreateDomain` passes its
     roles as `es:CreateDomain`. An operation all of whose clients are read under other namespaces leaves its own."""
@@ -514,6 +530,22 @@ def role_members(model: dict, operation: str, named: frozenset[str] = frozenset(
         walk(member["shape"], ("",), False, frozenset(), False)
     else:
         walk(spec["input"]["shape"], ("",), True, frozenset(), False)
+    return found
+
+
+def located_roles(model: dict, operation: str) -> dict[str, tuple[str, bool]]:
+    """The members of the operation's request the rule reads that a REST request carries outside its body, by name, each with
+    where (`LOCATED`) and whether it takes a role by name: DataZone's AssociateEnvironmentRole names its
+    `environmentRoleArn` in the path, Device Advisor's GetEndpoint its `deviceRoleArn` in the query."""
+    spec = model["operations"].get(operation)
+    if spec is None or "input" not in spec or not {"rest-json", "rest-xml"} & protocols(model):
+        return {}
+    found = {}
+    for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
+        if member.get("location") in LOCATED and model["shapes"][member["shape"]]["type"] == "string" \
+                and _is_role_member(name, model, member["shape"]):
+            found[name] = (LOCATED[member["location"]] % member.get("locationName", name),
+                           _takes_name(name, member, model))
     return found
 
 
@@ -1387,6 +1419,8 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
     members: dict[str, bool] = {}
     fields: dict[str, dict] = {}
     pipelines: dict[str, dict] = {}
+    located: dict[str, str] = {}
+    by_names: dict[str, bool] = {}
     namespace = namespace_of(operation)
     # The services the request's roles can go to from the endpoint Floci serves, which is no preview environment's.
     served = [service for service in passed_to if service not in preview_services(namespace)]
@@ -1395,6 +1429,10 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
         for path, by_name in (role_members(model, name, named, vendored_named_roles(namespace, model, name))
                               | patch_role_members(namespace, client, model, name, named)).items():
             members[path] = members.get(path, False) or by_name
+        for path, (where, by_name) in located_roles(model, name).items():
+            if located.setdefault(path, where) != where:
+                raise ValueError(f"{operation}: its clients carry the role {path} at {located[path]} and at {where}")
+            by_names[path] = by_names.get(path, False) or by_name
         for path, field in document_members(namespace, client, model, name).items():
             members[path] = False
             fields[path] = field
@@ -1404,6 +1442,10 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
         for path, field in launch_template_members(namespace, model, name).items():
             members[path] = False
             fields[path] = field
+    # A member another client's body carries is read from there: Lambda's UpdateFunctionConfiguration names its Role in
+    # the body, and in the query only in the API version of 2014-11-11.
+    located = {path: where for path, where in located.items() if path not in members}
+    members.update({path: by_names[path] for path in located})
     read = set(members)
     # A member the vendored role source says names no role the request passes, or is held in one it says holds none,
     # a role whose access a condition key controls rather than passing it, or a role for a service the reference does
@@ -1441,6 +1483,8 @@ def entry_for(operation: str, passed_to: list[str], models: dict[str, dict],
                                  f"say which in a vendored role source (ROLE_SOURCES)")
             role["passedTo"] = vendored or served[0]
         vendored = vendored_role(operation, path, models) or {}
+        if path in located:
+            role["in"] = located[path]
         if members[path] or vendored.get("byName"):
             role["byName"] = True
         if vendored.get("instanceProfile") or vendored.get("namesInstanceProfile"):
@@ -1512,6 +1556,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
             "note": "make iam-passed-roles-check re-derives every member from botocore; "
                     "make iam-passed-roles-verify checks every operation against AWS.",
         },
+        "passing": role_passing(documents),
         "namespaces": namespaces,
         "notCovered": dict(sorted(NOT_COVERED.items())),
         "otherNamespaces": [namespace for namespace in elsewhere if namespace not in NOT_COVERED],
@@ -1584,13 +1629,11 @@ def _check_overrides(covered: dict[str, dict]) -> None:
 def render(document: dict) -> str:
     """The document with one operation to a line and one role to a line under it."""
     lines = ["{"]
-    for key in ("_source", "namespaces", "notCovered", "otherNamespaces"):
+    for key in ("_source", "passing", "namespaces", "notCovered", "otherNamespaces"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
     if "ownedRunbooks" in document:
         lines.append('  "ownedRunbooks": {')
-        owned = list(document["ownedRunbooks"].items())
-        for index, (name, parameter) in enumerate(owned):
-            lines.append(f"    {json.dumps(name)}: {json.dumps(parameter)}{',' if index < len(owned) - 1 else ''}")
+        lines += member_lines(document["ownedRunbooks"], "    ")
         lines.append("  },")
     if "runbookVariables" in document:
         lines.append(f'  "runbookVariables": {json.dumps(document["runbookVariables"])},')
@@ -1626,6 +1669,10 @@ def validate(document: dict) -> list[str]:
         return ["namespaces is missing or empty"]
     if not isinstance(operations, dict) or not operations:
         return ["operations is missing or empty"]
+    passing = document.get("passing")
+    if not isinstance(passing, dict) or set(passing) != {"action", "serviceKey"} \
+            or not all(OPERATION_RE.match(str(passing[key])) for key in passing):
+        problems.append("passing is not the action passing a role and the key naming the service it is passed to")
     if list(namespaces) != sorted(namespaces):
         problems.append("namespaces is not sorted")
     if list(operations) != sorted(operations):
@@ -1677,7 +1724,9 @@ def validate(document: dict) -> list[str]:
             runbook = role.get("runbook", {"version": "v", "parameters": "p"})
             if (set(role) - {"member", "passedTo", "byName", "instanceProfile", "taskDefinition", "openApi", "payload",
                              "pipeline", "when", "document", "documentYamlWhen", "heldBy", "instance", "unless",
-                             "exceptRoles", "launchTemplate", "default", "runbook"}
+                             "exceptRoles", "launchTemplate", "default", "runbook", "in"}
+                    or not isinstance(role.get("in", "?in"), str) or LOCATED_RE.fullmatch(role.get("in", "?in")) is None
+                    or ("in" in role and PATH_STEP_RE.fullmatch(path) is None)
                     or not isinstance(runbook, dict) or set(runbook) - {"version", "parameters", "values"}
                     or not all(isinstance(runbook.get(key), str) and PATH_STEP_RE.fullmatch(runbook[key])
                                for key in ("version", "parameters"))
@@ -1794,9 +1843,12 @@ def verify_vendored_sources(sources: dict[str, Path], fetchers: dict) -> list[st
     return untrue
 
 
-def verify_against(vendored: dict, upstream: dict[str, dict]) -> tuple[list[str], list[str]]:
+def verify_against(vendored: dict, upstream: dict[str, dict],
+                   passing: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
     """What the file claims and AWS does not, and the operations AWS has added since."""
     untrue: list[str] = []
+    if passing is not None and vendored.get("passing") != passing:
+        untrue.append(f"AWS passes a role as {passing}, not {vendored.get('passing')}")
     for operation, entry in vendored["operations"].items():
         actual = upstream.get(operation)
         if actual is None:
@@ -1805,8 +1857,10 @@ def verify_against(vendored: dict, upstream: dict[str, dict]) -> tuple[list[str]
             untrue.append(f"AWS passes {operation}'s role to {actual['passedTo']}, not {entry['passedTo']}")
         elif not set(actual["clients"]) <= set(vendored["namespaces"][namespace_of(operation)]):
             untrue.append(f"AWS lists {operation} for {actual['clients']}, which the file does not read")
+    # A namespace AWS has added is not in the file at all, so only those it says it leaves out are passed over.
+    left_out = vendored.get("notCovered", {})
     added = sorted(operation for operation in upstream
-                   if namespace_of(operation) in vendored["namespaces"] and operation not in vendored["operations"])
+                   if namespace_of(operation) not in left_out and operation not in vendored["operations"])
     return untrue, added
 
 
@@ -1861,7 +1915,7 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
-        untrue, added = verify_against(document, upstream)
+        untrue, added = verify_against(document, upstream, role_passing(documents))
         untrue += sources
         for claim in untrue:
             print(f"error: {claim}", file=sys.stderr)

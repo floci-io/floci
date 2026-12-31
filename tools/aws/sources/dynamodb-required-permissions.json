@@ -1,0 +1,21 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_CreateTable.html"
+    ],
+    "fetcher": "tools/aws/fetch_dynamodb_required_permissions.py",
+    "retrieved": "2026-12-19",
+    "note": "The notes of each operation's request members naming the IAM actions the member needs, parsed into the action and the member."
+  },
+  "required": [
+    {
+      "operation": "CreateTable",
+      "permissions": [
+        {
+          "action": "dynamodb:PutResourcePolicy",
+          "member": "ResourcePolicy"
+        }
+      ]
+    }
+  ]
+}

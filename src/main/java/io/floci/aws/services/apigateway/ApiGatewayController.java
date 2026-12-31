@@ -12,8 +12,10 @@ import io.floci.aws.services.apigateway.model.Account;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.ApiKey;
 import io.floci.aws.services.apigateway.model.BasePathMapping;
+import io.floci.aws.services.apigateway.model.ClientCertificate;
 import io.floci.aws.services.apigateway.model.CustomDomain;
 import io.floci.aws.services.apigateway.model.DocumentationPart;
+import io.floci.aws.services.apigateway.model.DocumentationVersion;
 import io.floci.aws.services.apigateway.model.EndpointConfiguration;
 import io.floci.aws.services.apigateway.model.EndpointType;
 import io.floci.aws.services.apigateway.model.GatewayResponse;
@@ -24,6 +26,7 @@ import io.floci.aws.services.apigateway.model.RequestValidator;
 import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.apigateway.model.UsagePlan;
 import io.floci.aws.services.apigateway.model.UsagePlanKey;
+import io.floci.aws.services.apigatewayv2.ApiGatewayV2JsonHandler;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2OpenApiImporter;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
@@ -67,7 +70,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -84,18 +86,29 @@ public class ApiGatewayController {
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final RestLambdaAuthorizer restLambdaAuthorizer;
+    private final ApiGatewayClientCertificateService clientCertificates;
 
     @Inject
     public ApiGatewayController(ApiGatewayService service, ApiGatewayV2Service v2Service,
                                 ApiGatewayV2OpenApiImporter v2OpenApiImporter,
                                 RegionResolver regionResolver, ObjectMapper objectMapper,
-                                RestLambdaAuthorizer restLambdaAuthorizer) {
+                                RestLambdaAuthorizer restLambdaAuthorizer,
+                                ApiGatewayClientCertificateService clientCertificates) {
         this.service = service;
         this.v2Service = v2Service;
         this.v2OpenApiImporter = v2OpenApiImporter;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.restLambdaAuthorizer = restLambdaAuthorizer;
+        this.clientCertificates = clientCertificates;
+    }
+
+    @DELETE
+    @Path("restapis/{apiId}/stages/{stageName}/cache/data")
+    public Response flushStageCache(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                    @PathParam("stageName") String stageName) {
+        service.flushStageCache(regionResolver.resolveRegion(headers), apiId, stageName);
+        return Response.accepted().build();
     }
 
     @DELETE
@@ -104,20 +117,13 @@ public class ApiGatewayController {
                                                @PathParam("stageName") String stageName) {
         String region = regionResolver.resolveRegion(headers);
         service.getStage(region, apiId, stageName);
-        restLambdaAuthorizer.flush(new RestLambdaAuthorizer.Scope(regionResolver.getAccountId(), region, apiId, stageName));
+        restLambdaAuthorizer.flush(new StageScope(regionResolver.getAccountId(), region, apiId, stageName));
         return Response.accepted().build();
     }
 
     private static final TypeReference<List<Map<String, String>>> PATCH_OPERATIONS =
             new TypeReference<>() { };
     private static final TypeReference<Map<String, Object>> JSON_OBJECT = new TypeReference<>() { };
-
-    /**
-     * The {@code op} enum, verbatim from the model. Wider than what any one handler implements on
-     * purpose: whether a handler supports {@code move} is its own business, but a value outside the
-     * enum never reaches a handler at all.
-     */
-    private static final Set<String> PATCH_OPS = Set.of("add", "remove", "replace", "move", "copy", "test");
 
     /**
      * Reads the {@code patchOperations} envelope shared by every PATCH operation. A body that is not
@@ -128,7 +134,7 @@ public class ApiGatewayController {
      * implement, and several skip anything they do not recognise — so without a boundary check an
      * unmodelled {@code op} was answered 200 with the resource silently untouched.
      */
-    private List<Map<String, String>> parsePatchOperations(String body) {
+    private List<Map<String, String>> parsePatchOperations(String body, String inputName) {
         List<Map<String, String>> patchOperations;
         try {
             patchOperations =
@@ -136,20 +142,21 @@ public class ApiGatewayController {
         } catch (JacksonException | IllegalArgumentException e) {
             throw new AwsException("BadRequestException", "Invalid patchOperations: " + e.getMessage(), 400);
         }
-        if (patchOperations != null) {
-            for (Map<String, String> operation : patchOperations) {
-                if (operation == null) {
-                    throw new AwsException("BadRequestException", "Invalid patch operation", 400);
-                }
-                String op = operation.get("op");
-                if (op != null && !PATCH_OPS.contains(op)) {
-                    throw new AwsException("BadRequestException",
-                            "Invalid patch operation '" + op + "'. Must be one of: add, remove, replace, "
-                                    + "move, copy, test", 400);
-                }
-            }
-        }
+        requirePatchOpsInEnum(patchOperations, inputName);
         return patchOperations;
+    }
+
+    private void requirePatchOpsInEnum(List<Map<String, String>> patchOperations, String inputName) {
+        if (patchOperations == null) {
+            return;
+        }
+        if (patchOperations.contains(null)) {
+            throw new AwsException("BadRequestException", "Invalid patch operation", 400);
+        }
+        List<String> violations = UsagePlanLimits.opViolations(objectMapper.valueToTree(patchOperations), inputName);
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
     }
 
     // ──────────────────────────── Specific v1 Paths (ORDER MATTERS) ────────────────────────────
@@ -193,7 +200,7 @@ public class ApiGatewayController {
                                          @PathParam("statusCode") String statusCode,
                                          String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateMethodResponseInput");
         MethodResponse response = service.updateMethodResponse(
                 region, apiId, resourceId, httpMethod, statusCode, patchOperations);
         return Response.status(201).entity(toMethodResponseNode(response).toString())
@@ -263,7 +270,7 @@ public class ApiGatewayController {
                                               @PathParam("statusCode") String statusCode,
                                               String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateIntegrationResponseInput");
         io.floci.aws.services.apigateway.model.IntegrationResponse integrationResponse = service.updateIntegrationResponse(region, apiId, resourceId, httpMethod, statusCode, patchOperations);
         return Response.ok(toIntegrationResponseNode(integrationResponse).toString()).type(MediaType.APPLICATION_JSON).build();
     }
@@ -397,6 +404,7 @@ public class ApiGatewayController {
                 }
             }
 
+            requirePatchOpsInEnum(patchOperations, "updateAccountInput");
             return Response.ok(toAccountNode(service.updateAccount(region, patchOperations)).toString())
                     .type(MediaType.APPLICATION_JSON)
                     .build();
@@ -460,7 +468,7 @@ public class ApiGatewayController {
     @Path("/restapis/{apiId}")
     public Response updateRestApi(@Context HttpHeaders headers, @PathParam("apiId") String apiId, String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateRestApiInput");
         RestApi api = service.updateRestApi(region, apiId, patchOperations);
         return Response.ok(toApiNode(region, api).toString()).type(MediaType.APPLICATION_JSON).build();
     }
@@ -505,7 +513,7 @@ public class ApiGatewayController {
                                    @PathParam("resourceId") String resourceId,
                                    String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateResourceInput");
         ApiGatewayResource resource = service.updateResource(region, apiId, resourceId, patchOperations);
         return Response.ok(toResourceNode(resource).toString()).type(MediaType.APPLICATION_JSON).build();
     }
@@ -575,7 +583,7 @@ public class ApiGatewayController {
                                  @PathParam("httpMethod") String httpMethod,
                                  String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateMethodInput");
         MethodConfig method = service.updateMethod(region, apiId, resourceId, httpMethod, patchOperations);
         return Response.ok(toMethodNode(method, resourceId).toString()).type(MediaType.APPLICATION_JSON).build();
     }
@@ -629,7 +637,7 @@ public class ApiGatewayController {
                                       @PathParam("httpMethod") String httpMethod,
                                       String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateIntegrationInput");
         io.floci.aws.services.apigateway.model.Integration integration = service.updateIntegration(region, apiId, resourceId, httpMethod, patchOperations);
         return Response.ok(toIntegrationNode(integration, resourceId).toString()).type(MediaType.APPLICATION_JSON).build();
     }
@@ -686,7 +694,7 @@ public class ApiGatewayController {
     @Path("/restapis/{apiId}/deployments/{deploymentId}")
     public Response updateDeployment(@Context HttpHeaders headers, @PathParam("apiId") String apiId, @PathParam("deploymentId") String deploymentId, String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateDeploymentInput");
         io.floci.aws.services.apigateway.model.Deployment deployment = service.updateDeployment(region, apiId, deploymentId, patchOperations);
         return Response.ok(toDeploymentNode(deployment).toString()).type(MediaType.APPLICATION_JSON).build();
     }
@@ -724,7 +732,7 @@ public class ApiGatewayController {
                                 @PathParam("stageName") String stageName,
                                 String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateStageInput");
         io.floci.aws.services.apigateway.model.Stage stage = service.updateStage(region, apiId, stageName, patchOperations);
         return Response.ok(toStageNode(stage).toString()).type(MediaType.APPLICATION_JSON).build();
     }
@@ -761,7 +769,7 @@ public class ApiGatewayController {
     @Path("/restapis/{apiId}/authorizers/{authorizerId}")
     public Response updateAuthorizer(@Context HttpHeaders headers, @PathParam("apiId") String apiId, @PathParam("authorizerId") String authorizerId, String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateAuthorizerInput");
         io.floci.aws.services.apigateway.model.Authorizer authorizer = service.updateAuthorizer(region, apiId, authorizerId, patchOperations);
         return Response.ok(toAuthorizerNode(authorizer).toString()).type(MediaType.APPLICATION_JSON).build();
     }
@@ -860,7 +868,7 @@ public class ApiGatewayController {
                                  @PathParam("apiKeyId") String apiKeyId,
                                  String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateApiKeyInput");
         ApiKey key = service.updateApiKey(region, apiKeyId, patchOperations);
         ObjectNode node = toApiKeyNode(key);
         node.remove("value");
@@ -936,7 +944,7 @@ public class ApiGatewayController {
     public Response updateUsagePlan(@Context HttpHeaders headers, @PathParam("usagePlanId") String usagePlanId, String body) {
         String region = regionResolver.resolveRegion(headers);
         checkUpdateUsagePlanInput(body);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateUsagePlanInput");
         UsagePlan plan = service.updateUsagePlan(region, usagePlanId, patchOperations);
         return Response.ok(toUsagePlanNode(plan, true).toString()).type(MediaType.APPLICATION_JSON).build();
     }
@@ -958,7 +966,7 @@ public class ApiGatewayController {
             return;
         }
         ApiGatewayRequestShapes.check("UpdateUsagePlan", node);
-        List<String> violations = UsagePlanLimits.opViolations(node.path("patchOperations"));
+        List<String> violations = UsagePlanLimits.opViolations(node.path("patchOperations"), "updateUsagePlanInput");
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
         }
@@ -1111,7 +1119,7 @@ public class ApiGatewayController {
                                           @PathParam("responseType") String responseType,
                                           String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateGatewayResponseInput");
         GatewayResponse response = service.updateGatewayResponse(region, apiId, responseType, patchOperations);
         return Response.ok(toGatewayResponseNode(response).toString()).type(MediaType.APPLICATION_JSON).build();
     }
@@ -1169,7 +1177,7 @@ public class ApiGatewayController {
                                            @PathParam("validatorId") String validatorId,
                                            String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateRequestValidatorInput");
         RequestValidator validator = service.updateRequestValidator(region, apiId, validatorId, patchOperations);
         return Response.ok(toRequestValidatorNode(validator).toString()).type(MediaType.APPLICATION_JSON).build();
     }
@@ -1235,7 +1243,7 @@ public class ApiGatewayController {
     @Path("/restapis/{apiId}/models/{modelName}")
     public Response updateModel(@Context HttpHeaders headers, @PathParam("apiId") String apiId, @PathParam("modelName") String modelName, String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateModelInput");
         io.floci.aws.services.apigateway.model.Model model = service.updateModel(region, apiId, modelName, patchOperations);
         return Response.ok(toModelNode(model).toString()).type(MediaType.APPLICATION_JSON).build();
     }
@@ -1296,7 +1304,7 @@ public class ApiGatewayController {
     public Response updateDocumentationPart(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
                                             @PathParam("partId") String partId, String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> operations = parsePatchOperations(body);
+        List<Map<String, String>> operations = parsePatchOperations(body, "updateDocumentationPartInput");
         DocumentationPart part = service.updateDocumentationPart(region, apiId, partId, operations);
         return Response.ok(objectMapper.valueToTree(part).toString()).type(MediaType.APPLICATION_JSON).build();
     }
@@ -1308,6 +1316,156 @@ public class ApiGatewayController {
         String region = regionResolver.resolveRegion(headers);
         service.deleteDocumentationPart(region, apiId, partId);
         return Response.accepted().build();
+    }
+
+    // ──────────────────────────── Documentation Versions (v1) ────────────────────────────
+
+    @POST
+    @Path("/restapis/{apiId}/documentation/versions")
+    public Response createDocumentationVersion(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                               String body) {
+        String region = regionResolver.resolveRegion(headers);
+        return json(201, toDocumentationVersionNode(
+                service.createDocumentationVersion(region, apiId, requestObject(body))));
+    }
+
+    @GET
+    @Path("/restapis/{apiId}/documentation/versions")
+    public Response getDocumentationVersions(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                             @QueryParam("limit") String limit,
+                                             @QueryParam("position") String position, @Context UriInfo uriInfo) {
+        String region = regionResolver.resolveRegion(headers);
+        return pageResponse(service.getDocumentationVersions(region, apiId, pageLimit(limit),
+                requestedPosition(position, uriInfo)), this::toDocumentationVersionNode);
+    }
+
+    @GET
+    @Path("/restapis/{apiId}/documentation/versions/{version}")
+    public Response getDocumentationVersion(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                            @PathParam("version") String version) {
+        String region = regionResolver.resolveRegion(headers);
+        return json(200, toDocumentationVersionNode(service.getDocumentationVersion(region, apiId, version)));
+    }
+
+    @PATCH
+    @Path("/restapis/{apiId}/documentation/versions/{version}")
+    public Response updateDocumentationVersion(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                               @PathParam("version") String version, String body) {
+        String region = regionResolver.resolveRegion(headers);
+        List<Map<String, String>> operations = parsePatchOperations(body, "updateDocumentationVersionInput");
+        return json(200, toDocumentationVersionNode(
+                service.updateDocumentationVersion(region, apiId, version, operations)));
+    }
+
+    @DELETE
+    @Path("/restapis/{apiId}/documentation/versions/{version}")
+    public Response deleteDocumentationVersion(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                               @PathParam("version") String version) {
+        service.deleteDocumentationVersion(regionResolver.resolveRegion(headers), apiId, version);
+        return Response.accepted().build();
+    }
+
+    private ObjectNode toDocumentationVersionNode(DocumentationVersion version) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("version", version.version());
+        node.put("createdDate", version.createdDate());
+        if (version.description() != null) {
+            node.put("description", version.description());
+        }
+        return node;
+    }
+
+    private static Response json(int status, ObjectNode body) {
+        return Response.status(status).entity(body.toString()).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    /** The members of a request body, none when it is empty. */
+    private Map<String, Object> requestObject(String body) {
+        if (body == null || body.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return objectMapper.readValue(body, new TypeReference<Map<String, Object>>() {});
+        } catch (JacksonException e) {
+            throw new AwsException("BadRequestException", "Invalid request body: " + e.getMessage(), 400);
+        }
+    }
+
+    // ──────────────────────────── Client Certificates (v1) ────────────────────────────
+
+    @POST
+    @Path("/clientcertificates")
+    public Response generateClientCertificate(@Context HttpHeaders headers, String body) {
+        Map<String, Object> request = requestObject(body);
+        String description = request.get("description") instanceof String text ? text : null;
+        return json(201, toClientCertificateNode(clientCertificates.generate(
+                regionResolver.resolveRegion(headers), description, requestTags(request.get("tags")))));
+    }
+
+    private static Map<String, String> requestTags(Object given) {
+        if (given == null) {
+            return Map.of();
+        }
+        if (!(given instanceof Map<?, ?> members)) {
+            throw new AwsException("BadRequestException", "tags must be a map of strings.", 400);
+        }
+        Map<String, String> tags = new HashMap<>();
+        members.forEach((key, value) -> {
+            if (!(value instanceof String text)) {
+                throw new AwsException("BadRequestException", "The value of tag " + key + " must be a string.", 400);
+            }
+            tags.put(String.valueOf(key), text);
+        });
+        return tags;
+    }
+
+    @GET
+    @Path("/clientcertificates")
+    public Response getClientCertificates(@Context HttpHeaders headers, @QueryParam("limit") String limit,
+                                          @QueryParam("position") String position, @Context UriInfo uriInfo) {
+        String region = regionResolver.resolveRegion(headers);
+        return pageResponse(service.getClientCertificates(region, pageLimit(limit),
+                requestedPosition(position, uriInfo)), this::toClientCertificateNode);
+    }
+
+    @GET
+    @Path("/clientcertificates/{certificateId}")
+    public Response getClientCertificate(@Context HttpHeaders headers,
+                                         @PathParam("certificateId") String certificateId) {
+        String region = regionResolver.resolveRegion(headers);
+        return json(200, toClientCertificateNode(clientCertificates.get(region, certificateId)));
+    }
+
+    @PATCH
+    @Path("/clientcertificates/{certificateId}")
+    public Response updateClientCertificate(@Context HttpHeaders headers,
+                                            @PathParam("certificateId") String certificateId, String body) {
+        String region = regionResolver.resolveRegion(headers);
+        List<Map<String, String>> operations = parsePatchOperations(body, "updateClientCertificateInput");
+        return json(200, toClientCertificateNode(service.updateClientCertificate(region, certificateId, operations)));
+    }
+
+    @DELETE
+    @Path("/clientcertificates/{certificateId}")
+    public Response deleteClientCertificate(@Context HttpHeaders headers,
+                                            @PathParam("certificateId") String certificateId) {
+        service.deleteClientCertificate(regionResolver.resolveRegion(headers), certificateId);
+        return Response.accepted().build();
+    }
+
+    private ObjectNode toClientCertificateNode(ClientCertificate certificate) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("clientCertificateId", certificate.id());
+        if (certificate.description() != null) {
+            node.put("description", certificate.description());
+        }
+        node.put("pemEncodedCertificate", certificate.certificatePem());
+        node.put("createdDate", certificate.createdDate());
+        node.put("expirationDate", certificate.expirationDate());
+        if (!certificate.tags().isEmpty()) {
+            node.set("tags", objectMapper.valueToTree(certificate.tags()));
+        }
+        return node;
     }
 
     // ──────────────────────────── Custom Domains (v1) ────────────────────────────
@@ -1354,7 +1512,7 @@ public class ApiGatewayController {
     @Path("/domainnames/{domainName}")
     public Response updateDomainName(@Context HttpHeaders headers, @PathParam("domainName") String domainName, String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateDomainNameInput");
         CustomDomain domain = service.updateDomainName(region, domainName, patchOperations);
         return Response.ok(toDomainNode(region, domain).toString()).type(MediaType.APPLICATION_JSON).build();
     }
@@ -1405,7 +1563,7 @@ public class ApiGatewayController {
     @Path("/domainnames/{domainName}/basepathmappings/{basePath}")
     public Response updateBasePathMapping(@Context HttpHeaders headers, @PathParam("domainName") String domainName, @PathParam("basePath") String basePath, String body) {
         String region = regionResolver.resolveRegion(headers);
-        List<Map<String, String>> patchOperations = parsePatchOperations(body);
+        List<Map<String, String>> patchOperations = parsePatchOperations(body, "updateBasePathMappingInput");
         BasePathMapping mapping = service.updateBasePathMapping(region, domainName, basePath, patchOperations);
         return Response.ok(toMappingNode(mapping).toString()).type(MediaType.APPLICATION_JSON).build();
     }
@@ -1525,7 +1683,7 @@ public class ApiGatewayController {
         if (payload == null || payload.isBlank()) {
             throw new AwsException("BadRequestException", "Body is required for OpenAPI import", 400);
         }
-        return ApiGatewayV2OpenApiImporter.restDefinition(objectMapper, payload);
+        return ApiGatewayV2OpenApiImporter.restDefinition(payload);
     }
 
     @POST
@@ -1565,6 +1723,16 @@ public class ApiGatewayController {
     public Response deleteRoute(@Context HttpHeaders headers, @PathParam("apiId") String apiId, @PathParam("routeId") String routeId) {
         String region = regionResolver.resolveRegion(headers);
         v2Service.deleteRoute(region, apiId, routeId);
+        return Response.noContent().build();
+    }
+
+    @DELETE
+    @Path("/v2/apis/{apiId}/routes/{routeId}/requestparameters/{requestParameterKey}")
+    public Response deleteRouteRequestParameter(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                                @PathParam("routeId") String routeId,
+                                                @PathParam("requestParameterKey") String requestParameterKey) {
+        v2Service.deleteRouteRequestParameter(regionResolver.resolveRegion(headers), apiId, routeId,
+                requestParameterKey);
         return Response.noContent().build();
     }
 
@@ -1690,7 +1858,7 @@ public class ApiGatewayController {
                                     String body) {
         String region = regionResolver.resolveRegion(headers);
         io.floci.aws.services.apigateway.model.VpcLink link =
-                service.updateVpcLink(region, vpcLinkId, parsePatchOperations(body));
+                service.updateVpcLink(region, vpcLinkId, parsePatchOperations(body, "updateVpcLinkInput"));
         return Response.ok(toV1VpcLinkNode(link).toString()).type(MediaType.APPLICATION_JSON).build();
     }
 
@@ -2145,6 +2313,33 @@ public class ApiGatewayController {
         return Response.noContent().build();
     }
 
+    @DELETE
+    @Path("/v2/apis/{apiId}/stages/{stageName}/accesslogsettings")
+    public Response deleteAccessLogSettings(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                            @PathParam("stageName") String stageName) {
+        v2Service.deleteAccessLogSettings(regionResolver.resolveRegion(headers), apiId, stageName);
+        return Response.noContent().build();
+    }
+
+    // A route key, "GET /pets", holds a slash, which a client sends encoded.
+    @DELETE
+    @Path("/v2/apis/{apiId}/stages/{stageName}/routesettings/{routeKey: .+}")
+    public Response deleteRouteSettings(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                        @PathParam("stageName") String stageName,
+                                        @PathParam("routeKey") String routeKey) {
+        v2Service.deleteRouteSettings(regionResolver.resolveRegion(headers), apiId, stageName, routeKey);
+        return Response.noContent().build();
+    }
+
+    // The model gives 204, and API Gateway answers 200 with an empty object.
+    @DELETE
+    @Path("/v2/apis/{apiId}/stages/{stageName}/cache/authorizers")
+    public Response resetAuthorizersCache(@Context HttpHeaders headers, @PathParam("apiId") String apiId,
+                                          @PathParam("stageName") String stageName) {
+        v2Service.resetAuthorizersCache(regionResolver.resolveRegion(headers), apiId, stageName);
+        return Response.ok("{}").type(MediaType.APPLICATION_JSON).build();
+    }
+
     @PATCH
     @Path("/v2/apis/{apiId}/stages/{stageName}")
     public Response updateV2Stage(@Context HttpHeaders headers,
@@ -2539,6 +2734,12 @@ public class ApiGatewayController {
         node.put("cacheClusterStatus", s.getCacheClusterStatus());
         if (s.getCacheClusterSize() != null) node.put("cacheClusterSize", s.getCacheClusterSize());
         node.put("tracingEnabled", s.isTracingEnabled());
+        if (s.getClientCertificateId() != null) {
+            node.put("clientCertificateId", s.getClientCertificateId());
+        }
+        if (s.getDocumentationVersion() != null) {
+            node.put("documentationVersion", s.getDocumentationVersion());
+        }
         if (s.getAccessLogSettings() != null) {
             ObjectNode logs = node.putObject("accessLogSettings");
             if (s.getAccessLogSettings().destinationArn() != null) {
@@ -2906,6 +3107,7 @@ public class ApiGatewayController {
         }
         if (r.getTarget() != null) node.put("target", r.getTarget());
         if (r.getRouteResponseSelectionExpression() != null) node.put("routeResponseSelectionExpression", r.getRouteResponseSelectionExpression());
+        ApiGatewayV2JsonHandler.putRequestParameters(node, "requestParameters", "required", r);
         return node;
     }
 

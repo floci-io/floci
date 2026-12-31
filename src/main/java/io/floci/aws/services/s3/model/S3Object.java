@@ -47,6 +47,9 @@ public class S3Object {
     private String storageClass;
     private Instant restoreCompletionAt;
     private Instant restoreExpiryAt;
+    // Left out where unset, so an object never restored persists as before.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String restoreTier;
     private S3Checksum checksum;
     private List<Part> parts;
     private String versionId;
@@ -65,6 +68,13 @@ public class S3Object {
     private Instant legalHoldModifiedAt;
     private String acl;
     private String ownerAccountId;
+    /**
+     * The account whose request wrote the object, where a KMS key it is encrypted with and names by no ARN is read:
+     * "the AWS managed key (aws/s3) from the uploading account is used for encryption and required for decryption"
+     * (S3 user guide, SSE-KMS); null for an object written before it was recorded, read in its owner's account.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String uploadingAccountId;
 
     // Internal-only per-write stamp (not an S3 versionId, and set even when bucket versioning is
     // off - see S3Service#getLatestObject). A fresh value is assigned every time this key is
@@ -135,6 +145,7 @@ public class S3Object {
         this.storageClass = source.storageClass;
         this.restoreCompletionAt = source.restoreCompletionAt;
         this.restoreExpiryAt = source.restoreExpiryAt;
+        this.restoreTier = source.restoreTier;
         this.checksum = source.checksum == null ? null : source.checksum.copy();
         this.parts = Part.copyAll(source.parts);
         this.versionId = source.versionId;
@@ -148,6 +159,7 @@ public class S3Object {
         this.legalHoldModifiedAt = source.legalHoldModifiedAt;
         this.acl = source.acl;
         this.ownerAccountId = source.ownerAccountId;
+        this.uploadingAccountId = source.uploadingAccountId;
         this.dataGeneration = source.dataGeneration;
         this.eventSequencer = source.eventSequencer;
     }
@@ -214,6 +226,9 @@ public class S3Object {
     public Instant getRestoreCompletionAt() { return restoreCompletionAt; }
     public void setRestoreCompletionAt(Instant restoreCompletionAt) { this.restoreCompletionAt = restoreCompletionAt; }
 
+    public String getRestoreTier() { return restoreTier; }
+    public void setRestoreTier(String restoreTier) { this.restoreTier = restoreTier; }
+
     public Instant getRestoreExpiryAt() { return restoreExpiryAt; }
     public void setRestoreExpiryAt(Instant restoreExpiryAt) { this.restoreExpiryAt = restoreExpiryAt; }
 
@@ -255,6 +270,9 @@ public class S3Object {
 
     public String getOwnerAccountId() { return ownerAccountId; }
     public void setOwnerAccountId(String ownerAccountId) { this.ownerAccountId = ownerAccountId; }
+
+    public String getUploadingAccountId() { return uploadingAccountId; }
+    public void setUploadingAccountId(String uploadingAccountId) { this.uploadingAccountId = uploadingAccountId; }
 
     public String getDataGeneration() { return dataGeneration; }
     public void setDataGeneration(String dataGeneration) { this.dataGeneration = dataGeneration; }

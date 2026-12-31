@@ -8,8 +8,8 @@ import java.util.Map;
 /**
  * A registered Cloud Map instance. {@code attributes} hold reserved keys
  * (AWS_INSTANCE_IPV4, AWS_INSTANCE_PORT, …) plus arbitrary custom keys.
- * {@code healthStatus} is HEALTHY by default and only changes via
- * UpdateInstanceCustomHealthStatus (Phase 2) for custom-health services.
+ * {@code healthStatus} is HEALTHY by default. For a service with a custom health check,
+ * AWS_INIT_HEALTH_STATUS sets the first one and UpdateInstanceCustomHealthStatus changes it.
  */
 @RegisterForReflection
 public class Instance {

@@ -6,7 +6,9 @@ import software.amazon.awssdk.services.pipes.model.*;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.*;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.*;
@@ -406,5 +408,41 @@ class PipesTest {
         assertThatThrownBy(() -> pipes.describePipe(DescribePipeRequest.builder()
                 .name(pfPipeName).build()))
                 .isInstanceOf(NotFoundException.class);
+    }
+    @Test
+    @Order(16)
+    @DisplayName("ListPipes pages by Limit and NextToken")
+    void listPipesPagesByLimit() {
+        String prefix = TestFixtures.uniqueName("pg");
+        List<String> names = List.of(prefix + "-c", prefix + "-a", prefix + "-b");
+        try {
+            for (String name : names) {
+                pipes.createPipe(CreatePipeRequest.builder()
+                        .name(name)
+                        .source(sqsArn(srcQueue))
+                        .target(sqsArn(tgtQueue))
+                        .roleArn(ROLE_ARN)
+                        .desiredState(RequestedPipeState.STOPPED)
+                        .build());
+            }
+
+            ListPipesResponse first = pipes.listPipes(ListPipesRequest.builder()
+                    .namePrefix(prefix).limit(2).build());
+            assertThat(first.pipes()).extracting(Pipe::name).containsExactly(prefix + "-a", prefix + "-b");
+            assertThat(first.nextToken()).isNotNull();
+
+            List<String> paged = new ArrayList<>();
+            pipes.listPipesPaginator(ListPipesRequest.builder().namePrefix(prefix).limit(2).build())
+                    .pipes().forEach(p -> paged.add(p.name()));
+            assertThat(paged).containsExactly(prefix + "-a", prefix + "-b", prefix + "-c");
+        } finally {
+            for (String name : names) {
+                try {
+                    pipes.deletePipe(DeletePipeRequest.builder().name(name).build());
+                } catch (NotFoundException ignored) {
+                    // never created
+                }
+            }
+        }
     }
 }

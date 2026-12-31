@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.DynamoDbServiceConfig.NativeEngine;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -17,19 +18,27 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.services.dynamodb.DynamoDbResourcePolicyFixture.policyOn;
+import static io.floci.aws.services.dynamodb.DynamoDbResourcePolicyFixture.request;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.oneOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -399,6 +408,28 @@ class DynamoDbTableStateWindowTest {
     }
 
     @Test
+    void updateTable_updatingWindow_disassociationWaitsForTheProtectionChange() {
+        useWindows(0, 0, WINDOW_MS);
+        call("CreateTable", createRequest("Tbl", ""));
+        call("UpdateTable", "{\"TableName\": \"Tbl\", \"ReplicaUpdates\": "
+                + "[{\"Create\": {\"RegionName\": \"eu-west-1\"}}]}");
+        String disassociation = "{\"TableName\": \"Tbl\", \"ReplicaUpdates\": [{\"Disassociate\": "
+                + "{\"RegionName\": \"" + REGION + "\", \"DisassociationMode\": \"WAIT_FOR_REPLICATION\"}}]}";
+
+        assertThat(call("UpdateTable", "{\"TableName\": \"Tbl\", \"DisassociationProtectionEnabled\": false}")
+                .path("TableDescription").path("TableStatus").asText(), is("UPDATING"));
+        AwsException refused = refused("UpdateTable", disassociation);
+        assertThat(refused.getErrorCode(), is("ResourceInUseException"));
+        assertThat(refused.getMessage(), is("Attempt to change a resource which is still in use: "
+                + "Table: Tbl is in the process of being updated."));
+        timer.endWindows();
+        assertThat(call("UpdateTable", disassociation)
+                .path("TableDescription").path("TableStatus").asText(), is("UPDATING"));
+        timer.endWindows();
+        assertThat(statusOf("Tbl"), is("ACTIVE"));
+    }
+
+    @Test
     void updateTable_updatingWindow_protectionOnlyAndSameClassStayActive() {
         useWindows(0, 0, WINDOW_MS);
         call("CreateTable", createRequest("Tbl", ""));
@@ -645,7 +676,7 @@ class DynamoDbTableStateWindowTest {
         call("CreateTable", createRequest("Tbl", ""));
         call("UpdateTable", throughputUpdate(6, 7));
 
-        new NativeDynamoDbTableService(service, new DynamoDbStreamService(mapper, new InMemoryStorage<>()), null)
+        new NativeDynamoDbTableService(service, new DynamoDbStreamService(mapper, new InMemoryStorage<>()), null, null)
                 .updateThroughput("Tbl", new DynamoDbTableAccess.ThroughputChange(new DynamoDbTableAccess.ThroughputSpec(
                         new DynamoDbTableAccess.CapacityUnits(8, 9), null), Map.of()), REGION);
 
@@ -661,7 +692,9 @@ class DynamoDbTableStateWindowTest {
         call("CreateTable", createRequest("Tbl", ""));
         service.describeTable("Tbl", REGION).setBillingMode(null);
 
-        call("UpdateTable", "{\"TableName\": \"Tbl\", \"BillingMode\": \"PROVISIONED\"}");
+        // The API handler refuses this switch without throughput, so call the service.
+        service.updateTable("Tbl", null, null, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+                "PROVISIONED", REGION, true);
 
         assertThat(service.describeTable("Tbl", REGION).isIopsUpdating(), is(false));
         call("UpdateTable", throughputUpdate(6, 7));
@@ -722,6 +755,128 @@ class DynamoDbTableStateWindowTest {
         assertShows(described(), 8, 9, 8, 9);
     }
 
+    private String backupOfSource() {
+        call("CreateTable", createRequest("Source", ""));
+        timer.endWindows();
+        putItem("Source");
+        return call("CreateBackup", "{\"TableName\": \"Source\", \"BackupName\": \"backup\"}")
+                .path("BackupDetails").path("BackupArn").asText();
+    }
+
+    private static String restoreRequest(String target, String backupArn) {
+        return "{\"TargetTableName\": \"" + target + "\", \"BackupArn\": \"" + backupArn + "\"}";
+    }
+
+    private static String deleteBackupRequest(String backupArn) {
+        return "{\"BackupArn\": \"" + backupArn + "\"}";
+    }
+
+    private void assertRefused(String action, String request, String code, String message) {
+        AwsException e = refused(action, request);
+        assertEquals(code, e.getErrorCode());
+        assertEquals(message, e.getMessage());
+    }
+
+    @Test
+    void restoreTableFromBackup_creatingWindow_keepsTheTableCreatingWithItsRestoreSummary() {
+        useWindows(WINDOW_MS, 0, 0);
+        String backupArn = backupOfSource();
+
+        JsonNode answer = call("RestoreTableFromBackup", restoreRequest("Restored", backupArn))
+                .path("TableDescription");
+        JsonNode described = call("DescribeTable", named("Restored")).path("Table");
+
+        for (JsonNode table : List.of(answer, described)) {
+            assertThat(table.path("TableStatus").asText(), is("CREATING"));
+            assertThat(table.path("RestoreSummary").path("SourceBackupArn").asText(), is(backupArn));
+            assertThat(table.path("RestoreSummary").path("RestoreInProgress").asBoolean(), is(true));
+        }
+        timer.endWindows();
+        JsonNode active = call("DescribeTable", named("Restored")).path("Table");
+        assertThat(active.path("TableStatus").asText(), is("ACTIVE"));
+        assertThat(active.has("RestoreSummary"), is(false));
+        assertThat(call("Scan", named("Restored")).path("Count").asInt(), is(1));
+        call("DeleteBackup", deleteBackupRequest(backupArn));
+    }
+
+    @Test
+    void restoreTableFromBackup_creatingWindow_refusesTheBackupAndTheTableUntilItEnds() {
+        useWindows(WINDOW_MS, 0, 0);
+        String backupArn = backupOfSource();
+        call("RestoreTableFromBackup", restoreRequest("Restored", backupArn));
+
+        assertRefused("RestoreTableFromBackup", restoreRequest("Restored", backupArn), "TableInUseException",
+                "Table: Restored is already being restored from backup: " + backupArn);
+        assertRefused("RestoreTableFromBackup", restoreRequest("Source", backupArn), "TableAlreadyExistsException",
+                "Table already exists: Source");
+        assertRefused("RestoreTableFromBackup", restoreRequest("Other", backupArn), "BackupInUseException",
+                "Backup is being used to restore another table: " + backupArn);
+        assertRefused("DeleteBackup", deleteBackupRequest(backupArn), "BackupInUseException",
+                "Backup is being used to restore table: " + backupArn);
+        assertRefused("DeleteTable", named("Restored"), "ResourceInUseException",
+                "Attempt to change a resource which is still in use: Table: Restored is being used.");
+        assertRefused("CreateBackup", "{\"TableName\": \"Restored\", \"BackupName\": \"backup\"}",
+                "TableNotFoundException", "Table not found: Restored");
+
+        timer.endWindows();
+        call("RestoreTableFromBackup", restoreRequest("Other", backupArn));
+        call("DeleteTable", named("Restored"));
+    }
+
+    @Test
+    void restoreTableFromBackup_concurrentRestoresAndDeletes_letsOneUseTheBackup() throws Exception {
+        for (int round = 0; round < 50; round++) {
+            useWindows(WINDOW_MS, 0, 0);
+            String backupArn = backupOfSource();
+            CountDownLatch startGate = new CountDownLatch(1);
+            List<Future<Boolean>> answers = new ArrayList<>();
+            try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
+                for (int i = 0; i < 4; i++) {
+                    String restore = restoreRequest("Restored" + i, backupArn);
+                    answers.add(pool.submit(() -> succeeds(startGate, "RestoreTableFromBackup", restore)));
+                    answers.add(pool.submit(() -> succeeds(startGate, "DeleteBackup", deleteBackupRequest(backupArn))));
+                }
+                startGate.countDown();
+            }
+            int succeeded = 0;
+            for (Future<Boolean> answer : answers) {
+                succeeded += answer.get() ? 1 : 0;
+            }
+            assertEquals(1, succeeded);
+        }
+    }
+
+    private boolean succeeds(CountDownLatch startGate, String action, String request) throws Exception {
+        startGate.await();
+        try {
+            call(action, request);
+            return true;
+        } catch (AwsException e) {
+            assertThat(e.getErrorCode(), is(oneOf("BackupInUseException", "BackupNotFoundException")));
+            return false;
+        }
+    }
+
+    @Test
+    void restoreTableToPointInTime_creatingWindow_refusesASecondRestoreToTheTable() {
+        useWindows(WINDOW_MS, 0, 0);
+        backupOfSource();
+        call("UpdateContinuousBackups", "{\"TableName\": \"Source\", "
+                + "\"PointInTimeRecoverySpecification\": {\"PointInTimeRecoveryEnabled\": true}}");
+        String restore = "{\"SourceTableName\": \"Source\", \"TargetTableName\": \"%s\", "
+                + "\"UseLatestRestorableTime\": true}";
+
+        JsonNode answer = call("RestoreTableToPointInTime", restore.formatted("Restored")).path("TableDescription");
+
+        assertThat(answer.path("RestoreSummary").has("SourceBackupArn"), is(false));
+        assertRefused("RestoreTableToPointInTime", restore.formatted("Restored"), "TableInUseException",
+                "Table is in the process of being created: Restored");
+        call("RestoreTableToPointInTime", restore.formatted("Other"));
+        timer.endWindows();
+        assertThat(statusOf("Restored"), is("ACTIVE"));
+        assertThat(statusOf("Other"), is("ACTIVE"));
+    }
+
     @Test
     void reset_dropsTheWindowAndLeavesTheTableCreating() {
         useWindows(WINDOW_MS, 0, 0);
@@ -771,6 +926,8 @@ class DynamoDbTableStateWindowTest {
         when(config.services().dynamodb().tableCreatingMs()).thenReturn(WINDOW_MS);
         when(config.services().dynamodb().tableDeletingMs()).thenReturn(WINDOW_MS);
         when(config.services().dynamodb().tableUpdatingMs()).thenReturn(WINDOW_MS);
+        when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V1);
+        when(config.services().dynamodb().pointInTimeHistoryMb()).thenReturn(16);
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any(TypeReference.class)))
                 .thenAnswer(invocation -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));
@@ -1021,5 +1178,84 @@ class DynamoDbTableStateWindowTest {
 
         assertThat(wiped.describeTable("Tbl", REGION).getTableStatus(), is("CREATING"));
         assertThat(wiped.pendingWindowCount(), is(1));
+    }
+
+    private static final String STREAM_SPEC =
+            ", \"StreamSpecification\": {\"StreamEnabled\": true, \"StreamViewType\": \"KEYS_ONLY\"}";
+    private static final String INVALID_JSON =
+            "One or more parameter values were invalid: Invalid policy document: This policy contains invalid Json";
+
+    private static String policyDocument(String action, String resource) {
+        return policyOn(resource, "\"000000000000\"", "\"" + action + "\"", null);
+    }
+
+    private void assertRefused(String action, ObjectNode request, String code, String message) {
+        assertRefused(action, request.toString(), code, message);
+    }
+
+    @Test
+    void createTable_creatingWindow_refusesPolicyChangesAfterThePolicyChecks() {
+        useWindows(WINDOW_MS, 0, 0);
+        JsonNode tbl = call("CreateTable", createRequest("Tbl", STREAM_SPEC)).path("TableDescription");
+        String tblArn = tbl.path("TableArn").asText();
+        String streamArn = tbl.path("LatestStreamArn").asText();
+        String label = streamArn.substring(streamArn.indexOf("/stream/") + "/stream/".length());
+        JsonNode pol = call("CreateTable", createRequest("Pol", ", \"ResourcePolicy\": "
+                + mapper.writeValueAsString(policyDocument("dynamodb:GetItem",
+                        "arn:aws:dynamodb:us-east-1:000000000000:table/Pol")))).path("TableDescription");
+        String polArn = pol.path("TableArn").asText();
+        String polPolicy = policyDocument("dynamodb:GetItem", polArn);
+        String tablePolicy = policyDocument("dynamodb:GetItem", tblArn);
+        String inUse = "ResourceInUseException";
+        String creatingTbl = "Attempt to change a resource which is still in use: Table is being created: Tbl";
+
+        assertRefused("PutResourcePolicy", request(tblArn, tablePolicy, null), inUse, creatingTbl);
+        assertRefused("PutResourcePolicy", request(tblArn, tablePolicy, "123"), inUse, creatingTbl);
+        assertRefused("DeleteResourcePolicy", request(tblArn, null, null), inUse, creatingTbl);
+        assertRefused("DeleteResourcePolicy", request(tblArn, null, "123"), inUse, creatingTbl);
+        assertRefused("PutResourcePolicy", request(tblArn, "{", null), "ValidationException", INVALID_JSON);
+
+        String creatingPol = "Attempt to change a resource which is still in use: Table is being created: Pol";
+        assertRefused("PutResourcePolicy", request(polArn, polPolicy, null), inUse, creatingPol);
+        assertRefused("DeleteResourcePolicy", request(polArn, null, null), inUse, creatingPol);
+        assertThat(call("GetResourcePolicy", "{\"ResourceArn\": \"" + polArn + "\"}").has("Policy"), is(true));
+
+        String streamPolicy = policyDocument("dynamodb:GetRecords", streamArn);
+        String enabling = "Attempt to change a resource which is still in use: Cannot update/delete policy while Stream: "
+                + label + " is being enabled for Table: Tbl";
+        assertRefused("PutResourcePolicy", request(streamArn, streamPolicy, null), inUse, enabling);
+        assertRefused("DeleteResourcePolicy", request(streamArn, null, null), inUse, enabling);
+
+        String unknownStream = tblArn + "/stream/2020-01-01T00:00:00.000";
+        assertRefused("PutResourcePolicy",
+                request(unknownStream, policyDocument("dynamodb:GetRecords", unknownStream), null),
+                "ResourceNotFoundException",
+                "Requested resource not found: Stream: 2020-01-01T00:00:00.000 not found for Table: Tbl");
+
+        timer.endWindows();
+
+        assertThat(call("PutResourcePolicy", request(tblArn, tablePolicy, null).toString()).has("RevisionId"), is(true));
+        assertThat(call("PutResourcePolicy", request(streamArn, streamPolicy, null).toString()).has("RevisionId"),
+                is(true));
+    }
+
+    @Test
+    void deleteTable_deletingWindow_refusesPolicyChangesAfterThePolicyChecks() {
+        useWindows(0, WINDOW_MS, 0);
+        String arn = call("CreateTable", createRequest("Tbl", "")).path("TableDescription").path("TableArn").asText();
+        String policy = policyDocument("dynamodb:GetItem", arn);
+        String other = policyDocument("dynamodb:PutItem", arn);
+        String revisionId = call("PutResourcePolicy", request(arn, policy, null).toString()).path("RevisionId").asText();
+        call("DeleteTable", named("Tbl"));
+        String inUse = "ResourceInUseException";
+        String deleting = "Attempt to change a resource which is still in use: Table is being deleted: Tbl";
+
+        assertRefused("PutResourcePolicy", request(arn, other, null), inUse, deleting);
+        assertRefused("PutResourcePolicy", request(arn, other, "123"), inUse, deleting);
+        assertRefused("DeleteResourcePolicy", request(arn, null, null), inUse, deleting);
+        assertRefused("DeleteResourcePolicy", request(arn, null, "123"), inUse, deleting);
+        assertRefused("DeleteResourcePolicy", request(arn, null, revisionId), inUse, deleting);
+        assertRefused("PutResourcePolicy", request(arn, "{", null), "ValidationException", INVALID_JSON);
+        assertThat(call("GetResourcePolicy", "{\"ResourceArn\": \"" + arn + "\"}").has("Policy"), is(true));
     }
 }

@@ -2,6 +2,7 @@ package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
+import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -18,6 +19,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Constructs AWS-compatible WebSocket proxy event JSON payloads for Lambda invocations.
@@ -32,22 +34,25 @@ public class WebSocketProxyEventBuilder {
     private static final DateTimeFormatter REQUEST_TIME_FORMATTER =
             DateTimeFormatter.ofPattern("dd/MMM/yyyy:HH:mm:ss +0000", Locale.ENGLISH);
 
-    @Inject
-    ObjectMapper objectMapper;
+    private final ObjectMapper objectMapper;
+    private final RegionResolver regionResolver;
 
     @Inject
-    RegionResolver regionResolver;
+    public WebSocketProxyEventBuilder(ObjectMapper objectMapper, RegionResolver regionResolver) {
+        this.objectMapper = objectMapper;
+        this.regionResolver = regionResolver;
+    }
 
     /**
      * Build a CONNECT event from the upgrade request.
+     *
+     * @param integrationLatency how long the connection's authorizer took, in milliseconds, which only this event
+     *                           reports
      */
-    public String buildConnectEvent(String connectionId, String apiId, String stageName,
-                                    String region, long connectedAt,
+    public String buildConnectEvent(ConnectionInfo connection,
                                     Map<String, List<String>> headers,
                                     Map<String, List<String>> queryParams,
-                                    String sourceIp, String userAgent,
-                                    Map<String, String> stageVariables,
-                                    Map<String, Object> authorizerContext) {
+                                    Map<String, String> stageVariables, long integrationLatency) {
         ObjectNode event = objectMapper.createObjectNode();
 
         putHeaders(event, headers);
@@ -56,13 +61,11 @@ public class WebSocketProxyEventBuilder {
         putMultiValueQueryStringParameters(event, queryParams);
         putStageVariables(event, stageVariables);
 
-        ObjectNode requestContext = buildRequestContext(connectionId, "$connect", "CONNECT",
-                apiId, stageName, region, connectedAt, sourceIp, userAgent);
+        ObjectNode requestContext = buildRequestContext(connection, "$connect", "CONNECT");
 
-        // Include authorizer context in requestContext if present
-        if (authorizerContext != null && !authorizerContext.isEmpty()) {
-            ObjectNode authorizerNode = objectMapper.valueToTree(authorizerContext);
-            requestContext.set("authorizer", authorizerNode);
+        ObjectNode authorizerNode = putAuthorizer(requestContext, connection.getAuthorizer());
+        if (authorizerNode != null) {
+            authorizerNode.put("integrationLatency", integrationLatency);
         }
 
         event.set("requestContext", requestContext);
@@ -78,28 +81,15 @@ public class WebSocketProxyEventBuilder {
 
     /**
      * Build a MESSAGE event from an incoming WebSocket message.
-     */
-    public String buildMessageEvent(String connectionId, String routeKey, String apiId,
-                                    String stageName, String region, long connectedAt,
-                                    String body, String sourceIp, String userAgent,
-                                    Map<String, String> stageVariables) {
-        return buildMessageEvent(connectionId, routeKey, apiId, stageName, region, connectedAt,
-                body, sourceIp, userAgent, stageVariables, false);
-    }
-
-    /**
-     * Build a MESSAGE event from an incoming WebSocket message with explicit base64 encoding flag.
      *
      * @param isBase64Encoded true if the body is base64-encoded binary data
      */
-    public String buildMessageEvent(String connectionId, String routeKey, String apiId,
-                                    String stageName, String region, long connectedAt,
-                                    String body, String sourceIp, String userAgent,
-                                    Map<String, String> stageVariables, boolean isBase64Encoded) {
+    public String buildMessageEvent(ConnectionInfo connection, String routeKey, String body,
+                                    boolean isBase64Encoded, Map<String, String> stageVariables) {
         ObjectNode event = objectMapper.createObjectNode();
 
-        ObjectNode requestContext = buildRequestContext(connectionId, routeKey, "MESSAGE",
-                apiId, stageName, region, connectedAt, sourceIp, userAgent);
+        ObjectNode requestContext = buildRequestContext(connection, routeKey, "MESSAGE");
+        putAuthorizer(requestContext, connection.getAuthorizer());
         event.set("requestContext", requestContext);
 
         if (body != null) {
@@ -121,14 +111,11 @@ public class WebSocketProxyEventBuilder {
     /**
      * Build a DISCONNECT event.
      */
-    public String buildDisconnectEvent(String connectionId, String apiId, String stageName,
-                                       String region, long connectedAt,
-                                       String sourceIp, String userAgent,
-                                       Map<String, String> stageVariables) {
+    public String buildDisconnectEvent(ConnectionInfo connection, Map<String, String> stageVariables) {
         ObjectNode event = objectMapper.createObjectNode();
 
-        ObjectNode requestContext = buildRequestContext(connectionId, "$disconnect", "DISCONNECT",
-                apiId, stageName, region, connectedAt, sourceIp, userAgent);
+        ObjectNode requestContext = buildRequestContext(connection, "$disconnect", "DISCONNECT");
+        putAuthorizer(requestContext, connection.getAuthorizer());
         event.set("requestContext", requestContext);
 
         event.putNull("body");
@@ -145,16 +132,15 @@ public class WebSocketProxyEventBuilder {
     /**
      * Build a Lambda REQUEST authorizer event for $connect.
      */
-    public String buildAuthorizerEvent(String connectionId, String apiId, String stageName,
-                                       String region, long connectedAt,
+    public String buildAuthorizerEvent(ConnectionInfo connection,
                                        Map<String, List<String>> headers,
                                        Map<String, List<String>> queryParams,
-                                       String sourceIp, String userAgent,
                                        Map<String, String> stageVariables) {
         ObjectNode event = objectMapper.createObjectNode();
 
         event.put("type", "REQUEST");
-        event.put("methodArn", buildMethodArn(region, apiId, stageName));
+        event.put("methodArn", buildMethodArn(connection.getRegion(), connection.getApiId(),
+                connection.getStageName()));
 
         putHeaders(event, headers);
         putMultiValueHeaders(event, headers);
@@ -163,10 +149,10 @@ public class WebSocketProxyEventBuilder {
         putStageVariables(event, stageVariables);
 
         ObjectNode requestContext = objectMapper.createObjectNode();
-        requestContext.put("apiId", apiId);
-        requestContext.put("stage", stageName);
-        requestContext.put("connectionId", connectionId);
-        requestContext.put("domainName", buildDomainName(apiId, region));
+        requestContext.put("apiId", connection.getApiId());
+        requestContext.put("stage", connection.getStageName());
+        requestContext.put("connectionId", connection.getConnectionId());
+        requestContext.put("domainName", domainName(connection));
 
         String requestId = UUID.randomUUID().toString();
         requestContext.put("requestId", requestId);
@@ -175,9 +161,7 @@ public class WebSocketProxyEventBuilder {
         requestContext.put("requestTime", formatRequestTime(now));
         requestContext.put("requestTimeEpoch", now);
 
-        ObjectNode identity = requestContext.putObject("identity");
-        identity.put("sourceIp", sourceIp != null ? sourceIp : "127.0.0.1");
-        identity.put("userAgent", userAgent != null ? userAgent : "");
+        putIdentity(requestContext, connection);
 
         requestContext.put("eventType", "CONNECT");
 
@@ -190,35 +174,53 @@ public class WebSocketProxyEventBuilder {
         }
     }
 
-    private ObjectNode buildRequestContext(String connectionId, String routeKey, String eventType,
-                                           String apiId, String stageName, String region,
-                                           long connectedAt, String sourceIp, String userAgent) {
+    private ObjectNode buildRequestContext(ConnectionInfo connection, String routeKey, String eventType) {
         ObjectNode ctx = objectMapper.createObjectNode();
 
         ctx.put("routeKey", routeKey);
         ctx.put("eventType", eventType);
+        if ("MESSAGE".equals(eventType)) {
+            ctx.put("messageId", newId());
+        }
 
-        String extendedRequestId = UUID.randomUUID().toString();
-        ctx.put("extendedRequestId", extendedRequestId);
+        // AWS gives a WebSocket event one id as both its requestId and its extendedRequestId
+        String requestId = UUID.randomUUID().toString();
+        ctx.put("extendedRequestId", requestId);
 
         long now = System.currentTimeMillis();
         ctx.put("requestTime", formatRequestTime(now));
         ctx.put("messageDirection", "IN");
-        ctx.put("stage", stageName);
-        ctx.put("connectedAt", connectedAt);
+        ctx.put("stage", connection.getStageName());
+        ctx.put("connectedAt", connection.getConnectedAt());
         ctx.put("requestTimeEpoch", now);
 
-        ObjectNode identity = ctx.putObject("identity");
-        identity.put("sourceIp", sourceIp != null ? sourceIp : "127.0.0.1");
-        identity.put("userAgent", userAgent != null ? userAgent : "");
+        putIdentity(ctx, connection);
 
-        String requestId = UUID.randomUUID().toString();
         ctx.put("requestId", requestId);
-        ctx.put("domainName", buildDomainName(apiId, region));
-        ctx.put("connectionId", connectionId);
-        ctx.put("apiId", apiId);
+        ctx.put("domainName", domainName(connection));
+        ctx.put("connectionId", connection.getConnectionId());
+        ctx.put("apiId", connection.getApiId());
 
         return ctx;
+    }
+
+    private static void putIdentity(ObjectNode requestContext, ConnectionInfo connection) {
+        ObjectNode identity = requestContext.putObject("identity");
+        identity.put("sourceIp", connection.getSourceIp() != null ? connection.getSourceIp() : "127.0.0.1");
+        identity.put("userAgent", connection.getUserAgent() != null ? connection.getUserAgent() : "");
+    }
+
+    /**
+     * Sets {@code requestContext.authorizer}, what the connection's {@code $connect} authorizer returned, which AWS
+     * gives every event of the connection. Returns the node, or null when the connection has no authorizer.
+     */
+    private static ObjectNode putAuthorizer(ObjectNode requestContext, Map<String, String> authorizer) {
+        if (authorizer == null) {
+            return null;
+        }
+        ObjectNode node = requestContext.putObject("authorizer");
+        authorizer.forEach(node::put);
+        return node;
     }
 
     private void putHeaders(ObjectNode event, Map<String, List<String>> headers) {
@@ -288,8 +290,24 @@ public class WebSocketProxyEventBuilder {
         }
     }
 
-    private String buildDomainName(String apiId, String region) {
-        return AwsEndpoints.executeApiHost(apiId, region);
+    /**
+     * A new connection or message id: URL-safe base64 of 9 random bytes, 12 characters with no padding. AWS gives a
+     * connection's {@code connectionId} and each message's {@code messageId} in one shape, base64 of random bytes
+     * such as {@code "L0SM9cOFvHcCIhw="}.
+     */
+    static String newId() {
+        byte[] bytes = new byte[9];
+        ThreadLocalRandom.current().nextBytes(bytes);
+        return Base64Url.encode(bytes);
+    }
+
+    /**
+     * The event's {@code domainName}: the custom domain the connection came through, as AWS gives it, or else the
+     * API's execute-api host.
+     */
+    private static String domainName(ConnectionInfo connection) {
+        return connection.getDomainName() != null ? connection.getDomainName()
+                : AwsEndpoints.executeApiHost(connection.getApiId(), connection.getRegion());
     }
 
     String buildMethodArn(String region, String apiId, String stageName) {

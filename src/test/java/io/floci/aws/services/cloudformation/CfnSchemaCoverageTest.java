@@ -3,6 +3,8 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceProvisioner;
 import io.floci.aws.testing.MainSources;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -45,9 +47,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code cfn-schema-drift.yml}.
  *
  * <p>Not a parity assertion. Several rows are attributes Floci cannot set because it does not
- * emulate the underlying behaviour, and each carries the reason. The property rows start as
- * {@code accepted and ignored} unless the service docs already describe the omission, and only
- * shrink from there.
+ * emulate the underlying behaviour, and each carries the reason. The property rows are generated:
+ * {@code make cfn-property-gaps-sync} adds a row, as {@code accepted and ignored}, for each writable
+ * property the scan finds no read of, keeps the reason a row already has, and deletes the row of a
+ * property that is now read.
  *
  * <p>Known limit: a property counts as read when its name appears as a literal in a read call or in
  * a helper's arguments in the type's reachable code, so the scan can credit a property that is not
@@ -67,15 +70,18 @@ class CfnSchemaCoverageTest {
             Path.of("src/test/resources/cloudformation/getatt-attribute-gaps.tsv");
     private static final Path PROPERTY_GAPS =
             Path.of("src/main/resources/cloudformation/writable-property-gaps.tsv");
+    /** Set by {@code make cfn-property-gaps-sync}, which has this class write {@link #PROPERTY_GAPS}. */
+    private static final String SYNC_PROPERTY_GAPS = "cfn.property-gaps.sync";
+    private static final String DEFAULT_GAP_REASON = "accepted and ignored";
     private static final Path ROLLBACK_POLICY =
             Path.of("src/main/resources/cloudformation/rollback-policy.tsv");
-    private static final int UNCHECKED_ROLLBACK_POLICIES = 39;
+    private static final int UNCHECKED_ROLLBACK_POLICIES = 32;
     private static final Path REPLACEMENT_POLICY =
             Path.of("src/main/resources/cloudformation/replacement-policy.tsv");
     // These three counts only go down: a type moves to the engine, or its row is read.
-    private static final int PROVISIONER_ROWS = 84;
-    private static final int INLINE_ROWS = 20;
-    private static final int UNCHECKED_ROWS = 72;
+    private static final int PROVISIONER_ROWS = 34;
+    private static final int INLINE_ROWS = 19;
+    private static final int UNCHECKED_ROWS = 69;
     private static final Path CHANGE_EXEMPT =
             Path.of("src/test/resources/cloudformation/change-exempt.tsv");
     private static final Path SCHEMA_SURFACE =
@@ -135,29 +141,38 @@ class CfnSchemaCoverageTest {
             "static\\s+final\\s+(?:List|Set)<String>\\s+"
                     + "((?![A-Z0-9_]*(?:UNSUPPORTED|NOT_STORED))[A-Z][A-Z0-9_]*)\\s*=\\s*"
                     + "((?:List|Set)\\.of\\([^;]*\\))\\s*;");
+    /** {@code static final Map<String, String> DEFAULTS = Map.of("A", "1", ...);}, whose keys are names. */
+    private static final Pattern NAME_MAP_CONSTANT = Pattern.compile(
+            "static\\s+final\\s+Map<String, String>\\s+([A-Z][A-Z0-9_]*)\\s*=\\s*Map\\.of\\(([^;]*)\\)\\s*;");
+    private static final Pattern MAP_ENTRY = Pattern.compile("(\"\\w+\")\\s*,\\s*\"[^\"]*\"");
     /**
      * Properties read by a helper class outside the provisioner source, credited to every type whose
      * reachable code calls the helper. Explicit on purpose: a row must never say "read elsewhere".
-     * {@code OpenApiDocuments.resolve} reads {@code Body} and {@code BodyS3Location}.
+     * {@code OpenApiDocuments.resolve} reads {@code Body} and {@code BodyS3Location}, and
+     * {@code ProvisionContext.resolvePolicyDocument} reads {@code PolicyDocument}. The Amazon MWAA API's
+     * {@code CreateEnvironmentRequest} reads the create-only settings, which no update sends.
      */
     private static final Map<String, Set<String>> HELPER_READS = Map.of(
-            "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"));
+            "CreateEnvironmentRequest.class", Set.of("KmsKey", "EndpointManagement"),
+            "OpenApiDocuments.resolve(", Set.of("Body", "BodyS3Location"),
+            "ctx.resolvePolicyDocument(", Set.of("PolicyDocument"));
     /**
      * Calls that hand the whole resolved property object to the service request, so every writable
      * property of the type counts as read without a name appearing in the source. Explicit, one entry
-     * per helper: {@code camelisedProperties} (AppSync), {@code CfnApiShapeConverter} over the resolved node
+     * per helper: {@code camelisedProperties} (AppSync), {@code ApiShapeConverter} over the resolved node
      * (CodeBuild, CodePipeline), {@code jsonObjectToMap} over it (Cognito user pool), {@code
      * toCamelCase} over it (Lambda web), {@code requestBody} (IoT domain configuration), {@code
-     * request} (EventBridge V2).
+     * request} (EventBridge V2, Amplify, Amplify UI Builder, API Gateway documentation).
      */
     private static final Set<String> WHOLESALE_CALLS = Set.of(
             "camelisedProperties(props, ctx)",
-            "CfnApiShapeConverter.convert(ctx.engine().resolveNode(props)",
+            "ApiShapeConverter.convert(ctx.engine().resolveNode(props)",
             "jsonObjectToMap(ctx.engine().resolveNode(props))",
             "toCamelCase(ctx.engine().resolveNodeOmittingNoValue(props)",
             "toCamelCase(resolved,",
             "requestBody(props, ctx)",
-            "request(props, ctx)");
+            "request(props, ctx)",
+            "request(type, props, ctx)");
     private static final String ALL_PROPERTIES = "*";
     /**
      * The call that makes an arm decide what a dropped property means, see {@code drop-policy.tsv}:
@@ -298,16 +313,42 @@ class CfnSchemaCoverageTest {
     }
 
     @Test
+    @EnabledIfSystemProperty(named = SYNC_PROPERTY_GAPS, matches = "true")
+    void syncPropertyGaps() throws IOException {
+        Files.writeString(PROPERTY_GAPS, generatedPropertyGaps(recordedPropertyGaps(), actualPropertyGaps()));
+    }
+
+    @Test
+    @DisabledIfSystemProperty(named = SYNC_PROPERTY_GAPS, matches = "true")
+    void thePropertyGapsFileIsAsGenerated() throws IOException {
+        assertEquals(generatedPropertyGaps(recordedPropertyGaps(), actualPropertyGaps()),
+                Files.readString(PROPERTY_GAPS), "run 'make cfn-property-gaps-sync' and commit the result");
+    }
+
+    @Test
+    void aGeneratedGapKeepsItsReasonAndANewOneGetsTheDefault() {
+        Map<String, String> recorded = Map.of("AWS::Test::Thing\tKept", "rejected with a ValidationError",
+                "AWS::Test::Thing\tNowRead", DEFAULT_GAP_REASON);
+        Map<String, String> actual = Map.of("AWS::Test::Thing\tKept", "", "AWS::Test::Thing\tAdded", "");
+
+        assertEquals("AWS::Test::Thing\tAdded\taccepted and ignored\n"
+                + "AWS::Test::Thing\tKept\trejected with a ValidationError\n", generatedPropertyGaps(recorded, actual));
+    }
+
+    @Test
+    @DisabledIfSystemProperty(named = SYNC_PROPERTY_GAPS, matches = "true")
     void recordedPropertyGapsMatchWhatTheProvisionersActuallyRead() {
         assertSameLines(render(recordedPropertyGaps()), render(actualPropertyGaps()),
                 "The set of ignored writable schema properties changed.",
                 "(a provisioner stopped reading a declared property, or a new type arrived with one "
-                        + "it ignores): read it, or add a row with a reason to " + PROPERTY_GAPS,
-                "(now read): delete their rows from " + PROPERTY_GAPS);
+                        + "it ignores): read it, or run 'make cfn-property-gaps-sync' to add its row to "
+                        + PROPERTY_GAPS,
+                "(now read): run 'make cfn-property-gaps-sync' to delete their rows from " + PROPERTY_GAPS);
     }
 
     /** A property a provisioner now reads must lose its row rather than keep claiming to be ignored. */
     @Test
+    @DisabledIfSystemProperty(named = SYNC_PROPERTY_GAPS, matches = "true")
     void everyRecordedPropertyGapIsStillReal() {
         Map<String, String> actual = actualPropertyGaps();
         List<String> stale = recordedPropertyGaps().keySet().stream()
@@ -579,6 +620,16 @@ class CfnSchemaCoverageTest {
             }
         }
         return gaps;
+    }
+
+    /**
+     * {@link #PROPERTY_GAPS} as the schemas and the sources give it: a row for each writable property no
+     * provisioner reads, with the reason it already has or {@link #DEFAULT_GAP_REASON}.
+     */
+    private static String generatedPropertyGaps(Map<String, String> recorded, Map<String, String> actual) {
+        return actual.keySet().stream().sorted()
+                .map(gap -> gap + "\t" + recorded.getOrDefault(gap, DEFAULT_GAP_REASON) + "\n")
+                .collect(Collectors.joining());
     }
 
     /** "AWS::EC2::Subnet\tTags" for each row of {@code drop-policy.tsv}. */
@@ -881,6 +932,13 @@ class CfnSchemaCoverageTest {
         while (list.find()) {
             inlined = inlined.replaceAll("(?<![\\w\"])" + list.group(1) + "(?![\\w\"])",
                     Matcher.quoteReplacement(list.group(2)));
+        }
+        Matcher map = NAME_MAP_CONSTANT.matcher(source);
+        while (map.find()) {
+            String names = MAP_ENTRY.matcher(map.group(2)).results().map(entry -> entry.group(1))
+                    .collect(Collectors.joining(", ", "List.of(", ")"));
+            inlined = inlined.replaceAll("(?<![\\w\"])" + map.group(1) + "\\.keySet\\(\\)",
+                    Matcher.quoteReplacement(names));
         }
         return inlined;
     }

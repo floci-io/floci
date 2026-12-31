@@ -25,10 +25,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A condition on {@code aws:ResourceTag} reads the tags CloudWatch keeps on an alarm and a dashboard, the types the
- * request-resources table gives resource-tag keys: a caller allowed {@code cloudwatch:DeleteAlarms} and
- * {@code cloudwatch:GetDashboard} only on resources tagged {@code team=blue} acts on the blue one and is refused the
- * red one.
+ * A condition on {@code aws:ResourceTag} reads the tags CloudWatch keeps on an alarm, a dashboard and a Contributor
+ * Insights rule, types the request-resources table gives resource-tag keys: a caller allowed
+ * {@code cloudwatch:DeleteAlarms}, {@code cloudwatch:GetDashboard} and {@code cloudwatch:DisableInsightRules} only on
+ * resources tagged {@code team=blue} acts on the blue one and is refused the red one.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -96,6 +96,30 @@ class CloudWatchResourceTagIamIntegrationTest {
         try (CloudWatchClient caller = blueOnly("cloudwatch:GetDashboard")) {
             denied(() -> caller.getDashboard(r -> r.dashboardName(red)));
             assertEquals(blue, caller.getDashboard(r -> r.dashboardName(blue)).dashboardName());
+        }
+    }
+
+    @Test
+    void anInsightRuleIsCheckedWithItsTags() {
+        String blue = "blue-" + suffix();
+        String red = "red-" + suffix();
+        try (CloudWatchClient admin = admin()) {
+            for (String[] rule : new String[][] {{blue, "blue"}, {red, "red"}}) {
+                cleanup.register(() -> {
+                    try (CloudWatchClient owner = admin()) {
+                        owner.deleteInsightRules(r -> r.ruleNames(rule[0]));
+                    }
+                });
+                admin.putInsightRule(r -> r.ruleName(rule[0]).tags(t -> t.key("team").value(rule[1]))
+                        .ruleDefinition("""
+                                {"Schema":{"Name":"CloudWatchLogRule","Version":1},"LogFormat":"JSON",
+                                 "LogGroupNames":["/app"],"Contribution":{"Keys":["$.ip"],"Filters":[]},
+                                 "AggregateOn":"Count"}"""));
+            }
+        }
+        try (CloudWatchClient caller = blueOnly("cloudwatch:DisableInsightRules")) {
+            denied(() -> caller.disableInsightRules(r -> r.ruleNames(red)));
+            assertTrue(caller.disableInsightRules(r -> r.ruleNames(blue)).failures().isEmpty());
         }
     }
 

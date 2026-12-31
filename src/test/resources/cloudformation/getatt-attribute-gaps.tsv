@@ -1,4 +1,3 @@
-AWS::AppConfig::ConfigurationProfile	KmsKeyArn	Floci's AppConfig keeps no KMS key on a profile, so KmsKeyIdentifier is accepted and not stored
 AWS::BedrockAgentCore::Runtime	WorkloadIdentityDetails	the dotted WorkloadIdentityDetails.WorkloadIdentityArn is set instead, the form AWS's GetAtt exposes for the nested object
 AWS::CloudFront::DistributionTenant	DomainResults	a list of objects, which attributes as Floci keeps them (text) cannot hold; the tenant's domains read back through GetDistributionTenant
 AWS::CodePipeline::CustomActionType	Id	schema gives no description; the custom action has no separate id in Floci
@@ -22,6 +21,7 @@ AWS::Lambda::MicrovmImage	UpdatedAt	microvm image lifecycle fields are not track
 AWS::Lambda::NetworkConnector	State	network connector state is not modelled
 AWS::Lambda::Permission	Id	schema gives no description and AWS's value is unclear; the physical id is a composite functionName|statementId
 AWS::Logs::LogGroup	LogGroupArn	added to AWS's schema next to Arn; not set yet, closable by setting the same ARN Arn already gives
+AWS::MWAA::Environment	CeleryExecutorQueue	Floci runs every task in one container with LocalExecutor, so there is no Celery queue
 AWS::Pipes::Pipe	CreationTime	pipe lifecycle timestamps are not tracked
 AWS::Pipes::Pipe	CurrentState	pipe state transitions are not modelled
 AWS::Pipes::Pipe	LastModifiedTime	pipe lifecycle timestamps are not tracked

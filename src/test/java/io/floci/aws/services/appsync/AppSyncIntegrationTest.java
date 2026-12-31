@@ -1,8 +1,10 @@
 package io.floci.aws.services.appsync;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.appsync.graphql.SchemaRegistry;
 import io.floci.aws.services.appsync.model.SchemaCreationStatus;
 import io.floci.aws.services.appsync.model.SchemaCreationStatusType;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.core.storage.StorageBackend;
@@ -14,18 +16,35 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.appsync.AppSyncClient;
+import software.amazon.awssdk.services.appsync.model.AuthenticationType;
+import software.amazon.awssdk.services.appsync.model.BadRequestException;
+import software.amazon.awssdk.services.appsync.model.GetTypeResponse;
+import software.amazon.awssdk.services.appsync.model.ListTypesResponse;
+import software.amazon.awssdk.services.appsync.model.NotFoundException;
+import software.amazon.awssdk.services.appsync.model.Type;
+import software.amazon.awssdk.services.appsync.model.TypeDefinitionFormat;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.function.BiConsumer;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Runs against the real GraphQL sidecar image, started by {@link GraphqlSidecarManager}:
@@ -42,6 +61,9 @@ class AppSyncIntegrationTest {
 
     @Inject
     StorageBackend<String, SchemaCreationStatus> schemaStatusStore;
+
+    @Inject
+    SchemaRegistry schemaRegistry;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -199,6 +221,25 @@ class AppSyncIntegrationTest {
             .statusCode(200)
             .body("status", equalTo("PROCESSING"));
         assertTerminalStatus(apiId, "SUCCESS");
+    }
+
+    @Test
+    void schemaCreationAcceptsCognitoDirectiveOnInputObject() {
+        String schema = """
+                input BookFilter @aws_cognito_user_pools { author: String }
+                type Query { books(filter: BookFilter): [String] @aws_cognito_user_pools }
+                """;
+        try (AppSyncClient client = AwsTestClients.create(AppSyncClient.builder(), "test", Region.US_EAST_1)) {
+            String id = client.createGraphqlApi(r -> r.name("input-" + UUID.randomUUID())
+                    .authenticationType(AuthenticationType.API_KEY)).graphqlApi().apiId();
+            try {
+                client.startSchemaCreation(r -> r.apiId(id).definition(SdkBytes.fromUtf8String(schema)));
+                Map<String, Object> result = awaitSchemaTerminal(id);
+                assertThat((String) result.get("details"), result.get("status"), equalTo("SUCCESS"));
+            } finally {
+                client.deleteGraphqlApi(r -> r.apiId(id));
+            }
+        }
     }
 
     @Test
@@ -391,8 +432,8 @@ class AppSyncIntegrationTest {
             .contentType("application/json")
             .body("""
                 {
-                  "name": "Query",
-                  "definition": "type Query { hello: String, getItem(id: ID!): Item }",
+                  "name": "Greeting",
+                  "definition": "type Greeting { hello: String, getItem(id: ID!): String }",
                   "format": "SDL"
                 }
                 """)
@@ -400,7 +441,7 @@ class AppSyncIntegrationTest {
             .post("/v1/apis/" + apiId + "/types")
         .then()
             .statusCode(200)
-            .body("type.name", equalTo("Query"))
+            .body("type.name", equalTo("Greeting"))
             .body("type.definition", containsString("hello"));
     }
 
@@ -476,7 +517,7 @@ class AppSyncIntegrationTest {
         .then()
             .statusCode(404)
             .body("__type", equalTo("NotFoundException"))
-            .body("message", containsString("Type not found:"));
+            .body("message", equalTo("Type not found."));
     }
 
     // ── Resolvers ────────────────────────────────────────────────────────────
@@ -1044,7 +1085,7 @@ class AppSyncIntegrationTest {
         .then()
             .statusCode(404)
             .body("__type", equalTo("NotFoundException"))
-            .body("message", containsString("Type not found:"));
+            .body("message", equalTo("Type not found."));
     }
 
     // ── Delete Standalone ──────────────────────────────────────────────────
@@ -1184,7 +1225,7 @@ class AppSyncIntegrationTest {
         .then()
             .statusCode(404)
             .body("__type", equalTo("NotFoundException"))
-            .body("message", containsString("Type not found:"));
+            .body("message", equalTo("Type not found."));
     }
 
     @Test
@@ -4079,11 +4120,231 @@ class AppSyncIntegrationTest {
         .then()
             .statusCode(404)
             .body("__type", equalTo("NotFoundException"))
-            .body("message", containsString("Type not found:"));
+            .body("message", equalTo("Type not found."));
     }
 
     /** The tag route of a resource, its ARN encoded as an SDK sends it. */
     private static String tagsPath(String arn) {
         return "/v1/tags/" + URLEncoder.encode(arn, StandardCharsets.UTF_8);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = TypeDefinitionFormat.class, names = {"SDL", "JSON"})
+    void schemaTypes(TypeDefinitionFormat format) {
+        String book = "type Book { title: String! }";
+        String query = "type Query { book: Book }";
+        withSchema(query + " " + book, (client, id) -> {
+            ListTypesResponse first = client.listTypes(r -> r.apiId(id).format(format).maxResults(1));
+            assertAll(() -> assertEquals(1, first.types().size()),
+                    () -> assertNotNull(first.nextToken()),
+                    () -> assertEquals("Query", client.getType(r -> r.apiId(id).typeName("Query").format(format))
+                            .type().name()));
+            ListTypesResponse last = client.listTypes(r -> r.apiId(id).format(format).nextToken(first.nextToken()));
+            assertNull(last.nextToken());
+            assertEquals(1, last.types().size());
+            List<Type> types = List.of(first.types().getFirst(), last.types().getFirst());
+            assertThat(types.stream().map(Type::name).toList(), containsInAnyOrder("Query", "Book"));
+            for (Type type : types) {
+                assertEquals(format, type.format());
+                assertEquals(type, client.getType(r -> r.apiId(id).typeName(type.name()).format(format)).type());
+                if (format == TypeDefinitionFormat.SDL) {
+                    assertEquals(type.name().equals("Book") ? "type Book\n\n{\ntitle: String!\n\n}\n"
+                            : "type Query\n\n{\nbook: Book\n\n}\n", type.definition());
+                } else {
+                    assertEquals(type.name().equals("Book") ? "title" : "book",
+                            JacksonConfig.jsonMapper().readTree(type.definition()).at("/fields/0/name").asString());
+                }
+            }
+
+            BadRequestException duplicate = assertThrows(BadRequestException.class, () -> client.createType(
+                    r -> r.apiId(id).format("SDL").definition("type Book { isbn: ID! }")));
+            assertEquals(400, duplicate.statusCode());
+            assertEquals("Type with name Book already exists.", duplicate.awsErrorDetails().errorMessage());
+            assertEquals(types, client.listTypes(r -> r.apiId(id).format(format)).types());
+
+            String authorSdl = "type Author\n\n{\nid: ID!\n\n}\n";
+            Type added = client.createType(r -> r.apiId(id).format("SDL").definition(authorSdl)).type();
+            Type author = client.getType(r -> r.apiId(id).typeName(added.name()).format("SDL")).type();
+            assertEquals(added, author);
+            assertEquals(authorSdl, author.definition());
+            assertThat(client.listTypes(r -> r.apiId(id).format("SDL")).types(), containsInAnyOrder(author,
+                    client.getType(r -> r.apiId(id).typeName("Query").format("SDL")).type(),
+                    client.getType(r -> r.apiId(id).typeName("Book").format("SDL")).type()));
+            client.deleteType(r -> r.apiId(id).typeName("Author"));
+
+            client.startSchemaCreation(r -> r.apiId(id).definition(SdkBytes.fromUtf8String("type Query {")));
+            assertTerminalStatus(id, "FAILED");
+            assertEquals(types, client.listTypes(r -> r.apiId(id).format(format)).types());
+
+            client.startSchemaCreation(r -> r.apiId(id).definition(SdkBytes.fromUtf8String("type Query { count: Int }")));
+            assertTerminalStatus(id, "SUCCESS");
+            assertEquals(List.of("Query"), client.listTypes(r -> r.apiId(id).format(format)).types()
+                    .stream().map(Type::name).toList());
+            NotFoundException missing = assertThrows(NotFoundException.class,
+                    () -> client.getType(r -> r.apiId(id).typeName("Book").format(format)));
+            assertEquals(404, missing.statusCode());
+            assertEquals("Type not found.", missing.awsErrorDetails().errorMessage());
+        });
+    }
+
+    @Test
+    void schemaTypesKeepDescriptionsAndNestedAndDeprecatedMembers() {
+        String query = "\"Forecast data\" type Query { readings(old: Int @deprecated, filter: Filter): [[Float!]!]! }";
+        String input = "input Filter { legacy: String @deprecated current: Unit } "
+                + "enum Unit { FAHRENHEIT @deprecated(reason: \"use metric\") CELSIUS }";
+        withSchema(query + " " + input, (client, id) -> {
+            Type root = client.getType(r -> r.apiId(id).format(TypeDefinitionFormat.SDL).typeName("Query")).type();
+            JsonNode field = JacksonConfig.jsonMapper().readTree(client.getType(r -> r.apiId(id)
+                    .format(TypeDefinitionFormat.JSON).typeName("Query")).type().definition()).at("/fields/0");
+            JsonNode filter = JacksonConfig.jsonMapper().readTree(client.getType(r -> r.apiId(id)
+                    .format(TypeDefinitionFormat.JSON).typeName("Filter")).type().definition());
+            JsonNode unit = JacksonConfig.jsonMapper().readTree(client.getType(r -> r.apiId(id)
+                    .format(TypeDefinitionFormat.JSON).typeName("Unit")).type().definition());
+            assertAll(() -> assertEquals("\"Forecast data\"\ntype Query\n\n{\n"
+                            + "readings(old: Int @deprecated, filter: Filter): [[Float!]!]!\n\n}\n", root.definition()),
+                    () -> assertEquals("Float", field.at("/type/ofType/ofType/ofType/ofType/ofType/name").asString()),
+                    () -> assertEquals(2, field.path("args").size()),
+                    () -> assertEquals(2, filter.path("inputFields").size()),
+                    () -> assertEquals(0, unit.required("directives").size()),
+                    () -> assertEquals("FAHRENHEIT", unit.at("/enumValues/0/name").asString()),
+                    () -> assertEquals("deprecated", unit.at("/enumValues/0/directives/0/name").asString()),
+                    () -> assertEquals("CELSIUS", unit.at("/enumValues/1/name").asString()),
+                    () -> assertEquals(0, unit.at("/enumValues/1").required("directives").size()));
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"XML", "YAML", "SDL", "JSON"})
+    void typeReadsEchoTheFormatAndReturnTheSameDefinition(String format) {
+        String sdl = "type Query @aws_api_key { article(id: ID): Article @aws_iam } type Article{key:ID!}";
+        withSchema(sdl, (client, id) -> {
+            GetTypeResponse get = client.getType(r -> r.apiId(id).typeName("Article").format(format));
+            ListTypesResponse list = client.listTypes(r -> r.apiId(id).format(format));
+            assertEquals(200, get.sdkHttpResponse().statusCode());
+            assertEquals(200, list.sdkHttpResponse().statusCode());
+            assertEquals(format, get.type().formatAsString());
+            assertEquals(2, list.types().size());
+            assertTrue(list.types().contains(get.type()));
+            assertTrue(list.types().stream().allMatch(type -> format.equals(type.formatAsString())));
+            if ("JSON".equals(format)) {
+                JsonNode root = JacksonConfig.jsonMapper().readTree(list.types().stream()
+                        .filter(type -> type.name().equals("Query")).findFirst().orElseThrow().definition());
+                assertEquals("aws_api_key", root.at("/directives/0/name").asString());
+                assertEquals("aws_iam", root.at("/fields/0/directives/0/name").asString());
+                assertEquals(JacksonConfig.jsonMapper().readTree("{\"name\":\"Article\"}"),
+                        root.at("/fields/0/type"));
+                assertEquals(JacksonConfig.jsonMapper().readTree("""
+                        {"name":"Article","kind":"OBJECT","fields":[
+                          {"name":"key","type":{"kind":"NON_NULL","ofType":{"name":"ID"}},
+                           "args":[],"directives":[],"isDeprecated":false}
+                        ],"interfaces":[],"directives":[]}
+                        """), JacksonConfig.jsonMapper().readTree(get.type().definition()));
+            } else {
+                assertEquals("type Article\n\n{\nkey: ID!\n\n}\n", get.type().definition());
+            }
+        });
+    }
+
+    @Test
+    void schemaTypesPrintDescriptionsWithTheirMembers() {
+        withSchema("type Query { \"First\" first: String \"Next\" next: Season } "
+                + "enum Season { \"Cold\" WINTER \"Warm\" SUMMER }", (client, id) -> {
+            assertAll(() -> assertEquals("type Query\n\n{\n\"First\"\nfirst: String\n\n\"Next\"\nnext: Season\n\n}\n",
+                            client.getType(r -> r.apiId(id).typeName("Query").format("SDL")).type().definition()),
+                    () -> assertEquals("enum Season\n\n{\n\"Cold\"\nWINTER\n\n\"Warm\"\nSUMMER\n\n}\n",
+                            client.getType(r -> r.apiId(id).typeName("Season").format("SDL")).type().definition()));
+        });
+    }
+
+    @Test
+    void schemaTypesUpdateAndDeleteChangeTheActiveSchema() {
+        String query = "type Query { ping: Boolean }";
+        withSchema(query + " type Entry { old: ID } extend type Entry { extra: Int }", (client, id) -> {
+            BadRequestException empty = assertThrows(BadRequestException.class, () -> client.updateType(
+                    r -> r.apiId(id).typeName("Entry").format("SDL").definition("")));
+            assertEquals(400, empty.statusCode());
+            assertEquals("A type definition is required", empty.awsErrorDetails().errorMessage());
+            String replacement = "type Entry { current: String }";
+            client.updateType(r -> r.apiId(id).typeName("Entry").format("SDL").definition(replacement));
+            assertEquals(query + " " + replacement, client.getIntrospectionSchema(
+                    r -> r.apiId(id).format("SDL")).schema().asUtf8String().strip());
+            assertEquals(query + " " + replacement, schemaRegistry.getSdl(id).orElseThrow().strip());
+            JsonNode fields = JacksonConfig.jsonMapper().readTree(client.getType(
+                    r -> r.apiId(id).typeName("Entry").format("JSON")).type().definition()).required("fields");
+            assertEquals(1, fields.size());
+            assertEquals("current", fields.at("/0/name").asString());
+            client.deleteType(r -> r.apiId(id).typeName("Entry"));
+            assertEquals(query, client.getIntrospectionSchema(r -> r.apiId(id).format("SDL")).schema().asUtf8String().strip());
+            assertEquals(query, schemaRegistry.getSdl(id).orElseThrow().strip());
+            assertEquals(List.of("Query"), client.listTypes(r -> r.apiId(id).format("JSON")).types()
+                    .stream().map(Type::name).toList());
+        });
+    }
+
+    @Test
+    void schemaTypesRejectCreatingSeveralTypesInOneRequest() {
+        String sdl = "type Query { ping: Boolean }";
+        withSchema(sdl, (client, id) -> {
+            BadRequestException refused = assertThrows(BadRequestException.class, () -> client.createType(
+                    r -> r.apiId(id).format("SDL").definition("type Entry { key: ID } type Extra { id: ID }")));
+            assertEquals(400, refused.statusCode());
+            assertEquals("The request is not well formed.", refused.awsErrorDetails().errorMessage());
+            assertEquals(sdl, schemaRegistry.getSdl(id).orElseThrow());
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"type Alternate { key: ID }", "type Entry { key: ID } type Extra { id: ID }"})
+    void schemaTypesRequireTheRequestedDeclaration(String definition) {
+        String sdl = "type Query { ping: Boolean } type Entry { original: ID }";
+        withSchema(sdl, (client, id) -> {
+            BadRequestException refused = assertThrows(BadRequestException.class, () -> client.updateType(
+                    r -> r.apiId(id).typeName("Entry").format("SDL").definition(definition)));
+            assertEquals(400, refused.statusCode());
+            assertEquals("The request is not well formed.", refused.awsErrorDetails().errorMessage());
+            assertEquals(sdl, client.getIntrospectionSchema(r -> r.apiId(id).format("SDL")).schema().asUtf8String());
+            assertEquals(sdl, schemaRegistry.getSdl(id).orElseThrow());
+            assertEquals("type Entry\n\n{\noriginal: ID\n\n}\n",
+                    client.getType(r -> r.apiId(id).typeName("Entry").format("SDL")).type().definition());
+        });
+    }
+
+    @Test
+    void schemaTypesKeepTheActiveSchemaWhenAMutationFails() {
+        String sdl = "type Query { record: Record } type Record { key: ID }";
+        withSchema(sdl, (client, id) -> {
+            assertThrows(BadRequestException.class, () -> client.deleteType(r -> r.apiId(id).typeName("Record")));
+            assertThrows(BadRequestException.class, () -> client.updateType(r -> r.apiId(id).typeName("Record")
+                    .format("SDL").definition("type Record { broken: }")));
+            assertEquals(sdl, client.getIntrospectionSchema(r -> r.apiId(id).format("SDL")).schema().asUtf8String());
+            assertEquals(sdl, schemaRegistry.getSdl(id).orElseThrow());
+        });
+    }
+
+    @Test
+    void schemaTypesRejectMissingMutations() {
+        withSchema("type Query { ping: Boolean }", (client, id) -> {
+            NotFoundException update = assertThrows(NotFoundException.class, () -> client.updateType(
+                    r -> r.apiId(id).typeName("Absent").format("SDL").definition("type Absent { id: ID }")));
+            NotFoundException delete = assertThrows(NotFoundException.class,
+                    () -> client.deleteType(r -> r.apiId(id).typeName("Absent")));
+            assertAll(() -> assertEquals(404, update.statusCode()), () -> assertEquals(404, delete.statusCode()),
+                    () -> assertEquals("Type not found.", update.awsErrorDetails().errorMessage()),
+                    () -> assertEquals("Type not found.", delete.awsErrorDetails().errorMessage()));
+        });
+    }
+
+    private void withSchema(String sdl, BiConsumer<AppSyncClient, String> test) {
+        try (AppSyncClient client = AwsTestClients.create(AppSyncClient.builder(), "test", Region.US_EAST_1)) {
+            String id = client.createGraphqlApi(r -> r.name("schema-types-" + UUID.randomUUID())
+                    .authenticationType(AuthenticationType.API_KEY)).graphqlApi().apiId();
+            try {
+                client.startSchemaCreation(r -> r.apiId(id).definition(SdkBytes.fromUtf8String(sdl)));
+                assertTerminalStatus(id, "SUCCESS");
+                test.accept(client, id);
+            } finally {
+                client.deleteGraphqlApi(r -> r.apiId(id));
+            }
+        }
     }
 }

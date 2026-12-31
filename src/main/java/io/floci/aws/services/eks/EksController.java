@@ -142,8 +142,28 @@ public class EksController {
     @DELETE
     @Path("/clusters/{name}")
     public Response deleteCluster(@PathParam("name") String name) {
+        // Read before the delete: stopping the node forgets what tells whether port 443 served it.
+        String named = endpointNameBeforeDelete(name);
         Cluster cluster = eksService.deleteClusterInRequestRegion(name);
-        return Response.ok(Map.of("cluster", toClusterResponse(cluster))).build();
+        return Response.ok(Map.of("cluster", toClusterResponse(cluster, named))).build();
+    }
+
+    /**
+     * The endpoint name every caller is given for the cluster about to be deleted ({@link #endpointNameForEveryCaller});
+     * null when it is given none, or when the cluster can't be read.
+     */
+    private String endpointNameBeforeDelete(String name) {
+        try {
+            return endpointNameForEveryCaller(eksService.requireClusterInRequestRegion(name));
+        } catch (AwsException expected) {
+            // The delete looks the cluster up again and reports the same error, so no name is needed here.
+            return null;
+        }
+    }
+
+    /** The endpoint name every caller is given ({@link EksClusterManager#endpointNameForEveryCaller}), or null. */
+    private String endpointNameForEveryCaller(Cluster cluster) {
+        return clusterManager == null ? null : clusterManager.endpointNameForEveryCaller(cluster).orElse(null);
     }
 
     /**
@@ -170,8 +190,14 @@ public class EksController {
      * causes Jackson to omit the property due to @JsonInclude(NON_DEFAULT).
      */
     private Cluster toClusterResponse(Cluster stored) {
+        return toClusterResponse(stored, stored == null ? null : endpointNameForEveryCaller(stored));
+    }
+
+    /** As above; {@code named} is the endpoint name every caller is given, or null for none. */
+    private Cluster toClusterResponse(Cluster stored, String named) {
         Cluster cluster = stored == null ? null : EksService.withReportedDefaults(stored);
-        String reported = cluster == null || EksService.privateEndpoint(cluster).isEmpty()
+        String reported = named != null ? named
+                : cluster == null || EksService.privateEndpoint(cluster).isEmpty()
                 || clusterManager == null || !clusterManager.privateEndpointResolves() ? null
                 : reportedEndpoint(cluster);
         if (cluster != null && reported != null && !Objects.equals(cluster.getEndpoint(), reported)) {
@@ -184,7 +210,8 @@ public class EksController {
                 && cluster.getClusterArgs() == null && cluster.getDefaultStorageClass() == null
                 && cluster.getJoinedInstanceIds() == null && cluster.getDockerNameRegion() == null
                 && cluster.getCreateRequest() == null && cluster.getClientRequestToken() == null
-                && cluster.getCreatedWithAutoModeCompute() == null)) {
+                && cluster.getCreatedWithAutoModeCompute() == null && cluster.getCreatorPrincipalArn() == null
+                && cluster.getCreatorPrincipalId() == null)) {
             return cluster;
         }
         Cluster response = cluster.copy();
@@ -200,6 +227,8 @@ public class EksController {
         response.setCreateRequest(null);
         response.setClientRequestToken(null);
         response.setCreatedWithAutoModeCompute(null);
+        response.setCreatorPrincipalArn(null);
+        response.setCreatorPrincipalId(null);
         return response;
     }
 
@@ -391,6 +420,10 @@ public class EksController {
         if (isPodIdentityAgent(addon)) {
             clusterManager.podIdentityAgentChanged(cluster);
         }
+        if (isVpcCni(addon) && clusterManager.vpcCniChanged(cluster)) {
+            // As on AWS: CREATING until the node serves the ENIConfig kind; DescribeAddon, which clients poll, moves it
+            addon = addons.transition(cluster, addon.addonName(), "ACTIVE", "CREATING").orElse(addon);
+        }
         return Response.ok(Map.of("addon", addon)).build();
     }
 
@@ -413,6 +446,9 @@ public class EksController {
                                   @PathParam("addonName") String addonName) {
         Cluster cluster = eksService.requireClusterInRequestRegion(name);
         Addon addon = addons.describe(cluster, addonName);
+        if (isVpcCni(addon) && "CREATING".equals(addon.status()) && clusterManager.vpcCniKindServed(cluster)) {
+            addon = addons.transition(cluster, addon.addonName(), "CREATING", "ACTIVE").orElse(addon);
+        }
         return Response.ok(Map.of("addon", addon)).build();
     }
 
@@ -541,6 +577,9 @@ public class EksController {
         if (isPodIdentityAgent(addon) && !Boolean.TRUE.equals(preserve)) {
             clusterManager.podIdentityAgentChanged(cluster);
         }
+        if (isVpcCni(addon) && !Boolean.TRUE.equals(preserve)) {
+            clusterManager.vpcCniChanged(cluster);
+        }
         return Response.ok(Map.of("addon", addon)).build();
     }
 
@@ -626,7 +665,15 @@ public class EksController {
         return Response.ok(Map.of("association", association)).build();
     }
 
+    private static boolean isVpcCni(Addon addon) {
+        return isAddon(addon, EksClusterManager.VPC_CNI_ADDON);
+    }
+
     private static boolean isPodIdentityAgent(Addon addon) {
-        return EksPodIdentityWebhook.POD_IDENTITY_ADDON.equalsIgnoreCase(addon.addonName());
+        return isAddon(addon, EksPodIdentityWebhook.POD_IDENTITY_ADDON);
+    }
+
+    private static boolean isAddon(Addon addon, String name) {
+        return name.equalsIgnoreCase(addon.addonName());
     }
 }

@@ -24,6 +24,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +35,7 @@ import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -212,8 +214,28 @@ class TaskPermissionsTest {
     @ParameterizedTest
     @ValueSource(strings = {"{}", "{\"TableName\":\" \"}", "{\"TableName\":{}}"})
     void anOptimizedDynamoDbTaskNamingNoTableNeedsNoPermission(String request) throws Exception {
-        assertEquals(TaskPermissions.accessDenied("DynamoDB.", List.of()),
+        assertEquals(TaskPermissions.accessDenied("DynamoDB.", List.of()).madeAs("dynamodb:PutItem"),
                 TaskPermissions.of(integration("dynamodb:putItem"), json(request), machine("aws")).orElseThrow());
+    }
+
+    /**
+     * A DynamoDB task is the operation it calls, whose requests DynamoDB makes as the role on what its tables hold
+     * the role needs as well.
+     */
+    @ParameterizedTest
+    @CsvSource({"dynamodb:getItem,{\"TableName\":\"orders\"},dynamodb:GetItem",
+            "aws-sdk:dynamodb:getItem,{\"TableName\":\"orders\"},dynamodb:GetItem",
+            "aws-sdk:dynamodb:batchGetItem,{\"RequestItems\":{\"orders\":{}}},dynamodb:BatchGetItem",
+            "aws-sdk:dynamodb:transactWriteItems,{\"TransactItems\":[]},dynamodb:TransactWriteItems"})
+    void aDynamoDbTaskIsTheOperationItCalls(String integration, String request, String operation) throws Exception {
+        assertEquals(operation, TaskPermissions.of(integration(integration), json(request), machine("aws"))
+                .orElseThrow().operation());
+    }
+
+    @Test
+    void aTaskOfAnotherIntegrationNamesNoOperation() throws Exception {
+        assertNull(TaskPermissions.of(integration("sns:publish"), json("{\"TopicArn\":\"" + TOPIC + "\"}"),
+                machine("aws")).orElseThrow().operation());
     }
 
     @Test
@@ -254,21 +276,31 @@ class TaskPermissionsTest {
     }
 
     /**
-     * A write asking for two return modes is checked once per mode, as a direct request is, so a policy refusing the
-     * mode returned on a failed condition refuses the task.
+     * A write is checked once, as a direct request is, with the return values its {@code ReturnValues} names: its
+     * {@code ReturnValuesOnConditionCheckFailure} gives the key no value.
      */
     @ParameterizedTest
     @ValueSource(strings = {"dynamodb:updateItem", "aws-sdk:dynamodb:updateItem"})
-    void aWriteWithTwoReturnModesIsCheckedForEach(String resource) throws Exception {
+    void aWriteIsCheckedOnceWithItsReturnValuesAlone(String resource) throws Exception {
         List<Permission> permissions = dynamoDbPermissions(resource, """
                 {"TableName":"orders","Key":{"pk":{"S":"o-1"}},"UpdateExpression":"SET total = :t",
                  "ExpressionAttributeValues":{":t":{"N":"1"}},"ReturnValues":"UPDATED_NEW",
                  "ReturnValuesOnConditionCheckFailure":"ALL_OLD"}""");
 
-        assertEquals(List.of(List.of("UPDATED_NEW"), List.of("ALL_OLD")),
+        assertEquals(List.of(List.of("UPDATED_NEW")),
                 permissions.stream().map(permission -> permission.conditionKeys().get("dynamodb:ReturnValues")).toList());
-        assertEquals(List.of(table("orders"), table("orders")),
-                permissions.stream().map(Permission::resourceArn).toList());
+        assertEquals(List.of(table("orders")), permissions.stream().map(Permission::resourceArn).toList());
+    }
+
+    /** A task's item request offers the capacity report it asks for, as a direct one does, and none without one. */
+    @ParameterizedTest
+    @ValueSource(strings = {"dynamodb:getItem", "aws-sdk:dynamodb:getItem"})
+    void anItemRequestOffersTheCapacityReportItAsksFor(String resource) throws Exception {
+        assertEquals(List.of("INDEXES"), dynamoDbPermissions(resource, """
+                {"TableName":"orders","Key":{"pk":{"S":"o-1"}},"ReturnConsumedCapacity":"INDEXES"}""")
+                .getFirst().conditionKeys().get("dynamodb:ReturnConsumedCapacity"));
+        assertFalse(dynamoDbPermissions(resource, "{\"TableName\":\"orders\",\"Key\":{\"pk\":{\"S\":\"o-1\"}}}")
+                .getFirst().conditionKeys().containsKey("dynamodb:ReturnConsumedCapacity"));
     }
 
     /** A table DynamoDB does not have has no partition key to read, so the request offers no leading key. */
@@ -291,12 +323,21 @@ class TaskPermissionsTest {
         assertEquals(List.of("id"), permissions.get(1).conditionKeys().get("dynamodb:Attributes"));
     }
 
-    /** A transaction's item offers its own keys beside the enclosing operation. */
+    /** A statement offers the partition it pins, read on the table it names, as a direct request's does. */
+    @Test
+    void aStatementOffersThePartitionItPins() throws Exception {
+        assertEquals(List.of("o-1"), dynamoDbPermissions("aws-sdk:dynamodb:executeStatement",
+                "{\"Statement\":\"SELECT * FROM \\\"orders\\\" WHERE pk = ?\",\"Parameters\":[{\"S\":\"o-1\"}]}")
+                .getFirst().conditionKeys().get("dynamodb:LeadingKeys"));
+    }
+
+    /** A transaction's item offers its own keys beside the enclosing operation and what it returns on a failure. */
     @Test
     void aTransactionItemOffersItsOwnKeys() throws Exception {
         assertEquals(List.of(new Permission("dynamodb:PutItem", table("orders"), Map.of(
                         "dynamodb:EnclosingOperation", List.of("TransactWriteItems"),
-                        "dynamodb:LeadingKeys", List.of("o-1"), "dynamodb:Attributes", List.of("pk")))),
+                        "dynamodb:LeadingKeys", List.of("o-1"), "dynamodb:Attributes", List.of("pk"),
+                        "dynamodb:ReturnValues", List.of("NONE")))),
                 dynamoDbPermissions("aws-sdk:dynamodb:transactWriteItems", """
                         {"TransactItems":[{"Put":{"TableName":"orders","Item":{"pk":{"S":"o-1"}}}}]}"""));
     }
@@ -383,11 +424,12 @@ class TaskPermissionsTest {
                 sdkPermissions("executeStatement", "{\"Statement\":\"INSERT INTO \\\"a\\\" VALUE {'pk':'x'}\"}"));
     }
 
-    /** Each statement of a batch or a transaction is checked apart, a transaction's as enclosed by it. */
+    /** Each statement of a batch or a transaction is checked apart, as enclosed by the batch or the transaction. */
     @Test
     void eachStatementOfABatchIsAuthorizedByWhatItDoesOnWhatItNames() throws Exception {
-        assertEquals(List.of(new Permission("dynamodb:PartiQLSelect", table("a") + "/index/byName"),
-                new Permission("dynamodb:PartiQLDelete", table("b"))),
+        Map<String, List<String>> batch = Map.of("dynamodb:EnclosingOperation", List.of("BatchExecuteStatement"));
+        assertEquals(List.of(new Permission("dynamodb:PartiQLSelect", table("a") + "/index/byName", batch),
+                new Permission("dynamodb:PartiQLDelete", table("b"), batch)),
                 sdkPermissions("batchExecuteStatement", """
                         {"Statements":[{"Statement":"DELETE FROM \\"b\\" WHERE pk = 'x'"},
                          {"Statement":"SELECT * FROM \\"a\\".\\"byName\\" WHERE pk = 'x'"}]}"""));
@@ -497,10 +539,18 @@ class TaskPermissionsTest {
     void aRedshiftDataCallAsADatabaseUserNeedsItsClusterCredentials() throws Exception {
         String prefix = "arn:aws:redshift:eu-west-1:" + ACCOUNT;
         assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", REDSHIFT_CLUSTER),
-                new Permission("redshift:GetClusterCredentials", prefix + ":dbuser:orders/admin"),
-                new Permission("redshift:GetClusterCredentials", prefix + ":dbname:orders/dev")),
+                new Permission("redshift:GetClusterCredentials", prefix + ":dbname:orders/dev"),
+                new Permission("redshift:GetClusterCredentials", prefix + ":dbuser:orders/admin")),
                 redshiftPermissions("executeStatement",
                         "{\"ClusterIdentifier\":\"orders\",\"DbUser\":\"admin\",\"Database\":\"dev\"}", null));
+    }
+
+    @Test
+    void aRedshiftDataCallOnAClusterAsAnIamIdentityNeedsItsCredentialsWithIam() throws Exception {
+        assertEquals(List.of(new Permission("redshift-data:ListTables", REDSHIFT_CLUSTER),
+                new Permission("redshift:GetClusterCredentialsWithIAM",
+                        "arn:aws:redshift:eu-west-1:" + ACCOUNT + ":dbname:orders/dev")),
+                redshiftPermissions("listTables", "{\"ClusterIdentifier\":\"orders\",\"Database\":\"dev\"}", null));
     }
 
     @Test
@@ -662,6 +712,28 @@ class TaskPermissionsTest {
     void anEmrRequestNamingNoClusterNeedsNoPermission(String request) throws Exception {
         assertEquals(TaskPermissions.accessDenied("EMR.", List.of()),
                 TaskPermissions.of(integration("elasticmapreduce:addStep"), json(request), machine("aws")).orElseThrow());
+    }
+
+    /**
+     * An addStep's {@code AddJobFlowSteps} is read as the integration sends it, the step's {@code ExecutionRoleArn}
+     * included, which the same request made directly carries as {@code elasticmapreduce:ExecutionRoleArn}.
+     */
+    @Test
+    void anAddStepIsReadAsTheRequestTheIntegrationSends() throws Exception {
+        List<JsonNode> read = new ArrayList<>();
+        TaskPermissions.CheckKeys keys = (operation, request, region, accountId, check) -> {
+            read.add(request);
+            return List.of(check.context());
+        };
+        String role = "\"ExecutionRoleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/runtime\"";
+
+        TaskPermissions.of(integration("elasticmapreduce:addStep"),
+                json("{\"ClusterId\":\"j-1\",\"Step\":{\"Name\":\"s\"}," + role + "}"), machine("aws"), null, null,
+                false, new TaskPermissions.ControlServices(null, null, null, null, null),
+                new TaskPermissions.RequestLookups(null, null, keys)).orElseThrow();
+
+        assertEquals(List.of(json("{\"JobFlowId\":\"j-1\",\"Steps\":[{\"Name\":\"s\"}]," + role + "}")),
+                read.stream().distinct().toList());
     }
 
     @Test
@@ -858,6 +930,41 @@ class TaskPermissionsTest {
                         json("{\"TaskDefinition\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
                         machine("aws"), null, ecs(), false, new TaskPermissions.ControlServices(null, null, null, null, null),
                         roles()).orElseThrow().permissions());
+    }
+
+    /**
+     * Each check of a RunTask is checked with every set of condition keys the same request made directly gives it, the
+     * keys read from the request ECS gets, in the state machine's Region and account: the reader here gives RunTask
+     * two sets beside its tags, and PassRole and TagResource their own.
+     */
+    @Test
+    void eachCheckTakesEverySetOfKeysTheSameRequestGivesIt() throws Exception {
+        List<String> asked = new ArrayList<>();
+        TaskPermissions.CheckKeys keys = (operation, request, region, accountId, check) -> {
+            asked.add(operation + " " + request.path("taskDefinition").asText() + " " + region + " " + accountId);
+            if (!"ecs:RunTask".equals(check.action())) {
+                return List.of(check.context());
+            }
+            return List.of(inCluster(check.context(), "a"), inCluster(check.context(), "b"));
+        };
+
+        assertEquals(List.of(new Permission("ecs:RunTask", TASK_DEFINITION, inCluster(TAGGED, "a")),
+                        new Permission("ecs:RunTask", TASK_DEFINITION, inCluster(TAGGED, "b")),
+                        new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
+                        new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS),
+                        new Permission("ecs:TagResource", TASK_DEFINITION, tagged("ecs", "RunTask"))),
+                TaskPermissions.of(integration("ecs:runTask"),
+                        json("{\"TaskDefinition\":\"orders\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}"),
+                        machine("aws"), null, ecs(), false,
+                        new TaskPermissions.ControlServices(null, null, null, null, null),
+                        new TaskPermissions.RequestLookups(roles().roles(), null, keys)).orElseThrow().permissions());
+        assertEquals(Set.of("ecs:RunTask orders eu-west-1 " + ACCOUNT), Set.copyOf(asked));
+    }
+
+    private static Map<String, List<String>> inCluster(Map<String, List<String>> context, String cluster) {
+        Map<String, List<String>> keys = new LinkedHashMap<>(context);
+        keys.put("ecs:cluster", List.of(cluster));
+        return keys;
     }
 
     /**
@@ -1120,7 +1227,7 @@ class TaskPermissionsTest {
                     null, false, new TaskPermissions.ControlServices(null, null, null, null, null)).isPresent(),
                 action.group(1));
         }
-        assertEquals(36, actions);
+        assertEquals(37, actions);
     }
 
     /** An API the handler does not serve is checked as the direct request is, and the handler answers it. */

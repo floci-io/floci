@@ -3,6 +3,7 @@ package io.floci.aws.services.dsql.dataplane;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.BackendAuthenticator;
 import io.floci.aws.core.common.PostgresWire;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -106,8 +107,8 @@ public class ExternalDsqlBackend implements DsqlBackend {
         boolean createdConnect = false;
         boolean createdDatabase = false;
         String where = host() + ":" + external().port();
-        try (Connection server = DsqlDatabases.awaitConnection(() -> connect(external().database()),
-                readyTimeout, DsqlDatabases.READY_INTERVAL, true, "The external PostgreSQL server " + where)) {
+        try (Connection server = JdbcConnections.awaitConnection(() -> connect(external().database()),
+                readyTimeout, JdbcConnections.READY_INTERVAL, true, "The external PostgreSQL server " + where)) {
             requireSupportedVersion(server, where);
             // Nothing is changed unless every object already there is one Floci created for this cluster.
             Ownership owner = roleOwnership(server, names.owner(), marker);
@@ -483,7 +484,7 @@ public class ExternalDsqlBackend implements DsqlBackend {
      */
     private static String knownMarker(DsqlCluster cluster) {
         if (cluster.getArn() == null) {
-            LOG.warnv("DSQL cluster {0} has no ARN: none of the server's objects are taken for its own",
+            LOG.warnv("DSQL cluster {0} has no ARN: none of the server''s objects are taken for its own",
                     cluster.getIdentifier());
             return null;
         }
@@ -597,7 +598,7 @@ public class ExternalDsqlBackend implements DsqlBackend {
      * does, would otherwise hold a start, a deletion or Floci's shutdown forever.
      */
     private Connection connect(String database) throws SQLException {
-        String url = "jdbc:postgresql://" + host() + ":" + external().port() + "/" + database;
+        String url = JdbcConnections.postgresUrl(host(), external().port(), database, null);
         Properties properties = new Properties();
         properties.setProperty("user", external().username());
         properties.setProperty("password", external().password().orElse(""));

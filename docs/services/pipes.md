@@ -73,6 +73,11 @@ aws pipes delete-pipe \
   --endpoint-url $AWS_ENDPOINT_URL
 ```
 
+## Listing Pipes
+
+`ListPipes` lists pipes in name order, one page at a time: `Limit` takes 1 to 100 (100 when omitted),
+and a `NextToken` answers only the same filters it was issued for.
+
 ## Pipe States
 
 - `STARTING` - Pipe is being started
@@ -126,12 +131,12 @@ aws pipes create-pipe   --name sqs-to-redshift   --source "arn:aws:sqs:us-east-1
 - The pipe's role must trust `pipes.amazonaws.com` (an `aws:SourceArn` condition naming the pipe is
   honored) and, with `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, be allowed
   `redshift-data:BatchExecuteStatement` and the action that authenticates the statement
-  (`secretsmanager:GetSecretValue`, `redshift:GetClusterCredentials` or
+  (`secretsmanager:GetSecretValue`, `redshift:GetClusterCredentials` for a `DbUser`,
+  `redshift:GetClusterCredentialsWithIAM` for a cluster target with neither, or
   `redshift-serverless:GetCredentials`). A refusal fails the delivery: on a DynamoDB stream source the
   batch is retried under the source's limits (see DynamoDB Streams Source), on an SQS or Kinesis source
   the record goes to the pipe's dead-letter queue when it has one, and a Kafka record is delivered
-  again. The check does not cover `redshift:GetClusterCredentialsWithIAM`, which AWS also requires of a
-  cluster target with neither `DbUser` nor `SecretManagerArn`.
+  again.
 - The statements run as the pipe's role: on a Serverless workgroup without `SecretManagerArn`, or a
   cluster with neither `DbUser` nor `SecretManagerArn`, the database user is `IAMR:<role name>`. With
   `DbUser` or `SecretManagerArn` it is that user.
@@ -172,6 +177,13 @@ the field on a source its parameter block does not describe, for example
 
 After a Kinesis shard splits or merges, a pipe reads the closed shard to its end before the shards that
 replaced it, so records with the same partition key stay in order.
+
+A Kinesis source honors `StartingPosition` `TRIM_HORIZON`, `LATEST` and `AT_TIMESTAMP`. `LATEST` is
+pinned on the pipe's first poll, on every shard the stream has then, so only records written after that
+poll are delivered; a shard a later split or merge creates is read from its first record, and so is a
+stream recreated under the same name. `AT_TIMESTAMP` reads every shard from
+`StartingPositionTimestamp`. The progress is kept in memory and dropped by `StopPipe`, so a restarted
+pipe applies its starting position again.
 
 ## DynamoDB Streams Source
 

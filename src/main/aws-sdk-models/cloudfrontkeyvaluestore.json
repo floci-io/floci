@@ -1,0 +1,23 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "cloudfront-keyvaluestore", "signingName": "cloudfront-keyvaluestore"},
+ "operations": {
+  "deleteKey": {"method": "DELETE", "uri": "/key-value-stores/{KvsARN}/keys/{Key}", "input": "DeleteKeyRequest"},
+  "describeKeyValueStore": {"method": "GET", "uri": "/key-value-stores/{KvsARN}", "input": "DescribeKeyValueStoreRequest"},
+  "getKey": {"method": "GET", "uri": "/key-value-stores/{KvsARN}/keys/{Key}", "input": "GetKeyRequest"},
+  "listKeys": {"method": "GET", "uri": "/key-value-stores/{KvsARN}/keys", "input": "ListKeysRequest"},
+  "putKey": {"method": "PUT", "uri": "/key-value-stores/{KvsARN}/keys/{Key}", "input": "PutKeyRequest"},
+  "updateKeys": {"method": "POST", "uri": "/key-value-stores/{KvsARN}/keys", "input": "UpdateKeysRequest"}
+ },
+ "shapes": {
+  "DeleteKeyRequest": {"type": "structure", "members": {"KvsARN": {"shape": "string", "location": "uri", "locationName": "KvsARN"}, "Key": {"shape": "string", "location": "uri", "locationName": "Key"}, "IfMatch": {"shape": "string", "location": "header", "locationName": "If-Match"}}},
+  "DeleteKeyRequestListItem": {"type": "structure", "members": {"Key": {"shape": "string"}}},
+  "DeleteKeyRequestsList": {"type": "list", "member": "DeleteKeyRequestListItem"},
+  "DescribeKeyValueStoreRequest": {"type": "structure", "members": {"KvsARN": {"shape": "string", "location": "uri", "locationName": "KvsARN"}}},
+  "GetKeyRequest": {"type": "structure", "members": {"KvsARN": {"shape": "string", "location": "uri", "locationName": "KvsARN"}, "Key": {"shape": "string", "location": "uri", "locationName": "Key"}}},
+  "ListKeysRequest": {"type": "structure", "members": {"KvsARN": {"shape": "string", "location": "uri", "locationName": "KvsARN"}, "NextToken": {"shape": "string", "location": "querystring", "locationName": "NextToken"}, "MaxResults": {"shape": "integer", "location": "querystring", "locationName": "MaxResults"}}},
+  "PutKeyRequest": {"type": "structure", "members": {"Key": {"shape": "string", "location": "uri", "locationName": "Key"}, "Value": {"shape": "string"}, "KvsARN": {"shape": "string", "location": "uri", "locationName": "KvsARN"}, "IfMatch": {"shape": "string", "location": "header", "locationName": "If-Match"}}},
+  "PutKeyRequestListItem": {"type": "structure", "members": {"Key": {"shape": "string"}, "Value": {"shape": "string"}}},
+  "PutKeyRequestsList": {"type": "list", "member": "PutKeyRequestListItem"},
+  "UpdateKeysRequest": {"type": "structure", "members": {"KvsARN": {"shape": "string", "location": "uri", "locationName": "KvsARN"}, "IfMatch": {"shape": "string", "location": "header", "locationName": "If-Match"}, "Puts": {"shape": "PutKeyRequestsList"}, "Deletes": {"shape": "DeleteKeyRequestsList"}}}
+ }
+}

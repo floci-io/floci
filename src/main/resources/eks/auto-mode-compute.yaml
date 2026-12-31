@@ -95,6 +95,33 @@ spec:
           spec:
             type: object
             x-kubernetes-preserve-unknown-fields: true
+            properties:
+              # As AWS's NodeClass kind has it on an Auto Mode cluster (us-east-1, 2026-12-22), patterns, limits and
+              # defaults verbatim. The defaults are the ones EksAutoModeCompute gives a node's data volume
+              # (DEFAULT_EPHEMERAL_*): keep them in step.
+              ephemeralStorage:
+                type: object
+                default: {size: 80Gi, iops: 3000, throughput: 125}
+                properties:
+                  size:
+                    type: string
+                    default: 80Gi
+                    pattern: ^((?:[1-9][0-9]{0,3}|[1-4][0-9]{4}|[5][0-8][0-9]{3}|59000)Gi|(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|[6][0-3][0-9]{3}|64000)G|([1-9]||[1-5][0-7]|58)Ti|([1-9]||[1-5][0-9]|6[0-3]|64)T)$
+                  iops:
+                    type: integer
+                    format: int64
+                    default: 3000
+                    minimum: 3000
+                    maximum: 80000
+                  throughput:
+                    type: integer
+                    format: int64
+                    default: 125
+                    minimum: 125
+                    maximum: 2000
+                  kmsKeyID:
+                    type: string
+                    pattern: (^[A-z0-9-_\/]{1,256}$)|(^(arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:(key|alias))\/[0-9A-Za-z-]{1,256}$)|(^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)
           status:
             type: object
             x-kubernetes-preserve-unknown-fields: true

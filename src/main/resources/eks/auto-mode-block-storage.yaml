@@ -1,8 +1,29 @@
 # EKS Auto Mode block storage, installed by Floci while the cluster's storageConfig.blockStorage is enabled.
-# Claims of a StorageClass whose provisioner is ebs.csi.eks.amazonaws.com, the name Auto Mode's EBS provisioner
-# answers to, are served by the local-path provisioner from the node's disk. As on AWS, no StorageClass is created.
-# Adapted from k3s's manifests/local-storage.yaml (v1.36.0+k3s1, Apache-2.0); every object has its own name, so it
-# runs beside k3s's bundled provisioner when floci.services.eks.default-storage-class keeps that one.
+# The CSIDriver of Auto Mode's EBS driver, as measured on AWS; Floci runs the driver itself in the node's containerd
+# (EksAutoModeBlockStorageDriver), so, as on AWS, Kubernetes sees no pods for it. As on AWS, no StorageClass is created.
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: ebs.csi.eks.amazonaws.com
+  labels:
+    app.kubernetes.io/component: csi-driver
+    app.kubernetes.io/managed-by: EKS
+    app.kubernetes.io/name: aws-ebs-csi-driver
+spec:
+  attachRequired: true
+  fsGroupPolicy: File
+  nodeAllocatableUpdatePeriodSeconds: 10
+  podInfoOnMount: false
+  requiresRepublish: false
+  seLinuxMount: true
+  storageCapacity: false
+  volumeLifecycleModes:
+  - Persistent
+---
+# Floci only: the local-path provisioner that served these claims from the node's disk before Floci ran the driver.
+# It keeps serving the volumes it made, which Floci relabels with its name when it starts the driver, until they are
+# deleted; it takes no new claims. Adapted from k3s's manifests/local-storage.yaml (v1.36.0+k3s1, Apache-2.0); every
+# object has its own name, so it runs beside k3s's bundled provisioner.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -79,7 +100,7 @@ spec:
         - --config
         - /etc/config/config.json
         - --provisioner-name
-        - ebs.csi.eks.amazonaws.com
+        - floci.io/auto-mode-local-path
         - --configmap-name
         - floci-auto-mode-ebs-provisioner
         - --service-account-name

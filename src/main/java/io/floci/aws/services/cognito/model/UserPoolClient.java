@@ -1,6 +1,7 @@
 package io.floci.aws.services.cognito.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.ArrayList;
@@ -40,6 +41,17 @@ public class UserPoolClient {
 
     /** One managed login branding per client, or null when none has been created. */
     private ManagedLoginBranding managedLoginBranding;
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private List<TermsDocument> termsDocuments = List.of();
+    /** Classic hosted UI branding set for this client, or null when it has only the user pool's. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private UiCustomization uiCustomization;
+    /** Threat protection settings set for this client, or null when it uses the user pool's. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private RiskConfiguration riskConfiguration;
+    /** Whether an unsigned sign-in may name its user's IP address, or null when never set. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean enablePropagateAdditionalUserContextData;
 
     public UserPoolClient() {
         long now = System.currentTimeMillis() / 1000L;
@@ -143,6 +155,24 @@ public class UserPoolClient {
 
     public long getLastModifiedDate() { return lastModifiedDate; }
     public void setLastModifiedDate(long lastModifiedDate) { this.lastModifiedDate = lastModifiedDate; }
+
+    public List<TermsDocument> getTermsDocuments() { return termsDocuments; }
+    public void setTermsDocuments(List<TermsDocument> termsDocuments) {
+        this.termsDocuments = termsDocuments == null ? List.of() : List.copyOf(termsDocuments);
+    }
+
+    public UiCustomization getUiCustomization() { return uiCustomization; }
+    public void setUiCustomization(UiCustomization uiCustomization) { this.uiCustomization = uiCustomization; }
+
+    public RiskConfiguration getRiskConfiguration() { return riskConfiguration; }
+    public void setRiskConfiguration(RiskConfiguration riskConfiguration) {
+        this.riskConfiguration = riskConfiguration;
+    }
+
+    public Boolean getEnablePropagateAdditionalUserContextData() { return enablePropagateAdditionalUserContextData; }
+    public void setEnablePropagateAdditionalUserContextData(Boolean enablePropagateAdditionalUserContextData) {
+        this.enablePropagateAdditionalUserContextData = enablePropagateAdditionalUserContextData;
+    }
 
     public ManagedLoginBranding getManagedLoginBranding() { return managedLoginBranding; }
     public void setManagedLoginBranding(ManagedLoginBranding managedLoginBranding) {

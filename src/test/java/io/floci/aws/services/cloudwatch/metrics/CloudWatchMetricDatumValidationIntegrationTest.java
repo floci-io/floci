@@ -6,6 +6,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
+import software.amazon.awssdk.services.cloudwatch.model.EntityMetricData;
 import software.amazon.awssdk.services.cloudwatch.model.InvalidParameterCombinationException;
 import software.amazon.awssdk.services.cloudwatch.model.InvalidParameterValueException;
 import software.amazon.awssdk.services.cloudwatch.model.MetricDatum;
@@ -67,6 +68,41 @@ class CloudWatchMetricDatumValidationIntegrationTest {
                                     .statisticValues(statistics().build()).build())));
 
             assertEquals(400, error.statusCode());
+            assertEquals("The parameters MetricData.member.2.Value and MetricData.member.2.StatisticValues"
+                    + " are mutually exclusive and you have specified both.", error.awsErrorDetails().errorMessage());
+            assertTrue(client.listMetrics(request -> request.namespace(namespace)).metrics().isEmpty());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1", "us-gov-west-1"})
+    void sdkRequestWithoutAnyDatumIsRejected(String region) {
+        try (CloudWatchClient client = AwsTestClients.create(
+                CloudWatchClient.builder(), "000000000356", Region.of(region))) {
+            MissingRequiredParameterException error = assertThrows(MissingRequiredParameterException.class,
+                    () -> client.putMetricData(request -> { }));
+
+            assertEquals(400, error.statusCode());
+            assertEquals("MissingParameter", error.awsErrorDetails().errorCode());
+            assertEquals("At least one MetricDatum object must be present in the request.",
+                    error.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"us-east-1", "us-gov-west-1"})
+    void sdkEntityMetricDataWithoutStrictEntityValidationIsRejected(String region) {
+        String namespace = "DatumValidation/" + UUID.randomUUID();
+        try (CloudWatchClient client = AwsTestClients.create(
+                CloudWatchClient.builder(), "000000000356", Region.of(region))) {
+            InvalidParameterCombinationException error = assertThrows(InvalidParameterCombinationException.class,
+                    () -> client.putMetricData(request -> request.namespace(namespace).entityMetricData(
+                            EntityMetricData.builder().metricData(
+                                    MetricDatum.builder().metricName("Entity").value(1.0).build()).build())));
+
+            assertEquals(400, error.statusCode());
+            assertEquals("Field StrictEntityValidation is required when setting EntityMetricData",
+                    error.awsErrorDetails().errorMessage());
             assertTrue(client.listMetrics(request -> request.namespace(namespace)).metrics().isEmpty());
         }
     }

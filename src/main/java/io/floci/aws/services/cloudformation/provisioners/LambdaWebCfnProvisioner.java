@@ -139,7 +139,6 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
     private void provisionFunction(StackResource r, JsonNode props, ProvisionContext ctx) {
         String name = require(props, "FunctionName", r, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
         WebFunction fn = ctx.isUpdate() ? find(() -> service.getFunction(ctx.region(), name)) : null;
         if (fn != null && ctx.reusesPriorEntity(fn.functionArn)) {
             if (!tags.equals(fn.tags)) {
@@ -150,7 +149,6 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
             fn = service.createFunctionShell(ctx.region(), name, tags);
         }
         r.setPhysicalId(fn.functionArn);
-        ReplacementCleanup.record(r, ctx, attributesBefore);
         r.getAttributes().put("FunctionArn", fn.functionArn);
         r.getAttributes().put("State", "Active");
         r.getAttributes().put("StateReason", "The function is active.");
@@ -184,7 +182,6 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
                         throw failure;
                     });
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
         r.getAttributes().put("FunctionArn", revision.functionArn);
         r.getAttributes().put("RevisionArn", revision.revisionArn);
         r.getAttributes().put("RevisionId", revision.revisionId);
@@ -222,7 +219,6 @@ public class LambdaWebCfnProvisioner implements CfnResourceProvisioner {
             endpoint = service.createEndpoint(ctx.region(), functionName, toCamelCase(resolved, Set.of("FunctionName")));
         }
         r.setPhysicalId(endpoint.endpointArn);
-        ReplacementCleanup.record(r, ctx, attributesBefore);
         r.getAttributes().put("FunctionArn", endpoint.functionArn);
         r.getAttributes().put("EndpointArn", endpoint.endpointArn);
         r.getAttributes().put("DomainName", endpoint.domainName);

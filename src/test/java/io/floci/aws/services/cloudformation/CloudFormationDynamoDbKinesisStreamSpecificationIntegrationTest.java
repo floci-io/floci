@@ -3,7 +3,9 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.KinesisStreamingForwarder;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.DynamoDbEnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
@@ -12,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.URI;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
@@ -62,10 +65,15 @@ class CloudFormationDynamoDbKinesisStreamSpecificationIntegrationTest {
     private static final String FORWARDED =
             ",\n\"KinesisStreamSpecification\": {\"StreamArn\": {\"Fn::GetAtt\": [\"Events\", \"Arn\"]}}";
 
+    private static final String KINESIS_STREAMING_ROLE = "AWSServiceRoleForDynamoDBKinesisDataStreamsReplication";
+
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Inject
     KinesisStreamingForwarder forwarder;
+
+    @TestHTTPResource("/")
+    URI baseUri;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -98,6 +106,31 @@ class CloudFormationDynamoDbKinesisStreamSpecificationIntegrationTest {
         assertEquals(table, payload.path("tableName").asString());
 
         deleteStack(stack);
+    }
+
+    /**
+     * The stack's {@code EnableKinesisStreamingDestination} has DynamoDB create the service-linked role
+     * Kinesis Data Streams for DynamoDB replicates through, where the account has none yet, as the
+     * same request made directly does. The stack and the role go whether or not the checks pass.
+     */
+    @Test
+    void createHasDynamoDbMakeTheServiceLinkedRoleStreamingUses() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-ddb-kds-role-" + suffix;
+        DynamoDbEnforcementFixtures.removeServiceLinkedRole(baseUri, KINESIS_STREAMING_ROLE);
+        try {
+            cloudFormation(stack, "CreateStack",
+                    TEMPLATE.formatted("kds-role-events-" + suffix, "kds-role-table-" + suffix, FORWARDED));
+            assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+
+            assertEquals(200, DynamoDbEnforcementFixtures.roleStatus(baseUri, KINESIS_STREAMING_ROLE));
+        } finally {
+            try {
+                deleteStack(stack);
+            } finally {
+                DynamoDbEnforcementFixtures.removeServiceLinkedRole(baseUri, KINESIS_STREAMING_ROLE);
+            }
+        }
     }
 
     @Test

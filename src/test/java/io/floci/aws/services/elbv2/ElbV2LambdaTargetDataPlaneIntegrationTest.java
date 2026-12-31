@@ -4,7 +4,9 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.MethodOrderer;
@@ -15,6 +17,8 @@ import org.junit.jupiter.api.TestMethodOrder;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -22,6 +26,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
@@ -64,6 +69,7 @@ class ElbV2LambdaTargetDataPlaneIntegrationTest {
         try (ZipOutputStream zos = new ZipOutputStream(baos)) {
             zos.putNextEntry(new ZipEntry("index.py"));
             zos.write((
+                "import json\n" +
                 "invocations = 0\n" +
                 "def handler(event, context):\n" +
                 "    global invocations\n" +
@@ -77,6 +83,13 @@ class ElbV2LambdaTargetDataPlaneIntegrationTest {
                 "    if event.get(\"path\") == \"/forwarded-headers\":\n" +
                 "        names = [\"x-forwarded-for\", \"x-forwarded-proto\", \"x-forwarded-port\"]\n" +
                 "        return {\"statusCode\": 200, \"body\": \"|\".join(event[\"headers\"].get(n, \"\") for n in names)}\n" +
+                "    if event.get(\"path\") == \"/multi-value-response\":\n" +
+                "        return {\"statusCode\": 200, " +
+                "\"headers\": {\"X-Repeat\": \"single\", \"X-Single-Only\": \"kept\"}, " +
+                "\"multiValueHeaders\": {\"Set-Cookie\": [\"a=1\", \"b=2\"], " +
+                "\"X-Repeat\": [\"first\", \"second\"]}}\n" +
+                "    if event.get(\"path\") == \"/event\":\n" +
+                "        return {\"statusCode\": 200, \"body\": json.dumps(event)}\n" +
                 "    return {\"statusCode\": 200, \"body\": \"ok\"}\n"
             ).getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
@@ -300,6 +313,97 @@ class ElbV2LambdaTargetDataPlaneIntegrationTest {
             .then()
                 .statusCode(200)
                 .body(equalTo("198.51.100.7, 127.0.0.1|http|" + LISTENER_PORT));
+    }
+
+    private static JsonPath eventOfARepeatedQueryParameter() {
+        return JsonPath.from(listenerRequest(lbDnsName)
+                .queryParam("k", "a", "b")
+            .when()
+                .get("/event")
+            .then()
+                .statusCode(200)
+                .extract()
+                .asString());
+    }
+
+    private static Response multiValueResponse() {
+        return listenerRequest(lbDnsName)
+            .when()
+                .get("/multi-value-response")
+            .then()
+                .statusCode(200)
+                .extract().response();
+    }
+
+    private static ValidatableResponse setMultiValueHeadersAttribute(String value) {
+        return given()
+                .formParam("Action", "ModifyTargetGroupAttributes")
+                .formParam("TargetGroupArn", tgArn)
+                .formParam("Attributes.member.1.Key", "lambda.multi_value_headers.enabled")
+                .formParam("Attributes.member.1.Value", value)
+                .header("Authorization", AUTH)
+            .when()
+                .post("/")
+            .then();
+    }
+
+    @Test
+    @Order(12)
+    void eventUsesTheSingleValueFieldsByDefault() {
+        JsonPath event = eventOfARepeatedQueryParameter();
+
+        assertEquals(Map.of("k", "b"), event.getMap("queryStringParameters"));
+        assertEquals(String.valueOf(LISTENER_PORT), event.getMap("headers").get("x-forwarded-port"));
+        Map<String, Object> fields = event.getMap("$");
+        assertFalse(fields.containsKey("multiValueQueryStringParameters"));
+        assertFalse(fields.containsKey("multiValueHeaders"));
+    }
+
+    @Test
+    @Order(13)
+    void responseHeadersComeFromTheHeadersFieldByDefault() {
+        Response response = multiValueResponse();
+
+        assertEquals(List.of("single"), response.getHeaders().getValues("X-Repeat"));
+        assertEquals(List.of("kept"), response.getHeaders().getValues("X-Single-Only"));
+        assertEquals(List.of(), response.getHeaders().getValues("Set-Cookie"));
+    }
+
+    @Test
+    @Order(14)
+    void multiValueHeadersAttributeRefusesAValueThatIsNotABoolean() {
+        setMultiValueHeadersAttribute("yes")
+                .statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message", equalTo("The value of 'lambda.multi_value_headers.enabled'"
+                        + " must be 'true' or 'false', but was 'yes'"));
+
+        assertFalse(eventOfARepeatedQueryParameter().getMap("$").containsKey("multiValueHeaders"));
+    }
+
+    @Test
+    @Order(15)
+    void lambdaMultiValueResponsePreservesAllHeaderValues() {
+        setMultiValueHeadersAttribute("true").statusCode(200);
+
+        Response response = multiValueResponse();
+
+        assertEquals(List.of("a=1", "b=2"), response.getHeaders().getValues("Set-Cookie"));
+        assertEquals(List.of("first", "second"), response.getHeaders().getValues("X-Repeat"));
+        assertEquals(List.of(), response.getHeaders().getValues("X-Single-Only"));
+    }
+
+    @Test
+    @Order(16)
+    void eventUsesTheMultiValueFieldsOnceTheAttributeIsEnabled() {
+        JsonPath event = eventOfARepeatedQueryParameter();
+
+        assertEquals(Map.of("k", List.of("a", "b")), event.getMap("multiValueQueryStringParameters"));
+        assertEquals(List.of(String.valueOf(LISTENER_PORT)),
+                event.getMap("multiValueHeaders").get("x-forwarded-port"));
+        Map<String, Object> fields = event.getMap("$");
+        assertFalse(fields.containsKey("queryStringParameters"));
+        assertFalse(fields.containsKey("headers"));
     }
 
     /**

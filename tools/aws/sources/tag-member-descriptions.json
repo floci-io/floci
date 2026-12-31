@@ -3,7 +3,10 @@
     "pages": [
       "https://docs.aws.amazon.com/batch/latest/userguide/capacity-tags-access-policy.html",
       "https://docs.aws.amazon.com/goto/WebAPI/acm-2015-12-08/CreateAcmeEndpoint",
+      "https://docs.aws.amazon.com/goto/WebAPI/aiops-2018-05-10/CreateInvestigationGroup",
       "https://docs.aws.amazon.com/goto/WebAPI/apigateway-2015-07-09/PutIntegration",
+      "https://docs.aws.amazon.com/goto/WebAPI/appstream-2016-12-01/CreateUpdatedImage",
+      "https://docs.aws.amazon.com/goto/WebAPI/arc-region-switch-2022-07-26/UntagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateBackupPlan",
       "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateBackupVault",
       "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateFramework",
@@ -12,6 +15,12 @@
       "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateReportPlan",
       "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateRestoreAccessBackupVault",
       "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateTieringConfiguration",
+      "https://docs.aws.amazon.com/goto/WebAPI/backup-external-2026-01-01/CreateResourceProvider",
+      "https://docs.aws.amazon.com/goto/WebAPI/backup-external-2026-01-01/UpdateResourceProvider",
+      "https://docs.aws.amazon.com/goto/WebAPI/bcm-dashboards-2025-08-18/CreateDashboard",
+      "https://docs.aws.amazon.com/goto/WebAPI/bcm-dashboards-2025-08-18/CreateScheduledReport",
+      "https://docs.aws.amazon.com/goto/WebAPI/bcm-dashboards-2025-08-18/TagResource",
+      "https://docs.aws.amazon.com/goto/WebAPI/bcm-dashboards-2025-08-18/UntagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/bcm-data-exports-2023-11-26/CreateExport",
       "https://docs.aws.amazon.com/goto/WebAPI/bcm-data-exports-2023-11-26/TagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/bcm-data-exports-2023-11-26/UntagResource",
@@ -20,6 +29,9 @@
       "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelCopyJob",
       "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelCustomizationJob",
       "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelImportJob",
+      "https://docs.aws.amazon.com/goto/WebAPI/billing-2023-09-07/CreateBillingView",
+      "https://docs.aws.amazon.com/goto/WebAPI/billing-2023-09-07/TagResource",
+      "https://docs.aws.amazon.com/goto/WebAPI/billing-2023-09-07/UntagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/CreateBudget",
       "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/CreateBudgetAction",
       "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/TagResource",
@@ -29,24 +41,43 @@
       "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/CreateCostCategoryDefinition",
       "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/TagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/UntagResource",
+      "https://docs.aws.amazon.com/goto/WebAPI/chime-sdk-meetings-2021-07-15/CreateMeeting",
+      "https://docs.aws.amazon.com/goto/WebAPI/coda-2026-10-07/CreateDelegation",
       "https://docs.aws.amazon.com/goto/WebAPI/codedeploy-2014-10-06/CreateDeploymentGroup",
       "https://docs.aws.amazon.com/goto/WebAPI/cognito-identity-2014-06-30/CreateIdentityPool",
       "https://docs.aws.amazon.com/goto/WebAPI/cognito-identity-2014-06-30/UpdateIdentityPool",
       "https://docs.aws.amazon.com/goto/WebAPI/cognito-idp-2016-04-18/CreateUserPool",
       "https://docs.aws.amazon.com/goto/WebAPI/cognito-idp-2016-04-18/UpdateUserPool",
       "https://docs.aws.amazon.com/goto/WebAPI/connect-2017-08-08/CreateSecurityProfile",
+      "https://docs.aws.amazon.com/goto/WebAPI/context-2022-07-26/StartOntologyInduction",
       "https://docs.aws.amazon.com/goto/WebAPI/datasync-2018-11-09/UntagResource",
+      "https://docs.aws.amazon.com/goto/WebAPI/directconnect-2012-10-25/CreateLag",
+      "https://docs.aws.amazon.com/goto/WebAPI/drs-2020-02-26/CreateReplicationConfigurationTemplate",
       "https://docs.aws.amazon.com/goto/WebAPI/ec2-2016-11-15/CreateIpamPool",
       "https://docs.aws.amazon.com/goto/WebAPI/elasticbeanstalk-2010-12-01/UpdateTagsForResource",
       "https://docs.aws.amazon.com/goto/WebAPI/elasticloadbalancing-2012-06-01/RemoveTags",
       "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/CreateDevEndpoint",
       "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/TagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/UntagResource",
+      "https://docs.aws.amazon.com/goto/WebAPI/imagebuilder-2019-12-02/CreateImagePipeline",
+      "https://docs.aws.amazon.com/goto/WebAPI/imagebuilder-2019-12-02/CreateImageRecipe",
+      "https://docs.aws.amazon.com/goto/WebAPI/imagebuilder-2019-12-02/CreateInfrastructureConfiguration",
+      "https://docs.aws.amazon.com/goto/WebAPI/imagebuilder-2019-12-02/UpdateImagePipeline",
+      "https://docs.aws.amazon.com/goto/WebAPI/invoicing-2024-12-01/CreateInvoiceUnit",
+      "https://docs.aws.amazon.com/goto/WebAPI/invoicing-2024-12-01/CreateProcurementPortalPreference",
+      "https://docs.aws.amazon.com/goto/WebAPI/invoicing-2024-12-01/TagResource",
+      "https://docs.aws.amazon.com/goto/WebAPI/invoicing-2024-12-01/UntagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/CreateLogGroup",
       "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/UntagLogGroup",
       "https://docs.aws.amazon.com/goto/WebAPI/marketplace-catalog-2018-09-17/StartChangeSet",
+      "https://docs.aws.amazon.com/goto/WebAPI/mediaconnect-2018-11-14/CreateFlow",
+      "https://docs.aws.amazon.com/goto/WebAPI/mgn-2020-02-26/CreateNetworkMigrationDefinition",
+      "https://docs.aws.amazon.com/goto/WebAPI/mgn-2020-02-26/CreateReplicationConfigurationTemplate",
       "https://docs.aws.amazon.com/goto/WebAPI/models.lex.v2-2020-08-07/CreateBot",
       "https://docs.aws.amazon.com/goto/WebAPI/models.lex.v2-2020-08-07/StartTestSetGeneration",
+      "https://docs.aws.amazon.com/goto/WebAPI/odb-2024-08-20/CreateCloudVmCluster",
+      "https://docs.aws.amazon.com/goto/WebAPI/odb-2024-08-20/CreateExadbVmCluster",
+      "https://docs.aws.amazon.com/goto/WebAPI/omics-2022-11-28/CreateSequenceStore",
       "https://docs.aws.amazon.com/goto/WebAPI/redshift-2012-12-01/CreateRedshiftIdcApplication",
       "https://docs.aws.amazon.com/goto/WebAPI/resource-groups-2017-11-27/Untag",
       "https://docs.aws.amazon.com/goto/WebAPI/route53-2013-04-01/ChangeTagsForResource",
@@ -64,12 +95,17 @@
       "https://docs.aws.amazon.com/goto/WebAPI/s3control-2018-08-20/TagResource",
       "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdatePortfolio",
       "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdateProduct",
+      "https://docs.aws.amazon.com/goto/WebAPI/ssm-incidents-2018-05-10/UpdateResponsePlan",
       "https://docs.aws.amazon.com/goto/WebAPI/sts-2011-06-15/AssumeRole",
-      "https://docs.aws.amazon.com/marketplace/latest/developerguide/catalog-api-access-control.html"
+      "https://docs.aws.amazon.com/goto/WebAPI/synthetics-2017-10-11/CreateCanary",
+      "https://docs.aws.amazon.com/goto/WebAPI/workspaces-thin-client-2023-08-22/CreateEnvironment",
+      "https://docs.aws.amazon.com/goto/WebAPI/workspaces-thin-client-2023-08-22/UpdateEnvironment",
+      "https://docs.aws.amazon.com/marketplace/latest/developerguide/catalog-api-access-control.html",
+      "https://schema.cloudformation.us-east-1.amazonaws.com/aws-invoicing-invoiceunit.json"
     ],
     "fetcher": "tools/aws/fetch_tag_member_descriptions.py",
-    "retrieved": "2026-12-14",
-    "note": "The sentence of each tag member's API reference description saying whether it holds the tags of what the operation makes, whether it lists the keys of the tags the operation removes, which tagging actions the tags need either of, or which they need, copied as it stands, and the guide pages' sentences answering what an API reference does not."
+    "retrieved": "2026-12-28",
+    "note": "The sentence of each tag member's API reference description saying whether it holds the tags of what the operation makes, whether it lists the keys of the tags the operation removes, which tagging actions the tags need either of, or which they need, copied as it stands, and the guide pages' sentences and the CloudFormation schema's tag property answering what an API reference does not."
   },
   "requests": [
     {
@@ -79,16 +115,52 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/acm-2015-12-08/CreateAcmeEndpoint"
     },
     {
+      "operation": "aiops:CreateInvestigationGroup",
+      "parameter": "tagKeyBoundaries",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/aiops-2018-05-10/CreateInvestigationGroup"
+    },
+    {
       "operation": "apigateway:PutIntegration",
       "parameter": "cacheKeyParameters",
       "question": "keys",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/apigateway-2015-07-09/PutIntegration"
     },
     {
+      "operation": "appstream:CreateUpdatedImage",
+      "parameter": "newImageTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/appstream-2016-12-01/CreateUpdatedImage"
+    },
+    {
+      "operation": "arc-region-switch:UntagResource",
+      "parameter": "resourceTagKeys",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/arc-region-switch-2022-07-26/UntagResource"
+    },
+    {
       "operation": "aws-marketplace:StartChangeSet",
       "parameter": "ChangeSetTags",
       "question": "attaches",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/marketplace-catalog-2018-09-17/StartChangeSet"
+    },
+    {
+      "operation": "backup-external:CreateResourceProvider",
+      "parameter": "TargetTagKeysToSync",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-external-2026-01-01/CreateResourceProvider"
+    },
+    {
+      "operation": "backup-external:CreateResourceProvider",
+      "parameter": "TargetTagsOnCreate",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-external-2026-01-01/CreateResourceProvider"
+    },
+    {
+      "operation": "backup-external:UpdateResourceProvider",
+      "parameter": "TargetTagsOnCreate",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-external-2026-01-01/UpdateResourceProvider"
     },
     {
       "operation": "backup:CreateBackupPlan",
@@ -137,6 +209,30 @@
       "parameter": "TieringConfigurationTags",
       "question": "attaches",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateTieringConfiguration"
+    },
+    {
+      "operation": "bcm-dashboards:CreateDashboard",
+      "parameter": "resourceTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bcm-dashboards-2025-08-18/CreateDashboard"
+    },
+    {
+      "operation": "bcm-dashboards:CreateScheduledReport",
+      "parameter": "resourceTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bcm-dashboards-2025-08-18/CreateScheduledReport"
+    },
+    {
+      "operation": "bcm-dashboards:TagResource",
+      "parameter": "resourceTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bcm-dashboards-2025-08-18/TagResource"
+    },
+    {
+      "operation": "bcm-dashboards:UntagResource",
+      "parameter": "resourceTagKeys",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bcm-dashboards-2025-08-18/UntagResource"
     },
     {
       "operation": "bcm-data-exports:CreateExport",
@@ -199,6 +295,24 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/bedrock-2023-04-20/CreateModelImportJob"
     },
     {
+      "operation": "billing:CreateBillingView",
+      "parameter": "resourceTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/billing-2023-09-07/CreateBillingView"
+    },
+    {
+      "operation": "billing:TagResource",
+      "parameter": "resourceTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/billing-2023-09-07/TagResource"
+    },
+    {
+      "operation": "billing:UntagResource",
+      "parameter": "resourceTagKeys",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/billing-2023-09-07/UntagResource"
+    },
+    {
       "operation": "budgets:CreateBudget",
       "parameter": "ResourceTags",
       "question": "attaches",
@@ -253,6 +367,18 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/UntagResource"
     },
     {
+      "operation": "chime:CreateMeeting",
+      "parameter": "Tags",
+      "question": "eitherOf",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/chime-sdk-meetings-2021-07-15/CreateMeeting"
+    },
+    {
+      "operation": "coda:CreateDelegation",
+      "parameter": "RoleTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/coda-2026-10-07/CreateDelegation"
+    },
+    {
       "operation": "codedeploy:CreateDeploymentGroup",
       "parameter": "ec2TagFilters",
       "question": "attaches",
@@ -301,10 +427,28 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/connect-2017-08-08/CreateSecurityProfile"
     },
     {
+      "operation": "context:StartOntologyInduction",
+      "parameter": "ontologyTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/context-2022-07-26/StartOntologyInduction"
+    },
+    {
       "operation": "datasync:UntagResource",
       "parameter": "Keys",
       "question": "keys",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/datasync-2018-11-09/UntagResource"
+    },
+    {
+      "operation": "directconnect:CreateLag",
+      "parameter": "childConnectionTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/directconnect-2012-10-25/CreateLag"
+    },
+    {
+      "operation": "drs:CreateReplicationConfigurationTemplate",
+      "parameter": "stagingAreaTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/drs-2020-02-26/CreateReplicationConfigurationTemplate"
     },
     {
       "operation": "ec2:CreateIpamPool",
@@ -349,6 +493,54 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/UntagResource"
     },
     {
+      "operation": "imagebuilder:CreateImagePipeline",
+      "parameter": "imageTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/imagebuilder-2019-12-02/CreateImagePipeline"
+    },
+    {
+      "operation": "imagebuilder:CreateImageRecipe",
+      "parameter": "amiTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/imagebuilder-2019-12-02/CreateImageRecipe"
+    },
+    {
+      "operation": "imagebuilder:CreateInfrastructureConfiguration",
+      "parameter": "resourceTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/imagebuilder-2019-12-02/CreateInfrastructureConfiguration"
+    },
+    {
+      "operation": "imagebuilder:UpdateImagePipeline",
+      "parameter": "imageTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/imagebuilder-2019-12-02/UpdateImagePipeline"
+    },
+    {
+      "operation": "invoicing:CreateInvoiceUnit",
+      "parameter": "ResourceTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/invoicing-2024-12-01/CreateInvoiceUnit"
+    },
+    {
+      "operation": "invoicing:CreateProcurementPortalPreference",
+      "parameter": "ResourceTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/invoicing-2024-12-01/CreateProcurementPortalPreference"
+    },
+    {
+      "operation": "invoicing:TagResource",
+      "parameter": "ResourceTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/invoicing-2024-12-01/TagResource"
+    },
+    {
+      "operation": "invoicing:UntagResource",
+      "parameter": "ResourceTagKeys",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/invoicing-2024-12-01/UntagResource"
+    },
+    {
       "operation": "lex:CreateBot",
       "parameter": "botTags",
       "question": "attaches",
@@ -377,6 +569,42 @@
       "parameter": "tags",
       "question": "keys",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/UntagLogGroup"
+    },
+    {
+      "operation": "mediaconnect:CreateFlow",
+      "parameter": "flowTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/mediaconnect-2018-11-14/CreateFlow"
+    },
+    {
+      "operation": "mgn:CreateNetworkMigrationDefinition",
+      "parameter": "scopeTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/mgn-2020-02-26/CreateNetworkMigrationDefinition"
+    },
+    {
+      "operation": "mgn:CreateReplicationConfigurationTemplate",
+      "parameter": "stagingAreaTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/mgn-2020-02-26/CreateReplicationConfigurationTemplate"
+    },
+    {
+      "operation": "odb:CreateCloudVmCluster",
+      "parameter": "sshPublicKeys",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/odb-2024-08-20/CreateCloudVmCluster"
+    },
+    {
+      "operation": "odb:CreateExadbVmCluster",
+      "parameter": "sshPublicKeys",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/odb-2024-08-20/CreateExadbVmCluster"
+    },
+    {
+      "operation": "omics:CreateSequenceStore",
+      "parameter": "propagatedSetLevelTags",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/omics-2022-11-28/CreateSequenceStore"
     },
     {
       "operation": "redshift:CreateRedshiftIdcApplication",
@@ -499,10 +727,34 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdateProduct"
     },
     {
+      "operation": "ssm-incidents:UpdateResponsePlan",
+      "parameter": "incidentTemplateTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/ssm-incidents-2018-05-10/UpdateResponsePlan"
+    },
+    {
       "operation": "sts:AssumeRole",
       "parameter": "TransitiveTagKeys",
       "question": "keys",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/sts-2011-06-15/AssumeRole"
+    },
+    {
+      "operation": "synthetics:CreateCanary",
+      "parameter": "ResourcesToReplicateTags",
+      "question": "keys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/synthetics-2017-10-11/CreateCanary"
+    },
+    {
+      "operation": "thinclient:CreateEnvironment",
+      "parameter": "deviceCreationTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/workspaces-thin-client-2023-08-22/CreateEnvironment"
+    },
+    {
+      "operation": "thinclient:UpdateEnvironment",
+      "parameter": "deviceCreationTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/workspaces-thin-client-2023-08-22/UpdateEnvironment"
     }
   ],
   "members": [
@@ -514,11 +766,32 @@
       "sentence": "Tags to apply to certificates issued through this ACME endpoint."
     },
     {
+      "operation": "appstream:CreateUpdatedImage",
+      "parameter": "newImageTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/appstream-2016-12-01/CreateUpdatedImage",
+      "attaches": true,
+      "sentence": "The tags to associate with the new image."
+    },
+    {
       "operation": "aws-marketplace:StartChangeSet",
       "parameter": "ChangeSetTags",
       "page": "https://docs.aws.amazon.com/marketplace/latest/developerguide/catalog-api-access-control.html",
       "attaches": true,
       "sentence": "This request adds a tag to the change set that's created with this request by including the tag in the ChangeSetTags property."
+    },
+    {
+      "operation": "backup-external:CreateResourceProvider",
+      "parameter": "TargetTagsOnCreate",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-external-2026-01-01/CreateResourceProvider",
+      "attaches": false,
+      "sentence": "The tags to apply when the resource provider's resource targets are created."
+    },
+    {
+      "operation": "backup-external:UpdateResourceProvider",
+      "parameter": "TargetTagsOnCreate",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-external-2026-01-01/UpdateResourceProvider",
+      "attaches": false,
+      "sentence": "The tags to apply when the resource provider's resource targets are created."
     },
     {
       "operation": "backup:CreateBackupPlan",
@@ -575,6 +848,27 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-2018-11-15/CreateTieringConfiguration",
       "attaches": true,
       "sentence": "The tags to assign to the tiering configuration."
+    },
+    {
+      "operation": "bcm-dashboards:CreateDashboard",
+      "parameter": "resourceTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bcm-dashboards-2025-08-18/CreateDashboard",
+      "attaches": true,
+      "sentence": "The tags to apply to the dashboard resource for organization and management."
+    },
+    {
+      "operation": "bcm-dashboards:CreateScheduledReport",
+      "parameter": "resourceTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bcm-dashboards-2025-08-18/CreateScheduledReport",
+      "attaches": true,
+      "sentence": "The tags to apply to the scheduled report resource for organization and management."
+    },
+    {
+      "operation": "bcm-dashboards:TagResource",
+      "parameter": "resourceTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bcm-dashboards-2025-08-18/TagResource",
+      "attaches": true,
+      "sentence": "The tags to add to the dashboard resource."
     },
     {
       "operation": "bcm-data-exports:CreateExport",
@@ -640,6 +934,20 @@
       "sentence": "Tags to attach to this import job."
     },
     {
+      "operation": "billing:CreateBillingView",
+      "parameter": "resourceTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/billing-2023-09-07/CreateBillingView",
+      "attaches": true,
+      "sentence": "A list of key value map specifying tags associated to the billing view being created."
+    },
+    {
+      "operation": "billing:TagResource",
+      "parameter": "resourceTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/billing-2023-09-07/TagResource",
+      "attaches": true,
+      "sentence": "A list of tag key value pairs that are associated with the resource."
+    },
+    {
       "operation": "budgets:CreateBudget",
       "parameter": "ResourceTags",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/budgets-2016-10-20/CreateBudget",
@@ -687,6 +995,13 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/ce-2017-10-25/TagResource",
       "attaches": true,
       "sentence": "A list of tag key-value pairs to be added to the resource."
+    },
+    {
+      "operation": "coda:CreateDelegation",
+      "parameter": "RoleTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/coda-2026-10-07/CreateDelegation",
+      "attaches": false,
+      "sentence": "The tags to apply to the IAM roles provisioned in linked accounts."
     },
     {
       "operation": "codedeploy:CreateDeploymentGroup",
@@ -738,6 +1053,27 @@
       "sentence": "The list of tags that a security profile uses to restrict access to resources in Connect Customer."
     },
     {
+      "operation": "context:StartOntologyInduction",
+      "parameter": "ontologyTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/context-2022-07-26/StartOntologyInduction",
+      "attaches": true,
+      "sentence": "Tags to add to the ontology the induction creates at DRAFT, with the same limits and rules as tags ."
+    },
+    {
+      "operation": "directconnect:CreateLag",
+      "parameter": "childConnectionTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/directconnect-2012-10-25/CreateLag",
+      "attaches": true,
+      "sentence": "The tags to associate with the automtically created LAGs."
+    },
+    {
+      "operation": "drs:CreateReplicationConfigurationTemplate",
+      "parameter": "stagingAreaTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/drs-2020-02-26/CreateReplicationConfigurationTemplate",
+      "attaches": false,
+      "sentence": "A set of tags to be associated with all resources created in the replication staging area: EC2 replication server, EBS volumes, EBS snapshots, etc."
+    },
+    {
       "operation": "ec2:CreateIpamPool",
       "parameter": "AllocationResourceTag",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/ec2-2016-11-15/CreateIpamPool",
@@ -757,6 +1093,55 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/TagResource",
       "attaches": true,
       "sentence": "Tags to add to this resource."
+    },
+    {
+      "operation": "imagebuilder:CreateImagePipeline",
+      "parameter": "imageTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/imagebuilder-2019-12-02/CreateImagePipeline",
+      "attaches": false,
+      "sentence": "The tags that Image Builder applies to the Image Builder image resource that this pipeline's scheduled executions create."
+    },
+    {
+      "operation": "imagebuilder:CreateImageRecipe",
+      "parameter": "amiTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/imagebuilder-2019-12-02/CreateImageRecipe",
+      "attaches": false,
+      "sentence": "Tags that are applied to the AMI that Image Builder creates during the Build phase prior to image distribution."
+    },
+    {
+      "operation": "imagebuilder:CreateInfrastructureConfiguration",
+      "parameter": "resourceTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/imagebuilder-2019-12-02/CreateInfrastructureConfiguration",
+      "attaches": false,
+      "sentence": "The metadata tags to assign to the Amazon EC2 instance that Image Builder launches during the build process."
+    },
+    {
+      "operation": "imagebuilder:UpdateImagePipeline",
+      "parameter": "imageTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/imagebuilder-2019-12-02/UpdateImagePipeline",
+      "attaches": false,
+      "sentence": "The tags that Image Builder applies to the Image Builder image resource that this pipeline's scheduled executions create."
+    },
+    {
+      "operation": "invoicing:CreateInvoiceUnit",
+      "parameter": "ResourceTags",
+      "page": "https://schema.cloudformation.us-east-1.amazonaws.com/aws-invoicing-invoiceunit.json",
+      "attaches": true,
+      "tagProperty": "/properties/ResourceTags"
+    },
+    {
+      "operation": "invoicing:CreateProcurementPortalPreference",
+      "parameter": "ResourceTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/invoicing-2024-12-01/CreateProcurementPortalPreference",
+      "attaches": true,
+      "sentence": "The tags to apply to this procurement portal preference resource."
+    },
+    {
+      "operation": "invoicing:TagResource",
+      "parameter": "ResourceTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/invoicing-2024-12-01/TagResource",
+      "attaches": true,
+      "sentence": "Adds a tag to a resource."
     },
     {
       "operation": "lex:CreateBot",
@@ -780,6 +1165,27 @@
       "sentence": "A list of tags to add to the test set."
     },
     {
+      "operation": "mediaconnect:CreateFlow",
+      "parameter": "flowTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/mediaconnect-2018-11-14/CreateFlow",
+      "attaches": true,
+      "sentence": "The key-value pairs that can be used to tag and organize the flow."
+    },
+    {
+      "operation": "mgn:CreateNetworkMigrationDefinition",
+      "parameter": "scopeTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/mgn-2020-02-26/CreateNetworkMigrationDefinition",
+      "attaches": false,
+      "sentence": "Scope tags for the network migration definition to control access and organization."
+    },
+    {
+      "operation": "mgn:CreateReplicationConfigurationTemplate",
+      "parameter": "stagingAreaTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/mgn-2020-02-26/CreateReplicationConfigurationTemplate",
+      "attaches": false,
+      "sentence": "Request to configure Staging Area tags during Replication Settings template creation."
+    },
+    {
       "operation": "route53:ChangeTagsForResource",
       "parameter": "AddTags",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/route53-2013-04-01/ChangeTagsForResource",
@@ -799,9 +1205,37 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/servicecatalog-2015-12-10/UpdateProduct",
       "attaches": true,
       "sentence": "The tags to add to the product."
+    },
+    {
+      "operation": "ssm-incidents:UpdateResponsePlan",
+      "parameter": "incidentTemplateTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/ssm-incidents-2018-05-10/UpdateResponsePlan",
+      "attaches": true,
+      "sentence": "Tags to assign to the template."
+    },
+    {
+      "operation": "thinclient:CreateEnvironment",
+      "parameter": "deviceCreationTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/workspaces-thin-client-2023-08-22/CreateEnvironment",
+      "attaches": false,
+      "sentence": "A map of the key-value pairs of the tag or tags to assign to the newly created devices for this environment."
+    },
+    {
+      "operation": "thinclient:UpdateEnvironment",
+      "parameter": "deviceCreationTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/workspaces-thin-client-2023-08-22/UpdateEnvironment",
+      "attaches": false,
+      "sentence": "A map of the key-value pairs of the tag or tags to assign to the newly created devices for this environment."
     }
   ],
   "keys": [
+    {
+      "operation": "aiops:CreateInvestigationGroup",
+      "parameter": "tagKeyBoundaries",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/aiops-2018-05-10/CreateInvestigationGroup",
+      "keys": false,
+      "sentence": "Enter the existing custom tag keys for custom applications in your system."
+    },
     {
       "operation": "apigateway:PutIntegration",
       "parameter": "cacheKeyParameters",
@@ -810,11 +1244,39 @@
       "sentence": "A list of request parameters whose values API Gateway caches."
     },
     {
+      "operation": "arc-region-switch:UntagResource",
+      "parameter": "resourceTagKeys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/arc-region-switch-2022-07-26/UntagResource",
+      "keys": true,
+      "sentence": "Tag keys that you remove from a resource."
+    },
+    {
+      "operation": "backup-external:CreateResourceProvider",
+      "parameter": "TargetTagKeysToSync",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/backup-external-2026-01-01/CreateResourceProvider",
+      "keys": false,
+      "sentence": "The tag keys whose values are synchronized from external resources to their resource targets."
+    },
+    {
+      "operation": "bcm-dashboards:UntagResource",
+      "parameter": "resourceTagKeys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/bcm-dashboards-2025-08-18/UntagResource",
+      "keys": true,
+      "sentence": "The keys of the tags to remove from the dashboard resource."
+    },
+    {
       "operation": "bcm-data-exports:UntagResource",
       "parameter": "ResourceTagKeys",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/bcm-data-exports-2023-11-26/UntagResource",
       "keys": true,
       "sentence": "The tag keys that are associated with the resource ARN."
+    },
+    {
+      "operation": "billing:UntagResource",
+      "parameter": "resourceTagKeys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/billing-2023-09-07/UntagResource",
+      "keys": true,
+      "sentence": "A list of tag key value pairs that are associated with the resource."
     },
     {
       "operation": "budgets:UntagResource",
@@ -873,11 +1335,39 @@
       "sentence": "Tags to remove from this resource."
     },
     {
+      "operation": "invoicing:UntagResource",
+      "parameter": "ResourceTagKeys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/invoicing-2024-12-01/UntagResource",
+      "keys": true,
+      "sentence": "Keys for the tags to be removed."
+    },
+    {
       "operation": "logs:UntagLogGroup",
       "parameter": "tags",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/UntagLogGroup",
       "keys": true,
       "sentence": "The tag keys."
+    },
+    {
+      "operation": "odb:CreateCloudVmCluster",
+      "parameter": "sshPublicKeys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/odb-2024-08-20/CreateCloudVmCluster",
+      "keys": false,
+      "sentence": "The public key portion of one or more key pairs used for SSH access to the VM cluster."
+    },
+    {
+      "operation": "odb:CreateExadbVmCluster",
+      "parameter": "sshPublicKeys",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/odb-2024-08-20/CreateExadbVmCluster",
+      "keys": false,
+      "sentence": "The public key portion of one or more key pairs used for SSH access to the Exascale VM cluster."
+    },
+    {
+      "operation": "omics:CreateSequenceStore",
+      "parameter": "propagatedSetLevelTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/omics-2022-11-28/CreateSequenceStore",
+      "keys": false,
+      "sentence": "The tags keys to propagate to the S3 objects associated with read sets in the sequence store."
     },
     {
       "operation": "redshift:CreateRedshiftIdcApplication",
@@ -920,6 +1410,13 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/sts-2011-06-15/AssumeRole",
       "keys": false,
       "sentence": "A list of keys for session tags that you want to set as transitive."
+    },
+    {
+      "operation": "synthetics:CreateCanary",
+      "parameter": "ResourcesToReplicateTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/synthetics-2017-10-11/CreateCanary",
+      "keys": false,
+      "sentence": "To have the tags that you apply to this canary also be applied to the Lambda function that the canary uses, specify this parameter with the value lambda-function ."
     }
   ],
   "tagging": [

@@ -150,6 +150,10 @@ public class SqsQueryHandler {
             xml.start("Attribute").elem("Name", "AWSTraceHeader")
                     .elem("Value", msg.getAwsTraceHeader()).end("Attribute");
         }
+        if (msg.getDeadLetterQueueSourceArn() != null && (all || requested.contains("DeadLetterQueueSourceArn"))) {
+            xml.start("Attribute").elem("Name", "DeadLetterQueueSourceArn")
+                    .elem("Value", msg.getDeadLetterQueueSourceArn()).end("Attribute");
+        }
     }
 
     private List<String> collectIndexed(MultivaluedMap<String, String> params, String prefix) {
@@ -358,6 +362,7 @@ public class SqsQueryHandler {
         String queueUrl = getParam(params, "QueueUrl");
         sqsService.validateBatchEntryCount("DeleteMessageBatchRequestEntry",
                 countBatchEntries(params, "DeleteMessageBatchRequestEntry"));
+        sqsService.validateBatchEntryIds(batchEntryIds(params, "DeleteMessageBatchRequestEntry"));
         XmlBuilder xml = new XmlBuilder();
 
         for (int i = 1; ; i++) {
@@ -388,6 +393,7 @@ public class SqsQueryHandler {
         }
         sqsService.validateBatchEntryCount("SendMessageBatchRequestEntry",
                 countBatchEntries(params, "SendMessageBatchRequestEntry"));
+        sqsService.validateBatchEntryIds(batchEntryIds(params, "SendMessageBatchRequestEntry"));
         XmlBuilder xml = new XmlBuilder();
 
         record ParsedEntry(String id, String body, Integer delay, String groupId, String dedupId,
@@ -396,6 +402,7 @@ public class SqsQueryHandler {
 
         List<ParsedEntry> parsedEntries = new ArrayList<>();
         List<Integer> entryDelays = new ArrayList<>();
+        List<SqsService.FifoIds> entryIds = new ArrayList<>();
         int totalSize = 0;
         int systemTotal = 0;
         for (int i = 1; ; i++) {
@@ -406,6 +413,7 @@ public class SqsQueryHandler {
             entryDelays.add(delaySeconds);
             String messageGroupId = getParam(params, "SendMessageBatchRequestEntry." + i + ".MessageGroupId");
             String messageDeduplicationId = getParam(params, "SendMessageBatchRequestEntry." + i + ".MessageDeduplicationId");
+            entryIds.add(new SqsService.FifoIds(messageGroupId, messageDeduplicationId));
 
             String entryPrefix = "SendMessageBatchRequestEntry." + i + ".";
             totalSize += SqsService.computeMessageSize(body, null) + messageAttributesSize(params, entryPrefix);
@@ -434,6 +442,7 @@ public class SqsQueryHandler {
         sqsService.validateBatchPayloadSize(queueUrl, region, totalSize);
         SqsSystemAttributes.checkBatchSize(systemTotal);
         sqsService.validateBatchDelaySeconds(queueUrl, region, entryDelays);
+        sqsService.validateBatchFifoIds(queueUrl, region, entryIds);
 
         String senderId = sqsService.resolveCallerSenderId(queueUrl);
         for (ParsedEntry parsed : parsedEntries) {
@@ -498,7 +507,7 @@ public class SqsQueryHandler {
         xml.start("BatchResultErrorEntry")
            .elem("Id", id)
            .elem("Code", e.getErrorCode())
-           .elem("Message", e.getMessage())
+           .elem("Message", SqsService.batchFailureMessage(e))
            .elem("SenderFault", "true")
            .end("BatchResultErrorEntry");
     }
@@ -578,6 +587,7 @@ public class SqsQueryHandler {
         String queueUrl = getParam(params, "QueueUrl");
         sqsService.validateBatchEntryCount("ChangeMessageVisibilityBatchRequestEntry",
                 countBatchEntries(params, "ChangeMessageVisibilityBatchRequestEntry"));
+        sqsService.validateBatchEntryIds(batchEntryIds(params, "ChangeMessageVisibilityBatchRequestEntry"));
         List<SqsService.ChangeVisibilityBatchEntry> entries = new ArrayList<>();
         for (int i = 1; ; i++) {
             String id = getParam(params, "ChangeMessageVisibilityBatchRequestEntry." + i + ".Id");
@@ -646,6 +656,17 @@ public class SqsQueryHandler {
     }
 
     // --- Helpers ---
+
+    private List<String> batchEntryIds(MultivaluedMap<String, String> params, String entryPrefix) {
+        List<String> ids = new ArrayList<>();
+        for (int i = 1; ; i++) {
+            String id = getParam(params, entryPrefix + "." + i + ".Id");
+            if (id == null) {
+                return ids;
+            }
+            ids.add(id);
+        }
+    }
 
     private int countBatchEntries(MultivaluedMap<String, String> params, String entryPrefix) {
         if (params == null) {

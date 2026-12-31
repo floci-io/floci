@@ -928,11 +928,6 @@ class AppConfigIntegrationTest {
                 .then().statusCode(201);
         given()
                 .contentType(ContentType.JSON)
-                .body("{\"LocationUri\": \"hosted\", \"Type\": \"AWS.Freeform\"}")
-                .when().post("/applications/" + appId + "/configurationprofiles")
-                .then().statusCode(201);
-        given()
-                .contentType(ContentType.JSON)
                 .body("{}")
                 .when().post("/applications")
                 .then().statusCode(201);

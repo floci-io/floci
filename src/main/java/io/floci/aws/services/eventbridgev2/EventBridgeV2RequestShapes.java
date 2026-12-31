@@ -28,7 +28,7 @@ final class EventBridgeV2RequestShapes {
 
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.load(
             "aws/eventbridgev2-request-shapes.json", "EventBridge V2 request shapes", new Messages(),
-            new RequestConstraintCheck.ViolationOrder(false, true), EventBridgeV2RequestShapes::structureText);
+            new RequestConstraintCheck.ViolationOrder(false, true, true), EventBridgeV2RequestShapes::structureText);
 
     private static final DateTimeFormatter DATE_TEXT =
             DateTimeFormatter.ofPattern("EEE MMM dd HH:mm:ss 'UTC' yyyy", Locale.US).withZone(ZoneOffset.UTC);
@@ -112,33 +112,14 @@ final class EventBridgeV2RequestShapes {
     }
 
     /** Only {@code violations} is used, and it reaches nothing but the type message. */
-    private static final class Messages implements RequestConstraintCheck.Messages {
-        private final RequestConstraintCheck.Messages standard =
-                RequestConstraintCheck.standardMessages("InvalidInputException");
+    private static final class Messages extends RequestConstraintCheck.StandardMessages {
+        Messages() {
+            super("InvalidInputException");
+        }
 
         @Override
         public AwsException type(String path, String type) {
             return new AwsException("SerializationException", null, 400);
-        }
-
-        @Override
-        public AwsException bounds(String path, String type, Long min, Long max, Number size) {
-            return standard.bounds(path, type, min, max, size);
-        }
-
-        @Override
-        public AwsException pattern(String path, String pattern) {
-            return standard.pattern(path, pattern);
-        }
-
-        @Override
-        public AwsException enumValue(String path, List<String> values) {
-            return standard.enumValue(path, values);
-        }
-
-        @Override
-        public AwsException required(String path) {
-            return standard.required(path);
         }
     }
 

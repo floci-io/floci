@@ -1,0 +1,1011 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-policies.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-naming.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-tagging.html"
+    ],
+    "fetcher": "tools/aws/fetch_s3_access_points.py",
+    "retrieved": "2026-12-24",
+    "note": "What the S3 user guide's pages on access points say a request made through one is checked on: what must permit it, the ARN formats and what they encode, the condition keys and what each matches on, the example policies, the operations compatible with access points, whose tags a key covers and what tagging during an operation needs, copied as they stand."
+  },
+  "permit": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-policies.html",
+      "sentence": "For an application or user to be able to access objects through an access point, both the access point and the underlying bucket or Amazon FSx file system must permit the request.",
+      "through": "access point",
+      "underlying": [
+        "bucket",
+        "Amazon FSx file system"
+      ]
+    }
+  ],
+  "formats": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-naming.html",
+      "sentence": "Access point ARNs use the following format:",
+      "things": "Access point ARNs",
+      "format": "arn:aws:s3:{region}:{account-id}:accesspoint/{resource}"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-naming.html",
+      "sentence": "ARNs for objects accessed through an access point use the following format:",
+      "things": "ARNs for objects accessed through an access point",
+      "format": "arn:aws:s3:{region}:{account-id}:accesspoint/{access-point-name}/object/{resource}"
+    }
+  ],
+  "encodes": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-naming.html",
+      "sentence": "Access point ARNs are similar to bucket ARNs, but they are explicitly typed and encode the access point's AWS Region and the AWS account ID of the access point's owner.",
+      "encoded": [
+        "the access point's AWS Region",
+        "the AWS account ID of the access point's owner"
+      ]
+    }
+  ],
+  "keys": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-policies.html",
+      "key": "s3:DataAccessPointArn",
+      "sentence": "This example shows a string that you can use to match on an access point ARN.",
+      "matches": "an access point ARN"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-policies.html",
+      "key": "s3:DataAccessPointAccount",
+      "sentence": "This example shows a string operator that you can use to match on the account ID of the owner of an access point.",
+      "matches": "the account ID of the owner of an access point"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-policies.html",
+      "key": "s3:AccessPointNetworkOrigin",
+      "sentence": "This example shows a string operator that you can use to match on the network origin, either Internet or VPC .",
+      "matches": "the network origin, either Internet or VPC"
+    }
+  ],
+  "examples": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-policies.html",
+      "title": "Access point policy grant",
+      "policies": [
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "arn:aws:iam::{123456789012}:user/{Jane}"
+              },
+              "Action": [
+                "s3:GetObject",
+                "s3:PutObject"
+              ],
+              "Resource": "arn:aws:s3:{us-west-2}:{123456789012}:accesspoint/{my-access-point}/object/{Jane/}*"
+            }
+          ]
+        },
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "arn:aws:iam::{123456789012}:user/{Jane}"
+              },
+              "Action": [
+                "s3:GetObject",
+                "s3:PutObject"
+              ],
+              "Resource": "arn:aws:s3:::{amzn-s3-demo-bucket1}/{Jane/}*"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-policies.html",
+      "title": "Access point policy with tag condition",
+      "policies": [
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "arn:aws:iam::{123456789012}:user/{Mateo}"
+              },
+              "Action": "s3:GetObject",
+              "Resource": "arn:aws:s3:{us-west-2}:{123456789012}:accesspoint/{my-access-point}/object/*",
+              "Condition": {
+                "StringEquals": {
+                  "s3:ExistingObjectTag/{data}": "{finance}"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-policies.html",
+      "title": "Access point policy that allows bucket listing",
+      "policies": [
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "arn:aws:iam::{123456789012}:user/{Arnav}"
+              },
+              "Action": "s3:ListBucket",
+              "Resource": "arn:aws:s3:{us-west-2}:{123456789012}:accesspoint/{my-access-point}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-policies.html",
+      "title": "Service control policy",
+      "policies": [
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Deny",
+              "Action": "s3:CreateAccessPoint",
+              "Resource": "*",
+              "Condition": {
+                "StringNotEquals": {
+                  "s3:AccessPointNetworkOrigin": "VPC"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-policies.html",
+      "title": "Bucket policy to limit S3 operations to VPC network origins",
+      "policies": [
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": [
+                "s3:AbortMultipartUpload",
+                "s3:BypassGovernanceRetention",
+                "s3:DeleteObject",
+                "s3:DeleteObjectTagging",
+                "s3:DeleteObjectVersion",
+                "s3:DeleteObjectVersionTagging",
+                "s3:GetObject",
+                "s3:GetObjectAcl",
+                "s3:GetObjectLegalHold",
+                "s3:GetObjectRetention",
+                "s3:GetObjectTagging",
+                "s3:GetObjectVersion",
+                "s3:GetObjectVersionAcl",
+                "s3:GetObjectVersionTagging",
+                "s3:ListMultipartUploadParts",
+                "s3:PutObject",
+                "s3:PutObjectAcl",
+                "s3:PutObjectLegalHold",
+                "s3:PutObjectRetention",
+                "s3:PutObjectTagging",
+                "s3:PutObjectVersionAcl",
+                "s3:PutObjectVersionTagging",
+                "s3:RestoreObject"
+              ],
+              "Resource": "arn:aws:s3:::amzn-s3-demo-bucket/*",
+              "Condition": {
+                "StringNotEquals": {
+                  "s3:AccessPointNetworkOrigin": "VPC"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-policies.html",
+      "title": "Bucket policy that delegates access control to access points",
+      "policies": [
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "*"
+              },
+              "Action": "*",
+              "Resource": [
+                "arn:aws:s3:::{amzn-s3-demo-bucket}",
+                "arn:aws:s3:::{amzn-s3-demo-bucket}/*"
+              ],
+              "Condition": {
+                "StringEquals": {
+                  "s3:DataAccessPointAccount": "{111122223333}"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-policies.html",
+      "title": "Bucket policy delegating permissions to another AWS account",
+      "policies": [
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "*"
+              },
+              "Action": [
+                "s3:GetObject",
+                "s3:ListBucket"
+              ],
+              "Resource": [
+                "{arn:aws:s3:::amzn-s3-demo-bucket}",
+                "{arn:aws:s3:::amzn-s3-demo-bucket/*}"
+              ],
+              "Condition": {
+                "StringEquals": {
+                  "s3:DataAccessPointAccount": "{Access point owner's account ID}"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "AbortMultipartUpload",
+      "row": "AbortMultipartUpload",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "AbortMultipartUpload",
+      "row": "AbortMultipartUpload",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "AbortMultipartUpload",
+      "row": "AbortMultipartUpload",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "CompleteMultipartUpload",
+      "row": "CompleteMultipartUpload",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "CompleteMultipartUpload",
+      "row": "CompleteMultipartUpload",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "CompleteMultipartUpload",
+      "row": "CompleteMultipartUpload",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "CopyObject",
+      "row": "CopyObject (same-Region copies only)",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "CopyObject",
+      "row": "CopyObject (same-Region copies only)",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported. For supported source and destination combinations, see access point compatibility in the FSx for ONTAP User Guide or the FSx for OpenZFS User Guide ."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "CopyObject",
+      "row": "CopyObject (same-Region copies only)",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "CreateMultipartUpload",
+      "row": "CreateMultipartUpload",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "CreateMultipartUpload",
+      "row": "CreateMultipartUpload",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "CreateMultipartUpload",
+      "row": "CreateMultipartUpload",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "DeleteObject",
+      "row": "DeleteObject",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "DeleteObject",
+      "row": "DeleteObject",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "DeleteObject",
+      "row": "DeleteObject",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "DeleteObjects",
+      "row": "DeleteObjects",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "DeleteObjects",
+      "row": "DeleteObjects",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "DeleteObjects",
+      "row": "DeleteObjects",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "DeleteObjectTagging",
+      "row": "DeleteObjectTagging",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "DeleteObjectTagging",
+      "row": "DeleteObjectTagging",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "DeleteObjectTagging",
+      "row": "DeleteObjectTagging",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetBucketAcl",
+      "row": "GetBucketAcl",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetBucketAcl",
+      "row": "GetBucketAcl",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetBucketAcl",
+      "row": "GetBucketAcl",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetBucketCors",
+      "row": "GetBucketCors",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetBucketCors",
+      "row": "GetBucketCors",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetBucketCors",
+      "row": "GetBucketCors",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetBucketLocation",
+      "row": "GetBucketLocation",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetBucketLocation",
+      "row": "GetBucketLocation",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetBucketLocation",
+      "row": "GetBucketLocation",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetBucketNotificationConfiguration",
+      "row": "GetBucketNotificationConfiguration",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetBucketNotificationConfiguration",
+      "row": "GetBucketNotificationConfiguration",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetBucketNotificationConfiguration",
+      "row": "GetBucketNotificationConfiguration",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetBucketPolicy",
+      "row": "GetBucketPolicy",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetBucketPolicy",
+      "row": "GetBucketPolicy",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetBucketPolicy",
+      "row": "GetBucketPolicy",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObject",
+      "row": "GetObject",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObject",
+      "row": "GetObject",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObject",
+      "row": "GetObject",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObjectAcl",
+      "row": "GetObjectAcl",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObjectAcl",
+      "row": "GetObjectAcl",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObjectAcl",
+      "row": "GetObjectAcl",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObjectAttributes",
+      "row": "GetObjectAttributes",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObjectAttributes",
+      "row": "GetObjectAttributes",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObjectAttributes",
+      "row": "GetObjectAttributes",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObjectLegalHold",
+      "row": "GetObjectLegalHold",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObjectLegalHold",
+      "row": "GetObjectLegalHold",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObjectLegalHold",
+      "row": "GetObjectLegalHold",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObjectRetention",
+      "row": "GetObjectRetention",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObjectRetention",
+      "row": "GetObjectRetention",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObjectRetention",
+      "row": "GetObjectRetention",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObjectTagging",
+      "row": "GetObjectTagging",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObjectTagging",
+      "row": "GetObjectTagging",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "GetObjectTagging",
+      "row": "GetObjectTagging",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "HeadBucket",
+      "row": "HeadBucket",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "HeadBucket",
+      "row": "HeadBucket",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "HeadBucket",
+      "row": "HeadBucket",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "HeadObject",
+      "row": "HeadObject",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "HeadObject",
+      "row": "HeadObject",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "HeadObject",
+      "row": "HeadObject",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "ListMultipartUploads",
+      "row": "ListMultipartUploads",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "ListMultipartUploads",
+      "row": "ListMultipartUploads",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "ListMultipartUploads",
+      "row": "ListMultipartUploads",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "ListObjects",
+      "row": "ListObjects",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "ListObjects",
+      "row": "ListObjects",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "ListObjects",
+      "row": "ListObjects",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "ListObjectsV2",
+      "row": "ListObjectsV2",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "ListObjectsV2",
+      "row": "ListObjectsV2",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "ListObjectsV2",
+      "row": "ListObjectsV2",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "ListObjectVersions",
+      "row": "ListObjectVersions",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "ListObjectVersions",
+      "row": "ListObjectVersions",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "ListObjectVersions",
+      "row": "ListObjectVersions",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "ListParts",
+      "row": "ListParts",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "ListParts",
+      "row": "ListParts",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "ListParts",
+      "row": "ListParts",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "Presign",
+      "row": "Presign",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "Presign",
+      "row": "Presign",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "Presign",
+      "row": "Presign",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "PutObject",
+      "row": "PutObject",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "PutObject",
+      "row": "PutObject",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "PutObject",
+      "row": "PutObject",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "PutObjectAcl",
+      "row": "PutObjectAcl",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "PutObjectAcl",
+      "row": "PutObjectAcl",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "PutObjectAcl",
+      "row": "PutObjectAcl",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "PutObjectLegalHold",
+      "row": "PutObjectLegalHold",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "PutObjectLegalHold",
+      "row": "PutObjectLegalHold",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "PutObjectLegalHold",
+      "row": "PutObjectLegalHold",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "PutObjectRetention",
+      "row": "PutObjectRetention",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "PutObjectRetention",
+      "row": "PutObjectRetention",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "PutObjectRetention",
+      "row": "PutObjectRetention",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "PutObjectTagging",
+      "row": "PutObjectTagging",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "PutObjectTagging",
+      "row": "PutObjectTagging",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "PutObjectTagging",
+      "row": "PutObjectTagging",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "RestoreObject",
+      "row": "RestoreObject",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "RestoreObject",
+      "row": "RestoreObject",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "RestoreObject",
+      "row": "RestoreObject",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "UploadPart",
+      "row": "UploadPart",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "UploadPart",
+      "row": "UploadPart",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "UploadPart",
+      "row": "UploadPart",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "UploadPartCopy",
+      "row": "UploadPartCopy (same-Region copies only)",
+      "column": "Access point attached to an S3 bucket",
+      "said": "Supported"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "UploadPartCopy",
+      "row": "UploadPartCopy (same-Region copies only)",
+      "column": "Access point attached to an FSx for ONTAP or FSx for OpenZFS volume",
+      "said": "Supported. For supported source and destination combinations, see access point compatibility in the FSx for ONTAP User Guide or the FSx for OpenZFS User Guide ."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-service-api-support.html",
+      "operation": "UploadPartCopy",
+      "row": "UploadPartCopy (same-Region copies only)",
+      "column": "Access point attached to an Amazon S3 recovery point in AWS Backup",
+      "said": "Not supported"
+    }
+  ],
+  "resourceTags": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-tagging.html",
+      "sentence": "The aws:ResourceTag condition key can only be used for S3 actions performed via an access point ARN for general purpose buckets and covers the underlying access point tags only.",
+      "key": "aws:ResourceTag",
+      "via": "access point ARN",
+      "covers": "access point"
+    }
+  ],
+  "tagOnCreate": [
+    {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-points-tagging.html",
+      "sentence": "To allow tagging during the CreateAccessPoint API operation, you must create a policy that includes both the s3:TagResource and s3:CreateAccessPoint actions.",
+      "operation": "CreateAccessPoint",
+      "actions": [
+        "s3:TagResource",
+        "s3:CreateAccessPoint"
+      ]
+    }
+  ]
+}

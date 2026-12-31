@@ -8,6 +8,8 @@ import io.floci.aws.services.identitystore.model.Membership;
 import io.floci.aws.services.identitystore.model.User;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -15,6 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -33,7 +36,8 @@ class IdentityStoreServiceTest {
         groups = AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION);
         users = AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION);
         memberships = AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION);
-        service = new IdentityStoreService(groups, users, memberships, mapper);
+        service = new IdentityStoreService(groups, users, memberships,
+                AccountAwareStorageBackend.inMemory(GLOBAL_PARTITION), mapper);
     }
 
     @Test
@@ -184,5 +188,49 @@ class IdentityStoreServiceTest {
                 .put("AttributePath", path)
                 .put("AttributeValue", value);
         return request;
+    }
+
+    @Test
+    void aNetworkConfigurationReplacesTheOneBefore() {
+        update("{'VpceAccessRequired':true,'ApiRestrictSourceVpcs':['vpc-0a1b2c3d4e5f67890',"
+                + "'arn:aws:ec2:us-east-1:111122223333:vpc/vpc-0a1b2c3d'],'ApiAllowSourceIps':['203.0.113.0/24'],"
+                + "'ScimAllowSourceIps':['0.0.0.0/0','2001:db8::/32','::']}");
+        assertEquals(2, network().path("ApiRestrictSourceVpcs").size());
+        assertEquals(3, network().path("ScimAllowSourceIps").size());
+
+        update("{'VpceAccessRequired':false}");
+        assertEquals(mapper.createObjectNode().put("VpceAccessRequired", false), network());
+
+        service.updateIdentityStore(mapper.createObjectNode().put("IdentityStoreId", STORE));
+        assertFalse(network().path("VpceAccessRequired").asBoolean(true));
+
+        service.deleteIdentityStore(STORE);
+        assertTrue(service.networkConfiguration(STORE).isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{}",
+            "{'VpceAccessRequired':'true'}",
+            "{'VpceAccessRequired':true,'ApiAllowSourceIps':[]}",
+            "{'VpceAccessRequired':true,'ApiAllowSourceIps':['203.0.113.0/33']}",
+            "{'VpceAccessRequired':true,'ApiAllowSourceIps':['256.0.0.1']}",
+            "{'VpceAccessRequired':true,'ScimAllowSourceIps':['2001:db8::/129']}",
+            "{'VpceAccessRequired':true,'ApiRestrictSourceVpcs':['subnet-0a1b2c3d']}",
+            "{'VpceAccessRequired':true,'ApiRestrictSourceVpcs':'vpc-0a1b2c3d'}"})
+    void aNetworkConfigurationOutsideTheModelIsRefused(String configuration) {
+        assertEquals("ValidationException",
+                assertThrows(AwsException.class, () -> update(configuration)).getErrorCode());
+        assertTrue(service.networkConfiguration(STORE).isEmpty());
+    }
+
+    private void update(String configuration) {
+        ObjectNode request = mapper.createObjectNode().put("IdentityStoreId", STORE);
+        request.set("NetworkConfiguration", mapper.readTree(configuration.replace((char) 39, '"')));
+        service.updateIdentityStore(request);
+    }
+
+    private ObjectNode network() {
+        return service.networkConfiguration(STORE).orElseThrow();
     }
 }

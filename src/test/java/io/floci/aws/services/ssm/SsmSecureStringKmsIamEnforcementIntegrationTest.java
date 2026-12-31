@@ -90,13 +90,32 @@ class SsmSecureStringKmsIamEnforcementIntegrationTest {
                 .body("__type", equalTo("AccessDeniedException"));
     }
 
+    /**
+     * The AWS managed key is decided by its key policy, which holds the statement the AWS KMS developer guide gives an
+     * AWS managed key: "All AWS managed keys use a kms:ViaService condition key in their key policy document. This
+     * condition allows the KMS key to be used only for requests that come from the service that created the KMS key."
+     * A read through Parameter Store needs no kms:Decrypt of the caller's own, and an explicit Deny of it in the
+     * caller's policies refuses the read.
+     */
     @Test
-    void aValueUnderTheAwsManagedKeyNeedsNoKmsPermission() {
+    void aValueUnderTheAwsManagedKeyIsDecidedByItsKeyPolicy() {
         String name = putSecureString("/secure-kms-" + UUID.randomUUID(), null);
         String reader = createUserWithPolicy("default-key", READS);
+        String denied = createUserWithPolicy("default-key-denied", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ssm:GetParameter*","Resource":"*"},
+                  {"Effect":"Deny","Action":"kms:Decrypt","Resource":"*"}
+                ]}""");
 
         ssm(reader, "GetParameter", decrypting(name)).statusCode(200)
                 .body("Parameter.Value", equalTo(VALUE));
+        ssm(denied, "GetParameter", decrypting(name)).statusCode(400)
+                .body("__type", equalTo("AccessDeniedException"));
+        String keyId = kms("DescribeKey", "{\"KeyId\":\"alias/aws/ssm\"}").statusCode(200)
+                .extract().path("KeyMetadata.KeyId");
+        kms("GetKeyPolicy", "{\"KeyId\":\"" + keyId + "\"}").statusCode(200)
+                .body("Policy", containsString("\"kms:ViaService\":\"ssm.us-east-1.amazonaws.com\""))
+                .body("Policy", containsString("\"kms:CallerAccount\":\"" + ACCOUNT_ID + "\""));
     }
 
     /**

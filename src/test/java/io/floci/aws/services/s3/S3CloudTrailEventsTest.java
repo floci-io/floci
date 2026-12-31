@@ -52,6 +52,7 @@ class S3CloudTrailEventsTest {
         "PUT|b||accelerate|PutAccelerateConfiguration|MANAGEMENT",
         "GET|b||metrics&id|GetBucketMetricsConfiguration|MANAGEMENT",
         "GET|b||versions|ListObjectVersions|DATA",
+        "GET|b||uploads|ListMultipartUploads|MANAGEMENT",
         "GET|b||list-type|ListObjects|DATA",
         "POST|b||delete|DeleteObjects|DATA",
         "PUT|b|k|retention|PutObjectLockRetention|DATA",
@@ -86,7 +87,6 @@ class S3CloudTrailEventsTest {
 
     @Test
     void requestsTheGuideListsNoEventForHaveNone() {
-        assertThat(S3CloudTrailEvents.of("GET", "b", null, Set.of("uploads"), null), nullValue());
         assertThat(S3CloudTrailEvents.of("GET", "b", null, Set.of("metrics"), null), nullValue());
         assertThat(S3CloudTrailEvents.of("PUT", "b", null, Set.of("location"), null), nullValue());
         assertThat(S3CloudTrailEvents.of("PUT", "b", null, Set.of("abac"), null), nullValue());

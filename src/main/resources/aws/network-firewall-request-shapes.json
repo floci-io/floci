@@ -1,12 +1,89 @@
 {
   "_source": {
     "generator": "tools/aws/regen_network_firewall_shapes.py",
-    "botocore": "botocore 1.44.22 (local/aws/botocore)"
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
   },
   "operations": {
-    "ListTagsForResource": "ListTagsForResourceRequest"
+    "DeleteResourcePolicy": "DeleteResourcePolicyRequest",
+    "DescribeFirewallMetadata": "DescribeFirewallMetadataRequest",
+    "DescribeResourcePolicy": "DescribeResourcePolicyRequest",
+    "DescribeRuleGroupMetadata": "DescribeRuleGroupMetadataRequest",
+    "DescribeRuleGroupSummary": "DescribeRuleGroupSummaryRequest",
+    "ListTagsForResource": "ListTagsForResourceRequest",
+    "PutResourcePolicy": "PutResourcePolicyRequest",
+    "UpdateFirewallEncryptionConfiguration": "UpdateFirewallEncryptionConfigurationRequest"
   },
   "shapes": {
+    "DeleteResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn"
+      ],
+      "members": {
+        "ResourceArn": "ResourceArn"
+      }
+    },
+    "DescribeFirewallMetadataRequest": {
+      "type": "structure",
+      "members": {
+        "FirewallArn": "ResourceArn"
+      }
+    },
+    "DescribeResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn"
+      ],
+      "members": {
+        "ResourceArn": "ResourceArn"
+      }
+    },
+    "DescribeRuleGroupMetadataRequest": {
+      "type": "structure",
+      "members": {
+        "RuleGroupName": "ResourceName",
+        "RuleGroupArn": "ResourceArn",
+        "Type": "RuleGroupType"
+      }
+    },
+    "DescribeRuleGroupSummaryRequest": {
+      "type": "structure",
+      "members": {
+        "RuleGroupName": "ResourceName",
+        "RuleGroupArn": "ResourceArn",
+        "Type": "RuleGroupType"
+      }
+    },
+    "EncryptionConfiguration": {
+      "type": "structure",
+      "required": [
+        "Type"
+      ],
+      "members": {
+        "KeyId": "KeyId",
+        "Type": "EncryptionType"
+      }
+    },
+    "EncryptionType": {
+      "type": "string",
+      "enum": [
+        "CUSTOMER_KMS",
+        "AWS_OWNED_KMS_KEY"
+      ]
+    },
+    "FirewallType": {
+      "type": "string",
+      "enum": [
+        "FIREWALL",
+        "IGW_FIREWALL"
+      ]
+    },
+    "KeyId": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": ".*\\S.*"
+    },
     "ListTagsForResourceRequest": {
       "type": "structure",
       "members": {
@@ -19,10 +96,65 @@
       "min": 1,
       "max": 4096
     },
+    "PolicyString": {
+      "type": "string",
+      "min": 1,
+      "max": 395000,
+      "pattern": ".*\\S.*"
+    },
+    "PutResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn",
+        "Policy"
+      ],
+      "members": {
+        "ResourceArn": "ResourceArn",
+        "Policy": "PolicyString"
+      }
+    },
+    "ResourceArn": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "^arn:aws.*"
+    },
+    "ResourceName": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "^[a-zA-Z0-9-]+$"
+    },
+    "RuleGroupType": {
+      "type": "string",
+      "enum": [
+        "STATELESS",
+        "STATEFUL",
+        "STATEFUL_DOMAIN",
+        "FIREWALL",
+        "IPS"
+      ]
+    },
     "TagsPaginationMaxResults": {
       "type": "integer",
       "min": 0,
       "max": 100
+    },
+    "UpdateFirewallEncryptionConfigurationRequest": {
+      "type": "structure",
+      "members": {
+        "UpdateToken": "UpdateToken",
+        "FirewallArn": "ResourceArn",
+        "FirewallName": "ResourceName",
+        "EncryptionConfiguration": "EncryptionConfiguration",
+        "FirewallType": "FirewallType"
+      }
+    },
+    "UpdateToken": {
+      "type": "string",
+      "min": 1,
+      "max": 1024,
+      "pattern": "^([0-9a-f]{8})-([0-9a-f]{4}-){3}([0-9a-f]{12})$"
     }
   }
 }

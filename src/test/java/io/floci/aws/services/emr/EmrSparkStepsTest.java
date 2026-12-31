@@ -250,6 +250,36 @@ class EmrSparkStepsTest {
     }
 
     @Test
+    void aClusterWithJupyterHubInstallsLivyAndHasSparkAsEmrInstallsThemWithIt() {
+        // "Spark and Apache Livy are installed automatically when you create a cluster with JupyterHub."
+        assertTrue(EmrSparkSteps.installsLivy(RELEASE, "[{\"Name\": \"JupyterHub\"}]", objectMapper));
+        assertTrue(EmrSparkSteps.hasSpark("[{\"Name\": \"JupyterHub\"}]", objectMapper));
+        assertTrue(EmrSparkSteps.hasSpark("[{\"Name\": \"Spark\"}]", objectMapper));
+        assertFalse(EmrSparkSteps.hasSpark("[{\"Name\": \"Hive\"}]", objectMapper));
+        assertTrue(EmrSparkSteps.installsJupyterHub(RELEASE, "[{\"Name\": \"jupyterhub\"}]", objectMapper));
+        assertFalse(EmrSparkSteps.installsJupyterHub(RELEASE, "[{\"Name\": \"Spark\"}]", objectMapper));
+        // The AWS runtime for Apache Spark, whose applications do not include it.
+        assertFalse(EmrSparkSteps.installsJupyterHub("emr-spark-8.2.0", "[{\"Name\": \"JupyterHub\"}]",
+                objectMapper));
+    }
+
+    @Test
+    void sparkmagicsConfIsTheClustersJupyterSparkmagicConf() {
+        assertEquals(Map.of("livy_session_startup_timeout_seconds", "120"), EmrSparkSteps.sparkmagicConf("""
+                [{"Classification": "jupyter-sparkmagic-conf",
+                  "Properties": {"livy_session_startup_timeout_seconds": "120"}}]""", objectMapper));
+    }
+
+    @Test
+    void jupyterS3ConfIsTheClustersJupyterS3Conf() {
+        assertEquals(Map.of("s3.persistence.enabled", "true", "s3.persistence.bucket", "MyJupyterBackups"),
+                EmrSparkSteps.jupyterS3Conf("""
+                        [{"Classification": "jupyter-sparkmagic-conf", "Properties": {"should_heartbeat": "true"}},
+                         {"Classification": "jupyter-s3-conf", "Properties": {"s3.persistence.enabled": "true",
+                          "s3.persistence.bucket": "MyJupyterBackups"}}]""", objectMapper));
+    }
+
+    @Test
     void livysConfEnvAndLog4jAreTheClustersLivyClassifications() {
         String configurations = """
                 [{"Classification": "livy-conf", "Properties": {"livy.server.session.timeout": "2h"}},
@@ -550,6 +580,24 @@ class EmrSparkStepsTest {
                 "show tables;");
         assertEquals(List.of("hive-script", "--run-hive-script", "--args"),
                 EmrSparkSteps.hive(query, RELEASE, "[{\"Name\": \"HCatalog\"}]", null, objectMapper).runner());
+    }
+
+    @Test
+    void aClusterRunsHiveServer2WithHiveButNotWithHCatalogAloneAndReadsItsHiveSite() {
+        // "hive-server2" is among the components installed with Hive, and not among HCatalog's.
+        assertTrue(EmrSparkSteps.installsHiveServer2(RELEASE, HIVE_AND_SPARK, objectMapper));
+        assertTrue(EmrSparkSteps.installsHiveServer2(RELEASE, "[{\"Name\": \"hive\"}]", objectMapper));
+        for (String applications : new String[]{"[{\"Name\": \"HCatalog\"}]", "[{\"Name\": \"Spark\"}]", "[]",
+                null}) {
+            assertFalse(EmrSparkSteps.installsHiveServer2(RELEASE, applications, objectMapper));
+        }
+        String configurations = "[{\"Classification\": \"hive-site\", \"Properties\": "
+                + "{\"hive.server2.thrift.port\": \"10010\"}}, {\"Classification\": \"core-site\", \"Properties\": "
+                + "{\"fs.trash.interval\": \"60\"}}]";
+        assertEquals(Map.of("hive.server2.thrift.port", "10010"), EmrSparkSteps.hiveSite(configurations, objectMapper));
+        // What its hive gets after Floci's settings, in the order Hive reads their files, hive-site last.
+        assertEquals(List.of("--hiveconf", "fs.trash.interval=60", "--hiveconf", "hive.server2.thrift.port=10010"),
+                EmrSparkSteps.hiveClassifications(configurations, objectMapper));
     }
 
     @Test

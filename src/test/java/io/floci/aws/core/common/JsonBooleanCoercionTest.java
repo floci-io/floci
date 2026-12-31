@@ -1,11 +1,13 @@
 package io.floci.aws.core.common;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -39,5 +41,20 @@ class JsonBooleanCoercionTest {
     @ValueSource(strings = {"1", "0.5", "\"on\"", "[true]", "{}", "null"})
     void aValueTheDeserializerRefusesDeserializesToNothing(String json) throws Exception {
         assertNull(JsonBooleanCoercion.deserialized(new ObjectMapper().readTree(json)));
+    }
+
+    /**
+     * A member a request check has passed is true only where IAM reads it as true, so a handler acting on it and a
+     * policy's {@code Bool} condition on it agree.
+     */
+    @ParameterizedTest
+    @CsvSource({"true,true", "'\"TRUE\"',true", "'\"true\"',true", "false,false", "'\"FALSE\"',false", "null,false"})
+    void aCheckedMemberIsTrueWhereIamReadsItAsTrue(String json, boolean expected) throws Exception {
+        assertEquals(expected, JsonBooleanCoercion.checked(new ObjectMapper().readTree(json)));
+    }
+
+    @Test
+    void anAbsentCheckedMemberIsFalse() throws Exception {
+        assertFalse(JsonBooleanCoercion.checked(new ObjectMapper().readTree("{}").path("Flag")));
     }
 }

@@ -1,14 +1,12 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.testing.AwsTestClients;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
-import software.amazon.awssdk.services.lambda.model.FunctionCode;
 import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.Bucket;
@@ -44,12 +42,9 @@ class LambdaTasksBucketVisibilityIntegrationTest {
             try {
                 assertEquals(200, s3.createBucket(request -> request.bucket(customerBucket))
                         .sdkHttpResponse().statusCode());
-                byte[] zip = LambdaCodeFixtures.nodeJsZip("exports.handler = async () => 'ok';");
-                FunctionCode code = FunctionCode.builder().zipFile(SdkBytes.fromByteArray(zip)).build();
                 for (String name : List.of(first, second)) {
-                    lambda.createFunction(request -> request.functionName(name).runtime("nodejs20.x")
-                            .handler("index.handler").role("arn:aws:iam::000000000000:role/lambda-role")
-                            .code(code));
+                    LambdaFunctionFixtures.createNodeJsFunction(lambda, name,
+                            "arn:aws:iam::000000000000:role/lambda-role");
                     createdFunctions.add(name);
                     BucketAlreadyExistsException conflict = assertThrows(BucketAlreadyExistsException.class,
                             () -> s3.createBucket(request -> request.bucket(

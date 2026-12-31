@@ -15,6 +15,8 @@ import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -129,6 +131,122 @@ class Ec2InstanceCfnProvisionerTest {
 
         assertEquals(Set.of("InstanceId", Ec2InstanceCfnProvisioner.DECLARED_TAG_KEYS_ATTR),
                 r.getAttributes().keySet());
+    }
+
+    @Test
+    void instancePrivateIpConflictsWithNetworkInterfaces() {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1","PrivateIpAddress":"10.0.1.50",
+                 "NetworkInterfaces":[{"DeviceIndex":"0","SubnetId":"subnet-1","PrivateIpAddress":"10.0.1.51"}]}
+                """), ctx()));
+
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces and an instance-level private IP address may not be specified on the same request",
+                error.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "'\"SubnetId\":\"subnet-1\"', '\"NetworkInterfaceId\":\"eni-1\"', subnet ID",
+            "'\"SecurityGroupIds\":[\"sg-1\"]', '\"NetworkInterfaceId\":\"eni-1\"', security groups",
+            "'\"SecurityGroupIds\":[\"sg-1\"]', '\"GroupSet\":[\"sg-2\"]', security groups",
+            "'\"SecurityGroupIds\":[\"sg-1\"]', '\"SubnetId\":\"subnet-1\"', security groups"
+    })
+    void primaryInterfaceConflictsWithInstancePlacement(String property, String networkInterface, String name) {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1",%s,"NetworkInterfaces":[{"DeviceIndex":"0",%s}]}
+                """.formatted(property, networkInterface)), ctx()));
+
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces and an instance-level " + name + " may not be specified on the same request",
+                error.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "sg-own, , '\"NetworkInterfaces\":[]', sg-own",
+            "sg-own, interface, , sg-own",
+            ", instance, '\"NetworkInterfaces\":[{\"DeviceIndex\":\"0\",\"GroupSet\":[\"sg-nic\"]}]', sg-nic",
+            "'', instance, '\"NetworkInterfaces\":[{\"DeviceIndex\":\"0\",\"GroupSet\":[\"sg-nic\"]}]', sg-nic"
+    })
+    void launchTakesTheGroupsThatDoNotConflict(String instanceGroup, String templateGroups, String interfaces,
+                                               String expected) throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        StringBuilder properties = new StringBuilder("{\"ImageId\":\"ami-1\"");
+        if (instanceGroup != null) {
+            properties.append(",\"SecurityGroupIds\":[\"").append(instanceGroup).append("\"]");
+        }
+        if (templateGroups != null) {
+            LaunchTemplateData data = templateVersion("lt-1", "1");
+            if (templateGroups.equals("interface")) {
+                LaunchTemplateData.NetworkInterface primary = new LaunchTemplateData.NetworkInterface();
+                primary.setDeviceIndex(0);
+                primary.setGroups(List.of("sg-template"));
+                data.setNetworkInterfaces(List.of(primary));
+            } else {
+                data.setSecurityGroupIds(List.of("sg-template"));
+            }
+            properties.append(",\"LaunchTemplate\":{\"LaunchTemplateId\":\"lt-1\",\"Version\":\"1\"}");
+        }
+        if (interfaces != null) {
+            properties.append(',').append(interfaces);
+        }
+
+        provisioner.provision(resource("Server"), props(properties.append('}').toString()), ctx());
+
+        verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), eq(List.of(expected)),
+                any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
+                anyBoolean(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    void instanceGroupsConflictWithASecondaryInterface() {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1","SecurityGroupIds":["sg-1"],
+                 "NetworkInterfaces":[{"DeviceIndex":"1","GroupSet":["sg-2"]}]}
+                """), ctx()));
+
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces and an instance-level security groups may not be specified on the same request",
+                error.getMessage());
+    }
+
+    @Test
+    void conflictingGroupsFailAnUpdateOnlyWhenItLaunchesAReplacement() throws Exception {
+        Instance prior = stubLaunches("i-1").getFirst();
+        prior.setSecurityGroups(new ArrayList<>(List.of(new GroupIdentifier("sg-1", "own"))));
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+        String template = """
+                {"ImageId":"%s","SecurityGroupIds":["sg-1"],
+                 "NetworkInterfaces":[{"DeviceIndex":"0","GroupSet":["sg-2"]}]}
+                """;
+
+        provisioner.provision(r, props(template.formatted("ami-1")), ctx("i-1"));
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props(template.formatted("ami-2")), ctx("i-1")));
+
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("i-1", r.getPhysicalId());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+        verify(ec2, never()).terminateInstances(any(), any());
+    }
+
+    @Test
+    void launchCannotDeleteAnExistingInterfaceOnTermination() {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1","NetworkInterfaces":[
+                  {"DeviceIndex":"0","NetworkInterfaceId":"eni-1","DeleteOnTermination":true}]}
+                """), ctx()));
+
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("You can specify true for DeleteOnTermination only when creating a new network interface.",
+                error.getMessage());
     }
 
     @Test
@@ -451,8 +569,9 @@ class Ec2InstanceCfnProvisionerTest {
         Instance i1 = reusable("i-1");
         i1.setInstanceType("m5.large");
         StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
 
-        provisioner.provision(r, props("{\"ImageId\": \"ami-1\"}"),
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-1\"}"),
                 ctx("i-1", props("{\"ImageId\": \"ami-1\", \"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}")));
 
         assertEquals("i-1", r.getPhysicalId());
@@ -488,8 +607,9 @@ class Ec2InstanceCfnProvisionerTest {
         String previous = "{\"ImageId\": \"ami-1\", \"KeyName\": \"key\", \"SubnetId\": \"subnet-1\", "
                 + "\"NetworkInterfaces\": [{\"AssociatePublicIpAddress\": true}]}";
         StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
 
-        provisioner.provision(r, props("{}"), ctx("i-1", props(previous)));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{}"), ctx("i-1", props(previous)));
 
         assertEquals("i-1", r.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(r));
@@ -506,7 +626,7 @@ class Ec2InstanceCfnProvisionerTest {
             when(ec2.describeInstances("us-east-1", List.of("i-1"), null))
                     .thenReturn(List.of(reservationOf(first)));
 
-            provisioner.provision(r, props("{\"ImageId\": \"ami-1\"}"),
+            r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-1\"}"),
                     ctx("i-1", props("{\"ImageId\": \"ami-1\", " + declared + "}")));
 
             assertEquals("i-2", r.getPhysicalId(), declared);
@@ -523,7 +643,8 @@ class Ec2InstanceCfnProvisionerTest {
         provisioner.provision(r, props(previous), ctx(null));
         assertEquals("i-1", r.getPhysicalId());
 
-        provisioner.provision(r, props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
                 ctx("i-1", props(previous)));
 
         assertEquals("i-2", r.getPhysicalId());
@@ -538,8 +659,10 @@ class Ec2InstanceCfnProvisionerTest {
         templateVersion("lt-1", null);
         reusable("i-1");
         StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
 
-        provisioner.provision(r, props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
                 ctx("i-1", props("{\"ImageId\": \"ami-1\", \"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}")));
 
         assertEquals("i-1", r.getPhysicalId());
@@ -558,7 +681,8 @@ class Ec2InstanceCfnProvisionerTest {
         provisioner.provision(r, props(previous), ctx(null));
         assertEquals("i-1", r.getPhysicalId());
 
-        provisioner.provision(r, props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
                 ctx("i-1", props(previous)));
 
         assertEquals("i-2", r.getPhysicalId());
@@ -571,8 +695,10 @@ class Ec2InstanceCfnProvisionerTest {
         Instance i1 = reusable("i-1");
         i1.setKeyName("key-1");
         StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
 
-        provisioner.provision(r, props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
                 ctx("i-1", props("{\"ImageId\": \"ami-1\", \"KeyName\": \"key-1\", "
                         + "\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}")));
 
@@ -597,7 +723,8 @@ class Ec2InstanceCfnProvisionerTest {
         applied.setHttpPutResponseHopLimit(3);
         i1.setMetadataOptions(applied);
 
-        provisioner.provision(r, props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{\"LaunchTemplate\": {\"LaunchTemplateId\": \"lt-1\"}}"),
                 ctx("i-1", props(previous)));
 
         assertEquals("i-1", r.getPhysicalId());
@@ -929,7 +1056,7 @@ class Ec2InstanceCfnProvisionerTest {
 
         when(ec2.describeInstances("us-east-1", List.of("i-1"), null))
                 .thenReturn(List.of(reservationOf(i1)));
-        provisioner.provision(r, props("{\"ImageId\": \"ami-2\"}"), ctx("i-1"));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-2\"}"), ctx("i-1"));
 
         assertEquals("i-2", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -952,7 +1079,8 @@ class Ec2InstanceCfnProvisionerTest {
 
         when(ec2.describeInstances("us-east-1", List.of("i-1"), null))
                 .thenReturn(List.of(reservationOf(i1)));
-        provisioner.provision(r, props("{\"ImageId\": \"ami-1\", \"PrivateIpAddress\": \"10.0.0.6\"}"), ctx("i-1"));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-1\", \"PrivateIpAddress\": \"10.0.0.6\"}"),
+                ctx("i-1"));
 
         assertEquals("i-2", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -974,7 +1102,8 @@ class Ec2InstanceCfnProvisionerTest {
 
         when(ec2.describeInstances("us-east-1", List.of("i-1"), null))
                 .thenReturn(List.of(reservationOf(i1)));
-        provisioner.provision(r, props("{\"ImageId\": \"ami-1\", \"AvailabilityZone\": \"us-east-1b\"}"), ctx("i-1"));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-1\", \"AvailabilityZone\": \"us-east-1b\"}"),
+                ctx("i-1"));
 
         assertEquals("i-2", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -1133,7 +1262,7 @@ class Ec2InstanceCfnProvisionerTest {
         applied.setHttpTokens("required");
         i1.setMetadataOptions(applied);
 
-        provisioner.provision(r, props("""
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("""
                 {"LaunchTemplate": {"LaunchTemplateId": "lt-2", "Version": "2"}}
                 """), ctx("i-1"));
 
@@ -1245,7 +1374,7 @@ class Ec2InstanceCfnProvisionerTest {
                 {"LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "1"}}
                 """), ctx(null));
 
-        provisioner.provision(r, props("""
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("""
                 {"LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "2"}}
                 """), ctx("i-1"));
 
@@ -1480,7 +1609,8 @@ class Ec2InstanceCfnProvisionerTest {
         LaunchTemplateData.MetadataOptions applied = LaunchTemplateData.MetadataOptions.launchDefaults();
         applied.setHttpTokens("required");
         first.setMetadataOptions(applied);
-        provisioner.provision(r, props("{\"ImageId\": \"ami-2\"}"), ctx(first.getInstanceId()));
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props("{\"ImageId\": \"ami-2\"}"),
+                ctx(first.getInstanceId()));
         assertTrue(provisioner.hasReplacementUpdate(r));
         assertEquals(Map.of(Ec2InstanceCfnProvisioner.DECLARED_TAG_KEYS_ATTR, "[]"), declarations(r));
         return r;
@@ -1744,6 +1874,13 @@ class Ec2InstanceCfnProvisionerTest {
             JsonNode node = inv.getArgument(0);
             return node == null ? null : JsonNodes.asText(node);
         });
+        when(engine.resolveStringList(any())).thenAnswer(inv -> {
+            List<String> values = new ArrayList<>();
+            inv.<JsonNode>getArgument(0).forEach(value -> values.add(JsonNodes.asText(value)));
+            values.removeIf(String::isBlank);
+            return values;
+        });
+        when(engine.resolvePropertyShape(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId,

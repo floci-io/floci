@@ -24,12 +24,11 @@ import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.ParameterType;
 import tools.jackson.databind.JsonNode;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-import static org.awaitility.Awaitility.await;
+import static io.floci.aws.services.eventbridgev2.EventBridgeV2SdkFixture.receive;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -86,7 +85,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         put(scenario);
 
-        List<Message> messages = receive(scenario.targetUrl());
+        List<Message> messages = receive(sqs, scenario.targetUrl());
         assertEquals("o-1", body(messages.getFirst()).at("/detail/id").asString());
     }
 
@@ -96,7 +95,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         put(scenario);
 
-        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        JsonNode record = body(receive(sqs, scenario.deadUrl()).getFirst());
         assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
         assertEquals(EventBridgeV2DeliveryFixture.accessDeniedMessage(scenario.targetArn()),
                 record.path("errorMessage").asString());
@@ -109,7 +108,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         put(scenario);
 
-        assertEquals("sent", receive(scenario.targetUrl()).getFirst().body());
+        assertEquals("sent", receive(sqs, scenario.targetUrl()).getFirst().body());
     }
 
     @Test
@@ -118,7 +117,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         put(scenario);
 
-        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        JsonNode record = body(receive(sqs, scenario.deadUrl()).getFirst());
         String requestId = record.at("/failedMessages/0/targetRequestId").asString();
         assertEquals("CUSTOMER_VALIDATION", record.path("errorCode").asString());
         assertEquals(UNIVERSAL_TARGET, record.path("targetArn").asString());
@@ -137,7 +136,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         put(scenario);
 
-        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        JsonNode record = body(receive(sqs, scenario.deadUrl()).getFirst());
         assertEquals("CUSTOMER_VALIDATION", record.path("errorCode").asString());
         assertTrue(record.path("errorMessage").asString().matches("User: arn:aws:sts::" + ACCOUNT
                 + ":assumed-role/" + scenario.roleName() + "/AssumedByEventBridge\\.[A-Za-z0-9_-]{43} is not "
@@ -154,7 +153,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         put(scenario);
 
-        assertEquals("o-1", body(receive(scenario.targetUrl()).getFirst()).at("/detail/id").asString());
+        assertEquals("o-1", body(receive(sqs, scenario.targetUrl()).getFirst()).at("/detail/id").asString());
     }
 
     @Test
@@ -164,7 +163,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         put(scenario);
 
-        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        JsonNode record = body(receive(sqs, scenario.deadUrl()).getFirst());
         assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
         assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
     }
@@ -177,7 +176,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         put(scenario);
 
-        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        JsonNode record = body(receive(sqs, scenario.deadUrl()).getFirst());
         assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
         assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
     }
@@ -190,7 +189,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         put(scenario);
 
-        assertEquals("o-1", body(receive(scenario.targetUrl()).getFirst()).at("/detail/id").asString());
+        assertEquals("o-1", body(receive(sqs, scenario.targetUrl()).getFirst()).at("/detail/id").asString());
     }
 
     @Test
@@ -199,7 +198,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         put(scenario);
 
-        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        JsonNode record = body(receive(sqs, scenario.deadUrl()).getFirst());
         assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
         assertEquals(EventBridgeV2DeliveryFixture.accessDeniedMessage(scenario.targetArn()),
                 record.path("errorMessage").asString());
@@ -212,7 +211,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         put(scenario);
 
-        assertEquals("o-1", body(receive(scenario.targetUrl()).getFirst()).at("/Data/detail/id").asString());
+        assertEquals("o-1", body(receive(sqs, scenario.targetUrl()).getFirst()).at("/Data/detail/id").asString());
     }
 
     @Test
@@ -233,7 +232,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         put(scenario);
 
-        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        JsonNode record = body(receive(sqs, scenario.deadUrl()).getFirst());
         assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
         assertEquals(EventBridgeV2DeliveryFixture.accessDeniedMessage(scenario.targetArn()),
                 record.path("errorMessage").asString());
@@ -245,7 +244,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         String parameter = putServiceEvent(scenario);
 
-        assertEquals(parameter, body(receive(scenario.targetUrl()).getFirst()).at("/Data/detail/name").asString());
+        assertEquals(parameter, body(receive(sqs, scenario.targetUrl()).getFirst()).at("/Data/detail/name").asString());
     }
 
     @Test
@@ -255,7 +254,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         putServiceEvent(scenario);
 
-        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        JsonNode record = body(receive(sqs, scenario.deadUrl()).getFirst());
         assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
         assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
     }
@@ -266,13 +265,13 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
         put(scenario);
 
-        assertEquals("o-1", body(receive(scenario.targetUrl()).getFirst()).at("/detail/id").asString());
+        assertEquals("o-1", body(receive(sqs, scenario.targetUrl()).getFirst()).at("/detail/id").asString());
 
         events.putEvents(r -> r.eventBusArn(scenario.bus()).entries(
                 entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-2\"}"),
                 entry -> entry.source("com.other").detailType("Order Placed").detail("{\"id\":\"o-3\"}")));
 
-        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        JsonNode record = body(receive(sqs, scenario.deadUrl()).getFirst());
         assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
         assertEquals(2, record.path("failedMessages").size());
         assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
@@ -456,16 +455,6 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         ssm.putParameter(r -> r.name("/" + name).value("v").type(ParameterType.STRING));
         cleanup.register(() -> ssm.deleteParameter(r -> r.name("/" + name)));
         return "/" + name;
-    }
-
-    private static List<Message> receive(String queueUrl) {
-        return receive(sqs, queueUrl);
-    }
-
-    private static List<Message> receive(SqsClient client, String queueUrl) {
-        return await().atMost(Duration.ofSeconds(10)).until(
-                () -> client.receiveMessage(r -> r.queueUrl(queueUrl).waitTimeSeconds(0)).messages(),
-                found -> !found.isEmpty());
     }
 
     private static String requestedRegion(String region) {

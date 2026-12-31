@@ -11,6 +11,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -181,12 +182,22 @@ public final class ReplacementCleanup {
      * Whether a revert puts back the prior value of an attribute: the public ones, and the hidden
      * {@link CfnRollback#USES_ATTR_PREFIX} ones, which describe the entity as the public ones do.
      * So are the {@code __Floci...TagKeys} records of the tag keys the stack owns, which name the
-     * live entity's tags as {@link Ec2Tags#recordKeys} writes them. Other {@code __Floci} keys are
+     * live entity's tags as {@link Ec2Tags#recordKeys} writes them. So is an ECR repository's
+     * {@link CfnRollback#ECR_EMPTY_ON_DELETE_ATTR}, which decides how the stack deletes it. Other {@code __Floci} keys are
      * rollback bookkeeping that outlives the revert.
      */
     private static boolean restoredOnRevert(String key) {
         return !key.startsWith("__Floci") || key.startsWith(CfnRollback.USES_ATTR_PREFIX)
-                || key.endsWith("TagKeys");
+                || key.endsWith("TagKeys") || key.equals(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR);
+    }
+
+    /**
+     * Whether {@link #rollback} points {@code r} back without deleting the entity under its new id, which the update
+     * took over rather than created.
+     */
+    public static boolean keepsReplacementOnRollback(StackResource r) {
+        ObjectNode cleanup = read(r);
+        return cleanup != null && JsonNodes.asBoolean(cleanup.path("replacementPreexisting"), false);
     }
 
     /** Deletes a rolled-back replacement; one whose delete throws stays owed and named for the retry. */
@@ -231,6 +242,16 @@ public final class ReplacementCleanup {
     static boolean hasReplacement(StackResource r) {
         ObjectNode cleanup = read(r);
         return cleanup != null && cleanup.path("displaced").size() > 0;
+    }
+
+    /** Whether the resource with these attributes still owes the entity of this id a delete. */
+    static boolean owesDelete(Map<String, String> attributes, String physicalId) {
+        if (attributes == null) {
+            return false;
+        }
+        StackResource resource = new StackResource();
+        resource.setAttributes(new HashMap<>(attributes));
+        return owedPhysicalIds(resource).contains(physicalId);
     }
 
     /** The physical ids still owed a delete. */

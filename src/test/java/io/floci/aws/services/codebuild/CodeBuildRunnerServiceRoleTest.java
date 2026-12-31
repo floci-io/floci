@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerCommands;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
@@ -14,6 +15,7 @@ import io.floci.aws.services.codebuild.model.Project;
 import io.floci.aws.services.codebuild.model.ProjectEnvironment;
 import io.floci.aws.services.codebuild.model.ProjectSource;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ecs.container.ContainerCredentialsEndpoint;
 import io.floci.aws.services.ecs.container.EcsCredentialsProxy;
 import io.floci.aws.services.ecs.container.EcsTaskLinkLocalAddresses;
 import io.floci.aws.services.ecs.container.EcsTaskRoleCredentials;
@@ -125,6 +127,18 @@ class CodeBuildRunnerServiceRoleTest {
     }
 
     @Test
+    void noVariableOfTheProjectReplacesWhatTheWebhookSaysOfItsEvent() throws Exception {
+        Fixture fixture = fixture(Optional.of(NETWORK), true, List.of(
+                Map.of("name", "CODEBUILD_WEBHOOK_EVENT", "value", "RELEASED")));
+        fixture.build().setWebhookVariables(Map.of("CODEBUILD_WEBHOOK_EVENT", "PUSH"));
+
+        fixture.run();
+
+        List<String> env = fixture.env();
+        assertEquals(Optional.of("PUSH"), value(env, "CODEBUILD_WEBHOOK_EVENT"), env::toString);
+    }
+
+    @Test
     void aBuildWhoseRoleIsNotFoundFailsInProvisioning() throws Exception {
         Fixture fixture = fixture(Optional.of(NETWORK), false, List.of());
 
@@ -229,8 +243,9 @@ class CodeBuildRunnerServiceRoleTest {
         CodeBuildRunner runner = spy(new CodeBuildRunner(docker, docker, containerBuilder, lifecycle, logStreamer,
                 null, null, null, config, mock(ContainerDetector.class), regionResolver, endpoint,
                 mock(Ec2Service.class),
-                new CodeBuildRoleCredentials(credentials, server, proxy, new EcsTaskLinkLocalAddresses())));
-        doReturn(CodeBuildRunner.PhaseResult.ofSuccess()).when(runner)
+                new CodeBuildRoleCredentials(credentials,
+                        new ContainerCredentialsEndpoint(server, proxy, new EcsTaskLinkLocalAddresses()))));
+        doReturn(ContainerCommands.Result.ofSuccess()).when(runner)
                 .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class), any());
 
         Build build = new Build();

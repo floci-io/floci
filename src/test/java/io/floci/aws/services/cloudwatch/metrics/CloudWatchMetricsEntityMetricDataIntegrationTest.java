@@ -100,7 +100,8 @@ class CloudWatchMetricsEntityMetricDataIntegrationTest {
                          "MetricData":[{"MetricName":"TopLevel","Value":1}],
                          "EntityMetricData":[{"Entity":{"KeyAttributes":{"Type":"Service",
                            "Name":"checkout","Environment":"prod"}},
-                           "MetricData":[{"MetricName":"FromEntity","Value":2}]}]}
+                           "MetricData":[{"MetricName":"FromEntity","Value":2}]}],
+                         "StrictEntityValidation":false}
                         """)
         .when().post("/")
         .then().statusCode(200);
@@ -118,6 +119,7 @@ class CloudWatchMetricsEntityMetricDataIntegrationTest {
         Instant now = Instant.now();
         query("PutMetricData")
                 .formParam("Namespace", "CWAgent/Query")
+                .formParam("StrictEntityValidation", "false")
                 .formParam("MetricData.member.1.MetricName", "TopLevel")
                 .formParam("MetricData.member.1.Value", "1")
                 .formParam("EntityMetricData.member.1.Entity.KeyAttributes.entry.1.key", "Type")
@@ -133,6 +135,7 @@ class CloudWatchMetricsEntityMetricDataIntegrationTest {
 
         query("ListMetrics")
                 .formParam("Namespace", "CWAgent/Query")
+                .formParam("StrictEntityValidation", "false")
         .when().post("/")
         .then()
                 .statusCode(200)
@@ -141,6 +144,7 @@ class CloudWatchMetricsEntityMetricDataIntegrationTest {
 
         query("GetMetricStatistics")
                 .formParam("Namespace", "CWAgent/Query")
+                .formParam("StrictEntityValidation", "false")
                 .formParam("MetricName", "mem_used_percent")
                 .formParam("Dimensions.member.1.Name", "host")
                 .formParam("Dimensions.member.1.Value", "h1")
@@ -161,7 +165,8 @@ class CloudWatchMetricsEntityMetricDataIntegrationTest {
                 .body("""
                         {"Namespace":"CWAgent/JsonInvalid",
                          "MetricData":[{"MetricName":"TopLevel","Value":1}],
-                         "EntityMetricData":[{"MetricData":[{"Value":2}]}]}
+                         "EntityMetricData":[{"MetricData":[{"Value":2}]}],
+                         "StrictEntityValidation":false}
                         """)
         .when().post("/")
         .then()
@@ -195,6 +200,28 @@ class CloudWatchMetricsEntityMetricDataIntegrationTest {
 
         query("ListMetrics")
                 .formParam("Namespace", "CWAgent/QueryInvalid")
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .body("ListMetricsResponse.ListMetricsResult.Metrics.member.size()", equalTo(0));
+    }
+
+    @Test
+    void queryEntityMemberZeroIsMalformedAndNothingIsStored() {
+        query("PutMetricData")
+                .formParam("Namespace", "CWAgent/QueryZeroIndex")
+                .formParam("MetricData.member.1.MetricName", "Valid")
+                .formParam("MetricData.member.1.Value", "1")
+                .formParam("EntityMetricData.member.0.MetricData.member.1.MetricName", "Entity")
+                .formParam("EntityMetricData.member.0.MetricData.member.1.Value", "2")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("MalformedInput"))
+                .body("ErrorResponse.Error.Message", equalTo("0 is not a valid index"));
+
+        query("ListMetrics")
+                .formParam("Namespace", "CWAgent/QueryZeroIndex")
         .when().post("/")
         .then()
                 .statusCode(200)

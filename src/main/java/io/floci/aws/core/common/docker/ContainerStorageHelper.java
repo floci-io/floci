@@ -1,5 +1,6 @@
 package io.floci.aws.core.common.docker;
 
+import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.FlociLabels;
@@ -26,6 +27,9 @@ import java.util.Set;
  *   <li>Host-path (legacy) — active when {@code FLOCI_STORAGE_HOST_PERSISTENT_PATH} is set;
  *       callers fall through to their existing bind-mount logic.</li>
  * </ul>
+ *
+ * <p>Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
  */
 public final class ContainerStorageHelper {
 
@@ -244,6 +248,25 @@ public final class ContainerStorageHelper {
     /** {@link LabelAliases#labelValue} for a container's labels. */
     public static String labelValue(Map<String, String> labels, String key) {
         return CONTAINER_LABEL_ALIASES.labelValue(labels, key);
+    }
+
+    /**
+     * Gives {@code hostConfig} the memory limit {@code floci.docker.service-memory-mb} sets for the service
+     * {@code labels} name, or leaves it unlimited when it sets none.
+     */
+    public static void applyServiceMemory(EmulatorConfig config, Map<String, String> labels, HostConfig hostConfig) {
+        Map<String, Integer> limits = config == null || config.docker() == null || labels == null
+                ? null : config.docker().serviceMemoryMb();
+        String service = limits == null ? null : labelValue(labels, SERVICE_LABEL);
+        if (service == null || !limits.containsKey(service)) {
+            return;
+        }
+        int limitMb = limits.get(service);
+        if (limitMb <= 0) {
+            throw new IllegalArgumentException("floci.docker.service-memory-mb." + service
+                    + " must be a positive number of MiB, not " + limitMb);
+        }
+        hostConfig.withMemory(limitMb * 1024L * 1024L);
     }
 
     /**

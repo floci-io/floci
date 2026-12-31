@@ -146,10 +146,18 @@ class GlueS3TablesCatalogIntegrationTest {
         glue("GetDatabases", "{\"CatalogId\":\"" + catalogId + "\"}").statusCode(200)
                 .body("DatabaseList.Name", equalTo(List.of("sales")))
                 .body("DatabaseList[0].CatalogId", equalTo(qualified));
+        glue("GetDatabases", "{\"CatalogId\":\"" + catalogId + "\",\"AttributesToGet\":[\"NAME\"]}").statusCode(200)
+                .body("DatabaseList", equalTo(List.of(Map.of("Name", "sales", "CatalogId", qualified,
+                        "CreateTableDefaultPermissions", List.of()))));
         glue("GetDatabase", "{\"CatalogId\":\"" + catalogId + "\",\"Name\":\"sales\"}").statusCode(200)
                 .body("Database.Name", equalTo("sales"));
         glue("GetTables", "{\"CatalogId\":\"" + catalogId + "\",\"DatabaseName\":\"sales\"}").statusCode(200)
                 .body("TableList.Name", equalTo(List.of("orders")));
+        glue("GetTables", "{\"CatalogId\":\"" + catalogId + "\",\"DatabaseName\":\"sales\","
+                + "\"AttributesToGet\":[\"NAME\",\"TABLE_TYPE\"]}").statusCode(200)
+                .body("TableList", equalTo(List.of(Map.of("Name", "orders", "DatabaseName", "sales",
+                        "CatalogId", qualified, "Retention", 0, "IsRegisteredWithLakeFormation", false,
+                        "TableType", "EXTERNAL_TABLE"))));
         glue("GetTable", "{\"CatalogId\":\"" + catalogId + "\",\"DatabaseName\":\"sales\",\"Name\":\"orders\"}")
                 .statusCode(200)
                 .body("Table.CatalogId", equalTo(qualified))

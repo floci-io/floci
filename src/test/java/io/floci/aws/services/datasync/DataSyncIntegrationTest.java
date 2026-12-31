@@ -630,11 +630,12 @@ class DataSyncIntegrationTest {
 
     @Test
     @Order(40)
-    void taskExecutionOperationsAreNotEmulated() {
+    void taskWithALocationOtherThanABucketDoesNotRun() {
         awsAction(TARGET, "StartTaskExecution", "{\"TaskArn\": \"" + taskArn + "\"}")
                 .then()
                 .statusCode(400)
-                .body("__type", equalTo("UnknownOperationException"));
+                .body("__type", equalTo("InvalidRequestException"))
+                .body("message", containsString("only between two Amazon S3 buckets"));
     }
 
     @Test

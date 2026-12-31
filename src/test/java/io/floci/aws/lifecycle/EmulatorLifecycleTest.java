@@ -20,6 +20,8 @@ import io.floci.aws.services.dynamodb.DynamoDbRuntime;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendLifecycle;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.Ec2MetadataServerLifecycleHook;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2StartupHook;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.EcsStartupHook;
@@ -57,6 +59,8 @@ import io.floci.aws.services.memorydb.MemoryDbService;
 import io.floci.aws.services.memorydb.MemoryDbStartupHook;
 import io.floci.aws.services.memorydb.container.MemoryDbContainerManager;
 import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
+import io.floci.aws.services.msk.MskRuntimeStartupHook;
+import io.floci.aws.services.msk.MskService;
 import io.floci.aws.services.mwaa.MwaaService;
 import io.floci.aws.services.mwaa.MwaaStartupHook;
 import io.floci.aws.services.neptune.NeptuneService;
@@ -211,6 +215,8 @@ class EmulatorLifecycleTest {
     @Mock private OpenSearchService openSearchService;
     @Mock private EmulatorConfig.OpenSearchServiceConfig openSearchServiceConfig;
     @Mock private MwaaService mwaaService;
+    @Mock private MskService mskService;
+    @Mock private EmulatorConfig.MskServiceConfig mskServiceConfig;
     @Mock private DocDbService docDbService;
     @Mock private EmulatorConfig.DocDbServiceConfig docDbServiceConfig;
     @Mock private EmulatorConfig.MwaaServiceConfig mwaaServiceConfig;
@@ -224,6 +230,7 @@ class EmulatorLifecycleTest {
     @Mock private KinesisEventSourcePoller kinesisPoller;
     @Mock private DynamoDbStreamsEventSourcePoller dynamodbStreamsPoller;
     @Mock private PipesService pipesService;
+    @Mock private Ec2Service ec2Service;
     @Mock private Ec2MetadataServer ec2MetadataServer;
     @Mock private EcsTaskRoleCredentialsServer ecsTaskRoleCredentialsServer;
     @Mock private InitLifecycleState initLifecycleState;
@@ -311,6 +318,8 @@ class EmulatorLifecycleTest {
         Mockito.lenient().when(openSearchServiceConfig.enabled()).thenReturn(false);
         Mockito.lenient().when(servicesConfig.mwaa()).thenReturn(mwaaServiceConfig);
         Mockito.lenient().when(mwaaServiceConfig.enabled()).thenReturn(false);
+        Mockito.lenient().when(servicesConfig.msk()).thenReturn(mskServiceConfig);
+        Mockito.lenient().when(mskServiceConfig.enabled()).thenReturn(false);
         Mockito.lenient().when(servicesConfig.docdb()).thenReturn(docDbServiceConfig);
         Mockito.lenient().when(servicesConfig.neptune()).thenReturn(neptuneServiceConfig);
         Mockito.lenient().when(neptuneServiceConfig.enabled()).thenReturn(false);
@@ -580,11 +589,13 @@ class EmulatorLifecycleTest {
             "MWAA",
             "DocumentDB",
             "Neptune",
+            "EC2 metadata server",
+            "EC2",
             "ELBv2",
             "ELB",
             "ECS",
             "CodeArtifact",
-            "EC2 metadata server",
+            "MSK",
             "ECS task-role credentials server",
             "start completed",
             "ready completed");
@@ -604,19 +615,20 @@ class EmulatorLifecycleTest {
                 durableExecutionHook, s3VersionHistoryHook, s3KeyPathHook);
     }
 
-    /** The hooks that start the side servers containers call into, after every restore. */
+    /** The hooks that start the side servers containers call into. */
     private List<StartupHook> sideServerStartupHooks() {
         return List.of(ec2MetadataServerHook, ecsTaskRoleCredentialsServerHook);
     }
 
     /**
-     * The hooks of the backend, the stream consumers and RDS, which run whatever the services' settings, as their
-     * steps always did: the DynamoDB runtime checks DynamoDB's setting itself, the others have work only when their
+     * The hooks of the backend, the stream consumers, RDS and EC2, which run whatever the services' settings, as their
+     * steps always did: the DynamoDB runtime and EC2 check their own setting, the others have work only when their
      * resources exist.
      */
     private List<StartupHook> ungatedStartupHooks() {
         return List.of(dynamoDbHook, sqsPollerHook, kinesisPollerHook, dynamodbStreamsPollerHook, pipesHook,
-                redshiftZeroEtlHook, rdsHook, rdsIntegrationLoaderHook, rdsIntegrationReplicatorHook);
+                redshiftZeroEtlHook, rdsHook, rdsIntegrationLoaderHook, rdsIntegrationReplicatorHook,
+                new Ec2StartupHook(ec2Service));
     }
 
     /** The runtime-restore hooks that each check their own service's enabled setting. */
@@ -636,7 +648,8 @@ class EmulatorLifecycleTest {
                 new ElbV2StartupHook(config, elbV2Service),
                 new ElbClassicStartupHook(config, elbClassicService),
                 new EcsStartupHook(config, ecsService),
-                new CodeArtifactStartupHook(config, codeArtifactService));
+                new CodeArtifactStartupHook(config, codeArtifactService),
+                new MskRuntimeStartupHook(config, mskService));
     }
 
     /** The services behind the startup hooks. */
@@ -644,7 +657,7 @@ class EmulatorLifecycleTest {
         return new Object[] {memoryDbService, timestreamInfluxDbService, elastiCacheService,
                 elastiCacheMemcachedService, sageMakerService, amazonMqService, kinesisAnalyticsService,
                 openSearchService, mwaaService, docDbService, neptuneService, elbV2Service, elbClassicService,
-                ecsService, codeArtifactService};
+                ecsService, codeArtifactService, mskService};
     }
 
     /** Turns on every service with a startup step, so every step of {@link #STARTUP_ORDER} has work to do. */
@@ -660,6 +673,7 @@ class EmulatorLifecycleTest {
         Mockito.lenient().when(kinesisAnalyticsServiceConfig.enabled()).thenReturn(true);
         Mockito.lenient().when(openSearchServiceConfig.enabled()).thenReturn(true);
         Mockito.lenient().when(mwaaServiceConfig.enabled()).thenReturn(true);
+        Mockito.lenient().when(mskServiceConfig.enabled()).thenReturn(true);
         Mockito.lenient().when(docDbServiceConfig.enabled()).thenReturn(true);
         Mockito.lenient().when(neptuneServiceConfig.enabled()).thenReturn(true);
         Mockito.lenient().when(elbv2ServiceConfig.enabled()).thenReturn(true);
@@ -733,10 +747,13 @@ class EmulatorLifecycleTest {
                 .thenAnswer(recordReturning(calls, "DocumentDB", restoreResult));
         Mockito.lenient().when(neptuneService.restorePersistedRuntime())
                 .thenAnswer(recordReturning(calls, "Neptune", restoreResult));
+        Mockito.lenient().doAnswer(record(calls, "EC2")).when(ec2Service).seedDefaultRegionIfEnabled();
         Mockito.lenient().doAnswer(record(calls, "ELBv2")).when(elbV2Service).restorePersistedRuntime();
         Mockito.lenient().doAnswer(record(calls, "ELB")).when(elbClassicService).restorePersistedRuntime();
         Mockito.lenient().doAnswer(record(calls, "ECS")).when(ecsService).restorePersistedRuntime();
         Mockito.lenient().doAnswer(record(calls, "CodeArtifact")).when(codeArtifactService).seedRootPackageGroups();
+        Mockito.lenient().when(mskService.restorePersistedRuntime())
+                .thenAnswer(recordReturning(calls, "MSK", restoreResult));
         Mockito.lenient().when(ec2MetadataServer.start()).thenAnswer(recordReturning(calls,
                 "EC2 metadata server", CompletableFuture.<Void>completedFuture(null)));
         Mockito.lenient().when(ecsTaskRoleCredentialsServer.start()).thenAnswer(recordReturning(calls,
@@ -797,7 +814,7 @@ class EmulatorLifecycleTest {
         List<String> expected = new ArrayList<>(STARTUP_ORDER);
         expected.removeAll(List.of("MemoryDB", "Timestream InfluxDB", "ElastiCache", "ElastiCache Memcached",
                 "SageMaker", "Amazon MQ", "Kinesis Analytics", "OpenSearch", "MWAA", "DocumentDB", "Neptune", "ELBv2",
-                "ELB", "ECS", "CodeArtifact",
+                "ELB", "ECS", "CodeArtifact", "MSK",
                 // Off in setUp too, and unrelated to the hooks.
                 "Lambda durable executions", "EC2 metadata server", "ECS task-role credentials server"));
         assertEquals(expected, calls);
@@ -866,7 +883,8 @@ class EmulatorLifecycleTest {
                 "ERROR Failed to restore persisted OpenSearch domains at startup",
                 "ERROR Failed to restore persisted MWAA environments at startup",
                 "ERROR Failed to restore persisted DocumentDB clusters at startup",
-                "ERROR Failed to restore persisted Neptune clusters at startup"), failures);
+                "ERROR Failed to restore persisted Neptune clusters at startup",
+                "ERROR Failed to restore persisted MSK clusters at startup"), failures);
     }
 
     private void stubStorageConfig() {
@@ -1093,7 +1111,7 @@ class EmulatorLifecycleTest {
         }
 
         Mockito.verifyNoInteractions(dynamoDbRuntime, sqsPoller, kinesisPoller, dynamodbStreamsPoller, pipesService,
-                redshiftZeroEtlConsumer, rdsService, rdsIntegrationLoader, rdsIntegrationReplicator);
+                redshiftZeroEtlConsumer, rdsService, rdsIntegrationLoader, rdsIntegrationReplicator, ec2Service);
     }
 
     @Test

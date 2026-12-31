@@ -39,7 +39,9 @@ public class DbCluster {
     /** MonitoringInterval documents 0 as its default. */
     private int monitoringInterval;
     private String monitoringRoleArn;
+    private boolean performanceInsightsManaged;
     private boolean performanceInsightsEnabled;
+    private transient volatile Object telemetryRevision = new Object();
     private Integer performanceInsightsRetentionPeriod;
     // Null on a cluster stored before it was kept; the response then leaves it out.
     private String databaseInsightsMode;
@@ -65,6 +67,12 @@ public class DbCluster {
     private boolean copyTagsToSnapshot;
     private List<String> enabledCloudwatchLogsExports = new ArrayList<>();
     private String kmsKeyId;
+    // A Multi-AZ DB cluster's instances, as CreateDBCluster gives them: "The compute and memory capacity of each DB
+    // instance in the Multi-AZ DB cluster", and the storage "to allocate to each DB instance". None for Aurora.
+    private String dbClusterInstanceClass;
+    private Integer allocatedStorage;
+    private String storageType;
+    private Integer iops;
 
     private String dockerVolumeName;
     private String volumeId;
@@ -255,6 +263,20 @@ public class DbCluster {
     public String getKmsKeyId() { return kmsKeyId; }
     public void setKmsKeyId(String kmsKeyId) { this.kmsKeyId = kmsKeyId; }
 
+    public String getDbClusterInstanceClass() { return dbClusterInstanceClass; }
+    public void setDbClusterInstanceClass(String dbClusterInstanceClass) {
+        this.dbClusterInstanceClass = dbClusterInstanceClass;
+    }
+
+    public Integer getAllocatedStorage() { return allocatedStorage; }
+    public void setAllocatedStorage(Integer allocatedStorage) { this.allocatedStorage = allocatedStorage; }
+
+    public String getStorageType() { return storageType; }
+    public void setStorageType(String storageType) { this.storageType = storageType; }
+
+    public Integer getIops() { return iops; }
+    public void setIops(Integer iops) { this.iops = iops; }
+
     public String getDockerVolumeName() { return dockerVolumeName; }
     public void setDockerVolumeName(String dockerVolumeName) { this.dockerVolumeName = dockerVolumeName; }
 
@@ -313,10 +335,23 @@ public class DbCluster {
     public String getMonitoringRoleArn() { return monitoringRoleArn; }
     public void setMonitoringRoleArn(String monitoringRoleArn) { this.monitoringRoleArn = monitoringRoleArn; }
 
+    public boolean isPerformanceInsightsManaged() { return performanceInsightsManaged; }
+    public void setPerformanceInsightsManaged(boolean managed) {
+        if (performanceInsightsManaged != managed) {
+            performanceInsightsManaged = managed;
+            telemetryRevision = new Object();
+        }
+    }
+
     public boolean isPerformanceInsightsEnabled() { return performanceInsightsEnabled; }
     public void setPerformanceInsightsEnabled(boolean performanceInsightsEnabled) {
-        this.performanceInsightsEnabled = performanceInsightsEnabled;
+        if (this.performanceInsightsEnabled != performanceInsightsEnabled) {
+            this.performanceInsightsEnabled = performanceInsightsEnabled;
+            telemetryRevision = new Object();
+        }
     }
+
+    public Object telemetryRevision() { return telemetryRevision; }
 
     public Integer getPerformanceInsightsRetentionPeriod() { return performanceInsightsRetentionPeriod; }
     public void setPerformanceInsightsRetentionPeriod(Integer performanceInsightsRetentionPeriod) {

@@ -2,8 +2,8 @@ package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.ProxyPeerAddresses;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConnection;
@@ -11,8 +11,11 @@ import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.WebSocketUpgrades;
+import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
 import io.floci.aws.services.apigateway.ApiGatewayService;
+import io.floci.aws.services.apigateway.ExecuteApiResourcePolicy;
+import io.floci.aws.services.apigateway.ExecuteApiSigV4Authorizer;
 import io.floci.aws.services.apigateway.model.BasePathMapping;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
@@ -48,7 +51,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
 
 /**
@@ -77,6 +79,8 @@ public class WebSocketHandler {
     private final ObjectMapper objectMapper;
     private final Vertx vertx;
     private final ProxyPeerAddresses proxyPeers;
+    private final ExecuteApiSigV4Authorizer sigV4Authorizer;
+    private final ExecuteApiResourcePolicy resourcePolicy;
 
     @Inject
     public WebSocketHandler(ApiGatewayV2Service apiGatewayV2Service,
@@ -90,7 +94,9 @@ public class WebSocketHandler {
                             EmulatorConfig config,
                             ObjectMapper objectMapper,
                             Vertx vertx,
-                            ProxyPeerAddresses proxyPeers) {
+                            ProxyPeerAddresses proxyPeers,
+                            ExecuteApiSigV4Authorizer sigV4Authorizer,
+                            ExecuteApiResourcePolicy resourcePolicy) {
         this.apiGatewayV2Service = apiGatewayV2Service;
         this.apiGatewayService = apiGatewayService;
         this.connectionManager = connectionManager;
@@ -103,6 +109,8 @@ public class WebSocketHandler {
         this.objectMapper = objectMapper;
         this.vertx = vertx;
         this.proxyPeers = proxyPeers;
+        this.sigV4Authorizer = sigV4Authorizer;
+        this.resourcePolicy = resourcePolicy;
     }
 
     /**
@@ -161,7 +169,7 @@ public class WebSocketHandler {
             ctx.next();
             return;
         }
-        processUpgrade(ctx, mapping.getRestApiId(), mapping.getStage(), domain.region());
+        processUpgrade(ctx, mapping.getRestApiId(), mapping.getStage(), domain.region(), domain.domainName());
     }
 
     /**
@@ -217,7 +225,7 @@ public class WebSocketHandler {
         // the fallback for the regionless built-in suffixes that carry no region label.
         String region = apiGatewayV2Service.resolveApiRegion(preferredRegion, apiId);
 
-        processUpgrade(ctx, apiId, stageName, region);
+        processUpgrade(ctx, apiId, stageName, region, null);
     }
 
     /**
@@ -254,9 +262,9 @@ public class WebSocketHandler {
         // stageName may contain additional path segments — take only the first segment
         String stageName = segments[1].contains("/") ? segments[1].split("/")[0] : segments[1];
 
-        // Resolve region from the request Authorization header, or the execute-api host.
+        // Resolve region from the request Authorization header or presigned credential, or the execute-api host.
         String region = resolveRegionFromVertxRequest(ctx);
-        processUpgrade(ctx, apiId, stageName, region);
+        processUpgrade(ctx, apiId, stageName, region, null);
     }
 
     /**
@@ -264,7 +272,8 @@ public class WebSocketHandler {
      * Shared by the custom domain route, the path form ({@code /ws/{apiId}/{stage}}) and the
      * AWS-style execute-api subdomain host route.
      */
-    private void processUpgrade(RoutingContext ctx, String apiId, String stageName, String region) {
+    private void processUpgrade(RoutingContext ctx, String apiId, String stageName, String region,
+                                String domainName) {
         // Validate the API exists and is a WEBSOCKET protocol API
         Api api;
         try {
@@ -293,14 +302,18 @@ public class WebSocketHandler {
         }
 
         // Generate a unique connectionId (AWS format: base64-encoded random bytes, ~10-14 chars)
-        String connectionId = generateConnectionId();
+        String connectionId = WebSocketProxyEventBuilder.newId();
         long connectedAt = System.currentTimeMillis();
 
         // Extract source IP and user agent from the upgrade request
         String sourceIp = sourceIp(ctx.request());
         String userAgent = ctx.request().getHeader("User-Agent");
-        RequestConnection connection = new RequestConnection(sourceIp, ctx.request().isSSL(),
+        RequestConnection upgrade = new RequestConnection(sourceIp, ctx.request().isSSL(),
                 RequestConnection.headerKeys(ctx.request()));
+        // The connection's record, which its authorizer completes and every event of it reads
+        ConnectionInfo connection = new ConnectionInfo(connectionId, apiId, stageName, region,
+                connectedAt, connectedAt, sourceIp, userAgent);
+        connection.setDomainName(domainName);
 
         // Load stage variables (default to empty map if null)
         Map<String, String> stageVariables = stage.getStageVariables() != null
@@ -309,6 +322,54 @@ public class WebSocketHandler {
         // Look up the $connect route
         Route connectRoute = apiGatewayV2Service.findRouteByKey(region, apiId, "$connect");
 
+        if (connectRoute != null && "AWS_IAM".equalsIgnoreCase(connectRoute.getAuthorizationType())) {
+            // Read on the event loop, checked off it: the check asks IAM, which may block.
+            ExecuteApiSigV4Authorizer.Request signed = ExecuteApiSigV4Authorizer.Request.of(ctx.request());
+            String method = ctx.request().method().name();
+            String accountId = regionResolver.getAccountId();
+            vertx.<String>executeBlocking(() -> RequestScopes.callAs(accountId, region,
+                    () -> iamRefusal(method, signed, accountId, connectRoute, connection, upgrade)))
+                    .onSuccess(refusal -> {
+                        if (refusal != null) {
+                            LOG.debugv("WebSocket upgrade refused by AWS_IAM on API {0}: {1}", apiId, refusal);
+                            ctx.response().setStatusCode(403).end();
+                            return;
+                        }
+                        connect(ctx, connectRoute, connection, upgrade, stageVariables);
+                    }).onFailure(e -> {
+                        LOG.warnv(e, "AWS_IAM check of a WebSocket upgrade failed for API {0}", apiId);
+                        ctx.response().setStatusCode(500).end();
+                    });
+            return;
+        }
+        connect(ctx, connectRoute, connection, upgrade, stageVariables);
+    }
+
+    /**
+     * Why the client asking to connect is refused by a {@code $connect} route under IAM authorization, or null when it
+     * may connect: "When you use IAM authorization, you must sign requests with Signature Version 4 (SigV4)", so the
+     * upgrade request's signature is verified, as a REST or HTTP API's is, whether IAM enforcement is on or not; with
+     * it on, the signing caller's own policies must then allow the route ({@link ExecuteApiResourcePolicy}).
+     */
+    private String iamRefusal(String method, ExecuteApiSigV4Authorizer.Request request, String accountId,
+                              Route connectRoute, ConnectionInfo connection, RequestConnection upgrade) {
+        ExecuteApiSigV4Authorizer.Result signed = sigV4Authorizer.authorize(method, request, new byte[0]);
+        if (!signed.authorized()) {
+            return signed.failure() + ": " + signed.detail();
+        }
+        String region = connection.getRegion();
+        return resourcePolicy.webSocketRouteRefusal(regionResolver.partitionForRegion(region), region, accountId,
+                connection.getApiId(), connection.getStageName(), connectRoute.getRouteKey(),
+                AccountResolver.SIGV4_SCHEME + " Credential=" + signed.credential(), upgrade);
+    }
+
+    /**
+     * Run the {@code $connect} route, if the API has one with an integration, through its Lambda REQUEST authorizer
+     * where it names one, and complete the upgrade.
+     */
+    private void connect(RoutingContext ctx, Route connectRoute, ConnectionInfo connection,
+                         RequestConnection upgrade, Map<String, String> stageVariables) {
+        String apiId = connection.getApiId();
         if (connectRoute != null && connectRoute.getTarget() != null) {
             // Check if the $connect route has a Lambda REQUEST authorizer configured
             if ("CUSTOM".equals(connectRoute.getAuthorizationType())
@@ -321,24 +382,19 @@ public class WebSocketHandler {
 
                 // Invoke the authorizer on a worker thread (blocking Lambda call)
                 final Map<String, String> finalStageVariables = stageVariables;
-                final String finalConnectionId = connectionId;
-                final long finalConnectedAt = connectedAt;
-                final String finalSourceIp = sourceIp;
-                final String finalUserAgent = userAgent;
 
                 vertx.<WebSocketAuthorizerService.AuthorizerResult>executeBlocking(() -> {
-                    return authorizerService.invokeAndEvaluate(region, apiId, stageName,
-                            connectRoute.getAuthorizerId(), finalConnectionId, finalConnectedAt,
-                            headers, queryParams, connection, finalUserAgent, finalStageVariables);
+                    return authorizerService.invokeAndEvaluate(connection, connectRoute.getAuthorizerId(),
+                            headers, queryParams, upgrade, finalStageVariables);
                 }).onSuccess(authResult -> {
                     if (!authResult.allowed()) {
                         ctx.response().setStatusCode(authResult.statusCode()).end();
                         return;
                     }
-                    // Authorizer allowed — proceed with $connect integration
-                    proceedWithConnectIntegration(ctx, connectRoute, region, apiId, stageName,
-                            finalConnectionId, finalConnectedAt, finalSourceIp, finalUserAgent,
-                            finalStageVariables, headers, queryParams, authResult.context());
+                    // Authorizer allowed — the connection keeps what it returned for every later event
+                    connection.setAuthorizer(authResult.authorizer());
+                    proceedWithConnectIntegration(ctx, connectRoute, connection, finalStageVariables,
+                            headers, queryParams, authResult.integrationLatency());
                 }).onFailure(e -> {
                     LOG.warnv("Lambda authorizer invocation failed for API {0}: {1}",
                             apiId, e.getMessage());
@@ -348,14 +404,12 @@ public class WebSocketHandler {
                 // No authorizer configured — proceed directly with $connect integration
                 Map<String, List<String>> headers = extractHeaders(ctx);
                 Map<String, List<String>> queryParams = extractQueryParams(ctx);
-                proceedWithConnectIntegration(ctx, connectRoute, region, apiId, stageName,
-                        connectionId, connectedAt, sourceIp, userAgent,
-                        stageVariables, headers, queryParams, null);
+                proceedWithConnectIntegration(ctx, connectRoute, connection, stageVariables,
+                        headers, queryParams, 0);
             }
         } else {
             // No $connect route — complete the upgrade directly
-            completeUpgrade(ctx, connectionId, apiId, stageName, region,
-                    connectedAt, sourceIp, userAgent);
+            completeUpgrade(ctx, connection);
         }
     }
 
@@ -371,17 +425,17 @@ public class WebSocketHandler {
     }
 
     /**
-     * Proceed with the $connect integration invocation after authorizer check.
-     * The authorizerContext parameter holds the extracted authorizer context (may be null if no authorizer).
+     * Proceed with the $connect integration invocation after authorizer check. {@code authorizerLatency} is how long
+     * the connection's authorizer took, 0 without one.
      */
-    private void proceedWithConnectIntegration(RoutingContext ctx, Route connectRoute,
-                                               String region, String apiId, String stageName,
-                                               String connectionId, long connectedAt,
-                                               String sourceIp, String userAgent,
+    private void proceedWithConnectIntegration(RoutingContext ctx, Route connectRoute, ConnectionInfo connection,
                                                Map<String, String> stageVariables,
                                                Map<String, List<String>> headers,
                                                Map<String, List<String>> queryParams,
-                                               Map<String, Object> authorizerContext) {
+                                               long authorizerLatency) {
+        String region = connection.getRegion();
+        String apiId = connection.getApiId();
+        String connectionId = connection.getConnectionId();
         // Resolve the $connect integration
         String integrationId = parseIntegrationId(connectRoute.getTarget());
         Integration integration;
@@ -393,10 +447,9 @@ public class WebSocketHandler {
             return;
         }
 
-        // Build the CONNECT proxy event with authorizer context
+        // Build the CONNECT proxy event with what the authorizer returned
         String eventJson = proxyEventBuilder.buildConnectEvent(
-                connectionId, apiId, stageName, region, connectedAt,
-                headers, queryParams, sourceIp, userAgent, stageVariables, authorizerContext);
+                connection, headers, queryParams, stageVariables, authorizerLatency);
 
         // Execute the blocking Lambda invocation on a worker thread
         final Integration finalIntegration = integration;
@@ -414,8 +467,7 @@ public class WebSocketHandler {
             // Check the response status code
             if (result.statusCode() >= 200 && result.statusCode() <= 299) {
                 // 2xx — complete the WebSocket upgrade with response headers from Lambda
-                completeUpgradeWithHeaders(ctx, connectionId, apiId, stageName, region,
-                        connectedAt, sourceIp, userAgent, result.headers());
+                completeUpgradeWithHeaders(ctx, connection, result.headers());
             } else {
                 // Non-2xx: reject the upgrade with the backend's 4xx/5xx status code
                 int rejectStatus = (result.statusCode() >= 400 && result.statusCode() <= 599)
@@ -446,12 +498,14 @@ public class WebSocketHandler {
      * <p>The connection is registered before {@code toWebSocket()} writes the 101, as AWS holds the upgrade until
      * {@code $connect} completes: a client that has read the 101 finds its connection through {@code @connections}.
      */
-    void completeUpgrade(RoutingContext ctx, String connectionId, String apiId,
-                         String stageName, String region, long connectedAt,
-                         String sourceIp, String userAgent) {
-        connectionManager.register(connectionId, new ConnectionInfo(
-                connectionId, apiId, stageName, region,
-                connectedAt, connectedAt, sourceIp, userAgent));
+    void completeUpgrade(RoutingContext ctx, ConnectionInfo connection) {
+        String connectionId = connection.getConnectionId();
+        String apiId = connection.getApiId();
+        String stageName = connection.getStageName();
+        String region = connection.getRegion();
+        long connectedAt = connection.getConnectedAt();
+        // Registered with what its authorizer returned, for every later event
+        connectionManager.register(connectionId, connection);
         Future<ServerWebSocket> upgrade;
         try {
             upgrade = ctx.request().toWebSocket();
@@ -470,7 +524,7 @@ public class WebSocketHandler {
                             + connectionId + "\"}", connectionId);
                     return;
                 }
-                onMessage(ws, connectionId, apiId, stageName, region, msg, false);
+                onMessage(ws, connection, msg, false);
             });
 
             // Attach binary message handler (AWS supports binary frames with isBase64Encoded=true)
@@ -484,11 +538,11 @@ public class WebSocketHandler {
                             + connectionId + "\"}", connectionId);
                     return;
                 }
-                onBinaryMessage(ws, connectionId, apiId, stageName, region, data);
+                onBinaryMessage(ws, connection, data);
             });
 
             // Attach close handler
-            ws.closeHandler(v -> onClose(ws, connectionId, apiId, stageName, region));
+            ws.closeHandler(v -> onClose(ws, connection));
 
             // With its handlers in place, the socket is published and the posts and closes waiting for it go ahead
             if (!connectionManager.attachSocket(connectionId, ws)) {
@@ -513,9 +567,7 @@ public class WebSocketHandler {
      * Complete the WebSocket upgrade with custom response headers from the $connect Lambda.
      * AWS allows the $connect Lambda to return headers that are included in the upgrade response.
      */
-    private void completeUpgradeWithHeaders(RoutingContext ctx, String connectionId, String apiId,
-                                            String stageName, String region, long connectedAt,
-                                            String sourceIp, String userAgent,
+    private void completeUpgradeWithHeaders(RoutingContext ctx, ConnectionInfo connection,
                                             Map<String, List<String>> responseHeaders) {
         // Add custom headers to the upgrade response before completing the WebSocket handshake
         if (responseHeaders != null && !responseHeaders.isEmpty()) {
@@ -533,7 +585,7 @@ public class WebSocketHandler {
                 }
             }
         }
-        completeUpgrade(ctx, connectionId, apiId, stageName, region, connectedAt, sourceIp, userAgent);
+        completeUpgrade(ctx, connection);
     }
 
     /**
@@ -573,8 +625,8 @@ public class WebSocketHandler {
      * Handle an incoming WebSocket binary message.
      * Encodes the binary data as base64 and routes it like a text message with isBase64Encoded=true.
      */
-    private void onBinaryMessage(ServerWebSocket ws, String connectionId, String apiId,
-                                 String stageName, String region, byte[] data) {
+    private void onBinaryMessage(ServerWebSocket ws, ConnectionInfo connection, byte[] data) {
+        String connectionId = connection.getConnectionId();
         LOG.debugv("Received binary message on connection {0}: {1} bytes", connectionId, data.length);
 
         // Update lastActiveAt timestamp
@@ -585,7 +637,7 @@ public class WebSocketHandler {
 
         // Route using the base64 body (route selection won't match JSON fields in binary messages,
         // so it will fall through to $default)
-        onMessage(ws, connectionId, apiId, stageName, region, base64Body, true);
+        onMessage(ws, connection, base64Body, true);
     }
 
     /**
@@ -594,8 +646,11 @@ public class WebSocketHandler {
      *
      * @param isBinary if true, the body is base64-encoded binary data and isBase64Encoded should be set in the event
      */
-    private void onMessage(ServerWebSocket ws, String connectionId, String apiId,
-                           String stageName, String region, String message, boolean isBinary) {
+    private void onMessage(ServerWebSocket ws, ConnectionInfo connection, String message, boolean isBinary) {
+        String connectionId = connection.getConnectionId();
+        String apiId = connection.getApiId();
+        String stageName = connection.getStageName();
+        String region = connection.getRegion();
         LOG.debugv("Received message on connection {0}: {1}", connectionId, message);
 
         // Update lastActiveAt timestamp (Requirement 9.1)
@@ -680,16 +735,9 @@ public class WebSocketHandler {
             LOG.debugv("Failed to load stage {0} for stage variables: {1}", stageName, e.getMessage());
         }
 
-        // Get connection info for connectedAt, sourceIp, userAgent
-        ConnectionInfo connectionInfo = connectionManager.getConnectionInfo(connectionId);
-        long connectedAt = connectionInfo != null ? connectionInfo.getConnectedAt() : System.currentTimeMillis();
-        String sourceIp = connectionInfo != null ? connectionInfo.getSourceIp() : "127.0.0.1";
-        String userAgent = connectionInfo != null ? connectionInfo.getUserAgent() : "";
-
         // Build MESSAGE proxy event
         String eventJson = proxyEventBuilder.buildMessageEvent(
-                connectionId, effectiveRouteKey, apiId, stageName, region,
-                connectedAt, message, sourceIp, userAgent, stageVariables, isBinary);
+                connection, effectiveRouteKey, message, isBinary, stageVariables);
 
         // Invoke integration on a worker thread to avoid blocking the event loop
         final Integration finalIntegration = integration;
@@ -750,8 +798,11 @@ public class WebSocketHandler {
      * AWS behavior: $disconnect is NOT invoked when the close was initiated by the server
      * via the @connections DELETE API. Only client-initiated disconnections trigger $disconnect.
      */
-    private void onClose(ServerWebSocket ws, String connectionId, String apiId,
-                         String stageName, String region) {
+    private void onClose(ServerWebSocket ws, ConnectionInfo connection) {
+        String connectionId = connection.getConnectionId();
+        String apiId = connection.getApiId();
+        String stageName = connection.getStageName();
+        String region = connection.getRegion();
         LOG.debugv("WebSocket connection {0} closed", connectionId);
 
         // Check if this close was initiated by the server via @connections DELETE API.
@@ -761,12 +812,6 @@ public class WebSocketHandler {
             connectionManager.unregister(connectionId);
             return;
         }
-
-        // Retrieve connection info BEFORE unregistering so we have connectedAt, sourceIp, userAgent
-        ConnectionInfo connectionInfo = connectionManager.getConnectionInfo(connectionId);
-        long connectedAt = connectionInfo != null ? connectionInfo.getConnectedAt() : System.currentTimeMillis();
-        String sourceIp = connectionInfo != null ? connectionInfo.getSourceIp() : "127.0.0.1";
-        String userAgent = connectionInfo != null ? connectionInfo.getUserAgent() : "";
 
         // Unregister the connection IMMEDIATELY so it is gone from the maps right away
         connectionManager.unregister(connectionId);
@@ -799,9 +844,7 @@ public class WebSocketHandler {
             }
 
             // Build DISCONNECT proxy event
-            String eventJson = proxyEventBuilder.buildDisconnectEvent(
-                    connectionId, apiId, stageName, region, connectedAt,
-                    sourceIp, userAgent, stageVariables);
+            String eventJson = proxyEventBuilder.buildDisconnectEvent(connection, stageVariables);
 
             // Execute the blocking Lambda invocation on a worker thread
             final Integration finalIntegration = integration;
@@ -836,18 +879,6 @@ public class WebSocketHandler {
         } catch (Exception e) {
             LOG.debugv("Failed to write message to connection {0}: {1}", connectionId, e.getMessage());
         }
-    }
-
-    /**
-     * Generate a connection ID matching the AWS format.
-     * AWS connection IDs are URL-safe base64-encoded random bytes, typically 10-14 characters
-     * (e.g. "L0SM9cOFvHcCIhw", "d2ljbGVz").
-     * Uses 9 random bytes → 12 base64url characters (no padding).
-     */
-    private static String generateConnectionId() {
-        byte[] bytes = new byte[9];
-        ThreadLocalRandom.current().nextBytes(bytes);
-        return Base64Url.encode(bytes);
     }
 
     /**
@@ -887,9 +918,8 @@ public class WebSocketHandler {
     }
 
     /**
-     * Resolve the AWS region from the Vert.x request headers.
-     * Extracts the Authorization header and delegates to RegionResolver's parsing logic.
-     * Falls back to the default region if no Authorization header is present.
+     * Resolve the AWS region from the Vert.x request: the Authorization header's credential, else a presigned
+     * query's {@code X-Amz-Credential}, else an execute-api subdomain host, else the default region.
      */
     private String resolveRegionFromVertxRequest(RoutingContext ctx) {
         String authHeader = ctx.request().getHeader("Authorization");
@@ -898,8 +928,14 @@ public class WebSocketHandler {
             HttpHeaders headers = new SimpleHttpHeaders(authHeader);
             return regionResolver.resolveRegion(headers);
         }
-        // A WebSocket handshake carries no SigV4 Authorization header, so fall back to the
-        // region embedded in an execute-api subdomain host, else the configured default.
+        // A presigned handshake names its Region in the credential of its query, as a signed
+        // request names it in its Authorization header.
+        String presigned = SigV4Canonicalization.queryParameters(ctx.request().query()).get("X-Amz-Credential");
+        if (presigned != null && !presigned.isEmpty()) {
+            return regionResolver.resolveRegionFromPresignedCredential(presigned);
+        }
+        // Otherwise fall back to the region embedded in an execute-api subdomain host, else the
+        // configured default.
         String region = regionResolver.resolveRegionFromHost(resolveRequestHost(ctx));
         return region != null ? region : regionResolver.getDefaultRegion();
     }

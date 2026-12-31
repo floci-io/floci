@@ -40,6 +40,8 @@ class AthenaRestJsonIamIntegrationTest {
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "athena-rest-")) {
             denied(send(user.signer("athena"), "GET", "/workgroups", null), "athena:ListWorkGroups");
             denied(send(user.signer("athena"), "GET", "/workgroups/primary", null), "athena:GetWorkGroup");
+            denied(send(user.signer("athena"), "GET", "/data-catalogs/AwsDataCatalog/databases/sales", null),
+                    "athena:GetDatabase");
         }
     }
 
@@ -117,16 +119,12 @@ class AthenaRestJsonIamIntegrationTest {
         }
     }
 
-    /**
-     * IAM reads a body labelled CBOR as CBOR and one labelled gzip as gzip, so it finds no workgroup in a plain
-     * JSON one and checks the default. The route refuses that body rather than create the query in the
-     * workgroup IAM never saw.
-     */
+    /** The route refuses a plain JSON body labelled CBOR or gzip, and creates no query from it. */
     @Test
-    void aJsonBodyLabelledAsAnotherFormNamesNoWorkGroupPastIam() throws Exception {
+    void aJsonBodyLabelledAsAnotherFormIsRefused() throws Exception {
         String other = createWorkGroup();
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "athena-rest-", "access",
-                allow("\"athena:CreateNamedQuery\"", "arn:aws:athena:*:*:workgroup/primary"))) {
+                allow("\"athena:CreateNamedQuery\"", "*"))) {
             for (String cbor : List.of("application/cbor", "Application/X-Amz-Cbor-1.1")) {
                 SignedRestRequests.send(endpoint, user.signer("athena"), "POST", "/named-queries",
                                 namedQuery(other), cbor)
@@ -146,12 +144,12 @@ class AthenaRestJsonIamIntegrationTest {
         }
     }
 
-    /** A string past the length IAM's mapper reads leaves IAM no body, so the route refuses that body too. */
+    /** The route refuses a body with a string longer than its parser reads, and creates no query from it. */
     @Test
-    void aBodyPastIamsParserLimitsNamesNoWorkGroupPastIam() throws Exception {
+    void aBodyWithAStringPastTheParsersLimitIsRefused() throws Exception {
         String other = createWorkGroup();
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "athena-rest-", "access",
-                allow("\"athena:CreateNamedQuery\"", "arn:aws:athena:*:*:workgroup/primary"))) {
+                allow("\"athena:CreateNamedQuery\"", "*"))) {
             String padded = "{\"Padding\":\"" + "x".repeat(20_000_001) + "\"," + namedQuery(other).substring(1);
 
             send(user.signer("athena"), "POST", "/named-queries", padded)

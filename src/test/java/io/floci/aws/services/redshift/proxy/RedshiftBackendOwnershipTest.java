@@ -1,5 +1,7 @@
 package io.floci.aws.services.redshift.proxy;
 
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +21,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class RedshiftBackendOwnershipTest {
@@ -26,6 +29,11 @@ class RedshiftBackendOwnershipTest {
     // Taking ownership only sets the backend socket's read timeout, so unconnected sockets will do.
     private final Socket client = new Socket();
     private final Socket backend = new Socket();
+
+    private RedshiftInterceptingBridge bridge(ReentrantLock lock, long ownershipWaitMillis) {
+        return new RedshiftInterceptingBridge(client, backend, mock(S3Service.class), mock(IamService.class),
+                "000000000000", null, lock, ownershipWaitMillis);
+    }
 
     @AfterEach
     void closeSockets() throws IOException {
@@ -42,8 +50,7 @@ class RedshiftBackendOwnershipTest {
     @Timeout(10)
     void retainsItsPlaceWhileAnIdlePumpFinishesReading() throws Exception {
         DelayedWaiterLock lock = new DelayedWaiterLock();
-        RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(client, backend, lock,
-                RedshiftInterceptingBridge.PUMP_PARK_WAIT_MS);
+        RedshiftInterceptingBridge bridge = bridge(lock, RedshiftInterceptingBridge.PUMP_PARK_WAIT_MS);
         AtomicBoolean stopped = new AtomicBoolean();
         AtomicReference<Throwable> pumpFailure = new AtomicReference<>();
         Thread pump = Thread.ofVirtual().start(() -> {
@@ -83,7 +90,7 @@ class RedshiftBackendOwnershipTest {
     void doesNotRunAnExchangeWhenTheBackendRemainsOwned() throws Exception {
         ReentrantLock lock = new ReentrantLock(true);
         // A short budget is enough to show the call gives up; the handoff case keeps the production one.
-        RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(client, backend, lock, 100);
+        RedshiftInterceptingBridge bridge = bridge(lock, 100);
         CountDownLatch held = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         Thread pump = Thread.ofVirtual().start(() -> {

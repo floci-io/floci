@@ -1,5 +1,6 @@
 package io.floci.aws.services.elasticache;
 
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.PartitionMatrix;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
@@ -308,10 +309,10 @@ class ElastiCacheParameterGroupIntegrationTest {
 
     @Test
     @Order(4)
-    void aParameterGroupInUseByAReplicationGroupCannotBeDeleted() {
+    void aParameterGroupInUseByAReplicationGroupCannotBeDeleted() throws InterruptedException {
         // The replication group is a real one behind a container, so this case needs Docker
         // where the rest of the class does not.
-        Assumptions.assumeTrue(ElastiCacheIntegrationTest.isDockerAvailable(),
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(),
                 "Docker daemon must be available to create a replication group");
         String replicationGroupId = "pg-in-use-rg";
         query("CreateReplicationGroup")

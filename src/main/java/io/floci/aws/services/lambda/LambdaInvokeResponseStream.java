@@ -24,7 +24,6 @@ import java.util.concurrent.CompletableFuture;
  */
 final class LambdaInvokeResponseStream implements ResponseStreamListener {
 
-    static final String EVENT_STREAM = "application/vnd.amazon.eventstream";
     private static final String JSON = MediaType.APPLICATION_JSON;
     private static final String OCTET_STREAM = MediaType.APPLICATION_OCTET_STREAM;
 

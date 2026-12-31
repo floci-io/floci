@@ -3,6 +3,8 @@ package io.floci.aws.services.glue.schemaregistry;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
@@ -41,6 +43,7 @@ import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.getInAccount;
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInAccount;
@@ -57,6 +60,8 @@ public class GlueSchemaRegistryService {
     private static final int NAME_MAX_LENGTH = 255;
     private static final int DEFAULT_MAX_RESULTS = 100;
     private static final int MAX_MAX_RESULTS = 100;
+    private static final int METADATA_QUERY_DEFAULT_PAGE_SIZE = 25;
+    private static final int METADATA_QUERY_MAX_PAGE_SIZE = 50;
     private static final int MAX_DELETE_SCHEMA_VERSIONS = 25;
     private static final int MAX_LOOKUP_FORMAT_ATTEMPTS = 4;
     private static final int MAX_SCHEMA_DEFINITION_LENGTH = 170_000;
@@ -312,7 +317,9 @@ public class GlueSchemaRegistryService {
 
         if ("DISABLED".equals(schema.getCompatibility())) {
             throw new AwsException("InvalidInputException",
-                    "Compatibility mode DISABLED — auto-registration of new versions is not allowed", 400);
+                    "Compatibility DISABLED does not allow versioning. SchemaId: SchemaId(schemaArn="
+                            + schemaId.getSchemaArn() + ", schemaName=" + schemaId.getSchemaName()
+                            + ", registryName=" + schemaId.getRegistryName() + ")", 400);
         }
 
         List<String> existingDefs = orderedDefinitions(schemaKey);
@@ -604,6 +611,25 @@ public class GlueSchemaRegistryService {
             }
         }
         return filtered;
+    }
+
+    private static String filterScope(String part) {
+        return part == null ? "-" : part.length() + ":" + part;
+    }
+
+    public PaginatedResult<Map.Entry<String, MetadataInfo>> querySchemaVersionMetadata(
+            String schemaVersionId, List<MetadataKeyValueFilter> metadataList, String region,
+            Integer maxResults, String nextToken) {
+        int limit = Pagination.validatePageSize(maxResults, METADATA_QUERY_DEFAULT_PAGE_SIZE,
+                METADATA_QUERY_MAX_PAGE_SIZE, "InvalidInputException");
+        Map<String, MetadataInfo> matched = querySchemaVersionMetadata(schemaVersionId, metadataList, region);
+        String filters = metadataList == null ? "" : metadataList.stream()
+                .map(f -> filterScope(f.metadataKey()) + "/" + filterScope(f.metadataValue()))
+                .sorted()
+                .collect(Collectors.joining(","));
+        String namespace = "QuerySchemaVersionMetadata|" + region + "|" + schemaVersionId + "|" + Digests.sha256Hex(filters);
+        return Pagination.paginate(List.copyOf(matched.entrySet()), Map.Entry::getKey, limit, nextToken, namespace,
+                token -> new AwsException("InvalidInputException", "Invalid NextToken", 400));
     }
 
     // ---- Tags ------------------------------------------------------------

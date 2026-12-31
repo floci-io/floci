@@ -10,6 +10,8 @@ import java.util.List;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class InstanceNetworkInterface {
 
+    public static final String ATTACHMENT_STATUS = "attached";
+
     private String networkInterfaceId;
     private String subnetId;
     private String vpcId;

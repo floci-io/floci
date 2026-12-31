@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
@@ -109,7 +110,6 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         switch (r.getResourceType()) {
             case RUNTIME -> provisionRuntime(r, props, ctx);
             case RUNTIME_ENDPOINT -> provisionRuntimeEndpoint(r, props, ctx);
@@ -117,15 +117,14 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
             default -> throw new AwsException("ValidationError",
                     "Unsupported resource type: " + r.getResourceType(), 400);
         }
-        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     // ──────────────────────────── Runtime ────────────────────────────
 
     private void provisionRuntime(StackResource r, JsonNode props, ProvisionContext ctx) {
         String region = ctx.region();
-        String name = required(props, "AgentRuntimeName", ctx, RUNTIME);
-        String roleArn = required(props, "RoleArn", ctx, RUNTIME);
+        String name = ctx.resolveRequired(props, "AgentRuntimeName", RUNTIME);
+        String roleArn = ctx.resolveRequired(props, "RoleArn", RUNTIME);
         JsonNode artifact = apiShape(props, "AgentRuntimeArtifact", ctx);
         if (artifact == null) {
             throw new AwsException("ValidationError", RUNTIME + " requires AgentRuntimeArtifact", 400);
@@ -135,7 +134,8 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
             network = JsonNodeFactory.instance.objectNode().put("networkMode", DEFAULT_NETWORK_MODE);
         }
         String description = ctx.resolveOrDefault(props, "Description", null);
-        Map<String, String> environment = resolveStringMap(props, "EnvironmentVariables", ctx);
+        Map<String, String> declaredEnvironment = ctx.resolveStringMap(props, "EnvironmentVariables", RUNTIME);
+        Map<String, String> environment = declaredEnvironment == null ? new LinkedHashMap<>() : declaredEnvironment;
         JsonNode authorizer = apiShape(props, "AuthorizerConfiguration", ctx);
         // The template's ProtocolConfiguration is the bare protocol enum; the API wraps it.
         String protocol = ctx.resolveOrDefault(props, "ProtocolConfiguration", null);
@@ -235,8 +235,8 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionRuntimeEndpoint(StackResource r, JsonNode props, ProvisionContext ctx) {
         String region = ctx.region();
-        String runtimeId = required(props, "AgentRuntimeId", ctx, RUNTIME_ENDPOINT);
-        String name = required(props, "Name", ctx, RUNTIME_ENDPOINT);
+        String runtimeId = ctx.resolveRequired(props, "AgentRuntimeId", RUNTIME_ENDPOINT);
+        String name = ctx.resolveRequired(props, "Name", RUNTIME_ENDPOINT);
         String version = ctx.resolveOrDefault(props, "AgentRuntimeVersion", null);
         String description = ctx.resolveOrDefault(props, "Description", null);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
@@ -308,7 +308,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionMemory(StackResource r, JsonNode props, ProvisionContext ctx) {
         String region = ctx.region();
-        String name = required(props, "Name", ctx, MEMORY);
+        String name = ctx.resolveRequired(props, "Name", MEMORY);
         Integer eventExpiryDuration = eventExpiryDuration(props, ctx);
         String description = ctx.resolveOrDefault(props, "Description", null);
         String encryptionKeyArn = ctx.resolveOrDefault(props, "EncryptionKeyArn", null);
@@ -384,7 +384,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static Integer eventExpiryDuration(JsonNode props, ProvisionContext ctx) {
-        String raw = required(props, "EventExpiryDuration", ctx, MEMORY);
+        String raw = ctx.resolveRequired(props, "EventExpiryDuration", MEMORY);
         try {
             return Integer.valueOf(raw.trim());
         } catch (NumberFormatException e) {
@@ -577,14 +577,6 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
 
     // ──────────────────────────── Helpers ────────────────────────────
 
-    private static String required(JsonNode props, String name, ProvisionContext ctx, String type) {
-        String value = ctx.resolveOptional(props, name);
-        if (value == null || value.isBlank()) {
-            throw new AwsException("ValidationError", type + " requires " + name, 400);
-        }
-        return value;
-    }
-
     /**
      * A resolved object property in the API's camelCase, or null when absent. A member whose
      * {@code Fn::If} selects {@code AWS::NoValue} is omitted, as CloudFormation omits it, rather
@@ -596,23 +588,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
         return resolved == null || resolved.isNull() || !resolved.isObject() ? null
-                : CfnApiShapeConverter.convert(resolved, CfnApiShapeConverter.OMIT_NULL_PROPERTIES);
-    }
-
-    /** A {@code {key: value}} property with each value resolved, or an empty map when absent. */
-    private static Map<String, String> resolveStringMap(JsonNode props, String name, ProvisionContext ctx) {
-        Map<String, String> values = new LinkedHashMap<>();
-        if (props == null || !props.has(name)) {
-            return values;
-        }
-        JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
-        if (resolved != null && resolved.isObject()) {
-            resolved.properties().iterator().forEachRemaining(field -> {
-                String value = ctx.engine().resolve(field.getValue());
-                values.put(field.getKey(), value == null ? "" : value);
-            });
-        }
-        return values;
+                : ApiShapeConverter.convert(resolved, ApiShapeConverter.OMIT_NULL_PROPERTIES);
     }
 
     /** A snapshot's string map member, as a mutable map. */

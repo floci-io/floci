@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb.backend;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.dynamodb.backend.DynamoDbItemAccess.ScanPage;
@@ -22,7 +23,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -47,7 +47,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -65,6 +64,7 @@ class DynamoDbLocalBackendTest {
     private static final String PUBLIC = "arn:aws:dynamodb:eu-west-1:123456789012:";
     private static final String ORDERS_ARN = PUBLIC + "table/orders";
     private static final String STREAM_RESOURCE = "table/orders/stream/2026-09-27T00:03:07.048";
+    private static final String NEXT_STREAM_RESOURCE = "table/orders/stream/2026-09-27T00:05:00.000";
     private static final String REPLICAS_UNSUPPORTED = "Replicas are not supported by the DynamoDB Local backend";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
@@ -79,7 +79,8 @@ class DynamoDbLocalBackendTest {
     @BeforeEach
     void setUp() {
         when(client.endpoint()).thenReturn(URI.create("http://local:8000"));
-        backend = new DynamoDbLocalBackend(client, tags, kinesisService, mapper, Duration.ofSeconds(5));
+        backend = new DynamoDbLocalBackend(client, tags, kinesisService, mapper,
+                new RegionResolver(REGION, ACCOUNT), Duration.ofSeconds(5));
     }
 
     private JsonNode json(String text) throws IOException {
@@ -194,19 +195,19 @@ class DynamoDbLocalBackendTest {
     @Test
     void requireOneAccountRefusesRequestItemsOfTwoAccounts() throws Exception {
         String other = "arn:aws:dynamodb:eu-west-1:999999999999:table/items";
-        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+        AwsException error = assertThrows(AwsException.class, () -> backend.requireOneAccount(SCOPE,
                 json("{\"RequestItems\":{\"orders\":[],\"" + other + "\":[]}}")));
         assertEquals("ValidationException", error.getErrorCode());
         assertEquals("Invalid request! All tables in the request must be from a single account.",
                 error.getMessage());
-        DynamoDbLocalBackend.requireOneAccount(SCOPE,
+        backend.requireOneAccount(SCOPE,
                 json("{\"RequestItems\":{\"orders\":[],\"" + ORDERS_ARN + "\":[]}}"));
     }
 
     @Test
     void requireOneAccountRefusesTransactItemsOfTwoAccounts() throws Exception {
         String other = "arn:aws:dynamodb:eu-west-1:999999999999:table/items";
-        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+        AwsException error = assertThrows(AwsException.class, () -> backend.requireOneAccount(SCOPE,
                 json("{\"TransactItems\":[{\"Put\":{\"TableName\":\"orders\"}},"
                         + "{\"Delete\":{\"TableName\":\"" + other + "\"}}]}")));
         assertEquals("Invalid request! All tables in the request must be from a single account.",
@@ -216,15 +217,15 @@ class DynamoDbLocalBackendTest {
     @Test
     void requireOneAccountIgnoresMembersThatAreNotTransactOperations() throws Exception {
         String other = "arn:aws:dynamodb:eu-west-1:999999999999:table/items";
-        DynamoDbLocalBackend.requireOneAccount(SCOPE, json("{\"TransactItems\":[{\"Put\":"
+        backend.requireOneAccount(SCOPE, json("{\"TransactItems\":[{\"Put\":"
                 + "{\"TableName\":\"orders\"}},{\"Foo\":{\"TableName\":\"" + other + "\"}}]}"));
-        DynamoDbLocalBackend.requireOneAccount(SCOPE, json("{\"TransactStatements\":[{\"Statement\":"
+        backend.requireOneAccount(SCOPE, json("{\"TransactStatements\":[{\"Statement\":"
                 + "\"SELECT * FROM orders\"}]}"));
     }
 
     @Test
     void requireOneAccountReportsAMalformedArnBeforeTheAccountRule() throws Exception {
-        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+        AwsException error = assertThrows(AwsException.class, () -> backend.requireOneAccount(SCOPE,
                 json("{\"RequestItems\":{\"orders\":[],"
                         + "\"arn:aws:dynamodb:eu-west-1:12345:table/items\":[]}}")));
         assertEquals("ValidationException", error.getErrorCode());
@@ -235,7 +236,7 @@ class DynamoDbLocalBackendTest {
     void requireOneAccountReportsAnUnknownPartitionBeforeTheAccountRule() throws Exception {
         for (String unknown : List.of("arn::dynamodb:eu-west-1:999999999999:table/items",
                 "arn:notaws:dynamodb:eu-west-1:999999999999:table/items")) {
-            AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+            AwsException error = assertThrows(AwsException.class, () -> backend.requireOneAccount(SCOPE,
                     json("{\"RequestItems\":{\"orders\":[],\"" + unknown + "\":[]}}")));
             assertEquals("Invalid table ARN: " + unknown, error.getMessage());
         }
@@ -245,7 +246,7 @@ class DynamoDbLocalBackendTest {
     void requireOneAccountListsTheFaultsOfEveryTransactItemBeforeTheAccountRule() throws Exception {
         String otherRegion = "arn:aws:dynamodb:us-east-1:123456789012:table/items";
         String otherType = PUBLIC + "dummy/items";
-        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+        AwsException error = assertThrows(AwsException.class, () -> backend.requireOneAccount(SCOPE,
                 json("{\"TransactItems\":[{\"Put\":{\"TableName\":\"" + ORDERS_ARN + "\"}},"
                         + "{\"Delete\":{\"TableName\":\"" + otherRegion + "\"}},"
                         + "{\"ConditionCheck\":{\"TableName\":\"" + otherType + "\"}}]}")));
@@ -259,7 +260,7 @@ class DynamoDbLocalBackendTest {
     @Test
     void requireOneAccountIgnoresTransactItemsThatAreNotAList() throws Exception {
         JsonNode body = json("{\"TableName\":\"orders\",\"TransactItems\":{\"unused\":{}}}");
-        assertDoesNotThrow(() -> DynamoDbLocalBackend.requireOneAccount(SCOPE, body));
+        assertDoesNotThrow(() -> backend.requireOneAccount(SCOPE, body));
     }
 
     @Test
@@ -613,28 +614,14 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
-    void directDeleteLiftsDeletionProtectionFirst() throws Exception {
-        answer("DescribeTable", 200, "{\"Table\":{\"TableName\":\"orders\",\"DeletionProtectionEnabled\":true}}");
-        answer("UpdateTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\"}}");
-        answer("DeleteTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\"}}");
+    void typedDeleteOfAProtectedTableIsRefusedByLocal() throws Exception {
+        answer("DeleteTable", 400, "{\"__type\":\"com.amazon.coral.validate#ValidationException\","
+                + "\"message\":\"Resource cannot be deleted as it is currently protected against deletion.\"}");
 
-        backend.deleteTable(SCOPE, "orders");
+        AwsException refused = assertThrows(AwsException.class, () -> backend.deleteTable(SCOPE, "orders"));
 
-        InOrder order = inOrder(client);
-        order.verify(client).send(any(), eq(Api.DYNAMODB), eq("UpdateTable"),
-                eq(json("{\"TableName\":\"orders\",\"DeletionProtectionEnabled\":false}")));
-        order.verify(client).send(any(), eq(Api.DYNAMODB), eq("DeleteTable"), eq(json("{\"TableName\":\"orders\"}")));
-    }
-
-    @Test
-    void directDeleteOfAnUnprotectedTableSendsOnlyDeleteTable() throws Exception {
-        answer("DescribeTable", 200, "{\"Table\":{\"TableName\":\"orders\",\"DeletionProtectionEnabled\":false}}");
-        answer("DeleteTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\"}}");
-
-        backend.deleteTable(SCOPE, "orders");
-
+        assertEquals("ValidationException", refused.getErrorCode());
         neverSent("UpdateTable");
-        assertEquals(json("{\"TableName\":\"orders\"}"), sent("DeleteTable"));
     }
 
     @Test
@@ -664,8 +651,12 @@ class DynamoDbLocalBackendTest {
                 "{\"TableName\":\"orders\",\"ReplicaUpdates\":[{\"Create\":{\"RegionName\":\"us-east-1\"}}]}"));
         AwsException typed = assertThrows(AwsException.class,
                 () -> backend.applyReplicaUpdates(SCOPE, "orders", List.of("us-east-1"), List.of()));
+        AwsException protection = assertThrows(AwsException.class,
+                () -> backend.setDisassociationProtection(SCOPE, "orders", false));
+        AwsException disassociation = assertThrows(AwsException.class,
+                () -> backend.disassociateReplica(SCOPE, "orders"));
 
-        for (AwsException error : List.of(wire, typed)) {
+        for (AwsException error : List.of(wire, typed, protection, disassociation)) {
             assertEquals("ValidationException", error.getErrorCode());
             assertEquals(REPLICAS_UNSUPPORTED, error.getMessage());
             assertEquals(400, error.getHttpStatus());
@@ -704,17 +695,6 @@ class DynamoDbLocalBackendTest {
         assertEquals("ResourceNotFoundException", e.getErrorCode());
         assertEquals("Kinesis stream not found: " + streamArn, e.getMessage());
         neverSent("DescribeTable");
-    }
-
-    @Test
-    void ensureGlobalTableDescribes() throws Exception {
-        answerOrdersTable();
-
-        TableDefinition table = backend.ensureGlobalTable(SCOPE, "orders");
-
-        assertEquals("orders", table.getTableName());
-        assertEquals(ORDERS_ARN, table.getTableArn());
-        assertEquals("", table.getTableId());
     }
 
     @Test
@@ -801,6 +781,20 @@ class DynamoDbLocalBackendTest {
                 + "\"LatestStreamArn\":\"" + LOCAL + STREAM_RESOURCE + "\"}}");
     }
 
+    private void answerStreamUpdate(String viewType) throws Exception {
+        answer("UpdateTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\","
+                + "\"StreamSpecification\":{\"StreamEnabled\":true,\"StreamViewType\":\"" + viewType + "\"},"
+                + "\"LatestStreamArn\":\"" + LOCAL + NEXT_STREAM_RESOURCE + "\"}}");
+    }
+
+    private void assertStreamRestartedAs(String viewType) throws Exception {
+        assertEquals(List.of(
+                json("{\"TableName\":\"orders\",\"StreamSpecification\":{\"StreamEnabled\":false}}"),
+                json("{\"TableName\":\"orders\",\"StreamSpecification\":{\"StreamEnabled\":true,"
+                        + "\"StreamViewType\":\"" + viewType + "\"}}")),
+                sentBodies(Api.DYNAMODB, "UpdateTable"));
+    }
+
     @Test
     void enableStreamIdempotent() throws Exception {
         answerStreamingOrdersTable("NEW_AND_OLD_IMAGES");
@@ -816,18 +810,26 @@ class DynamoDbLocalBackendTest {
     @Test
     void enableStreamWithNewViewTypeRestartsStream() throws Exception {
         answerStreamingOrdersTable("NEW_AND_OLD_IMAGES");
-        answer("UpdateTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\","
-                + "\"StreamSpecification\":{\"StreamEnabled\":true,\"StreamViewType\":\"KEYS_ONLY\"},"
-                + "\"LatestStreamArn\":\"" + LOCAL + STREAM_RESOURCE + "\"}}");
+        answerStreamUpdate("KEYS_ONLY");
 
         TableDefinition table = backend.enableStream(SCOPE, "orders", "KEYS_ONLY");
 
-        assertEquals(List.of(
-                json("{\"TableName\":\"orders\",\"StreamSpecification\":{\"StreamEnabled\":false}}"),
-                json("{\"TableName\":\"orders\",\"StreamSpecification\":{\"StreamEnabled\":true,"
-                        + "\"StreamViewType\":\"KEYS_ONLY\"}}")),
-                sentBodies(Api.DYNAMODB, "UpdateTable"));
+        assertStreamRestartedAs("KEYS_ONLY");
+        assertEquals(PUBLIC + NEXT_STREAM_RESOURCE, table.getStreamArn());
         assertEquals("KEYS_ONLY", table.getStreamViewType());
+    }
+
+    @Test
+    void restoreStreamStartsAnotherStreamAsLocalCannotTurnOneBackOn() throws Exception {
+        answerStreamingOrdersTable("KEYS_ONLY");
+        answerStreamUpdate("NEW_IMAGE");
+
+        String earlier = PUBLIC + "table/orders/stream/2026-09-27T00:01:00.000";
+        TableDefinition table = backend.restoreStream(SCOPE, "orders", earlier, "NEW_IMAGE");
+
+        assertStreamRestartedAs("NEW_IMAGE");
+        assertEquals(PUBLIC + NEXT_STREAM_RESOURCE, table.getStreamArn());
+        assertEquals("NEW_IMAGE", table.getStreamViewType());
     }
 
     @Test
@@ -936,6 +938,32 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
+    void anUnlistedRegionsArnsTakeTheDeploymentPartition() throws Exception {
+        Scope scope = new Scope(ACCOUNT, "local-1");
+        String tableArn = "arn:aws-cn:dynamodb:local-1:" + ACCOUNT + ":table/orders";
+        DynamoDbLocalBackend china = new DynamoDbLocalBackend(client, tags, kinesisService, mapper,
+                new RegionResolver("cn-north-1", ACCOUNT, "aws-cn"), Duration.ofSeconds(5));
+        answer("GetItem", 200, "{}");
+
+        china.execute(new Call(scope, Api.DYNAMODB, "GetItem",
+                json("{\"TableName\":\"" + tableArn + "\",\"Key\":{\"pk\":{\"S\":\"a\"}}}")));
+        assertEquals(json("{\"TableName\":\"orders\",\"Key\":{\"pk\":{\"S\":\"a\"}}}"), sent("GetItem"));
+
+        answerOrdersTable();
+        JsonNode table = china.execute(new Call(scope, Api.DYNAMODB, "DescribeTable",
+                json("{\"TableName\":\"orders\"}"))).body().path("Table");
+        assertEquals(tableArn, table.path("TableArn").asString());
+
+        china.tagResource(scope, tableArn, Map.of("team", "data"));
+        assertEquals(Map.of("team", "data"), china.storedTags(tableArn));
+
+        answer("ListTables", 200, "{\"TableNames\":[\"orders\"]}");
+        List<ExplorerResource> resources = china.resources(ACCOUNT);
+        assertEquals(1, resources.size());
+        assertEquals(tableArn, resources.get(0).arn());
+    }
+
+    @Test
     void resetRefusedWith409() {
         AwsException error = assertThrows(AwsException.class, backend::checkReset);
 
@@ -981,7 +1009,8 @@ class DynamoDbLocalBackendTest {
 
     @Test
     void startFailsWhenBudgetExpires() throws Exception {
-        backend = new DynamoDbLocalBackend(client, tags, kinesisService, mapper, Duration.ZERO);
+        backend = new DynamoDbLocalBackend(client, tags, kinesisService, mapper,
+                new RegionResolver(REGION, ACCOUNT), Duration.ZERO);
         when(client.send(any(), any(), any(), any(), any())).thenThrow(new ConnectException("refused"));
 
         IllegalStateException error = assertThrows(IllegalStateException.class, backend::start);

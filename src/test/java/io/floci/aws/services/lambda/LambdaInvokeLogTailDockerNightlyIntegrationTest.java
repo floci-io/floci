@@ -3,7 +3,7 @@ package io.floci.aws.services.lambda;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
@@ -12,11 +12,9 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
-import software.amazon.awssdk.services.lambda.model.FunctionCode;
 import software.amazon.awssdk.services.lambda.model.InvocationType;
 import software.amazon.awssdk.services.lambda.model.InvokeResponse;
 import software.amazon.awssdk.services.lambda.model.LogType;
-import software.amazon.awssdk.services.lambda.model.Runtime;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -44,10 +42,8 @@ class LambdaInvokeLogTailDockerNightlyIntegrationTest {
 
         String name = "invoke-log-tail-" + UUID.randomUUID().toString().substring(0, 8);
         try (LambdaClient client = AwsTestClients.create(LambdaClient.builder(), "000000000000", Region.US_EAST_1)) {
-            client.createFunction(request -> request.functionName(name)
-                    .runtime(Runtime.NODEJS22_X).handler("index.handler")
-                    .role("arn:aws:iam::000000000000:role/lambda-role").timeout(10)
-                    .code(FunctionCode.builder().zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip("""
+            LambdaFunctionFixtures.createNodeJsFunction(client, name,
+                    "arn:aws:iam::000000000000:role/lambda-role", """
                             console.log('initialization output');
                             exports.handler = async (event) => {
                               console.log('hello from log tail probe ' + event.marker);
@@ -60,7 +56,7 @@ class LambdaInvokeLogTailDockerNightlyIntegrationTest {
                               if (event.fail) throw new Error('failure ' + event.marker);
                               return {ok: true};
                             };
-                            """))).build()));
+                            """, request -> request.timeout(10));
             try {
                 InvokeResponse response = client.invoke(request -> request.functionName(name)
                         .logType(LogType.TAIL).payload(SdkBytes.fromUtf8String("{\"marker\":\"first\"}")));

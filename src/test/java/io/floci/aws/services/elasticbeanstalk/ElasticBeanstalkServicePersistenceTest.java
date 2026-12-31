@@ -1,11 +1,14 @@
 package io.floci.aws.services.elasticbeanstalk;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplication;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplicationVersion;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkEnvironment;
+import io.floci.aws.services.elasticbeanstalk.model.ConfigurationOptionSetting;
+import io.floci.aws.services.elasticbeanstalk.model.ResourceLifecycle;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.Test;
@@ -27,6 +30,7 @@ import java.util.function.Predicate;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 /**
  * Verifies Elastic Beanstalk applications, versions, and environments survive a restart.
@@ -47,7 +51,7 @@ class ElasticBeanstalkServicePersistenceTest {
         first.createApplication(REGION, "shop", "storefront", Map.of("team", "web"));
         first.createApplicationVersion(REGION, "shop", "v1", null, false, "bucket", "key", Map.of());
         BeanstalkEnvironment created = first.createEnvironment(REGION, "shop", "shop-prod",
-                null, null, null, null, null, "v1", List.of(), Map.of());
+                null, null, null, null, null, "v1", List.of(), List.of(), Map.of());
 
         ElasticBeanstalkService reloaded = serviceWithStorage(storage);
 
@@ -79,7 +83,7 @@ class ElasticBeanstalkServicePersistenceTest {
         first.createApplication(REGION, "api", null, Map.of());
         first.updateApplication(REGION, "api", "updated description");
         first.createEnvironment(REGION, "api", "api-prod",
-                null, null, null, null, null, null, List.of(), Map.of());
+                null, null, null, null, null, null, List.of(), List.of(), Map.of());
         first.terminateEnvironment(REGION, "api-prod", null);
 
         ElasticBeanstalkService reloaded = serviceWithStorage(storage);
@@ -93,6 +97,43 @@ class ElasticBeanstalkServicePersistenceTest {
                 reloaded.describeEnvironments(REGION, "api", null, null, null, true));
         assertEquals(1, all.size());
         assertEquals("Terminated", all.getFirst().getStatus());
+    }
+
+    @Test
+    void templatesAndLifecycleSettingsSurviveRestart() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        ResourceLifecycle lifecycle = new ResourceLifecycle("arn:aws:iam::000000000000:role/eb",
+                new ResourceLifecycle.Rule(true, 3, false), null);
+
+        ElasticBeanstalkService first = serviceWithStorage(storage);
+        first.createApplication(REGION, "shop", null, Map.of(), lifecycle);
+        first.createConfigurationTemplate(REGION, "shop", "base",
+                new ElasticBeanstalkService.TemplateSource("stack", null, null, null, null), "saved",
+                List.of(new ConfigurationOptionSetting("ns", "MinSize", null, "2")), Map.of("team", "web"));
+
+        ElasticBeanstalkService reloaded = serviceWithStorage(storage);
+        BeanstalkApplication app = reloaded.describeApplications(REGION, List.of("shop")).iterator().next();
+        assertEquals(lifecycle, app.getResourceLifecycle());
+        assertEquals(List.of("base"), reloaded.templateNames(REGION, app));
+        ConfigurationSettings settings = reloaded.describeConfigurationSettings(REGION, "shop", null, "base");
+        assertEquals("saved", settings.description());
+        assertEquals("2", settings.optionSettings().getFirst().getValue());
+        assertEquals(Map.of("team", "web"), reloaded.listTags(REGION,
+                "arn:aws:elasticbeanstalk:us-east-1:000000000000:configurationtemplate/shop/base"));
+
+        reloaded.deleteApplication(REGION, "shop", false);
+        assertThrows(AwsException.class, () -> serviceWithStorage(storage).listTags(REGION,
+                "arn:aws:elasticbeanstalk:us-east-1:000000000000:configurationtemplate/shop/base"));
+    }
+
+    @Test
+    void theDefaultTemplateOnceListedWithoutBeingKeptIsListedNoMore() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        ElasticBeanstalkService service = serviceWithStorage(storage);
+        BeanstalkApplication app = service.createApplication(REGION, "old", null, Map.of());
+        app.getConfigurationTemplates().add("default");
+
+        assertEquals(List.of(), service.templateNames(REGION, app));
     }
 
     @Test
@@ -216,7 +257,7 @@ class ElasticBeanstalkServicePersistenceTest {
 
     static ElasticBeanstalkService serviceWithStorage(StorageFactory storage) {
         ElasticBeanstalkService service = new ElasticBeanstalkService(
-                new RegionResolver("us-east-1", "000000000000"), storage);
+                new RegionResolver("us-east-1", "000000000000"), storage, mock(ElasticBeanstalkStorage.class));
         service.initializeStorage();
         return service;
     }

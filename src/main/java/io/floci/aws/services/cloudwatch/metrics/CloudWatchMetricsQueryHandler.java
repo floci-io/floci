@@ -34,18 +34,21 @@ import org.jboss.logging.Logger;
 
 import java.math.BigInteger;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.SortedSet;
-import java.util.TreeSet;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -63,18 +66,27 @@ public class CloudWatchMetricsQueryHandler {
     private final CloudWatchMetricStreamsService metricStreamsService;
     private final OTelEnrichmentService otelEnrichment;
     private final ResourceMetricsConfigurationService resourceMetrics;
+    private final InsightRuleReportService insightRuleReports;
+    private final CloudWatchDetectorsAndRulesHandler detectorsAndRules;
+    private final InsightRuleService insightRules;
 
     @Inject
     public CloudWatchMetricsQueryHandler(CloudWatchMetricsService metricsService,
                                          CloudWatchDashboardsService dashboardsService,
                                          CloudWatchMetricStreamsService metricStreamsService,
                                          OTelEnrichmentService otelEnrichment,
-                                         ResourceMetricsConfigurationService resourceMetrics) {
+                                         ResourceMetricsConfigurationService resourceMetrics,
+                                         InsightRuleReportService insightRuleReports,
+                                         CloudWatchDetectorsAndRulesHandler detectorsAndRules,
+                                         InsightRuleService insightRules) {
         this.metricsService = metricsService;
         this.dashboardsService = dashboardsService;
         this.metricStreamsService = metricStreamsService;
         this.otelEnrichment = otelEnrichment;
         this.resourceMetrics = resourceMetrics;
+        this.insightRuleReports = insightRuleReports;
+        this.detectorsAndRules = detectorsAndRules;
+        this.insightRules = insightRules;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
@@ -84,6 +96,7 @@ public class CloudWatchMetricsQueryHandler {
             case "ListMetrics" -> handleListMetrics(params, region);
             case "GetMetricStatistics" -> handleGetMetricStatistics(params, region);
             case "GetMetricData" -> handleGetMetricData(params, region);
+            case "GetInsightRuleReport" -> handleGetInsightRuleReport(params, region);
             case "PutMetricAlarm" -> handlePutMetricAlarm(params, region);
             case "PutCompositeAlarm" -> handlePutCompositeAlarm(params, region);
             case "DescribeAlarms" -> handleDescribeAlarms(params, region);
@@ -118,8 +131,9 @@ public class CloudWatchMetricsQueryHandler {
             case "UpdateResourceMetricsConfiguration" -> resourceMetricsConfigurationResponse(action,
                     resourceMetrics.update(region, params.getFirst("ResourceArn"), metricSelections(params)));
             case "DeleteResourceMetricsConfiguration" -> handleDeleteResourceMetricsConfiguration(params, region);
-            default -> AwsQueryResponse.error("UnsupportedOperation",
-                    "Operation " + action + " is not supported by CloudWatch Query.", AwsNamespaces.CW, 400);
+            default -> detectorsAndRules.handleQuery(normalizedAction, params, region)
+                    .orElseGet(() -> AwsQueryResponse.error("UnsupportedOperation",
+                            "Operation " + action + " is not supported by CloudWatch Query.", AwsNamespaces.CW, 400));
         };
     }
 
@@ -224,12 +238,14 @@ public class CloudWatchMetricsQueryHandler {
 
         List<CloudWatchMetricsService.MetricDataQuery> queries = parseMetricDataQueries(params);
 
-        List<CloudWatchMetricsService.MetricDataResult> results =
-                metricsService.getMetricData(queries, startTime, endTime, region);
+        PaginatedResult<CloudWatchMetricsService.MetricDataResult> page =
+                metricsService.getMetricData(queries, startTime, endTime, params.getFirst("ScanBy"),
+                        Pagination.parseMaxResults(params.getFirst("MaxDatapoints"), "MaxDatapoints", "MalformedInput"),
+                        params.getFirst("NextToken"), region);
 
         DateTimeFormatter fmt = DateTimeFormatter.ISO_INSTANT;
         XmlBuilder xml = new XmlBuilder().start("MetricDataResults");
-        for (CloudWatchMetricsService.MetricDataResult r : results) {
+        for (CloudWatchMetricsService.MetricDataResult r : page.items()) {
             xml.start("member")
                     .elem("Id", r.id())
                     .elem("Label", r.label())
@@ -250,6 +266,9 @@ public class CloudWatchMetricsQueryHandler {
             xml.end("member");
         }
         xml.end("MetricDataResults");
+        if (page.nextToken() != null) {
+            xml.elem("NextToken", page.nextToken());
+        }
         return Response.ok(AwsQueryResponse.envelope("GetMetricData", AwsNamespaces.CW, xml.build())).build();
     }
 
@@ -450,7 +469,7 @@ public class CloudWatchMetricsQueryHandler {
         String state = params.getFirst("StateValue");
         String reason = params.getFirst("StateReason");
         String reasonData = params.getFirst("StateReasonData");
-        metricsService.setAlarmState(name, state, reason, reasonData, region);
+        metricsService.forceAlarmState(name, state, reason, reasonData, region);
         return Response.ok(AwsQueryResponse.envelopeNoResult("SetAlarmState", null)).build();
     }
 
@@ -518,6 +537,8 @@ public class CloudWatchMetricsQueryHandler {
             tags = dashboardsService.listTagsForResource(arn, region);
         } else if (CloudWatchMetricStreamsService.isMetricStreamArn(arn)) {
             tags = metricStreamsService.listTagsForResource(arn, region);
+        } else if (InsightRuleService.isInsightRuleArn(arn)) {
+            tags = insightRules.listTagsForResource(arn, region);
         } else {
             tags = metricsService.listTagsForResource(arn, region);
         }
@@ -534,6 +555,8 @@ public class CloudWatchMetricsQueryHandler {
             dashboardsService.tagResource(arn, tags, region);
         } else if (CloudWatchMetricStreamsService.isMetricStreamArn(arn)) {
             metricStreamsService.tagResource(arn, tags, region);
+        } else if (InsightRuleService.isInsightRuleArn(arn)) {
+            insightRules.tagResource(arn, tags, region);
         } else {
             metricsService.tagResource(arn, tags, region);
         }
@@ -550,6 +573,8 @@ public class CloudWatchMetricsQueryHandler {
             dashboardsService.untagResource(arn, keys, region);
         } else if (CloudWatchMetricStreamsService.isMetricStreamArn(arn)) {
             metricStreamsService.untagResource(arn, keys, region);
+        } else if (InsightRuleService.isInsightRuleArn(arn)) {
+            insightRules.untagResource(arn, keys, region);
         } else {
             metricsService.untagResource(arn, keys, region);
         }
@@ -773,8 +798,10 @@ public class CloudWatchMetricsQueryHandler {
         return value == null ? null : Boolean.parseBoolean(value);
     }
 
+    /** Null when Names is absent, so the service can refuse it while accepting an empty list. */
     private List<String> parseNames(MultivaluedMap<String, String> params) {
-        return memberValues(params, params.keySet(), "Names");
+        List<String> names = memberValues(params, params.keySet(), "Names");
+        return names.isEmpty() && !params.containsKey("Names") ? null : names;
     }
 
     /**
@@ -872,18 +899,16 @@ public class CloudWatchMetricsQueryHandler {
     // ──────────────────────────── Parsing Helpers ────────────────────────────
 
     private List<MetricDatum> parseMetricData(MultivaluedMap<String, String> params) {
-        Map<String, SortedSet<Integer>> memberIndexes = new HashMap<>();
+        Map<String, Set<AwsQueryLists.IndexedMember>> membersByList = new HashMap<>();
         Map<String, Map<String, List<String>>> fieldsByDatum = new HashMap<>();
         Set<String> statisticPrefixes = new HashSet<>();
-        // An empty EntityMetricData entry serializes to no keys, so its index is absent
-        // while later entries keep theirs: iterate the indexes present, not 1..first gap.
-        SortedSet<Integer> entityIndexes = new TreeSet<>();
+        Set<AwsQueryLists.IndexedMember> entityMembers = new HashSet<>();
         for (String key : params.keySet()) {
             Matcher member = METRIC_DATA_MEMBER.matcher(key);
             if (member.lookingAt()) {
                 String prefix = member.group();
-                memberIndexes.computeIfAbsent(member.group(1), ignored -> new TreeSet<>())
-                        .add(parseMetricMemberIndex(member.group(2), prefix));
+                membersByList.computeIfAbsent(member.group(1), ignored -> new HashSet<>())
+                        .add(indexedMember(prefix, member.group(2)));
                 fieldsByDatum.computeIfAbsent(prefix, ignored -> new HashMap<>()).put(key, params.get(key));
                 if (key.startsWith(prefix + "StatisticValues.")) {
                     statisticPrefixes.add(prefix);
@@ -891,36 +916,58 @@ public class CloudWatchMetricsQueryHandler {
             }
             Matcher matcher = ENTITY_METRIC_DATA_MEMBER.matcher(key);
             if (matcher.lookingAt()) {
-                entityIndexes.add(parseMetricMemberIndex(matcher.group(1), matcher.group()));
+                entityMembers.add(indexedMember(matcher.group(), matcher.group(1)));
             }
         }
-        List<MetricDatum> datums = parseMetricData(params, "MetricData",
-                memberIndexes.getOrDefault("MetricData", Collections.emptySortedSet()),
+        Map<String, Integer> datumCountByEntity = new HashMap<>();
+        for (AwsQueryLists.IndexedMember entity : inIndexOrder(entityMembers)) {
+            datumCountByEntity.put(entity.prefix(),
+                    byPosition(membersByList.get(entity.prefix() + ".MetricData")).size());
+        }
+        List<AwsQueryLists.IndexedMember> entities = AwsQueryLists.byPosition(inIndexOrder(entityMembers));
+        int topLevelCount = byPosition(membersByList.get("MetricData")).size();
+        SortedMap<Integer, Integer> entityDatums = new TreeMap<>();
+        for (int index = 1; index <= entities.size(); index++) {
+            AwsQueryLists.IndexedMember entity = entities.get(index - 1);
+            int datumCount = entity == null ? 0 : datumCountByEntity.get(entity.prefix());
+            entityDatums.put(index, datumCount);
+            if (datumCount == 0) {
+                break;
+            }
+        }
+        PutMetricDataChecks.check(topLevelCount, entityDatums, params.getFirst("StrictEntityValidation") != null,
+                params.getFirst("Namespace"));
+        List<MetricDatum> datums = parseMetricData(params, "MetricData", topLevelCount,
                 fieldsByDatum, statisticPrefixes);
-        for (int index : entityIndexes) {
+        for (int index = 1; index <= entities.size(); index++) {
             String listPrefix = "EntityMetricData.member." + index + ".MetricData";
-            datums.addAll(parseMetricData(params, listPrefix,
-                    memberIndexes.getOrDefault(listPrefix, Collections.emptySortedSet()),
+            datums.addAll(parseMetricData(params, listPrefix, entityDatums.get(index),
                     fieldsByDatum, statisticPrefixes));
         }
         LOG.debugv("Query PutMetricData parsed {0} datums", datums.size());
         return datums;
     }
 
-    private static int parseMetricMemberIndex(String index, String prefix) {
-        // Every matcher supplies digits; nine digits fit in an int without overflow.
-        if (index.length() > 9) {
-            throw CloudWatchMetricsException.invalidParameterValue(prefix + " member index exceeds nine digits");
-        }
-        return Integer.parseInt(index);
+    private static AwsQueryLists.IndexedMember indexedMember(String prefixWithDot, String index) {
+        return new AwsQueryLists.IndexedMember(prefixWithDot.substring(0, prefixWithDot.length() - 1), index);
+    }
+
+    private static List<AwsQueryLists.IndexedMember> inIndexOrder(Set<AwsQueryLists.IndexedMember> members) {
+        return members.stream()
+                .sorted(Comparator.comparingInt(member -> AwsQueryLists.memberIndex(member.prefix())))
+                .toList();
+    }
+
+    private static List<AwsQueryLists.IndexedMember> byPosition(Set<AwsQueryLists.IndexedMember> members) {
+        return members == null ? List.of() : AwsQueryLists.byPosition(inIndexOrder(members));
     }
 
     private List<MetricDatum> parseMetricData(MultivaluedMap<String, String> params, String listPrefix,
-                                             SortedSet<Integer> memberIndexes,
+                                             int lastIndex,
                                              Map<String, Map<String, List<String>>> fieldsByDatum,
                                              Set<String> statisticPrefixes) {
         List<MetricDatum> datums = new ArrayList<>();
-        for (int i : memberIndexes) {
+        for (int i = 1; i <= lastIndex; i++) {
             String memberPrefix = listPrefix + ".member." + i + ".";
             String metricName = params.getFirst(memberPrefix + "MetricName");
             if (metricName == null || metricName.isEmpty()) {
@@ -945,8 +992,7 @@ public class CloudWatchMetricsQueryHandler {
             String statsPrefix = memberPrefix + "StatisticValues.";
             if (statisticPrefixes.contains(memberPrefix)) {
                 if (valueStr != null) {
-                    throw CloudWatchMetricsException.invalidParameterCombination(
-                            memberPrefix + "StatisticValues cannot be combined with Value.");
+                    throw CloudWatchMetricsException.valueWithStatisticValues(listPrefix + ".member." + i);
                 }
                 datum.setSampleCount(MetricNumberValidation.parse(params.getFirst(statsPrefix + "SampleCount"), statsPrefix + "SampleCount"));
                 datum.setSum(MetricNumberValidation.parse(params.getFirst(statsPrefix + "Sum"), statsPrefix + "Sum"));
@@ -1149,6 +1195,58 @@ public class CloudWatchMetricsQueryHandler {
             xml.end("member");
         }
         xml.end("Metrics");
+    }
+
+    private Response handleGetInsightRuleReport(MultivaluedMap<String, String> params, String region) {
+        InsightRuleReportService.Report report = insightRuleReports.report(new InsightRuleReportService.ReportRequest(
+                params.getFirst("RuleName"), reportTime(params, "StartTime"), reportTime(params, "EndTime"),
+                parseInteger(params, "Period", "Period", 1, Integer.MAX_VALUE),
+                parseInteger(params, "MaxContributorCount", "MaxContributorCount", 1, 100),
+                memberValues(params, params.keySet(), "Metrics"), params.getFirst("OrderBy")), region);
+        XmlBuilder xml = new XmlBuilder().start("KeyLabels");
+        report.keyLabels().forEach(label -> xml.elem("member", label));
+        xml.end("KeyLabels")
+                .elem("AggregationStatistic", report.aggregationStatistic())
+                .elem("AggregateValue", String.valueOf(report.aggregateValue()))
+                .elem("ApproximateUniqueCount", String.valueOf(report.uniqueCount()))
+                .start("Contributors");
+        for (InsightRuleReportService.Contributor contributor : report.contributors()) {
+            xml.start("member").start("Keys");
+            contributor.keys().forEach(key -> xml.elem("member", XmlBuilder.cleaned(key)));
+            xml.end("Keys")
+                    .elem("ApproximateAggregateValue", String.valueOf(contributor.value()))
+                    .start("Datapoints");
+            contributor.datapoints().forEach((timestamp, value) -> xml.start("member")
+                    .elem("Timestamp", timestamp.toString())
+                    .elem("ApproximateValue", String.valueOf(value)).end("member"));
+            xml.end("Datapoints").end("member");
+        }
+        xml.end("Contributors");
+        if (report.metricDatapoints() != null) {
+            xml.start("MetricDatapoints");
+            for (InsightRuleReportService.MetricDatapoint datapoint : report.metricDatapoints()) {
+                xml.start("member").elem("Timestamp", datapoint.timestamp().toString());
+                datapoint.statistics().forEach((statistic, value) -> xml.elem(statistic, String.valueOf(value)));
+                xml.end("member");
+            }
+            xml.end("MetricDatapoints");
+        }
+        return Response.ok(AwsQueryResponse.envelope("GetInsightRuleReport", AwsNamespaces.CW, xml.build())).build();
+    }
+
+    /** A time of GetInsightRuleReport, which its reference also shows without a zone: 2019-07-01T23:59:59. */
+    private Instant reportTime(MultivaluedMap<String, String> params, String name) {
+        String value = params.getFirst(name);
+        Instant time = parseInstant(value);
+        if (time != null || value == null || value.isBlank()) {
+            return time;
+        }
+        try {
+            return LocalDateTime.parse(value).toInstant(ZoneOffset.UTC);
+        } catch (DateTimeParseException ignored) {
+            // As in the other operations, a time that cannot be read counts as missing.
+            return null;
+        }
     }
 
     private Instant parseInstant(String value) {

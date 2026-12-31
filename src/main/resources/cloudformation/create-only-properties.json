@@ -1,4 +1,56 @@
 {
+  "AWS::Amplify::App": [],
+  "AWS::Amplify::Branch": [
+    "AppId",
+    "BranchName"
+  ],
+  "AWS::Amplify::Domain": [
+    "AppId",
+    "DomainName"
+  ],
+  "AWS::Amplify::Webhook": [
+    "AppId"
+  ],
+  "AWS::AmplifyGen3::App": [
+    "AppName",
+    "SourceConfig/GitHubSource/ProductionBranch",
+    "SourceConfig/GitLabSource/ProductionBranch"
+  ],
+  "AWS::AmplifyGen3::DomainAssociation": [
+    "AppName",
+    "DomainName",
+    "DnsManagementType"
+  ],
+  "AWS::AmplifyGen3::Environment": [
+    "AppName",
+    "EnvironmentName"
+  ],
+  "AWS::AmplifyGen3::IntegrationConfiguration": [
+    "IntegrationName",
+    "IntegrationTypeId",
+    "ResourceConfiguration/S3",
+    "ResourceConfiguration/Dsql",
+    "ResourceConfiguration/Custom"
+  ],
+  "AWS::AmplifyGen3::IntegrationConnection": [
+    "IntegrationArn",
+    "EnvironmentArn"
+  ],
+  "AWS::AmplifyGen3::NetworkConnector": [
+    "NetworkConnectorName"
+  ],
+  "AWS::AmplifyUIBuilder::Component": [
+    "AppId",
+    "EnvironmentName"
+  ],
+  "AWS::AmplifyUIBuilder::Form": [
+    "AppId",
+    "EnvironmentName"
+  ],
+  "AWS::AmplifyUIBuilder::Theme": [
+    "AppId",
+    "EnvironmentName"
+  ],
   "AWS::ApiGateway::Account": [],
   "AWS::ApiGateway::ApiKey": [
     "GenerateDistinctId",
@@ -12,8 +64,17 @@
     "DomainName",
     "BasePath"
   ],
+  "AWS::ApiGateway::ClientCertificate": [],
   "AWS::ApiGateway::Deployment": [
     "DeploymentCanarySettings",
+    "RestApiId"
+  ],
+  "AWS::ApiGateway::DocumentationPart": [
+    "Location",
+    "RestApiId"
+  ],
+  "AWS::ApiGateway::DocumentationVersion": [
+    "DocumentationVersion",
     "RestApiId"
   ],
   "AWS::ApiGateway::DomainName": [
@@ -247,6 +308,9 @@
   "AWS::CodeBuild::Project": [
     "Name"
   ],
+  "AWS::CodeBuild::SourceCredential": [
+    "ServerType"
+  ],
   "AWS::CodeDeploy::Application": [
     "ApplicationName",
     "ComputePlatform"
@@ -475,6 +539,11 @@
   "AWS::EC2::VPCGatewayAttachment": [
     "VpcId"
   ],
+  "AWS::ECR::PullTimeUpdateExclusion": [
+    "PrincipalArn"
+  ],
+  "AWS::ECR::RegistryScanningConfiguration": [],
+  "AWS::ECR::ReplicationConfiguration": [],
   "AWS::ECR::Repository": [
     "RepositoryName",
     "EncryptionConfiguration",
@@ -765,6 +834,10 @@
     "Path",
     "RoleName"
   ],
+  "AWS::IAM::ServiceLinkedRole": [
+    "CustomSuffix",
+    "AWSServiceName"
+  ],
   "AWS::IAM::User": [
     "UserName"
   ],
@@ -853,6 +926,9 @@
     "Action",
     "EventSourceToken"
   ],
+  "AWS::Lambda::ResourcePolicy": [
+    "ResourceArn"
+  ],
   "AWS::Lambda::Url": [
     "TargetFunctionArn",
     "Qualifier"
@@ -890,6 +966,12 @@
   "AWS::Logs::MetricFilter": [
     "FilterName",
     "LogGroupName"
+  ],
+  "AWS::MWAA::Environment": [
+    "Name",
+    "KmsKey",
+    "NetworkConfiguration/SubnetIds",
+    "EndpointManagement"
   ],
   "AWS::ObservabilityAdmin::TelemetryEnrichment": [
     "Scope"
@@ -1004,6 +1086,15 @@
   "AWS::Redshift::EventSubscription": [
     "SubscriptionName"
   ],
+  "AWS::Redshift::Integration": [
+    "SourceArn",
+    "TargetArn",
+    "KMSKeyId",
+    "AdditionalEncryptionContext"
+  ],
+  "AWS::Redshift::ScheduledAction": [
+    "ScheduledActionName"
+  ],
   "AWS::RedshiftServerless::Namespace": [
     "NamespaceName"
   ],
@@ -1036,6 +1127,13 @@
   ],
   "AWS::S3::BucketPolicy": [
     "Bucket"
+  ],
+  "AWS::S3Tables::Namespace": [
+    "TableBucketARN",
+    "Namespace"
+  ],
+  "AWS::S3Tables::TableBucket": [
+    "TableBucketName"
   ],
   "AWS::S3Vectors::Index": [
     "DataType",
@@ -1115,6 +1213,10 @@
     "ProfileName",
     "PlatformId",
     "SignatureValidityPeriod"
+  ],
+  "AWS::StepFunctions::Activity": [
+    "Name",
+    "EncryptionConfiguration"
   ],
   "AWS::StepFunctions::StateMachine": [
     "StateMachineName",

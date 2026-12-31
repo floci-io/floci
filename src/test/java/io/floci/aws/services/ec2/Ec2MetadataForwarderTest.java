@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -59,6 +60,27 @@ class Ec2MetadataForwarderTest {
 
         assertEquals(200, answered.statusCode());
         assertEquals("i-00000000000000001", answered.body());
+    }
+
+    @Test
+    void aTrustedRelaysCallerWhoseInstanceAllowsOnlyImdsV2IsRefusedWithoutAToken() throws Exception {
+        // An EMR node of a cluster whose security configuration allows only IMDSv2.
+        String v2Caller = "169.254.1.6";
+        Instance node = Ec2MetadataTestFixture.instance("i-00000000000000002");
+        LaunchTemplateData.MetadataOptions options = LaunchTemplateData.MetadataOptions.launchDefaults();
+        options.setHttpTokens("required");
+        node.setMetadataOptions(options);
+        fixture.server().registerContainer(v2Caller, node.getInstanceId(), node);
+        fixture.server().trustForwarder(Ec2MetadataTestFixture.CALLER_IP, v2Caller::equals);
+
+        HttpResponse<String> refused = fixture.forwarded("GET", "/latest/meta-data/instance-id", v2Caller, null);
+        HttpResponse<String> token = fixture.forwarded("PUT", "/latest/api/token", v2Caller, null);
+        HttpResponse<String> answered = fixture.forwarded("GET", "/latest/meta-data/instance-id", v2Caller,
+                token.body());
+
+        assertEquals(401, refused.statusCode());
+        assertEquals(200, answered.statusCode());
+        assertEquals("i-00000000000000002", answered.body());
     }
 
     @Test

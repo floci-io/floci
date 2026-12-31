@@ -7,10 +7,14 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.Collections;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -70,6 +74,52 @@ class ResourceGroupsTaggingIntegrationTest {
                   "Tags": {"Environment": "staging", "Team": "data"}
                 }
                 """.formatted(ARN_FUNCTION))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("FailedResourcesMap", anEmptyMap());
+    }
+
+    /**
+     * With IAM enforcement off, an ARN whose owning service's tagging permission Floci does not know is still kept in
+     * the tagging store, as it always was. It runs last and leaves the store as it found it, so the ordered tests that
+     * read the store see none of its writes.
+     */
+    @Test
+    @Order(32)
+    void tagResourcesKeepsAnUnmappedArnWithEnforcementOff() {
+        String unmapped = "arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:"
+                + "6d6b9f9b-0000-0000-0000-000000000000:autoScalingGroupName/unmapped";
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"], "Tags": {"Environment": "dev"}}
+                """.formatted(unmapped))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("FailedResourcesMap", anEmptyMap());
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"]}
+                """.formatted(unmapped))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList.ResourceARN", contains(unmapped))
+            .body("ResourceTagMappingList[0].Tags.Key", contains("Environment"));
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"], "TagKeys": ["Environment"]}
+                """.formatted(unmapped))
         .when()
             .post("/")
         .then()
@@ -254,6 +304,54 @@ class ResourceGroupsTaggingIntegrationTest {
         .then()
             .statusCode(200)
             .body("TagValues", hasItems("prod", "staging"));
+    }
+
+    /** AWS declares Key as a required TagKey of 1 to 128 characters, and Smithy's validation layer refuses
+     *  a request outside that with ValidationException rather than an empty page. An explicit JSON null is
+     *  how the JSON protocols send a member the caller left unset, so it is refused as an omitted one is. */
+    @ParameterizedTest
+    @MethodSource("getTagValuesKeysOutsideTheModel")
+    @Order(17)
+    void getTagValuesRejectsAKeyOutsideTheModel(String body, String violation) {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetTagValues")
+            .contentType(CONTENT_TYPE)
+            .body(body)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: " + violation));
+    }
+
+    static Stream<Arguments> getTagValuesKeysOutsideTheModel() {
+        String unset = "Value null at 'key' failed to satisfy constraint: Member must not be null";
+        String tooLong = "k".repeat(129);
+        return Stream.of(
+                Arguments.of("{}", unset),
+                Arguments.of("{\"Key\": null}", unset),
+                Arguments.of("{\"Key\": \"\"}", "Value '' at 'key' failed to satisfy constraint: "
+                        + "Member must have length greater than or equal to 1"),
+                Arguments.of("{\"Key\": \"" + tooLong + "\"}", "Value '" + tooLong + "' at 'key' failed to satisfy "
+                        + "constraint: Member must have length less than or equal to 128"));
+    }
+
+    /** A tag really named "null" stays reachable, because only the JSON null stands for an unset member. */
+    @Test
+    @Order(18)
+    void getTagValuesAcceptsAKeyLiterallyNamedNull() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetTagValues")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"Key": "null"}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("TagValues", notNullValue());
     }
 
     // ─── UntagResources ────────────────────────────────────────────────────────

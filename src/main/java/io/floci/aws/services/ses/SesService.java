@@ -4,8 +4,10 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.MimeMessages;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.ses.address.SesAddressLength;
 import io.floci.aws.services.ses.address.SesAddressSyntax;
 import io.floci.aws.services.ses.mime.SesContentScan;
@@ -15,6 +17,7 @@ import io.floci.aws.services.ses.model.BulkEmailEntry;
 import io.floci.aws.services.ses.model.BulkEmailEntryResult;
 import io.floci.aws.services.ses.model.ConfigurationSet;
 import io.floci.aws.services.ses.model.Contact;
+import io.floci.aws.services.ses.model.ContactListOptions;
 import io.floci.aws.services.ses.model.CustomVerificationEmailTemplate;
 import io.floci.aws.services.ses.model.DeliveryOptions;
 import io.floci.aws.services.ses.model.EmailContent;
@@ -22,6 +25,7 @@ import io.floci.aws.services.ses.model.Identity;
 import io.floci.aws.services.ses.model.ListManagementOptions;
 import io.floci.aws.services.ses.model.MessageAttachment;
 import io.floci.aws.services.ses.model.MessageHeader;
+import io.floci.aws.services.ses.model.MessageSecurityOptions;
 import io.floci.aws.services.ses.model.MessageTag;
 import io.floci.aws.services.ses.model.SendBulkEmailRequest;
 import io.floci.aws.services.ses.model.SendEmailRequest;
@@ -42,8 +46,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -57,6 +59,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
@@ -136,6 +139,9 @@ public class SesService {
     // the tenant record; the facade keeps the associations, the delete cascade, the send-time tenant
     // gate and the tenant-scoped suppression routing.
     private final SesTenantService tenantService;
+    // Multi-region endpoints live in SesMultiRegionEndpointService, which the v2 controllers call directly; the
+    // facade only reaches it for the ARN-dispatched tagging.
+    private final SesMultiRegionEndpointService multiRegionEndpointService;
     // S/MIME certificate associations live in SesIdentityCertificateService, which the v2 controller
     // calls directly; the facade only reaches it for the identity delete-guard.
     private final SesIdentityCertificateService certificateService;
@@ -158,6 +164,7 @@ public class SesService {
                        SesSuppressionService suppressionService, SesDedicatedIpService dedicatedIpService,
                        SesTemplateService templateService, SesSentEmailService sentEmailService,
                        SesTenantService tenantService, SesConfigurationSetService configSetService,
+                       SesMultiRegionEndpointService multiRegionEndpointService,
                        SesIdentityCertificateService certificateService, SesAccountService accountService,
                        SmtpRelay smtpRelay, SesEventPublisher eventPublisher, EmulatorConfig config,
                        RegionResolver regionResolver) {
@@ -171,6 +178,7 @@ public class SesService {
         this.policyService = policyService;
         this.cvetService = cvetService;
         this.tenantService = tenantService;
+        this.multiRegionEndpointService = multiRegionEndpointService;
         this.certificateService = certificateService;
         this.accountService = accountService;
         this.smtpRelay = smtpRelay;
@@ -191,6 +199,7 @@ public class SesService {
                SesPolicyService policyService,
                SesCvetService cvetService,
                SesTenantService tenantService,
+               SesMultiRegionEndpointService multiRegionEndpointService,
                SesIdentityCertificateService certificateService,
                SesAccountService accountService,
                SmtpRelay smtpRelay) {
@@ -204,6 +213,7 @@ public class SesService {
         this.policyService = policyService;
         this.cvetService = cvetService;
         this.tenantService = tenantService;
+        this.multiRegionEndpointService = multiRegionEndpointService;
         this.certificateService = certificateService;
         this.accountService = accountService;
         this.smtpRelay = smtpRelay;
@@ -222,7 +232,8 @@ public class SesService {
                 "contact-list", contactService,
                 "custom-verification-email-template", cvetService,
                 "dedicated-ip-pool", dedicatedIpService,
-                "tenant", tenantService);
+                "tenant", tenantService,
+                "multi-region-endpoint", multiRegionEndpointService);
     }
 
     private String callerAccountId() {
@@ -303,6 +314,10 @@ public class SesService {
             SesTemplateService.requireSendTemplateName(template.templateName());
         }
         if (requireVerifiedSender) {
+            requireIdentityArns(List.of(
+                    new AuthorizationArn("From", request.sourceArn(), request.source()),
+                    new AuthorizationArn("Return Path", request.returnPathArn(), request.returnPath())),
+                    request.region());
             requireVerifiedSenders(List.of(
                     new SendingAddress(request.source(), request.sourceArn()),
                     new SendingAddress(request.returnPath(), request.returnPathArn())), request.region());
@@ -328,6 +343,100 @@ public class SesService {
     private record SendingAddress(String address, String identityArn) {
     }
 
+    /**
+     * The sending-authorization ARNs that authorize the addresses a send sends from: its source ARN and its From ARN,
+     * each a parameter winning over its {@code X-SES-SOURCE-ARN} or {@code X-SES-FROM-ARN} header, and the From ARN
+     * the source ARN's where it states none ("If you only specify the SourceArn, Amazon SES sets the "From" address
+     * and the "Return Path" addresses to the identity that you specified in SourceArn"). v2's
+     * FromEmailAddressIdentityArn stands for both, overriding the two headers. The send path and IAM's read of the
+     * configuration set a send uses by default ({@link #defaultConfigurationSetArn}) both read them here.
+     */
+    private record SenderArns(String source, String from) {
+        private static final SenderArns NONE = new SenderArns(null, null);
+
+        static SenderArns of(String sourceArn, String fromArn, SesRawMessage.Headers headers) {
+            String source = firstNonBlank(sourceArn, headers.sourceArn());
+            return new SenderArns(source, firstNonBlank(fromArn, headers.fromArn(), source));
+        }
+
+        /**
+         * Whether either names another account's identity than {@code accountId}, so the send is a delegate sender's
+         * ({@link #isDelegatedIdentity}).
+         */
+        boolean delegated(String accountId) {
+            return isDelegatedIdentity(source, accountId) || isDelegatedIdentity(from, accountId);
+        }
+    }
+
+    /**
+     * A sending-authorization ARN a send states, the member SES names it by in a refusal
+     * ({@code From}, {@code Source} or {@code Return Path}), and the address it authorizes, null
+     * when the send states none.
+     */
+    private record AuthorizationArn(String member, String arn, String address) {
+    }
+
+    /**
+     * Each sending-authorization ARN a send states names an SES identity, of the request's Region
+     * and partition and of any account (the identity owner's), that covers the address it
+     * authorizes: "the ARN of the identity that is associated with the sending authorization
+     * policy that permits you to use the email address specified in the ... parameter". AWS
+     * refuses one naming no identity as "The From ARN <not-an-identity-arn> is not a valid SES
+     * identity." and one whose identity does not cover its address as "The address
+     * 'a@example.com' does not align with the given ARN '...'." (wire captures of v1 SendEmail and
+     * SendRawEmail and v2 SendEmail), so the identity a send is authorized and checked on always
+     * covers the address it sends from. An ARN of an address the send does not state has no
+     * address to align with. The ARN is read as written ({@link #arnIdentityName}).
+     */
+    private void requireIdentityArns(List<AuthorizationArn> arns, String region) {
+        for (AuthorizationArn stated : arns) {
+            if (stated.arn() == null || stated.arn().isBlank()) {
+                continue;
+            }
+            String arn = stated.arn();
+            String identity = AwsArnUtils.parseIfArnIn(arn, "ses", region)
+                    .map(AwsArnUtils.Arn::resource)
+                    .flatMap(SesService::arnIdentityName)
+                    .orElseThrow(() -> new AwsException("InvalidParameterValue",
+                            "The " + stated.member() + " ARN <" + arn + "> is not a valid SES identity.", 400));
+            if (stated.address() == null || stated.address().isBlank()) {
+                continue;
+            }
+            String address = extractEmailAddress(stated.address());
+            if (!SesIdentityService.covers(identity, address)) {
+                throw new AwsException("InvalidParameterValue", "The address '" + address
+                        + "' does not align with the given ARN '" + arn + "'.", 400);
+            }
+        }
+    }
+
+    /**
+     * The sending-authorization ARNs a raw send states, each with the address it authorizes, in
+     * the order AWS weighs them. v1 pairs each X-SES-*-ARN header with a member of its own, the
+     * member winning; v2's FromEmailAddressIdentityArn "overrides the X-SES-SOURCE-ARN and
+     * X-SES-FROM-ARN headers" as the one ARN of its From address. The From ARN authorizes the
+     * message's From mailbox, or the Source where it has none, and the return path ARN its
+     * Return-Path line on v1 and its FeedbackForwardingEmailAddress on v2.
+     */
+    private static List<AuthorizationArn> rawAuthorizationArns(SendEmailRequest request, EmailContent.Raw raw,
+                                                               SesRawMessage.Headers headers, String source) {
+        String from = headers.fromAddresses().isEmpty() ? source : headers.fromAddresses().getFirst();
+        if (raw.oneArnOverridesHeaders()) {
+            AuthorizationArn feedback = new AuthorizationArn("Return Path", request.returnPathArn(),
+                    request.returnPath());
+            if (request.sourceArn() != null && !request.sourceArn().isBlank()) {
+                return List.of(new AuthorizationArn("From", request.sourceArn(), source), feedback);
+            }
+            return List.of(new AuthorizationArn("Source", headers.sourceArn(), source),
+                    new AuthorizationArn("From", headers.fromArn(), from), feedback);
+        }
+        return List.of(
+                new AuthorizationArn("Source", firstNonBlank(request.sourceArn(), headers.sourceArn()), source),
+                new AuthorizationArn("From", firstNonBlank(request.fromArn(), headers.fromArn()), from),
+                new AuthorizationArn("Return Path", firstNonBlank(request.returnPathArn(), headers.returnPathArn()),
+                        headers.returnPath()));
+    }
+
     // "The message must be sent from a verified email address or domain" (API_SendEmail), and the
     // error "could apply to the "From", "Source", "Sender", or "Return-Path" address" (developer
     // guide, Email sending errors). It runs after the request's own validation: a missing
@@ -339,10 +448,8 @@ public class SesService {
         // A blank address is not used, and neither is the null reverse-path "<>".
         List<String> unverified = senders.stream()
                 .filter(sender -> sender.address() != null)
-                .filter(sender -> !isAnotherAccountsIdentity(sender.identityArn(), accountId))
-                .map(sender -> extractEmailAddress(sender.address()))
-                .filter(address -> !address.isEmpty())
-                .filter(address -> !identityService.isVerifiedSender(address, region))
+                .map(sender -> unverifiedIdentity(sender, region, accountId))
+                .flatMap(Optional::stream)
                 .distinct()
                 .toList();
         if (!unverified.isEmpty()) {
@@ -352,14 +459,76 @@ public class SesService {
         }
     }
 
-    // Sending authorization: an ARN naming another account's identity puts the address under that
-    // account's identity and policy. Floci evaluates neither, so it lets the delegate through. An
-    // ARN of the caller's own account, or one that names no SES identity, changes nothing.
-    private static boolean isAnotherAccountsIdentity(String identityArn, String accountId) {
+    /**
+     * The identity {@code sender} fails the sender check as, by the name the refusal gives it; empty where it passes or
+     * names no address. A sender a sending-authorization ARN covers ({@link #nominatedIdentity}) is checked as the
+     * identity the ARN names, in that identity's own account, and named by the ARN: the delegate sender "must send the
+     * emails from the AWS Region in which the identity owner's identity is verified" and "don't need to verify any
+     * email addresses or domains" of its own (developer guide, sending authorization), and AWS names the ARN in the
+     * refusal ("The following identities failed the check in region US-WEST-2:
+     * arn:aws:ses:...:identity/example.com", wire captures of v1 SendEmail and v2 SendEmail naming an identity of the
+     * caller's own account). Any other sender is checked as its address in the caller's account
+     * ({@link SesIdentityService#isVerifiedSender}) and named by it. The policy is judged by IAM enforcement, before
+     * the send gets here (SesResourcePolicyProvider).
+     */
+    private Optional<String> unverifiedIdentity(SendingAddress sender, String region, String accountId) {
+        String address = extractEmailAddress(sender.address());
+        if (address.isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<String> nominated = nominatedIdentity(sender.identityArn(), address, region);
+        if (nominated.isEmpty()) {
+            return identityService.isVerifiedSender(address, region) ? Optional.empty() : Optional.of(address);
+        }
+        // An ARN with no account names one of the caller's own identities (AwsArnUtils#isForeignAccount).
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(sender.identityArn());
+        String identity = nominated.get();
+        Supplier<Boolean> verifiedCheck = () -> identityService.isIdentityVerified(identity, region);
+        boolean verified = AwsArnUtils.isForeignAccount(arn, accountId)
+                ? RequestScopes.callAs(arn.accountId(), region, verifiedCheck)
+                : verifiedCheck.get();
+        return verified ? Optional.empty() : Optional.of(sender.identityArn());
+    }
+
+    /**
+     * Whether a sending-authorization ARN names an SES identity of another account than {@code accountId}, so its send
+     * is a delegate sender's, "sending email from a verified identity he doesn't own" (developer guide, sending
+     * authorization), to which SES applies no default configuration set: "A default configuration set isn't applied to
+     * email sent by a delegate sender, even if the delegate sender uses a verified identity that has a default
+     * configuration set" (developer guide, configuration sets). An ARN with no account names one of the caller's own
+     * (AwsArnUtils#isForeignAccount).
+     */
+    private static boolean isDelegatedIdentity(String identityArn, String accountId) {
         return AwsArnUtils.resourceIfArnFor(identityArn, "ses")
                 .filter(resource -> resource.startsWith("identity/"))
                 .isPresent()
                 && AwsArnUtils.isForeignAccount(AwsArnUtils.parse(identityArn), accountId);
+    }
+
+    // The name of the identity an ARN names, where it is an SES identity of the request's Region covering the address,
+    // as an identity only permits sending from the addresses it covers ("the ARN of the identity that is associated
+    // with the sending authorization policy that permits you to use the email address"): an ARN a raw send's From or
+    // Return-Path address inherits from its source ARN, or one of several From mailboxes shares, leaves an address of
+    // another domain to be checked in the caller's account.
+    private static Optional<String> nominatedIdentity(String identityArn, String address, String region) {
+        return identityArn == null ? Optional.empty() : AwsArnUtils.parseIfArnIn(identityArn, "ses", region)
+                .map(AwsArnUtils.Arn::resource)
+                .flatMap(SesService::arnIdentityName)
+                .filter(identity -> SesIdentityService.covers(identity, address));
+    }
+
+    /**
+     * The name of the identity an SES ARN's resource names, as written: the IAM filter weighs a send stating the ARN on
+     * the ARN as written, so the identity the send is checked and made under is that one. A comment is part of the
+     * name, as AWS's emulator of SES reads one, so {@code identity/a@example.com(note)} names no identity covering
+     * {@code a@example.com}; so are a display name and padding, which the emulator reads past to the address. Empty
+     * for a resource that is no identity, or an identity with no name.
+     */
+    private static Optional<String> arnIdentityName(String resource) {
+        return Optional.of(resource)
+                .filter(named -> named.startsWith("identity/"))
+                .map(named -> named.substring("identity/".length()))
+                .filter(name -> !name.isEmpty());
     }
 
     // A raw send's senders. The From header counts wherever the send reads it: always on v1, and on
@@ -368,18 +537,19 @@ public class SesService {
     // source ARN also covers the From and return-path addresses that have no ARN of their own ("If
     // you only specify the SourceArn, Amazon SES sets the "From" address and the "Return Path"
     // addresses to the identity that you specified in SourceArn"). AWS names no ARN for the Sender.
+    // X-SES-RETURN-PATH-ARN is v1's alone (EmailContent.Raw#readsReturnPathArnHeader).
     // Whether AWS still checks a Return-Path header that the request's return path overrides has
     // not been probed; every address present is checked.
     private static List<SendingAddress> rawSendingAddresses(SendEmailRequest request, EmailContent.Raw raw,
                                                             SesRawMessage.Headers headers) {
-        String sourceArn = firstNonBlank(request.sourceArn(), headers.sourceArn());
-        String fromArn = firstNonBlank(request.fromArn(), headers.fromArn(), sourceArn);
-        String returnPathArn = firstNonBlank(request.returnPathArn(), headers.returnPathArn(), sourceArn);
+        SenderArns arns = SenderArns.of(request.sourceArn(), request.fromArn(), headers);
+        String returnPathArn = firstNonBlank(request.returnPathArn(),
+                raw.readsReturnPathArnHeader() ? headers.returnPathArn() : null, arns.source());
         List<SendingAddress> senders = new ArrayList<>();
-        senders.add(new SendingAddress(request.source(), sourceArn));
+        senders.add(new SendingAddress(request.source(), arns.source()));
         if (raw.checksFromHeader(request.hasSource())) {
             for (String from : headers.fromAddresses()) {
-                senders.add(new SendingAddress(from, fromArn));
+                senders.add(new SendingAddress(from, arns.from()));
             }
         }
         senders.add(new SendingAddress(headers.sender(), null));
@@ -398,6 +568,7 @@ public class SesService {
         String source = request.source();
         requireRecipients(request);
         String effectiveConfigSet = resolveDefaultConfigurationSet(request.configurationSetName(), source,
+                SenderArns.of(request.sourceArn(), request.fromArn(), SesRawMessage.Headers.empty()),
                 request.region());
         configSetService.validateForSending(effectiveConfigSet, request.region());
         return effectiveConfigSet;
@@ -413,22 +584,16 @@ public class SesService {
         String source = request.source();
         String region = request.region();
 
-        // Resolve suppression before recording the message so a bad ListManagementOptions (e.g. an
-        // unknown contact list) fails the whole send without leaving an orphaned SentEmail record.
         List<String> envelope = request.recipients();
-        Map<String, String> suppressedReasons = new LinkedHashMap<>(
-                collectSuppressedReasons(envelope, effectiveConfigSet, region));
-        // putIfAbsent so a suppression-list reason already set for an address (e.g. COMPLAINT) wins
-        // over the list-management opt-out and keeps its synthetic event type.
-        contactService.collectListManagementOptOuts(envelope, request.listManagement(), region,
-                SesService::extractEmailAddress).forEach(suppressedReasons::putIfAbsent);
+        ListManagementOptions listManagement = effectiveListManagement(request, effectiveConfigSet);
 
         // A single-recipient list-managed send gets a functional unsubscribe link: the
         // {{amazonSESUnsubscribeUrl}} body placeholder is replaced and the List-Unsubscribe headers
         // are added, matching AWS (which only injects these for a single recipient). The link
         // resolves to Floci's own /_aws/ses/unsubscribe endpoint.
-        if (hasListManagement(request.listManagement()) && envelope.size() == 1) {
-            String url = buildUnsubscribeUrl(region, request.listManagement(), extractEmailAddress(envelope.get(0)));
+        if (hasListManagement(listManagement) && envelope.size() == 1
+                && contactService.managesSubscriptions(listManagement, region)) {
+            String url = buildUnsubscribeUrl(region, listManagement, extractEmailAddress(envelope.get(0)));
             content = new EmailContent.Simple(content.subject(),
                     replaceUnsubscribePlaceholder(content.bodyText(), url),
                     replaceUnsubscribePlaceholder(content.bodyHtml(), url),
@@ -473,6 +638,8 @@ public class SesService {
             }
             rejected = rejected || scan == SesContentScan.Result.REJECTED;
         }
+        Map<String, String> suppressedReasons = resolveSuppressedReasons(envelope, listManagement,
+                effectiveConfigSet, region);
         SentEmail email = new SentEmail(messageId, region, source, request.toAddresses(),
                 request.ccAddresses(), request.bccAddresses(), request.replyToAddresses(), content.subject(),
                 content.bodyText(), content.bodyHtml());
@@ -565,9 +732,12 @@ public class SesService {
         SesRawMessage.Headers headers = parsed.headers();
         SesAddressSyntax.requireRaw(request, raw, parsed.message());
         // AWS accepts the configuration set either as a request field or as the
-        // X-SES-CONFIGURATION-SET header on the message itself; the request field wins.
-        String requestedConfigSet = firstNonBlank(request.configurationSetName(), headers.configurationSet());
-        String effectiveConfigSet = resolveDefaultConfigurationSet(requestedConfigSet, source, region);
+        // X-SES-CONFIGURATION-SET header on the message itself; the request field wins, any but an
+        // empty one, as resolveDefaultConfigurationSet reads it.
+        String requestedConfigSet = request.configurationSetName() == null || request.configurationSetName().isEmpty()
+                ? headers.configurationSet() : request.configurationSetName();
+        SenderArns arns = SenderArns.of(request.sourceArn(), request.fromArn(), headers);
+        String effectiveConfigSet = resolveDefaultConfigurationSet(requestedConfigSet, source, arns, region);
         configSetService.validateForSending(effectiveConfigSet, region);
         // Message tags work differently: AWS uses only the request field's tags when both are
         // present and does not join the two sets, so the header tags apply only when no tag was
@@ -589,8 +759,8 @@ public class SesService {
         // sender until the MIME "From" was parsed. Re-resolve from the effective sender now so an
         // email identity's default configuration set still applies to a Raw send without an
         // explicit FromEmailAddress.
-        if (!request.hasSource() && (requestedConfigSet == null || requestedConfigSet.isBlank())) {
-            effectiveConfigSet = resolveDefaultConfigurationSet(requestedConfigSet, effectiveSource, region);
+        if (!request.hasSource() && (requestedConfigSet == null || requestedConfigSet.isEmpty())) {
+            effectiveConfigSet = resolveDefaultConfigurationSet(requestedConfigSet, effectiveSource, arns, region);
             configSetService.validateForSending(effectiveConfigSet, region);
         }
         List<String> effectiveDestinations = request.hasRecipients()
@@ -602,21 +772,13 @@ public class SesService {
         SesAddressSyntax.requireFromHeaderAt(request, raw, parsed.message());
         SesAddressLength.requireRaw(request, raw, parsed.message());
         if (requireVerifiedSender) {
+            requireIdentityArns(rawAuthorizationArns(request, raw, headers, effectiveSource), region);
             requireVerifiedSenders(rawSendingAddresses(request, raw, headers), region);
             // v2 refuses a paused account only here, after the sender check; v1 SendRawEmail has
             // already refused it ahead of every check (probe-confirmed).
             accountService.requireAccountSendingEnabled(region);
         }
         requireTenantAssociations(tenant, effectiveSource, effectiveConfigSet, null, region);
-        // Resolve suppression before recording the message so a bad ListManagementOptions (e.g. an
-        // unknown contact list) fails the whole send without leaving an orphaned SentEmail record.
-        Map<String, String> suppressedReasons = new LinkedHashMap<>(
-                collectSuppressedReasons(effectiveDestinations, effectiveConfigSet, region));
-        // putIfAbsent so a suppression-list reason already set for an address (e.g. COMPLAINT) wins
-        // over the list-management opt-out and keeps its synthetic event type.
-        contactService.collectListManagementOptOuts(effectiveDestinations, request.listManagement(), region,
-                        SesService::extractEmailAddress)
-                .forEach(suppressedReasons::putIfAbsent);
 
         String messageId = UUID.randomUUID().toString();
         // The scan walks the decoded MIME, so a base64 attachment does not hide the content, and a
@@ -626,6 +788,8 @@ public class SesService {
             throw new AwsException("InvalidParameterValue", "Raw message could not be parsed.", 400);
         }
         rejectBlockedAttachments(parsed.message());
+        Map<String, String> suppressedReasons = resolveSuppressedReasons(effectiveDestinations,
+                effectiveListManagement(request, effectiveConfigSet), effectiveConfigSet, region);
         boolean rejected = scan == SesContentScan.Result.REJECTED;
         // AWS routes bounces to the Return-Path carried by the message, falling back to the
         // request's return path and then the sender. A rejected message keeps nothing read off its
@@ -807,14 +971,12 @@ public class SesService {
     private record IdentityNotificationTarget(String identity, String topicArn, boolean includeHeaders) {}
 
     // Package-private: the metric aggregation normalizes a stored Source the same way the
-    // send path does, so "Name <addr>" still matches an EMAIL_IDENTITY dimension.
+    // send path does, so "Name <addr>" still matches an EMAIL_IDENTITY dimension. Read as the
+    // send's syntax check and its ses:FromAddress read it, so neither a display name quoting
+    // brackets nor a comment holding some names another mailbox. An empty angle-addr, the null
+    // reverse-path "<>" a bounce is sent with, names no address.
     static String extractEmailAddress(String source) {
-        int open = source.indexOf('<');
-        int close = source.indexOf('>', open + 1);
-        if (open >= 0 && close > open) {
-            return source.substring(open + 1, close).trim();
-        }
-        return source.trim();
+        return MimeMessages.addrSpec(source);
     }
 
     public void setEmailIdentityConfigurationSet(String identityValue, String configurationSetName,
@@ -833,54 +995,86 @@ public class SesService {
     }
 
     /**
-     * Resolves the configuration set a send should use: a non-blank configuration set explicitly
-     * supplied by the caller takes precedence (a blank value is treated as absent); otherwise the
-     * default configuration set associated with the sending identity (set via
+     * Resolves the configuration set a send should use: a configuration set explicitly supplied by
+     * the caller takes precedence, one of whitespace alone included; an empty value is treated as
+     * absent, as the request-resources table reads a send naming none, which IAM checks on the
+     * default; otherwise the default configuration set associated with the sending identity (set via
      * {@code PutEmailIdentityConfigurationSetAttributes}) is used, with the email-address identity
-     * taking precedence over its parent domain. If that default association is stale (its
-     * configuration set was deleted), the send fails with a bad-request error, matching AWS.
+     * taking precedence over its parent domain ({@link #sendingIdentityDefault}). If that default
+     * association is stale (its configuration set was deleted), the send fails with a bad-request
+     * error, matching AWS. A delegate sender's send, one whose source or From ARN names another
+     * account's identity ({@link SenderArns#delegated}), uses no default.
      */
-    private String resolveDefaultConfigurationSet(String configurationSetName, String source, String region) {
-        if (configurationSetName != null && !configurationSetName.isBlank()) {
+    private String resolveDefaultConfigurationSet(String configurationSetName, String source, SenderArns arns,
+                                                  String region) {
+        if (configurationSetName != null && !configurationSetName.isEmpty() || arns.delegated(callerAccountId())) {
             return configurationSetName;
         }
+        return sendingIdentityDefault(source, identity -> identityService.find(identity, region)
+                        .flatMap(SesIdentityService::defaultConfigurationSetName))
+                .map(name -> requireDefaultConfigurationSet(name, region))
+                .orElse(configurationSetName);
+    }
+
+    /**
+     * The ARN of the configuration set a send from {@code source} naming none uses, in the caller's
+     * account, as {@link #resolveDefaultConfigurationSet} picks it; empty where its raw message
+     * {@code rawMessage} names one in its {@code X-SES-CONFIGURATION-SET} header, which the send
+     * uses in place of the default, as {@link #sendRawEmail} reads it ("Amazon SES only defaults to
+     * the assigned configuration set when no other set is specified at the time of sending"), where
+     * a delegate sender sends it, under another account's identity that {@code sourceArn} or
+     * {@code fromArn} names (v1's SourceArn and FromArn, v2's FromEmailAddressIdentityArn as
+     * both), or else its raw message's {@code X-SES-SOURCE-ARN} or {@code X-SES-FROM-ARN} header,
+     * as the send reads them ({@link SenderArns}), or where its sending identity has no default.
+     * Read in place, as {@link #storedTags} reads, and whether the set still exists or not, as a
+     * send naming a set is checked on that set before SES looks it up.
+     */
+    public Optional<String> defaultConfigurationSetArn(String source, String sourceArn, String fromArn,
+                                                       String rawMessage, String region) {
+        boolean raw = rawMessage != null && !rawMessage.isBlank();
+        if (raw && !MimeMessages.firstHeaders(rawMessage, List.of(SesRawMessage.HEADER_CONFIGURATION_SET)).isEmpty()) {
+            return Optional.empty();
+        }
+        String accountId = callerAccountId();
+        SesRawMessage.Headers headers = raw ? SesRawMessage.parseRawHeaders(rawMessage) : SesRawMessage.Headers.empty();
+        if (SenderArns.of(sourceArn, fromArn, headers).delegated(accountId)) {
+            return Optional.empty();
+        }
+        return sendingIdentityDefault(source,
+                        identity -> identityService.storedConfigurationSetName(identity, region, accountId))
+                .map(name -> AwsArnUtils.Arn.of("ses", region, accountId, "configuration-set/" + name).toString());
+    }
+
+    /**
+     * The default configuration set of the identity a send from {@code source} uses, as
+     * {@code recorded} reads each identity's: its email address's, else its domain's, as an
+     * address's default overrides its domain's; empty where neither records one.
+     */
+    private static Optional<String> sendingIdentityDefault(String source,
+                                                           Function<String, Optional<String>> recorded) {
         if (source == null || source.isBlank()) {
-            return configurationSetName;
+            return Optional.empty();
         }
         String email = extractEmailAddress(source);
         if (email.isBlank()) {
-            return configurationSetName;
+            return Optional.empty();
         }
-        String fromEmail = existingDefaultConfigSet(identityService.find(email, region).orElse(null), region);
-        if (fromEmail != null) {
+        Optional<String> fromEmail = recorded.apply(email);
+        int at = email.indexOf('@');
+        if (fromEmail.isPresent() || at < 0 || at == email.length() - 1) {
             return fromEmail;
         }
-        int at = email.indexOf('@');
-        if (at >= 0 && at < email.length() - 1) {
-            String fromDomain = existingDefaultConfigSet(
-                    identityService.find(email.substring(at + 1), region).orElse(null), region);
-            if (fromDomain != null) {
-                return fromDomain;
-            }
-        }
-        return configurationSetName;
+        return recorded.apply(email.substring(at + 1));
     }
 
-    private String existingDefaultConfigSet(Identity identity, String region) {
-        if (identity == null) {
-            return null;
-        }
-        String cs = identity.getConfigurationSetName();
-        if (cs == null || cs.isEmpty()) {
-            return null;
-        }
+    private String requireDefaultConfigurationSet(String name, String region) {
         // AWS: deleting the configuration set that is an identity's default, then sending through
         // that identity, fails with a bad-request error rather than silently sending without it.
-        if (configSetService.find(cs, region).isEmpty()) {
+        if (configSetService.find(name, region).isEmpty()) {
             throw new AwsException("BadRequestException",
-                    "Configuration set <" + cs + "> does not exist.", 400);
+                    "Configuration set <" + name + "> does not exist.", 400);
         }
-        return cs;
+        return name;
     }
 
     // ──────────────────────────── Templates ────────────────────────────
@@ -989,7 +1183,7 @@ public class SesService {
                             + region.toUpperCase(Locale.ROOT) + ": " + template.getFromEmailAddress(), 400);
         }
         String effectiveConfigSet = resolveDefaultConfigurationSet(configurationSetName,
-                template.getFromEmailAddress(), region);
+                template.getFromEmailAddress(), SenderArns.NONE, region);
         configSetService.validateForSending(effectiveConfigSet, region);
         Map<String, String> suppressedReasons =
                 collectSuppressedReasons(List.of(emailAddress), effectiveConfigSet, region);
@@ -1102,9 +1296,21 @@ public class SesService {
     }
 
     public ConfigurationSet createConfigurationSet(ConfigurationSet configSet, String region) {
-        return configSetService.createConfigurationSet(configSet, region,
+        return contactService.withContactListsLocked(() -> configSetService.createConfigurationSet(configSet, region,
                 domain -> isVerifiedDomainIdentity(domain, region),
-                pool -> dedicatedIpService.dedicatedIpPoolExists(pool, region));
+                pool -> dedicatedIpService.dedicatedIpPoolExists(pool, region),
+                options -> contactService.requireUsableByConfigurationSet(options, region)));
+    }
+
+    public void updateConfigurationSet(String configSetName, MessageSecurityOptions messageSecurityOptions,
+                                       ContactListOptions contactListOptions, TrackingOptions trackingOptions,
+                                       String region) {
+        contactService.withContactListsLocked(() -> {
+            configSetService.update(configSetName, messageSecurityOptions, contactListOptions, trackingOptions, region,
+                    domain -> isVerifiedDomainIdentity(domain, region),
+                    options -> contactService.requireUsableByConfigurationSet(options, region));
+            return null;
+        });
     }
 
     // The option operations live in the service; the facade only supplies the cross-domain probes
@@ -1408,9 +1614,9 @@ public class SesService {
 
     /**
      * The tags of the identity, configuration set, template, contact list, custom verification email template,
-     * dedicated IP pool or tenant the ARN names, in the account and Region it names, as {@code ListTagsForResource}
-     * reads them; empty for an ARN of another account or with no Region, of a kind SES does not tag, or naming no
-     * resource it holds. Read in place, as each domain's {@code storedTags} reads it: the lookup the tag operations
+     * dedicated IP pool, tenant or multi-region endpoint the ARN names, in the account and Region it names, as
+     * {@code ListTagsForResource} reads them; empty for an ARN of another account or with no Region, of a kind SES
+     * does not tag, or naming no resource it holds. Read in place, as each domain's {@code storedTags} reads it: the lookup the tag operations
      * make moves a pre-multi-account entry into the caller's account, which a read made before the request is allowed
      * must not do. Every tag change stores a new list, so the copy each domain hands back is of one whole set.
      */
@@ -1668,7 +1874,39 @@ public class SesService {
         return result;
     }
 
+    /**
+     * The suppression reason of each recipient, from the suppression list and then the contact list.
+     * Called after the checks that refuse a message, because the contact list lookup creates the missing
+     * contacts, and before the message is recorded, because an unknown contact list fails the send.
+     */
+    private Map<String, String> resolveSuppressedReasons(List<String> envelope, ListManagementOptions listManagement,
+                                                         String configurationSetName, String region) {
+        Map<String, String> reasons = new LinkedHashMap<>(
+                collectSuppressedReasons(envelope, configurationSetName, region));
+        // putIfAbsent so a suppression-list reason already set for an address (e.g. COMPLAINT) wins
+        // over the list-management opt-out and keeps its synthetic event type.
+        contactService.collectListManagementOptOuts(envelope, listManagement, region,
+                SesService::extractEmailAddress).forEach(reasons::putIfAbsent);
+        return reasons;
+    }
+
     private static final String UNSUBSCRIBE_PLACEHOLDER = SesTemplateService.UNSUBSCRIBE_PLACEHOLDER;
+
+    /**
+     * The contact list and topic of a send: the request's own, or those the configuration set's
+     * {@code ContactListOptions} apply to every email sent with it.
+     */
+    private ListManagementOptions effectiveListManagement(SendEmailRequest request, String configurationSetName) {
+        if (hasListManagement(request.listManagement()) || configurationSetName == null
+                || configurationSetName.isBlank()) {
+            return request.listManagement();
+        }
+        return configSetService.find(configurationSetName, request.region())
+                .map(ConfigurationSet::getContactListOptions)
+                .map(ContactListOptions::getListManagementOptions)
+                .map(options -> new ListManagementOptions(options.getContactListName(), options.getTopicName()))
+                .orElse(null);
+    }
 
     private static boolean hasListManagement(ListManagementOptions listManagement) {
         return listManagement != null && listManagement.contactListName() != null
@@ -1677,23 +1915,13 @@ public class SesService {
 
     /**
      * Builds the functional one-click unsubscribe URL served by Floci's {@code /_aws/ses/unsubscribe}
-     * endpoint. Unlike AWS's opaque hosted URL, the list, topic, and address are carried as readable
+     * endpoint. Unlike AWS's opaque hosted URL, the list, topic, address, and account are carried as readable
      * query parameters so the link is directly usable and testable against the local emulator.
      */
     private String buildUnsubscribeUrl(String region, ListManagementOptions listManagement, String address) {
         String base = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
-        StringBuilder sb = new StringBuilder(base)
-                .append("/_aws/ses/unsubscribe?region=").append(urlEncode(region))
-                .append("&contactList=").append(urlEncode(listManagement.contactListName()))
-                .append("&address=").append(urlEncode(address));
-        if (listManagement.topicName() != null && !listManagement.topicName().isBlank()) {
-            sb.append("&topic=").append(urlEncode(listManagement.topicName()));
-        }
-        return sb.toString();
-    }
-
-    private static String urlEncode(String value) {
-        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+        return base + "/_aws/ses/unsubscribe?" + SesUnsubscribeController.linkQuery(callerAccountId(), region,
+                listManagement.contactListName(), listManagement.topicName(), address);
     }
 
     /** Replaces up to the first two {@code {{amazonSESUnsubscribeUrl}}} occurrences, as AWS does. */
@@ -1831,6 +2059,10 @@ public class SesService {
         // template lookup is a choice. A paused configuration set is refused after the sender check
         // too (probe-confirmed); placing it ahead of the paused account, as on a single send, is a
         // choice.
+        requireIdentityArns(List.of(
+                new AuthorizationArn("From", request.sourceArn(), request.source()),
+                new AuthorizationArn("Return Path", request.returnPathArn(), request.returnPath())),
+                request.region());
         requireVerifiedSenders(List.of(
                 new SendingAddress(request.source(), request.sourceArn()),
                 new SendingAddress(request.returnPath(), request.returnPathArn())), request.region());
@@ -1841,7 +2073,8 @@ public class SesService {
             case EmailContent.InlineTemplate inline -> inline;
         };
         requireTenantAssociations(tenant, request.source(),
-                resolveDefaultConfigurationSet(request.configurationSetName(), request.source(), request.region()),
+                resolveDefaultConfigurationSet(request.configurationSetName(), request.source(),
+                        SenderArns.of(request.sourceArn(), null, SesRawMessage.Headers.empty()), request.region()),
                 request.templateName(), request.region());
         List<BulkEmailEntryResult> results = new ArrayList<>(request.entries().size());
         for (BulkEmailEntry entry : request.entries()) {
@@ -1865,10 +2098,11 @@ public class SesService {
                 List<MessageHeader> mergedHeaders = mergeHeaders(template.headers(), entry.replacementHeaders());
                 EmailContent.Simple rendered = SesTemplateService.render(new EmailContent.InlineTemplate(
                         template.subject(), template.textPart(), template.htmlPart(), merged, mergedHeaders));
-                // SendBulkEmail has no ListManagementOptions field, so list-managed suppression
-                // does not apply to bulk sends and the entry request leaves it unset.
+                // SendBulkEmail has no ListManagementOptions field, so only the ContactListOptions of
+                // the configuration set can put a bulk send under list management.
                 SendEmailRequest entryRequest = SendEmailRequest.builder()
                         .source(request.source())
+                        .sourceArn(request.sourceArn())
                         .toAddresses(entry.toAddresses())
                         .ccAddresses(entry.ccAddresses())
                         .bccAddresses(entry.bccAddresses())

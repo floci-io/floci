@@ -5,9 +5,13 @@ import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Arrays;
+
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
@@ -285,5 +289,131 @@ class RdsEventSubscriptionIntegrationTest {
             .body("CreateEventSubscriptionResponse.CreateEventSubscriptionResult.EventSubscription.Enabled",
                     equalTo("false"))
             .body(not(containsString("<Enabled>true</Enabled>")));
+    }
+
+    @Test
+    void theNamesTheListsGiveTheirMembersAreRead() {
+        String subscription = name("wire");
+        // What an SDK sends: the model names the members SourceId and EventCategory.
+        rds("CreateEventSubscription", "SubscriptionName", subscription, "SnsTopicArn", TOPIC,
+                "SourceType", "db-instance", "SourceIds.SourceId.1", "db-one",
+                "EventCategories.EventCategory.1", "backup", "EventCategories.EventCategory.2", "low storage")
+            .statusCode(200);
+        try {
+            rds("DescribeEventSubscriptions", "SubscriptionName", subscription).statusCode(200)
+                .body(containsString("<SourceIdsList><SourceId>db-one</SourceId></SourceIdsList>"))
+                .body(containsString("<EventCategoriesList><EventCategory>backup</EventCategory>"
+                        + "<EventCategory>low storage</EventCategory></EventCategoriesList>"));
+            rds("ModifyEventSubscription", "SubscriptionName", subscription,
+                    "EventCategories.EventCategory.1", "failover").statusCode(200)
+                .body(containsString("<EventCategoriesList><EventCategory>failover</EventCategory>"
+                        + "</EventCategoriesList>"));
+        } finally {
+            rds("DeleteEventSubscription", "SubscriptionName", subscription);
+        }
+    }
+
+    @Test
+    void theCategoriesOfEverySourceTypeAreListed() {
+        String maps = "DescribeEventCategoriesResponse.DescribeEventCategoriesResult.EventCategoriesMapList"
+                + ".EventCategoriesMap";
+        rds("DescribeEventCategories").statusCode(200)
+            .body(maps + ".SourceType", contains("db-instance", "db-cluster", "db-parameter-group",
+                    "db-security-group", "db-snapshot", "db-cluster-snapshot", "db-proxy",
+                    "custom-engine-version", "blue-green-deployment"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "db-snapshot, backup|creation|deletion|failure|notification|restoration",
+            "db-cluster-snapshot, backup|failure|notification",
+            "db-parameter-group, configuration change",
+            "db-proxy, configuration change|creation|deletion|failure"
+    })
+    void theCategoriesOfOneSourceTypeAreListed(String sourceType, String categories) {
+        rds("DescribeEventCategories", "SourceType", sourceType).statusCode(200)
+            .body(containsString("<EventCategoriesMapList><EventCategoriesMap><SourceType>" + sourceType
+                    + "</SourceType><EventCategories><EventCategory>"
+                    + categories.replace("|", "</EventCategory><EventCategory>")
+                    + "</EventCategory></EventCategories></EventCategoriesMap></EventCategoriesMapList>"));
+    }
+
+    @Test
+    void theCategoriesOfAnUnmodelledSourceTypeAreRefused() {
+        rds("DescribeEventCategories", "SourceType", "db-widget").statusCode(400)
+            .body(containsString("InvalidParameterValue"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"db-parameter-group, backup", "db-instance, no-such-category", ", no-such-category"})
+    void aCategoryTheSourceTypeDoesNotHaveIsRefusedAtCreate(String sourceType, String category) {
+        String subscription = name("bad-category");
+        String[] members = {"SubscriptionName", subscription, "SnsTopicArn", TOPIC,
+                "EventCategories.EventCategory.1", category};
+        if (sourceType != null) {
+            members = Arrays.copyOf(members, members.length + 2);
+            members[members.length - 2] = "SourceType";
+            members[members.length - 1] = sourceType;
+        }
+        rds("CreateEventSubscription", members).statusCode(404)
+            .body(containsString("<Code>SubscriptionCategoryNotFound</Code>"));
+        rds("DescribeEventSubscriptions", "SubscriptionName", subscription).statusCode(404);
+    }
+
+    @Test
+    void aModifyChecksItsCategoriesAgainstTheSourceTypeTheSubscriptionEndsWith() {
+        String subscription = name("modify-category");
+        rds("CreateEventSubscription", "SubscriptionName", subscription, "SnsTopicArn", TOPIC,
+                "SourceType", "db-instance").statusCode(200);
+        try {
+            rds("ModifyEventSubscription", "SubscriptionName", subscription,
+                    "SnsTopicArn", "arn:aws:sns:us-east-1:000000000000:other",
+                    "EventCategories.EventCategory.1", "global failover").statusCode(404)
+                .body(containsString("<Code>SubscriptionCategoryNotFound</Code>"));
+            rds("DescribeEventSubscriptions", "SubscriptionName", subscription)
+                .body(containsString("<SnsTopicArn>" + TOPIC + "</SnsTopicArn>"));
+            rds("ModifyEventSubscription", "SubscriptionName", subscription, "SourceType", "db-cluster",
+                    "EventCategories.EventCategory.1", "global failover").statusCode(200);
+        } finally {
+            rds("DeleteEventSubscription", "SubscriptionName", subscription);
+        }
+    }
+
+    @Test
+    void aModifyOfTheSourceTypeAloneKeepsTheCategoriesOfTheSubscription() {
+        String subscription = name("modify-type");
+        rds("CreateEventSubscription", "SubscriptionName", subscription, "SnsTopicArn", TOPIC,
+                "SourceType", "db-instance", "EventCategories.EventCategory.1", "availability").statusCode(200);
+        try {
+            rds("ModifyEventSubscription", "SubscriptionName", subscription, "SourceType", "db-cluster")
+                .statusCode(200).body(containsString("<EventCategory>availability</EventCategory>"));
+        } finally {
+            rds("DeleteEventSubscription", "SubscriptionName", subscription);
+        }
+    }
+
+    @Test
+    void aCategoryIsMatchedWhateverItsCaseAndReportedAsSent() {
+        String subscription = name("case");
+        // The CreateEventSubscription reference writes them "Availability, Backup".
+        try {
+            rds("CreateEventSubscription", "SubscriptionName", subscription, "SnsTopicArn", TOPIC,
+                    "SourceType", "db-instance", "EventCategories.EventCategory.1", "Backup").statusCode(200)
+                .body(containsString("<EventCategory>Backup</EventCategory>"));
+        } finally {
+            rds("DeleteEventSubscription", "SubscriptionName", subscription);
+        }
+    }
+
+    /** AWS publishes no categories for this source type, so there is nothing to check one against. */
+    @Test
+    void aCategoryOfAZeroEtlSubscriptionIsTakenAsSent() {
+        String subscription = name("zero-etl");
+        try {
+            rds("CreateEventSubscription", "SubscriptionName", subscription, "SnsTopicArn", TOPIC,
+                    "SourceType", "zero-etl", "EventCategories.EventCategory.1", "anything").statusCode(200);
+        } finally {
+            rds("DeleteEventSubscription", "SubscriptionName", subscription);
+        }
     }
 }

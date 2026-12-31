@@ -346,8 +346,10 @@ class StepFunctionsDynamoDbIntegrationTest {
         assertTrue(descResult.has("Table"), "DescribeTable must return Table");
         assertEquals(tempTable, descResult.path("Table").path("TableName").asString());
 
-        // ListTables
-        String listOutput = executeSfn("aws-sdk-list-tbl", "aws-sdk:dynamodb:listTables", "{}");
+        // ListTables, from just before the table: a page has 100 names, and other tests have tables too.
+        String listOutput = executeSfn("aws-sdk-list-tbl", "aws-sdk:dynamodb:listTables", """
+                {"ExclusiveStartTableName": "%s"}
+                """.formatted(tempTable.substring(0, tempTable.length() - 1)));
         JsonNode listResult = mapper.readTree(listOutput);
         assertTrue(listResult.has("TableNames"), "ListTables must return TableNames");
         boolean found = false;

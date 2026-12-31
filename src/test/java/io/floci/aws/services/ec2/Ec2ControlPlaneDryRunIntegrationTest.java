@@ -56,6 +56,7 @@ class Ec2ControlPlaneDryRunIntegrationTest {
             "DescribeTransitGatewayRouteTables|",
             "DescribeTransitGateways|TransitGatewayIds.1=" + TGW,
             "DescribeCapacityReservations|CapacityReservationId.1=cr-0123456789abcdef0",
+            "GetCapacityReservationUsage|CapacityReservationId=cr-0123456789abcdef0",
             "DescribeNetworkInterfaces|NetworkInterfaceId.1=eni-0123456789abcdef0",
             "DescribeClientVpnEndpoints|",
             "DescribeClientVpnEndpoints|ClientVpnEndpointId.1=" + CLIENT_VPN,

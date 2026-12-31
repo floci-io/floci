@@ -29,6 +29,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -197,10 +198,9 @@ class DynamoDbStreamLifecycleTest {
     @Test
     void aSequenceIteratorWithoutASequenceNumberIsRefusedAsAwsDoes() {
         DynamoDbStreamService streams = streams(Settings.DEFAULTS);
-        String streamArn = enable(streams);
 
-        AwsException missing = assertThrows(AwsException.class, () -> streams.getShardIterator(streamArn,
-                DynamoDbStreamService.SHARD_ID, "AT_SEQUENCE_NUMBER", null));
+        AwsException missing = assertThrows(AwsException.class, () -> streams.requireIteratorRequest(
+                "AT_SEQUENCE_NUMBER", null, null));
 
         assertEquals("ValidationException", missing.getErrorCode());
         assertEquals("One or more parameter values were invalid: SequenceNumber cannot be null", missing.getMessage());
@@ -333,6 +333,40 @@ class DynamoDbStreamLifecycleTest {
         clock.advance(Duration.ofDays(2));
 
         assertEquals("DISABLED", streams.describeStream(streamArn).getStreamStatus());
+    }
+
+    @Test
+    void anIteratorFromBeforeTheStreamWasDisabledReadsOnToTheEnd() {
+        DynamoDbStreamService streams = streams(Settings.DEFAULTS);
+        String streamArn = enable(streams);
+        for (int i = 0; i < 250; i++) {
+            put(streams, "k" + i);
+        }
+        DynamoDbStreamService.GetRecordsResult page = streams.getRecords(streams.getShardIterator(
+                streamArn, DynamoDbStreamService.SHARD_ID, "TRIM_HORIZON", null), 100);
+        List<String> read = new ArrayList<>(keys(page.records()));
+
+        streams.disableStream(table.getTableArn());
+        while (page.nextShardIterator() != null) {
+            page = streams.getRecords(page.nextShardIterator(), 100);
+            read.addAll(keys(page.records()));
+        }
+
+        assertEquals(IntStream.range(0, 250).mapToObj(i -> "k" + i).toList(), read);
+    }
+
+    @Test
+    void recordsOfADisabledStreamStillAgeOutOneByOneWhenRetentionIsOn() {
+        DynamoDbStreamService streams = streams(RETENTION);
+        String streamArn = enable(streams);
+        put(streams, "old");
+        clock.advance(Duration.ofHours(2));
+        put(streams, "young");
+        streams.disableStream(table.getTableArn());
+
+        clock.advance(Duration.ofHours(23));
+
+        assertEquals(List.of("young"), keys(readAll(streams, streamArn, DynamoDbStreamService.SHARD_ID)));
     }
 
     @Test
@@ -504,6 +538,113 @@ class DynamoDbStreamLifecycleTest {
         assertTrue(end.closed(), "the parent reads as finished");
         assertEquals(List.of(shards.get(1)), DynamoDbStreamReader.readable(shards, Set.of(shards.get(0).shardId())));
         assertEquals(1, reader.readAfter(stream, shards.get(1).shardId(), null, 10).records().size());
+    }
+
+    @Test
+    void anIteratorAtATimeStartsAtTheFirstRecordWrittenAtOrAfterItToTheMillisecond() {
+        DynamoDbStreamService streams = streams(Settings.DEFAULTS);
+        String streamArn = enable(streams);
+        clock.advance(Duration.ofMillis(831));
+        put(streams, "first");
+        clock.advance(Duration.ofSeconds(4));
+        put(streams, "second");
+        Instant first = clock.instant().minusSeconds(4);
+
+        assertEquals(List.of("first", "second"), keysAt(streams, streamArn, first));
+        assertEquals(List.of("second"), keysAt(streams, streamArn, first.plusMillis(1)));
+        assertEquals(List.of("second"), keysAt(streams, streamArn, first.plusMillis(169)));
+        assertEquals(List.of("second"), keysAt(streams, streamArn, clock.instant()));
+        assertEquals(List.of(), keysAt(streams, streamArn, clock.instant().plusMillis(1)));
+    }
+
+    @Test
+    void anIteratorAtATimeStillStartsAtTheFirstRecordWrittenAtOrAfterItWhenTheClockStepsBack() {
+        DynamoDbStreamService streams = streams(Settings.DEFAULTS);
+        String streamArn = enable(streams);
+        clock.advance(Duration.ofSeconds(1));
+        Instant first = clock.instant();
+        put(streams, "first");
+        clock.advance(Duration.ofMillis(-100));
+        put(streams, "second");
+        clock.advance(Duration.ofMillis(200));
+        put(streams, "third");
+
+        assertEquals(List.of("first", "second", "third"), keysAt(streams, streamArn, first.minusMillis(50)));
+        assertEquals(List.of("third"), keysAt(streams, streamArn, first.plusMillis(1)));
+    }
+
+    @Test
+    void anIteratorAtATimeBeforeEveryRecordStartsAtTheOldestOne() {
+        DynamoDbStreamService streams = streams(Settings.DEFAULTS);
+        String streamArn = enable(streams);
+        put(streams, "first");
+        put(streams, "second");
+
+        assertEquals(List.of("first", "second"), keysAt(streams, streamArn, clock.instant().minusSeconds(3600)));
+    }
+
+    @Test
+    void anIteratorAtATimeAfterTheLastRecordReadsNothingYetAndThenWhatIsWrittenLater() {
+        DynamoDbStreamService streams = streams(Settings.DEFAULTS);
+        String streamArn = enable(streams);
+        put(streams, "first");
+        clock.advance(Duration.ofSeconds(10));
+        String iterator = streams.getShardIteratorAt(streamArn, DynamoDbStreamService.SHARD_ID,
+                clock.instant().plusMillis(500));
+
+        DynamoDbStreamService.GetRecordsResult empty = streams.getRecords(iterator, 10);
+        assertEquals(List.of(), keys(empty.records()));
+        assertNotNull(empty.nextShardIterator());
+        put(streams, "second");
+
+        assertEquals(List.of("second"), keys(streams.getRecords(empty.nextShardIterator(), 10).records()));
+    }
+
+    @Test
+    void anIteratorAtATimeAfterTheLastRecordOfAClosedShardHasNoNextIterator() {
+        DynamoDbStreamService streams = streams(new Settings(1, Duration.ofHours(1), false, false));
+        String streamArn = enable(streams);
+        put(streams, "parent");
+        clock.advance(Duration.ofHours(1));
+        put(streams, "child");
+        String iterator = streams.getShardIteratorAt(streamArn, DynamoDbStreamService.SHARD_ID, clock.instant());
+
+        DynamoDbStreamService.GetRecordsResult read = streams.getRecords(iterator, 10);
+
+        assertEquals(List.of(), keys(read.records()));
+        assertNull(read.nextShardIterator());
+    }
+
+    @Test
+    void anIteratorAtATimeOlderThanTheTrimPointStartsAtTheOldestRecordLeft() {
+        DynamoDbStreamService streams = streams(RETENTION);
+        String streamArn = enable(streams);
+        Instant start = clock.instant();
+        put(streams, "first");
+        clock.advance(Duration.ofHours(12));
+        put(streams, "second");
+        clock.advance(Duration.ofHours(12).plusSeconds(1));
+
+        assertEquals(List.of("second"), keysAt(streams, streamArn, start));
+    }
+
+    @Test
+    void aTimeIsRefusedFromMoreThanOneSecondAheadOfTheClock() {
+        DynamoDbStreamService streams = streams(Settings.DEFAULTS);
+
+        streams.requireIteratorRequest("AT_TIMESTAMP", null,
+                clock.instant().plusSeconds(1));
+        AwsException ahead = assertThrows(AwsException.class, () -> streams.requireIteratorRequest(
+                "AT_TIMESTAMP", null, clock.instant().plusMillis(1001)));
+
+        assertEquals("ValidationException", ahead.getErrorCode());
+        assertEquals("One or more parameter values were invalid: "
+                + "Timestamp parameter cannot be greater than the current timestamp", ahead.getMessage());
+    }
+
+    private List<String> keysAt(DynamoDbStreamService streams, String streamArn, Instant timestamp) {
+        String iterator = streams.getShardIteratorAt(streamArn, DynamoDbStreamService.SHARD_ID, timestamp);
+        return keys(streams.getRecords(iterator, 100).records());
     }
 
     private DynamoDbStreamService streams(Settings settings) {

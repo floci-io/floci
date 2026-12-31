@@ -11,6 +11,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.resourcegroups.ResourceGroupsService;
+import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -1055,7 +1056,7 @@ class Ec2CapacityReservationAssociationServiceTest {
             Ec2ImageCatalog catalog = new Ec2ImageCatalog();
             service = spy(new Ec2Service(config, null, null, new AmiImageResolver(catalog),
                     catalog, new Ec2InstanceTypeCatalog(), serviceFactory));
-            groups = spy(new ResourceGroupsService(factory, service));
+            groups = spy(new ResourceGroupsService(factory, service, mock(ResourceGroupsTaggingService.class)));
             // CDI Instance clashes with the EC2 Instance model.
             service.resourceGroupsServices = mock(jakarta.enterprise.inject.Instance.class);
             when(service.resourceGroupsServices.isResolvable()).thenReturn(true);

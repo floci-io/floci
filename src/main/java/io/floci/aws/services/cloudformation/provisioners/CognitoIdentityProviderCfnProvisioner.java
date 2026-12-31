@@ -13,7 +13,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,20 +51,20 @@ public class CognitoIdentityProviderCfnProvisioner implements CfnResourceProvisi
 
     @Override
     public void provision(StackResource resource, JsonNode properties, ProvisionContext ctx) {
-        String poolId = required(ctx.resolveOptional(properties, "UserPoolId"), "UserPoolId");
-        String providerName = required(ctx.resolveOptional(properties, "ProviderName"), "ProviderName");
-        String providerType = required(ctx.resolveOptional(properties, "ProviderType"), "ProviderType");
+        String poolId = ctx.resolveRequired(properties, "UserPoolId", TYPE);
+        String providerName = ctx.resolveRequired(properties, "ProviderName", TYPE);
+        String providerType = ctx.resolveRequired(properties, "ProviderType", TYPE);
         validateString(poolId, "UserPoolId", 55, "[\\w-]+_[0-9a-zA-Z]+");
         validateString(providerName, "ProviderName", 32,
                 "[^_\\p{Z}][\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}][^_\\p{Z}]+");
         if (!CognitoService.PROVIDER_TYPES.contains(providerType)) {
             throw new AwsException("ValidationError", TYPE + " has invalid ProviderType", 400);
         }
-        Map<String, String> providerDetails = stringMap(properties, "ProviderDetails", ctx);
+        Map<String, String> providerDetails = ctx.resolveStringMap(properties, "ProviderDetails", TYPE);
         if (providerDetails == null) {
             throw new AwsException("ValidationError", TYPE + " requires ProviderDetails", 400);
         }
-        Map<String, String> attributeMapping = stringMap(properties, "AttributeMapping", ctx);
+        Map<String, String> attributeMapping = ctx.resolveStringMap(properties, "AttributeMapping", TYPE);
         List<String> idpIdentifiers = idpIdentifiers(properties, ctx);
 
         lifecycle.beginUpdate(resource, ctx);
@@ -104,41 +103,10 @@ public class CognitoIdentityProviderCfnProvisioner implements CfnResourceProvisi
                 snapshotList(snapshot.path("idpIdentifiers")));
     }
 
-    private static String required(String value, String property) {
-        if (value == null || value.isBlank()) {
-            throw new AwsException("ValidationError", TYPE + " requires " + property, 400);
-        }
-        return value;
-    }
-
     private static void validateString(String value, String property, int maximum, String pattern) {
         if (value.length() > maximum || !value.matches(pattern)) {
             throw new AwsException("ValidationError", TYPE + " has invalid " + property, 400);
         }
-    }
-
-    /** A map-of-strings property, or null when it is absent or resolves to {@code AWS::NoValue}. */
-    private static Map<String, String> stringMap(JsonNode properties, String property, ProvisionContext ctx) {
-        if (properties == null || !properties.has(property) || properties.get(property).isNull()) {
-            return null;
-        }
-        JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(properties.get(property));
-        if (resolved != null && resolved.isMissingNode()) {
-            return null;
-        }
-        if (resolved == null || !resolved.isObject()) {
-            throw new AwsException("ValidationError", TYPE + " " + property + " must be a map of strings", 400);
-        }
-        Map<String, String> values = new LinkedHashMap<>();
-        Iterator<Map.Entry<String, JsonNode>> fields = resolved.properties().iterator();
-        while (fields.hasNext()) {
-            Map.Entry<String, JsonNode> field = fields.next();
-            if (!field.getValue().isValueNode() || field.getValue().isNull()) {
-                throw new AwsException("ValidationError", TYPE + " " + property + " must be a map of strings", 400);
-            }
-            values.put(field.getKey(), JsonNodes.asText(field.getValue()));
-        }
-        return values;
     }
 
     /** The template's identifiers, or null when it declares none, so an update keeps the stored ones. */

@@ -46,6 +46,15 @@ public final class JsonBooleanCoercion {
     }
 
     /**
+     * The boolean member {@code node} holds once a request check has passed it ({@link RequestShapeCheck}), read as
+     * {@link #deserialized} reads it and so as IAM reads its condition key: a JSON boolean, or {@code true} or
+     * {@code false} in any case. False when it is absent or null.
+     */
+    public static boolean checked(JsonNode node) {
+        return Boolean.TRUE.equals(deserialized(node));
+    }
+
+    /**
      * The boolean member {@code node} holds, false when it is absent or null, as KMS's and Kinesis's deserializers
      * read one (measured on AWS): a JSON boolean, or a string as {@link #fromString} reads it. A number, list or
      * object is refused with the deserializer's {@code SerializationException}; the services word a decimal

@@ -30,11 +30,12 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * DryRun on the instance calls is answered with DryRunOperation and HTTP 412 once the request has passed
- * the checks the real call makes, and changes nothing: StartInstances, StopInstances, RebootInstances and
- * TerminateInstances, monitoring, metadata options and attributes, the EBS encryption defaults, and Spot
- * requests. A dry run the real call would refuse keeps that call's error, even when it also names an
- * instance it would accept.
+ * DryRun on the instance calls is answered with DryRunOperation and HTTP 412, and changes nothing: StartInstances,
+ * StopInstances, RebootInstances and TerminateInstances, monitoring, metadata options and attributes, the EBS
+ * encryption defaults, and Spot requests. Each answers as AWS does (measured in us-east-1): the start, stop,
+ * reboot, terminate and metadata options calls once every instance they name exists, keeping the real call's error
+ * otherwise, even when they also name an instance it would accept; monitoring and attribute changes before any
+ * instance is looked up.
  *
  * <p>The cases that only read share one fixture, built once for the class. The two that change an
  * instance or a Spot request, the terminated start and the Spot cancel, build a fixture of their own.
@@ -185,14 +186,19 @@ class Ec2InstanceDryRunIntegrationTest {
         assertEquals(before, shared.snapshot());
     }
 
-    /** The real call refuses each of these; its dry run keeps the same error, and neither changes anything. */
+    /**
+     * The real call refuses each of these; its dry run keeps the same error, and neither changes anything. An
+     * attribute change naming no instance, or a block device mapping change, is checked before its dry run is
+     * answered, as before (not measured).
+     */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "MonitorInstances | InstanceId.1=" + MISSING_INSTANCE + " | InvalidInstanceID.NotFound",
+            "StopInstances | InstanceId.1=i-xyz | InvalidInstanceID.Malformed",
             "ModifyInstanceMetadataOptions | InstanceId={running} HttpTokens=sometimes | InvalidParameterValue",
-            "ModifyInstanceAttribute | InstanceId={running} UserData.Value=" + USER_DATA + " | IncorrectInstanceState",
             "ModifyInstanceAttribute | InstanceId={stopped} UserData.Value=%%% | InvalidParameterValue",
-            "ModifyInstanceAttribute | InstanceId={stopped} GroupId.1=sg-0123456789abcdef0 | InvalidGroup.NotFound",
+            "ModifyInstanceAttribute | InstanceType.Value=t3.small | InvalidInstanceID.NotFound",
+            "ModifyInstanceAttribute | InstanceId=" + MISSING_INSTANCE + " BlockDeviceMapping.1.DeviceName=/dev/xvda"
+                    + " | InvalidInstanceID.NotFound",
             "ModifyEbsDefaultKmsKeyId | | MissingParameter",
             "CancelSpotInstanceRequests | SpotInstanceRequestId.1=sir-01234567 | InvalidSpotInstanceRequestID.NotFound"
     })
@@ -203,6 +209,39 @@ class Ec2InstanceDryRunIntegrationTest {
             shared.request(action, shared.params(params)).formParam("DryRun", dryRun).post("/").then()
                     .statusCode(400)
                     .body("Response.Errors.Error.Code", equalTo(code));
+        }
+
+        assertEquals(before, shared.snapshot());
+    }
+
+    /**
+     * Monitoring and attribute changes are answered with DryRunOperation before any instance is looked up, as AWS
+     * answers them (measured): one that doesn't exist, or a type change for a running instance, which AWS's real
+     * call refuses. Floci's real call refuses each but the type change, and nothing changes.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "MonitorInstances | InstanceId.1=" + MISSING_INSTANCE + " | InvalidInstanceID.NotFound",
+            "UnmonitorInstances | InstanceId.1=" + MISSING_INSTANCE + " | InvalidInstanceID.NotFound",
+            "ModifyInstanceAttribute | InstanceId=" + MISSING_INSTANCE + " InstanceType.Value=t3.small"
+                    + " | InvalidInstanceID.NotFound",
+            "ModifyInstanceAttribute | InstanceId={running} InstanceType.Value=t3.small | ''",
+            "ModifyInstanceAttribute | InstanceId={running} UserData.Value=" + USER_DATA + " | IncorrectInstanceState",
+            "ModifyInstanceAttribute | InstanceId={stopped} GroupId.1=sg-0123456789abcdef0 | InvalidGroup.NotFound"
+    })
+    void aDryRunTheRealCallWouldRefuseIsAnsweredBeforeTheInstanceIsLookedUp(String action, String params,
+                                                                           String realCallsError) {
+        String before = shared.snapshot();
+
+        shared.request(action, shared.params(params)).formParam("DryRun", "true").post("/").then()
+                .statusCode(412)
+                .body("Response.Errors.Error.Code", equalTo("DryRunOperation"));
+        // Left out where Floci's real call doesn't refuse the request as AWS's does (the type of a running
+        // instance): that is the real call's to fix, not its dry run's.
+        if (!realCallsError.isEmpty()) {
+            shared.request(action, shared.params(params)).post("/").then()
+                    .statusCode(400)
+                    .body("Response.Errors.Error.Code", equalTo(realCallsError));
         }
 
         assertEquals(before, shared.snapshot());

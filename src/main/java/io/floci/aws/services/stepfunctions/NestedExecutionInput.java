@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -47,7 +48,7 @@ public final class NestedExecutionInput {
      * Whether the resolved {@code Input} came from a top-level {@code "Input.$": "States.JsonToString(...)"}
      * template. Provenance is intentionally top-level and syntactic: {@code States.JsonToString} nested
      * inside another intrinsic (e.g. {@code States.Format(...)}) follows the plain-value rule, which is
-     * the safe direction. JSONata Tasks use {@code Arguments} (not {@code Parameters}) and are out of scope.
+     * the safe direction.
      */
     public static boolean isJsonToStringInput(JsonNode rawParameters) {
         if (rawParameters == null || !rawParameters.isObject()) {
@@ -56,6 +57,16 @@ public final class NestedExecutionInput {
         JsonNode inputDollar = rawParameters.get("Input.$");
         return inputDollar != null && inputDollar.isString()
                 && "States.JsonToString".equals(intrinsicFunctionName(JsonNodes.asText(inputDollar)));
+    }
+
+    /**
+     * Whether a string {@code Input} is the JSON text of the child's input: a JSONPath Task whose
+     * {@code Input.$} is {@code States.JsonToString(...)}, or a JSONata Task ({@code rawParameters} is
+     * null, as it has no {@code Parameters} template), where {@code $string(...)} is how that text is
+     * written.
+     */
+    public static boolean readsInputAsJsonText(JsonNode rawParameters) {
+        return rawParameters == null || isJsonToStringInput(rawParameters);
     }
 
     /**
@@ -85,8 +96,8 @@ public final class NestedExecutionInput {
 
     private static boolean isJsonText(String text, ObjectMapper mapper) {
         try {
-            mapper.readTree(text);
-            return true;
+            return !mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(text).isMissingNode();
         } catch (JacksonException e) {
             return false;
         }

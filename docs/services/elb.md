@@ -129,8 +129,8 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   associations do not create a load-balancer VPC network boundary or enforce frontend
   ingress and backend egress rules. These listeners cannot yet reproduce NAT allowlisting failures.
 - TCP listeners relay bytes bidirectionally without parsing HTTP or terminating TLS. TLS passthrough requires a TCP listener, with certificates configured at the target, not at the listener. Targets are selected per connection using round-robin among healthy targets, falling back to registered targets when none are healthy. The default TCP idle timeout is 350 seconds, configurable via the `tcp.idle_timeout.seconds` listener attribute (60 to 6000 seconds).
-- TCP listeners require a dedicated local port on Floci's address. Floci shares its address across load balancers, so a second listener on an in-use TCP port registers successfully and logs a warning, but serves no traffic there until the listener holding the port is deleted or moved, and ports reserved by Floci remain unavailable. With [addresses in a VPC](#addresses-in-a-vpc), every TCP listener is also served at its load balancer's own addresses, where neither limit applies. TLS-terminating NLB listeners are not provided by the TCP proxy.
-- Floci's address serves HTTP, HTTPS and TCP listeners only. A `TLS`, `UDP`, `TCP_UDP`, `QUIC`, `TCP_QUIC` or `GENEVE` listener is registered and described as usual but serves no traffic, on Floci's address or at its load balancer's own addresses, and takes no port, so it never conflicts with another load balancer's listener on the same port; for example, an NLB `TLS:443` listener and an ALB `HTTPS:443` listener can coexist, and the ALB serves the port. Changing a TCP listener to TLS releases its port.
+- TCP listeners require a dedicated local port on Floci's address. Floci shares its address across load balancers, so a second listener on an in-use TCP port registers successfully and logs a warning, but serves no traffic there until the listener holding the port is deleted or moved, and ports reserved by Floci remain unavailable. With [addresses in a VPC](#addresses-in-a-vpc), every TCP listener is also served at its load balancer's own addresses, where neither limit applies. For TLS termination, use an NLB TLS listener at a VPC node address.
+- Floci's address serves HTTP, HTTPS and TCP listeners only. An NLB `TLS` listener takes no port on Floci's address. A `UDP`, `TCP_UDP`, `QUIC`, `TCP_QUIC` or `GENEVE` listener is registered and described as usual but serves no traffic, on Floci's address or at its load balancer's own addresses, and takes no port. For example, an NLB `TLS:443` listener and an ALB `HTTPS:443` listener can coexist, and the ALB serves the port. Changing a TCP listener to TLS releases its port.
 - An asynchronous socket-bind failure retains the admitted listeners and retries while they
   remain configured. Retry delays grow from 100 milliseconds to five seconds; a successful
   bind resets the delay. Deleting the last listener or stopping Floci cancels its retry.
@@ -148,8 +148,10 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 - `CreateLoadBalancer` is idempotent, as AWS documents it: repeating the call with the same name, type, scheme, IP address type, subnets, security groups and tags returns the existing load balancer, and changing any of them returns `DuplicateLoadBalancerName` with the message `A load balancer with the same name '<name>' exists, but with different settings`.
 - `CreateLoadBalancer` takes `Subnets` or `SubnetMappings`; specifying both is rejected with `ValidationError`. Application Load Balancers use the regional zone policy described below: by default, two distinct ordinary AZs are required in every region. Empty subnet requests remain invalid. Requests below the minimum return `ValidationError`: `At least two subnets in two different Availability Zones must be specified` (or `At least one subnet must be specified` when single-zone operation is enabled). Subnet-count checks precede lookup, and rejected requests create no load balancer. CloudFormation uses the same service validation; an update that keeps the balancer and omits subnets preserves its current subnets.
 - `SetSubnets` uses the same regional policy for `Subnets` and `SubnetMappings`. Specifying both, an empty request, or a request below the effective AZ minimum is rejected before mutation. Repeated zones return `InvalidConfigurationRequest`: `A load balancer cannot be attached to multiple subnets in the same Availability Zone`. With no subnets, NLB and GWLB return `ValidationError`: `At least one subnet must be specified`. AWS does not document the one-subnet ALB update error; Floci uses the create error and order. Each selected subnet must belong to the load balancer's VPC. Network Load Balancers may use one subnet. The AWS requirement that a Gateway Load Balancer retain every existing subnet is not currently enforced.
+- A Query list is read at every number the request gives, past a gap and in the bare `Subnets.N` spelling too, so IAM checks each subnet, security group, resource and tag a request acts on. A member numbered 0 is refused with `MalformedInput`, and a tag without a `Key`, a target without an `Id` or an action without a `Type` with `ValidationError`. With IAM enforcement on, `elasticloadbalancing:Subnet` holds each of `Subnets` or the `SubnetId` of each of `SubnetMappings` (see [IAM](iam.md)).
 - EC2 refuses deletion of subnets and VPCs still referenced by load balancers with `DependencyViolation`. These account- and region-scoped dependencies follow persisted load balancer state; changing subnets or deleting the load balancer releases its old references. A CloudFormation update that names other subnets in `Subnets` or `SubnetMappings` moves the load balancer the way `SetSubnets` does, and a rolled-back update moves it back. An independent target group does not prevent subnet or VPC deletion.
 - HTTP listener sockets are preserved when listener actions change and are restarted only when socket-level settings such as port change.
+- In CloudFormation, `Fn::GetAtt` returns a target group's `LoadBalancerArns` as a list. The list is read when the stack creates or updates the target group, so a stack that creates the group and its listener together gets an empty list, and a listener added or removed later shows only after the next update of the group itself.
 - Gateway listeners require `Protocol` and `Port` to be omitted on create and modify. Their control-plane response reports `GENEVE` without a port. CloudFormation preserves omitted gateway listener settings on create and update; other load balancer types retain their existing `HTTP` and port 80 defaults.
 - Instance targets are resolved through EC2 instance private addresses so local load balancer traffic can reach containers. An instance port that an ECS task on that container instance publishes resolves to the task's container instead, which is how an ECS service in `bridge` or `host` network mode serves an `instance` target group (see [ECS](ecs.md)).
 - Target health starts in `initial` state with reason `Elb.RegistrationInProgress` and is updated by Floci's health checker when monitoring is active.
@@ -168,13 +170,14 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   before persisted listeners or health checks are restored, including on an empty store.
 - `HealthCheckProtocol` defaults to `HTTP` for `HTTP` and `HTTPS` target groups and for target type `alb`, and to `TCP` for every other protocol, as for Network and Gateway Load Balancers. A health check uses `HTTP`, `HTTPS` or `TCP`. `TCP` is refused for `HTTP` and `HTTPS` target groups and for target type `alb`. `GENEVE`, `TLS`, `UDP`, `TCP_UDP`, `QUIC` and `TCP_QUIC` are refused for every target group. Each refusal is a `ValidationError` naming the protocols the target group takes, such as `Health check protocol 'TCP' must be one of 'HTTP, HTTPS'`, from `CreateTargetGroup` and `ModifyTargetGroup` alike, and changes nothing.
 - A `TCP` check has no `HealthCheckPath` or `Matcher`. Naming either for one, the default `TCP` check included, is refused with `InvalidConfigurationRequest` (`Health check paths are not supported for TCP health checks`, and the same for matchers). Moving a `TCP` check to `HTTP` or `HTTPS` takes both, or `ModifyTargetGroup` answers `ValidationError` `Path and return code are required for layer 7 health checks.`. Moving a check to `TCP` drops its path and matcher.
-- For a target group with `ProtocolVersion: GRPC`, ELBv2 stores and returns `Matcher.GrpcCode`, which defaults to `12`. This is management API support. The current health checker and request forwarder still speak HTTP/1.1.
+- For a target group with `ProtocolVersion: GRPC`, ELBv2 stores and returns `Matcher.GrpcCode`, which defaults to `12`, and `HealthCheckPath` defaults to `/AWS.ALB/healthcheck`. See [HTTP/2 and gRPC](#http2-and-grpc) for the traffic.
+- A target group with `ProtocolVersion` `HTTP2` or `GRPC` works with HTTPS listeners only. `CreateListener`, `ModifyListener`, `CreateRule` and `ModifyRule` refuse to forward to one from an HTTP listener with `InvalidLoadBalancerAction`: `Listener protocol 'HTTP' is not supported with a target group with the protocol-version 'GRPC'`. Changing an HTTPS listener to HTTP is refused the same way while its default actions or one of its rules forward to such a target group.
 - Each `CreateListener` automatically creates an immutable default rule (`priority=default`, `isDefault=true`). This rule cannot be deleted; use `ModifyListener` to change its action.
 - `PathPatternConfig.RegexValues` supports regex conditions in `CreateRule`, `ModifyRule`, `DescribeRules`, and CloudFormation `ListenerRule`. Each expression is 1 to 128 characters; a condition accepts either glob `Values` or `RegexValues`. Rules containing path regexes allow at most three match evaluations per condition and five across the rule. Expressions match the whole request path, excluding its query string, and multiple expressions are ORed. Matching uses RE2/J with bounded, linear-time execution. Lookarounds, backreferences, atomic groups, possessive quantifiers, recursion, subroutines, and Unicode character classes are rejected. Escaped or quoted literal text remains valid. Existing `Values` glob matching is unchanged.
 - Mixed glob and regex values, invalid regex syntax, and excess per-rule match values return AWS's `ValidationError` messages. The syntax error does not echo the submitted pattern.
 - Rule priorities are unique per listener: `CreateRule` and `SetRulePriorities` only reject a priority held by another rule on the same listener. `SetRulePriorities` is atomic: all priority assignments are validated before any change is committed.
 - `DeleteTargetGroup` is rejected with `ResourceInUse` while the target group is referenced by any listener or rule.
-- HTTPS and TLS certificate ARNs must refer to existing IAM server certificates or ACM certificates. `CreateListener`, `ModifyListener` and `AddListenerCertificates` reject a blank or unknown ARN with `CertificateNotFound`. When `ModifyListener` changes the protocol to HTTPS or TLS, it checks any inherited certificate ARNs too. An HTTPS listener also needs a default certificate: `CreateListener` and `ModifyListener` reject an absent or empty effective certificate list with `InvalidConfigurationRequest`. A referenced IAM server certificate cannot be deleted: `DeleteServerCertificate` returns `DeleteConflict` until the certificate is removed from the listener. Writes recording a new IAM certificate reference hold IAM's certificate lock, so the certificate cannot be deleted between the check and the write. A refused change preserves the listener's previous port, protocol, policy and certificates.
+- HTTPS and TLS certificate ARNs must refer to existing IAM server certificates or ACM certificates. `CreateListener`, `ModifyListener` and `AddListenerCertificates` reject a blank or unknown ARN with `CertificateNotFound`. When `ModifyListener` changes the protocol to HTTPS or TLS, it checks any inherited certificate ARNs too. HTTPS and TLS listeners also need a default certificate: `CreateListener` and `ModifyListener` reject an absent or empty effective certificate list with `InvalidConfigurationRequest`. A referenced IAM server certificate cannot be deleted: `DeleteServerCertificate` returns `DeleteConflict` until the certificate is removed from the listener. Writes recording a new IAM certificate reference hold IAM's certificate lock, so the certificate cannot be deleted between the check and the write. A refused change preserves the listener's previous port, protocol, policy and certificates.
 - `RemoveListenerCertificates` refuses removal of an HTTPS or TLS listener's default certificate with `OperationNotPermitted` (400) and preserves the certificate list. Use `ModifyListener` to replace the default certificate. Additional certificates can still be removed. A default certificate the certificate list holds as well is refused too: the published sentence, that you cannot remove the default certificate for a listener, names no exception for that case, so the refusal is Floci's reading.
 - A listener's default certificate is one certificate. `CreateListener` and `ModifyListener` refuse a `Certificates` list naming more than one with `ValidationError` (400), the reference saying of that member on both operations that you must provide exactly one certificate. No published sentence gives the code a longer list is answered with, so the code is Floci's reading.
 - The certificate list is kept apart from the default certificate. A listener created through the API starts with an empty certificate list, and `AddListenerCertificates` adds to it, taking more than one certificate in a call: the API member reads as one certificate per call, while the Application Load Balancers guide adds three in one call of its own, and the guide's example is what Floci takes. `ModifyListener` replaces the default certificate and leaves the certificate list standing, so a default that was added to the list keeps serving SNI after it is replaced. `AddListenerCertificates` answers with the certificate list the add leaves behind rather than with the certificates the call named.
@@ -183,7 +186,8 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 - `DeleteRule` is rejected with `OperationNotPermitted` for the default rule.
 - `DescribeSSLPolicies` returns a pre-seeded list of standard AWS SSL policies (`ELBSecurityPolicy-*`).
 - `DescribeAccountLimits` returns standard default limits (e.g., 50 load balancers per region, 100 target groups, etc.).
-- Responses from HTTP targets preserve repeated header values, including multiple `Set-Cookie` headers. This also applies when a target rejects a WebSocket upgrade.
+- Responses from HTTP targets preserve repeated header values, including multiple `Set-Cookie` headers. This also applies when a target rejects a WebSocket upgrade. A Lambda target does the same for each name in `multiValueHeaders` when its target group has `lambda.multi_value_headers.enabled` set to `true`.
+- A Lambda target group's `lambda.multi_value_headers.enabled` attribute (default `false`) picks one format for the event and the response. Disabled, the event carries `headers` and `queryStringParameters` with the last value the client sent for a repeated name, and the response headers are read from `headers`. Enabled, the event carries `multiValueHeaders` and `multiValueQueryStringParameters` with every value, and the response headers are read from `multiValueHeaders`. The response field of the other format is ignored: the guide says which field a function must use and not what happens to the other, so dropping it is Floci's reading. `ModifyTargetGroupAttributes` refuses any value of the attribute other than `true` or `false` with `ValidationError` (400), as `ModifyLoadBalancerAttributes` does for its boolean attributes.
 - Duration-based ALB target stickiness is applied for instance and IP targets when
   `stickiness.enabled=true` and `stickiness.type=lb_cookie` (the default type). Requests
   without a usable cookie select a target normally; subsequent requests carrying the
@@ -207,6 +211,7 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   the backend address is never substituted for the client authority.
 - `routing.http.xff_header_processing.mode` (default `append`) controls `X-Forwarded-For` for HTTP, WebSocket and Lambda targets. `append` adds the client address to any value the client sent, `preserve` forwards the client's header unchanged, and `remove` drops it. `routing.http.xff_client_port.enabled` (default `false`) adds the client port as `ip:port` or `[ipv6]:port`, in `append` mode only. `ModifyLoadBalancerAttributes` answers `InvalidConfigurationRequest` for any other value of either attribute.
 - `X-Forwarded-Proto` and `X-Forwarded-Port` are always set from the client's connection to the listener, replacing any value the client sent.
+- `RegisterTargets` and `DeregisterTargets` run one at a time per target group and give it a new list of registrations, so overlapping calls keep every target each of them accepted, and a forwarded request or `DescribeTargetHealth` beside them reads one whole list. A list an earlier version persisted with a missing entry in it is read back without that entry, instead of failing every call that reads the group.
 - `RegisterTargets` rejects link-local and cloud instance-metadata addresses (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`) with `InvalidTarget`, and the load balancer and its health checks refuse to connect to them. Loopback and private addresses stay reachable so a load balancer can front a neighbouring container.
 - Requests forwarded to a target carry `X-Amzn-Trace-Id`. A request without the header gets a new `Root` field, a request with a `Root` field gets a new `Self` field, and an existing `Self` field is updated. Other fields are kept. Above 7 KB of request headers the header is rewritten to a new `Root` field. Floci does not send these traces to X-Ray.
 
@@ -214,23 +219,53 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 
 An accepted NLB, listener, or target-group declaration confirms control-plane storage.
 It does not establish that the declared transport is implemented. ELBv2 supports local
-HTTP, HTTPS, and TCP listener sockets; other declared listener protocols and target
-types remain control-plane only.
+HTTP, HTTPS, and TCP listener sockets. NLB TLS listeners require dedicated VPC addresses.
 
 | Declared listener protocol | Local forwarding behavior | Target types and transport |
 |---|---|---|
 | `HTTP` | Parses and forwards HTTP requests; supports WebSocket upgrades. | `instance` resolves an EC2 private address; `ip` uses the registered address. The target-group protocol selects HTTP or HTTPS to the backend. `lambda` invokes the registered function with an ALB event. |
-| `HTTPS` | Terminates TLS with an ACM or IAM certificate, then handles HTTP as above. | Same targets and backend protocol selection as HTTP. |
+| `HTTPS` | Terminates TLS with an ACM or IAM certificate, then handles HTTP as above. Clients can also use [HTTP/2 and gRPC](#http2-and-grpc). | Same targets and backend protocol selection as HTTP. |
 | `TCP` | Relays bytes bidirectionally without HTTP parsing or TLS termination (enabling TLS pass-through to the target). Requires a dedicated local port on Floci's address. | `instance` resolves an EC2 private address; `ip` uses the registered address. Selected round-robin per connection. |
-| `TLS` | Stored; certificate references are checked, but only `HTTPS` enables TLS on the local socket. TLS termination for NLB `TLS` listeners is unsupported (use a `TCP` listener for TLS pass-through). | No NLB TLS backend transport is implemented. |
+| `TLS` | An NLB terminates TLS only at its [addresses in a VPC](#addresses-in-a-vpc), using the listener's ACM or IAM certificate. | Decrypted bytes go to `instance` or `ip` targets: as plain bytes in a TCP target group, over a new TLS connection in a TLS target group, whose target certificates are not validated. |
 | `UDP`, `TCP_UDP` | Stored declarations do not create UDP sockets or UDP forwarding. | Datagram targets are unsupported. |
 | Gateway `GENEVE` | Portless control-plane metadata only. | No GENEVE packet forwarding. |
 
 `alb` target-type declarations do not implement NLB-to-ALB chaining. Use the HTTP, HTTPS,
-or TCP rows for local routing. Do not use a successful registration alone as evidence of
-TLS, UDP, or NLB target-type compatibility. Unsupported transports are not consistently
-rejected by the management API: clients can instead see failed TLS handshakes or timeouts
-on the listener socket.
+TCP or TLS rows for local routing. Do not use a successful registration alone as evidence of
+UDP or NLB target-type compatibility. Unsupported transports are not consistently rejected by
+the management API: clients can instead see failed TLS handshakes or timeouts on the listener
+socket.
+
+### HTTP/2 and gRPC
+
+An HTTPS listener offers HTTP/2 and HTTP/1.1 with ALPN. The `routing.http2.enabled` load balancer attribute (default
+`true`) turns HTTP/2 off when it is `false`. An HTTP listener speaks HTTP/1.x only, as on AWS: it answers a cleartext
+HTTP/2 connection with 505 and does not upgrade to `h2c`.
+
+Load balancers that share a port in Floci can also share an HTTP/2 connection. A request on one for a load balancer with
+`routing.http2.enabled` set to `false` gets a 421, so that the client sends it over another connection. This includes
+connections opened before the attribute changed.
+
+The target group's `ProtocolVersion` picks the protocol its targets get. Each combination follows
+[the AWS table](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-target-groups.html#target-group-protocol-version),
+and one it lists as an error gets a 464 response:
+
+| Client request | `HTTP1` targets | `HTTP2` targets | `GRPC` targets |
+|---|---|---|---|
+| HTTP/1.1 | Forwarded | 464 | 464 |
+| HTTP/2 | Forwarded as HTTP/1.1 | Forwarded | Forwarded when it is a `POST`, else 464 |
+| gRPC | 464 | Forwarded | Forwarded |
+
+- Targets of an `HTTP` target group get HTTP/2 without TLS, from the first byte (prior knowledge). Targets of an `HTTPS`
+  target group must negotiate `h2` with ALPN.
+- Unary, client streaming, server streaming and bidirectional streaming calls work. Response trailers, such as
+  `grpc-status`, reach the client, and a call the client cancels is cancelled at the target.
+- Rules, fixed responses and redirects work as for HTTP/1.1.
+- When a target resets a stream before its response starts, the client gets a 502. After that, only the client's stream
+  is reset.
+- Not implemented: request trailers, the `routing.http2.rst_stream_error_forwarding.enabled` attribute (stored only), and
+  the end of a connection after 10,000 requests. `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE=false` applies to HTTP/1.1
+  targets only.
 
 ### Health checks
 
@@ -239,6 +274,8 @@ port when configured as `traffic-port`. With `HealthCheckProtocol=TCP` it opens 
 connection and passes once the target accepts it; `HealthCheckPath` and the matcher are
 not used. Otherwise it sends an HTTP or HTTPS GET to `HealthCheckPath`, and
 `HealthCheckProtocol` selects TLS independently of the target's application protocol.
+A target group with `ProtocolVersion` `HTTP2` gets that GET over HTTP/2. One with `GRPC` gets a
+gRPC call with an empty message, and `Matcher.GrpcCode` is compared with the `grpc-status` it returns.
 The response-code matcher (HTTP and HTTPS checks) and healthy/unhealthy thresholds
 affect target health.
 Lambda targets are not actively probed. In ELBv2 mock mode, sockets
@@ -313,15 +350,15 @@ Differences from AWS:
   load balancer with addresses in several subnets logs every request under its first node's
   address, in that node's file, and its client field holds the relay's address, as
   `X-Forwarded-For` does.
-- A request Floci cannot parse as HTTP, or whose client disconnects before the response, leaves
-  no entry. AWS logs both, the second with status 460.
+- A request Floci cannot parse as HTTP, or an HTTP/1.1 request whose client disconnects before the
+  response, leaves no entry. AWS logs both, the second with status 460. An HTTP/2 request the client
+  cancels before the response is logged with status 460.
 - The `classification` and `classification_reason` fields, the transform fields and the HTTP/2
   `RST_STREAM` error codes are always `-`.
 - The bucket's Region is not checked.
 - At most 100,000 entries of one load balancer wait for the next delivery: later ones are dropped,
   with a warning in Floci's log, until it runs.
-- Network Load Balancers write access logs only for TLS listeners, which Floci does not terminate,
-  so they deliver none. Their attributes are checked and get the test file as an Application Load
+- Floci does not deliver Network Load Balancer access logs, including for TLS listeners. Their attributes are checked and get the test file as an Application Load
   Balancer's do. Connection logs (`connection_logs.s3.*`) are stored but not delivered.
 
 ## ARN Format
@@ -397,8 +434,8 @@ aws elbv2 delete-target-group \
 | Environment variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_ELBV2_ENABLED` | `true` | Enable or disable the ELBv2 service |
-| `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend connections for ordinary HTTP forwarding. Set to `false` to open a fresh connection per request. |
-| `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | Default timeout for unused backend HTTP/1.x connections in the pool, in seconds. Non-negative; `0` disables expiry. A target's `Keep-Alive: timeout=...` overrides this value. |
+| `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE` | `true` | Reuse backend HTTP/1.x connections for ordinary HTTP forwarding. Set to `false` to open a fresh connection per request. |
+| `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` | `60` | Default timeout for unused backend HTTP connections in the pool, in seconds. Non-negative; `0` disables expiry. An HTTP/1.x target's `Keep-Alive: timeout=...` overrides this value. |
 | `FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC` | `false` | Give each Application and Network Load Balancer an address in each of its subnets, serving every listener, and resolve its DNS name to them. See [Addresses in a VPC](#addresses-in-a-vpc). |
 | `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED` | `true` | Deliver the access logs of Application Load Balancers whose `access_logs.s3.*` attributes enable them. See [Access Logs](#access-logs). |
 | `FLOCI_SERVICES_ELBV2_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS` | `60` | How often waiting access log entries are delivered to their buckets |
@@ -408,20 +445,23 @@ aws elbv2 delete-target-group \
 Ordinary HTTP forwarding reuses backend HTTP/1.x connections by default. For local
 targets that cannot reliably serve multiple requests on one connection, set
 `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE=false` before starting Floci. This applies
-to ordinary requests to HTTP and HTTPS targets, independently of client-to-listener
-keep-alive. WebSocket upgrades keep their dedicated connection, and TCP forwarding
-is unaffected.
+to ordinary requests to HTTP and HTTPS targets of `HTTP1` target groups, independently
+of client-to-listener keep-alive. Targets of `HTTP2` and `GRPC` groups always share
+HTTP/2 connections, WebSocket upgrades keep their dedicated connection, and TCP
+forwarding is unaffected.
 
 To expire unused pooled connections sooner, set
 `FLOCI_SERVICES_ELBV2_BACKEND_KEEP_ALIVE_TIMEOUT_SECONDS` below the target's idle
 deadline. The default remains 60 seconds, matching the existing Vert.x client
-default. This is the [Vert.x HTTP/1.x keep-alive timeout](https://vertx.io/docs/4.5.35/apidocs/io/vertx/core/http/HttpClientOptions.html#setKeepAliveTimeout-int-),
+default. This is the Vert.x keep-alive timeout, for
+[HTTP/1.x](https://vertx.io/docs/4.5.35/apidocs/io/vertx/core/http/HttpClientOptions.html#setKeepAliveTimeout-int-) and
+[HTTP/2](https://vertx.io/docs/4.5.35/apidocs/io/vertx/core/http/HttpClientOptions.html#setHttp2KeepAliveTimeout-int-) connections,
 not a request timeout or a maximum connection age: it does not interrupt an active
-response. Vert.x honors a target's advertised `Keep-Alive` timeout in preference to
+response. Vert.x honors an HTTP/1.x target's advertised `Keep-Alive` timeout in preference to
 this default. Choose consistent target settings, or disable reuse if a fresh
 connection is required for every request. The pool's periodic cleanup can delay
-physical closure of an unused connection. This setting is unused when reuse is off
-and is separate from the ALB `idle_timeout.timeout_seconds` attribute.
+physical closure of an unused connection. When reuse is off, this setting still expires
+HTTP/2 connections. It is separate from the ALB `idle_timeout.timeout_seconds` attribute.
 
 These are local transport controls, not AWS load-balancer attributes. Disabling
 reuse is a mitigation, not evidence of an AWS compatibility defect. A target that
@@ -476,11 +516,22 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   subnet. A `SetSubnets` that leaves a subnet removes its node, and a node in a subnet the load
   balancer keeps stays at its address.
 - A relay container at each address listens on every listener port of the load balancer and
-  forwards each connection to a socket of that listener's own on Floci. The socket serves the
+  forwards each connection to a socket of that listener's own on Floci, at Floci's address on the
+  Docker network the relay shares with it. The socket listens on a port Docker doesn't publish, so
+  a `FLOCI_DOCKER_HOST_OVERRIDE` host doesn't lead to it; the override, or the host alias, is used
+  only when Floci isn't on that network. The socket serves the
   listener alone, so two load balancers can both listen on 443, or any other port, a TCP listener
   needs no port of its own, and a listener on a port Floci holds itself (its own port, or 443 with
   TLS on) is served too. An HTTPS listener terminates TLS there with its own certificates, and a
   request needs no SNI server name or Host header to reach its load balancer.
+- An NLB TLS listener with a default certificate terminates TLS at these addresses. Each listener
+  selects a certificate from its own list using SNI and forwards the decrypted stream without
+  parsing HTTP. A target in a TCP target group receives plain bytes. For a TLS target group, Floci
+  opens a TLS connection to the target and, as "The load balancer does not validate these
+  certificates" (Network Load Balancer user guide), accepts a self-signed or expired certificate.
+  When that handshake fails, the client's connection closes and nothing is sent in plain text.
+  A TCP listener still passes encrypted traffic through unchanged. Floci stores `AlpnPolicy` but
+  does not negotiate ALPN.
 - Floci's DNS server answers the load balancer's DNS name with the addresses of its nodes, and a
   node's own name, `<zone>.<name>` (the user guides' `az.name-id.elb.region.amazonaws.com`), with
   that node's address. A public hosted zone's Route 53 alias record that points at the load
@@ -496,7 +547,7 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   removes its relays; one Docker does not confirm removed stays, holding its address, until Floci
   stops or restarts. A state reset removes the relays and closes the listeners' own sockets. A node whose subnet has no address to give is logged and left unserved until
   the next change to the load balancer, or a restart, serves it.
-- Adding, deleting or moving a listener, or changing it between TCP, HTTP and HTTPS, replaces the
+- Adding, deleting or moving a listener, or changing it between TCP, TLS, HTTP and HTTPS, replaces the
   load balancer's relays at the same addresses, which ends the connections open through them on its
   other listeners.
 - A relay is on the VPC's network and on Floci's Docker network (`FLOCI_DOCKER_NETWORK`,

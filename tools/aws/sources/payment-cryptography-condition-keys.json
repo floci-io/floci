@@ -1,0 +1,144 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_payment-cryptography.html",
+      "https://servicereference.us-east-1.amazonaws.com/v1/payment-cryptography/payment-cryptography.json",
+      "https://docs.aws.amazon.com/payment-cryptography/latest/userguide/keys-managealias.html",
+      "https://docs.aws.amazon.com/payment-cryptography/latest/userguide/alias-about.html",
+      "https://docs.aws.amazon.com/payment-cryptography/latest/userguide/keys-export.html"
+    ],
+    "fetcher": "tools/aws/fetch_payment_cryptography_conditions.py",
+    "retrieved": "2026-12-28",
+    "note": "Each Payment Cryptography key the Service Reference lists whose row says it holds the things of a kind associated with a key, with the kind's plural, the kind and what of each one is named by, the row, and the user guide's sentences on deciding access on them and on naming one; and each key whose row gives it the member of its name the request carries, or the name of each member in brackets the request gives, with the operations the row names and the row, or whether the request does something, read as true where the request has the member the user guide's sample of doing it carries, with the row, the section's heading and the sample's line; and apart, each key a request carries whose row names no member, with the row."
+  },
+  "associations": [
+    {
+      "key": "payment-cryptography:ResourceAliases",
+      "plural": "aliases",
+      "kind": "alias",
+      "held": "name",
+      "row": "Filters access by aliases associated with a key for the specified operation",
+      "access": "You can also allow and deny access to AWS Payment Cryptography key based on their aliases without editing policies or managing grants.",
+      "sentence": "When you create an alias, you specify the alias name prefixed by alias/."
+    }
+  ],
+  "keys": [
+    {
+      "key": "payment-cryptography:CertificateAuthorityPublicKeyIdentifier",
+      "member": "CertificateAuthorityPublicKeyIdentifier",
+      "operations": [
+        "ExportKey",
+        "ImportKey"
+      ],
+      "row": "Filters access by the CertificateAuthorityPublicKeyIdentifier specified in the request or the ImportKey, and ExportKey operations"
+    },
+    {
+      "key": "payment-cryptography:DeriveKeyUsage",
+      "member": "DeriveKeyUsage",
+      "operations": [
+        "CreateKey"
+      ],
+      "row": "Filters access by the DeriveKeyUsage specified in the request for the CreateKey operation"
+    },
+    {
+      "key": "payment-cryptography:ExportDukptInitialKey",
+      "names": [
+        "ExportDukptInitialKey"
+      ],
+      "given": "ExportDukptInitialKey",
+      "value": "true",
+      "operations": [
+        "ExportKey"
+      ],
+      "row": "Filters access by whether the request is to export a DUKPT initial key for the ExportKey operation",
+      "heading": "Export DUKPT Initial Keys (IPEK/IK)",
+      "sample": "--export-attributes 'ExportDukptInitialKey={KeySerialNumber=12345678901234560001}'"
+    },
+    {
+      "key": "payment-cryptography:ExportKeyMaterial",
+      "names": [
+        "Tr34KeyBlock",
+        "Tr31KeyBlock",
+        "DiffieHellmanTr31KeyBlock",
+        "As2805KeyCryptogram",
+        "KeyCryptogram"
+      ],
+      "operations": [
+        "ExportKey"
+      ],
+      "row": "Filters access by the type of key material being exported [Tr34KeyBlock, Tr31KeyBlock, DiffieHellmanTr31KeyBlock, As2805KeyCryptogram, KeyCryptogram] for the ExportKey operation"
+    },
+    {
+      "key": "payment-cryptography:ImportKeyMaterial",
+      "names": [
+        "RootCertificatePublicKey",
+        "TrustedCertificatePublicKey",
+        "Tr34KeyBlock",
+        "Tr31KeyBlock",
+        "DiffieHellmanTr31KeyBlock",
+        "As2805KeyCryptogram",
+        "KeyCryptogram"
+      ],
+      "operations": [
+        "ImportKey"
+      ],
+      "row": "Filters access by the type of key material being imported [RootCertificatePublicKey, TrustedCertificatePublicKey, Tr34KeyBlock, Tr31KeyBlock, DiffieHellmanTr31KeyBlock, As2805KeyCryptogram, KeyCryptogram] for the ImportKey operation"
+    },
+    {
+      "key": "payment-cryptography:KeyAlgorithm",
+      "member": "KeyAlgorithm",
+      "operations": [
+        "CreateKey"
+      ],
+      "row": "Filters access by KeyAlgorithm specified in the request for the CreateKey operation"
+    },
+    {
+      "key": "payment-cryptography:KeyClass",
+      "member": "KeyClass",
+      "operations": [
+        "CreateKey"
+      ],
+      "row": "Filters access by KeyClass specified in the request for the CreateKey operation"
+    },
+    {
+      "key": "payment-cryptography:KeyUsage",
+      "member": "KeyUsage",
+      "operations": [
+        "CreateKey"
+      ],
+      "row": "Filters access by KeyUsage specified in the request or associated with a key for the CreateKey operation"
+    },
+    {
+      "key": "payment-cryptography:PrivateKeyIdentifier",
+      "member": "PrivateKeyIdentifier",
+      "operations": [
+        "ExportKey",
+        "ImportKey"
+      ],
+      "row": "Filters access by the PrivateKeyIdentifier specified in the request for the ImportKey and ExportKey operations"
+    },
+    {
+      "key": "payment-cryptography:SigningKeyIdentifier",
+      "member": "SigningKeyIdentifier",
+      "operations": [
+        "ExportKey"
+      ],
+      "row": "Filters access by the SigningKeyIdentifier specified in the request for the ExportKey operation"
+    },
+    {
+      "key": "payment-cryptography:WrappingKeyIdentifier",
+      "member": "WrappingKeyIdentifier",
+      "operations": [
+        "ExportKey",
+        "ImportKey"
+      ],
+      "row": "Filters access by the WrappingKeyIdentifier specified in the request for the ImportKey, and ExportKey operations"
+    }
+  ],
+  "unread": [
+    {
+      "key": "payment-cryptography:RequestAlias",
+      "row": "Filters access by aliases in the request for the specified operation"
+    }
+  ]
+}

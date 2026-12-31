@@ -1,0 +1,65 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/kms/latest/developerguide/resource-limits.html"
+    ],
+    "fetcher": "tools/aws/fetch_kms_resource_quotas.py",
+    "retrieved": "2026-12-18",
+    "note": "Every row of the KMS developer guide's table of resource quotas, copied as it stands, with the operations its section says meet the quota and the sentences saying so."
+  },
+  "quotas": [
+    {
+      "name": "AWS KMS keys",
+      "value": 100000,
+      "appliesTo": "Customer managed keys",
+      "adjustable": true,
+      "operations": [],
+      "sentences": []
+    },
+    {
+      "name": "Aliases per KMS key",
+      "value": 50,
+      "appliesTo": "Customer created aliases",
+      "adjustable": true,
+      "operations": [
+        "CreateAlias",
+        "UpdateAlias"
+      ],
+      "sentences": [
+        "You might encounter this quota when you create or update an alias."
+      ]
+    },
+    {
+      "name": "Grants per KMS key",
+      "value": 50000,
+      "appliesTo": "Customer managed keys",
+      "adjustable": true,
+      "operations": [],
+      "sentences": []
+    },
+    {
+      "name": "Custom key store resource quota",
+      "value": 10,
+      "appliesTo": "AWS account and Region",
+      "adjustable": true,
+      "operations": [
+        "CreateCustomKeyStore"
+      ],
+      "sentences": [
+        "If you try to create more, the CreateCustomKeyStore operation fails."
+      ]
+    },
+    {
+      "name": "On-demand rotation",
+      "value": 25,
+      "appliesTo": "Customer managed keys",
+      "adjustable": false,
+      "operations": [
+        "RotateKeyOnDemand"
+      ],
+      "sentences": [
+        "If you try to perform more on-demand rotations, the RotateKeyOnDemand operation fails."
+      ]
+    }
+  ]
+}

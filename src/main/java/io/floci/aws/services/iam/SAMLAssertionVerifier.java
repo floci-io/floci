@@ -99,7 +99,17 @@ final class SAMLAssertionVerifier {
         }
     }
 
+    /** The assertion of a caller of STS, which has to give a role: {@link #read}. */
     static Verified verify(String encoded, SAMLProvider provider, Instant now) throws InvalidAssertionException {
+        Verified verified = read(encoded, provider, now);
+        if (verified.roles().isEmpty()) {
+            throw invalid("role pair missing");
+        }
+        return verified;
+    }
+
+    /** What the assertion says, once its provider's signature, its dates, audience and recipient are found valid. */
+    static Verified read(String encoded, SAMLProvider provider, Instant now) throws InvalidAssertionException {
         try {
             byte[] bytes = Base64.getDecoder().decode(encoded);
             Document document = SAMLXml.document(new String(bytes, StandardCharsets.UTF_8));
@@ -213,9 +223,6 @@ final class SAMLAssertionVerifier {
                         throw invalid("role pair ARN");
                     }
                 }
-            }
-            if (roles.isEmpty()) {
-                throw invalid("role pair missing");
             }
             String roleSessionName = roleSessionName(attributes);
             String nameQualifier = Base64.getEncoder().encodeToString(

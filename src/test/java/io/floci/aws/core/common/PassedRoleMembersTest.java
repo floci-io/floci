@@ -7,6 +7,9 @@ import io.floci.aws.core.common.PassedRoles.PassedRole;
 import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
@@ -26,6 +29,7 @@ import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -173,18 +177,42 @@ class PassedRoleMembersTest {
 
     @Test
     void aMalformedTableFailsToLoad() {
-        assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{}}"));
-        assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{\"a:B\":{\"passedTo\":[]}}}"));
-        assertThrows(IllegalStateException.class, () -> parse(
-                "{\"operations\":{\"a:B\":{\"passedTo\":[],\"roles\":[{\"member\":\"A..B\"}]}}}"));
+        String passing = "\"passing\":{\"action\":\"iam:PassRole\",\"serviceKey\":\"iam:PassedToService\"},";
+        String roleArn = "\"operations\":{\"a:B\":{\"passedTo\":[],\"roles\":[{\"member\":\"RoleArn\"}]}}";
+        // Each table is malformed in one way alone, so each is refused by the check it is written for.
+        assertRefused("carries no operations", "{" + passing + "\"operations\":{}}");
+        assertRefused("says nothing usable for a:B", "{" + passing + "\"operations\":{\"a:B\":{\"passedTo\":[]}}}");
+        assertRefused("which is no member path",
+                "{" + passing + "\"operations\":{\"a:B\":{\"passedTo\":[],\"roles\":[{\"member\":\"A..B\"}]}}}");
+        assertRefused("gives no action passing a role", "{" + roleArn + "}");
+        assertRefused("gives no action passing a role",
+                "{\"passing\":{\"action\":\"PassRole\",\"serviceKey\":\"iam:PassedToService\"}," + roleArn + "}");
+        assertDoesNotThrow(() -> parse("{" + passing + roleArn + "}"));
+    }
+
+    private static void assertRefused(String reason, String document) {
+        IllegalStateException refused = assertThrows(IllegalStateException.class, () -> parse(document));
+        assertTrue(refused.getMessage().contains(reason), refused.getMessage());
+    }
+
+    /**
+     * The action passing a role and the key naming the service it is passed to are the Service Reference's: the one
+     * context key its operations' authorized actions carry, iam:PassedToService, on the one action carrying it.
+     */
+    @Test
+    void theTableGivesTheActionPassingARoleAndTheKeyNamingItsService() {
+        assertEquals(new PassedRoleMembers.Passing("iam:PassRole", "iam:PassedToService"), PassedRoleMembers.passing());
+        assertEquals("iam:PassRole", PassedRoles.action());
+        assertEquals("iam:PassedToService", PassedRoles.passedToServiceKey());
     }
 
     @TestFactory
     Stream<DynamicTest> everyMemberOfTheTableIsReadFromAJsonBody() {
         return PassedRoleMembers.table().members().entrySet().stream()
-                .flatMap(operation -> operation.getValue().stream().map(member -> DynamicTest.dynamicTest(
-                        operation.getKey() + " " + member.path(), () -> assertEquals(List.of(expected(member)),
-                                PassedRoles.of(operation.getKey(), json(body(member).toString()), LOOKUPS)))));
+                .flatMap(operation -> operation.getValue().stream().filter(member -> member.in() == null)
+                        .map(member -> DynamicTest.dynamicTest(operation.getKey() + " " + member.path(),
+                                () -> assertEquals(List.of(expected(member)), PassedRoles.of(operation.getKey(),
+                                        json(body(member).toString()), LOOKUPS)))));
     }
 
     @TestFactory
@@ -196,6 +224,49 @@ class PassedRoleMembersTest {
                                 () -> assertEquals(List.of(expected(member)),
                                         PassedRoles.of(operation.getKey(), form(formOf(member, value(member))),
                                                 LOOKUPS)))));
+    }
+
+    @TestFactory
+    Stream<DynamicTest> everyMemberOfTheTableCarriedOutsideTheBodyIsReadFromThereAlone() {
+        return PassedRoleMembers.table().members().entrySet().stream()
+                .flatMap(operation -> operation.getValue().stream().filter(member -> member.in() != null)
+                        .map(member -> DynamicTest.dynamicTest(operation.getKey() + " " + member.in(), () -> {
+                            assertEquals(List.of(expected(member)), located(member, value(member)));
+                            assertEquals(List.of(), located(member, "arn:aws:s3:::bucket"));
+                            // The body names no role of the operation's, whatever it holds under the member's name.
+                            assertEquals(List.of(), PassedRoles.of(operation.getKey(),
+                                    json(body(member).toString()), LOOKUPS));
+                        })));
+    }
+
+    @Test
+    void aRoleIsReadFromAHeaderAndAMalformedPlaceIsRefused() throws Exception {
+        Member header = locatedMember("^x-role-arn");
+        assertEquals(List.of(new PassedRole(ROLE, "svc.amazonaws.com")), located(header, ROLE));
+        assertThrows(IllegalStateException.class, () -> locatedMember("x-role-arn"));
+    }
+
+    private static Member locatedMember(String in) throws Exception {
+        return parse("{\"passing\":{\"action\":\"iam:PassRole\",\"serviceKey\":\"iam:PassedToService\"},"
+                + "\"operations\":{\"a:B\":{\"passedTo\":[\"svc\"],\"roles\":[{\"member\":\"RoleArn\",\"passedTo\":\"svc\","
+                + "\"in\":\"" + in + "\"}]}}}").members().get("a:B").getFirst();
+    }
+
+    /** The roles a request naming {@code value} where the member is carried, in its path, query or a header, passes. */
+    private static List<PassedRole> located(Member member, String value) {
+        String name = member.in().replaceAll("[{}?^]", "");
+        ContainerRequestContext request = json("{}");
+        UriInfo uri = mock(UriInfo.class);
+        MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
+        when(request.getUriInfo()).thenReturn(uri);
+        when(uri.getQueryParameters()).thenReturn(query);
+        if (member.in().startsWith("?")) {
+            query.putSingle(name, value);
+        } else if (member.in().startsWith("^")) {
+            when(request.getHeaderString(name)).thenReturn(value);
+        }
+        return PassedRoles.fromLocation(List.of(member), request,
+                member.in().startsWith("{") ? Map.of(name, value) : Map.of(), LOOKUPS);
     }
 
     @TestFactory
@@ -379,7 +450,8 @@ class PassedRoleMembersTest {
         String role = passedTo == null ? "{\"member\":\"" + path + "\"}"
                 : "{\"member\":\"" + path + "\",\"passedTo\":\"" + passedTo + "\"}";
         try {
-            return parse("{\"operations\":{\"a:B\":{\"passedTo\":[],\"roles\":[" + role + "]}}}")
+            return parse("{\"passing\":{\"action\":\"iam:PassRole\",\"serviceKey\":\"iam:PassedToService\"},"
+                    + "\"operations\":{\"a:B\":{\"passedTo\":[],\"roles\":[" + role + "]}}}")
                     .members().get("a:B").get(0);
         } catch (Exception e) {
             throw new AssertionError(e);

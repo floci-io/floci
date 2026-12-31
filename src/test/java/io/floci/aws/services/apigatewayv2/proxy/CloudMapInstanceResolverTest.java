@@ -65,7 +65,7 @@ class CloudMapInstanceResolverTest {
 
     private void assertEveryPickIs(Endpoint expected, String serviceArn) {
         for (int i = 0; i < 50; i++) {
-            assertEquals(expected, resolver.pickInstance(serviceArn).orElseThrow());
+            assertEquals(expected, resolver.pickInstance(serviceArn, REGION).orElseThrow());
         }
     }
 
@@ -106,7 +106,7 @@ class CloudMapInstanceResolverTest {
         register(serviceId, "down", address("10.0.0.2", "8080"));
         markUnhealthy(serviceId, "down");
 
-        assertEquals(Optional.empty(), resolver.pickInstance(arnOf(serviceId)));
+        assertEquals(Optional.empty(), resolver.pickInstance(arnOf(serviceId), REGION));
     }
 
     @Test
@@ -122,7 +122,7 @@ class CloudMapInstanceResolverTest {
     void serviceWithNoInstanceHasNoCandidate() {
         String serviceId = createService(null, CUSTOM_HEALTH_CHECK);
 
-        assertEquals(Optional.empty(), resolver.pickInstance(arnOf(serviceId)));
+        assertEquals(Optional.empty(), resolver.pickInstance(arnOf(serviceId), REGION));
     }
 
     @Test
@@ -133,7 +133,7 @@ class CloudMapInstanceResolverTest {
 
         Set<Endpoint> picked = new HashSet<>();
         for (int i = 0; i < 200; i++) {
-            picked.add(resolver.pickInstance(arnOf(serviceId)).orElseThrow());
+            picked.add(resolver.pickInstance(arnOf(serviceId), REGION).orElseThrow());
         }
 
         assertEquals(Set.of(new Endpoint("10.0.0.1", 8080), new Endpoint("10.0.0.2", 8080)), picked);
@@ -179,14 +179,33 @@ class CloudMapInstanceResolverTest {
         String serviceId = createService(null, null);
         register(serviceId, "dev", address("10.0.0.3", "8080", "dev", "green"));
 
-        assertEquals(Optional.empty(), resolver.pickInstance(arnOf(serviceId) + "?stage=prod"));
+        assertEquals(Optional.empty(), resolver.pickInstance(arnOf(serviceId) + "?stage=prod", REGION));
     }
 
     @Test
     void missingCloudMapServicePropagatesNotFound() {
         AwsException error = assertThrows(AwsException.class,
-                () -> resolver.pickInstance(arnOf("srv-doesnotexist")));
+                () -> resolver.pickInstance(arnOf("srv-doesnotexist"), REGION));
 
         assertEquals("ServiceNotFound", error.getErrorCode());
     }
+    @Test
+    void privateIntegrationUsesOnlyTheApiRegionAndTheArnsOwnRegion() {
+        String region = "eu-west-1";
+        Service service = cloudMap.createService("regional-" + UUID.randomUUID(), null, null, null,
+                null, null, null, null, Map.of(), region);
+        cloudMap.registerInstance(service.getId(), "regional", null, address("10.0.0.8", "8080"), region);
+        try {
+            assertEquals(new Endpoint("10.0.0.8", 8080), resolver.pickInstance(service.getArn(), region).orElseThrow());
+            assertEquals("ServiceNotFound", assertThrows(AwsException.class,
+                    () -> resolver.pickInstance(service.getArn(), REGION)).getErrorCode());
+            assertEquals("ServiceNotFound", assertThrows(AwsException.class,
+                    () -> resolver.pickInstance(arnOf(service.getId()), REGION)).getErrorCode());
+            assertEquals(1, cloudMap.listInstances(service.getId(), region).size());
+        } finally {
+            cloudMap.deregisterInstance(service.getId(), "regional", region);
+            cloudMap.deleteService(service.getId(), region);
+        }
+    }
+
 }

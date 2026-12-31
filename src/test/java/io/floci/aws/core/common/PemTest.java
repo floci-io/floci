@@ -8,6 +8,8 @@ import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter;
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
+import org.bouncycastle.openssl.jcajce.JcaPKCS8Generator;
+import org.bouncycastle.openssl.jcajce.JceOpenSSLPKCS8EncryptorBuilder;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder;
@@ -154,5 +156,41 @@ class PemTest {
         // A certificate is valid PEM, but it is not a private key.
         String certificatePem = generated().certificatePem();
         assertThrows(CertificateMaterialException.class, () -> Pem.parsePrivateKey(certificatePem));
+    }
+
+    @Test
+    void readsBackEachCertificateOfAFileInItsOrder() {
+        String first = generated().certificatePem();
+        String second = GENERATOR.generateSelfSignedCertificate("second.test.local", List.of(),
+                KeyAlgorithm.RSA_2048).certificatePem();
+        List<X509Certificate> certificates = Pem.parseCertificates(first + second);
+        assertEquals(List.of("CN=pem.test.local", "CN=second.test.local"),
+                certificates.stream().map(certificate -> certificate.getSubjectX500Principal().getName()).toList());
+    }
+
+    @Test
+    void refusesAFileOfCertificatesThatHoldsNoneOrAnotherBlock() {
+        assertEquals("holds no PEM CERTIFICATE",
+                assertThrows(CertificateMaterialException.class, () -> Pem.parseCertificates("")).getMessage());
+        CertificateGenerator.GeneratedCertificate material = generated();
+        assertEquals("holds a block that is not a PEM CERTIFICATE", assertThrows(CertificateMaterialException.class,
+                () -> Pem.parseCertificates(material.certificatePem() + material.privateKeyPem())).getMessage());
+    }
+
+    @Test
+    void readsAPrivateKeyItWasGivenButNotOneAPassphraseEncrypts() throws Exception {
+        CertificateGenerator.GeneratedCertificate material = generated();
+        assertEquals("RSA", Pem.readPrivateKey(material.privateKeyPem()).getAlgorithm());
+        PrivateKey key = Pem.readPrivateKey(material.privateKeyPem());
+        StringWriter encrypted = new StringWriter();
+        try (JcaPEMWriter writer = new JcaPEMWriter(encrypted)) {
+            writer.writeObject(new JcaPKCS8Generator(key, new JceOpenSSLPKCS8EncryptorBuilder(
+                    JcaPKCS8Generator.AES_256_CBC).setProvider(new BouncyCastleProvider())
+                    .setPassword("secret".toCharArray()).build()));
+        }
+        assertTrue(encrypted.toString().startsWith("-----BEGIN ENCRYPTED PRIVATE KEY-----"), encrypted::toString);
+        String message = assertThrows(CertificateMaterialException.class,
+                () -> Pem.readPrivateKey(encrypted.toString())).getMessage();
+        assertTrue(message.startsWith("Private key parsing failed: "), message);
     }
 }

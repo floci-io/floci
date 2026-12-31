@@ -73,10 +73,11 @@ final class IamPolicyDocuments {
     private static final String STATEMENT_WITHOUT_RESOURCES = "Policy statement must contain resources.";
 
     /**
-     * What an INLINE write refuses a statement declaring an effect the language does not define
-     * with. The managed validator words that same clause {@link #SYNTAX_ERRORS_IN_POLICY}, which is
-     * the one clause of an identity-based document the two validators do not word alike, so each
-     * passes the sentence its own callers are owed.
+     * What an INLINE write refuses a statement with whose effect is a case variant or no string
+     * ("allow", true). The managed validator words that clause {@link #SYNTAX_ERRORS_IN_POLICY},
+     * the one clause of an identity-based document the two validators still do not word alike, so
+     * each passes the sentence its own callers are owed. A string no effect spells in any case
+     * ("Maybe") is {@link #SYNTAX_ERRORS_IN_POLICY} on both.
      */
     private static final String POLICY_PARSE_FAILED = "The policy failed legacy parsing";
 
@@ -231,8 +232,8 @@ final class IamPolicyDocuments {
 
     private static void checkIdentityGrammar(String document, boolean statementElements) {
         Grammar defect = grammarDefect(document);
-        if (defect == null && statementElements) {
-            defect = statementElementDefect(document);
+        if (defect == null) {
+            defect = statementElementDefect(document, statementElements);
         }
         if (defect == null) {
             return;
@@ -261,7 +262,11 @@ final class IamPolicyDocuments {
         for (JsonNode statement : statements(root)) {
             JsonNode effect = statement.get("Effect");
             if (effect != null && !EFFECTS.contains(JsonNodes.asText(effect))) {
-                throw malformed(unreadableEffect);
+                // Recorded against AWS: a string no effect spells ("Maybe") is a syntax error on every
+                // write; any other miss (a case variant, a non-string) takes the caller's sentence.
+                boolean undefinedName = effect.isTextual()
+                        && EFFECTS.stream().noneMatch(JsonNodes.asText(effect)::equalsIgnoreCase);
+                throw malformed(undefinedName ? SYNTAX_ERRORS_IN_POLICY : unreadableEffect);
             }
             // Recorded on CreatePolicy and on the inline writes: an identity policy says who it
             // is attached to by being attached, so a principal inside it is a document AWS
@@ -303,15 +308,27 @@ final class IamPolicyDocuments {
      * statement names both. A statement that is not an object is no statement, which is the syntax
      * defect rather than a missing element.
      */
-    private static Grammar statementElementDefect(String document) {
+    private static Grammar statementElementDefect(String document, boolean managed) {
         JsonNode root = parse(document);
         JsonNode declared = root == null ? null : root.get("Statement");
         if (declared == null) {
             return null;
         }
+        // Statement is one statement object or a list of them: a string, a number or null is no
+        // statement, for an inline policy as much as a managed one.
+        if (!declared.isObject() && !declared.isArray()) {
+            return Grammar.SYNTAX;
+        }
+        // A managed policy with no statement at all is refused; an inline one pinned as accepted.
+        if (managed && declared.isArray() && declared.isEmpty()) {
+            return Grammar.SYNTAX;
+        }
         for (JsonNode statement : declared.isArray() ? declared : List.of(declared)) {
             if (!statement.isObject()) {
                 return Grammar.SYNTAX;
+            }
+            if (!managed) {
+                continue;
             }
             if (!namesSomething(statement, "Action", "NotAction")) {
                 return Grammar.NO_ACTIONS;

@@ -5,7 +5,6 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
@@ -20,9 +19,10 @@ import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.EksTestNode;
+import io.floci.aws.testing.EksVpcNetworksProfile;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,6 +39,7 @@ import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManagerFactory;
+
 import java.io.ByteArrayInputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -69,22 +70,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * access is off, neither does the one with it. It pulls k3s and runs a cluster, so it runs with the nightly checks.
  */
 @QuarkusTest
-@TestProfile(EksPrivateEndpointDockerNightlyIntegrationTest.Profile.class)
+@TestProfile(EksVpcNetworksProfile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 @Timeout(value = 10, unit = TimeUnit.MINUTES)
 class EksPrivateEndpointDockerNightlyIntegrationTest {
-
-    /** Docker-backed VPC networks under a namespace of their own, and clusters run for real. */
-    public static final class Profile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci.services.ec2.mock", "false",
-                    "floci.services.ec2.vpc-networks.enabled", "true",
-                    "floci.network.security-group-enforcement.enabled", "false",
-                    "floci.services.eks.mock", "false",
-                    "floci.docker.resource-namespace", "eks-private-it");
-        }
-    }
 
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";

@@ -47,7 +47,8 @@ public class EcrRegistryDataPlane {
             "^([0-9]{12})\\.dkr\\.ecr\\.([a-z0-9-]+)\\.localhost(?:\\.floci\\.io)?(?::[0-9]+)?$");
     /**
      * An account's registry host as AWS names it, {@code <account>.dkr.ecr.<region>.<dnsSuffix>}, which containerd sends
-     * as a mirror request's {@code ns} when an EKS node's registries.yaml mirrors it to Floci.
+     * as a mirror request's {@code ns} when an EKS node's registries.yaml mirrors it to Floci, and a client sends as its
+     * {@code Host} when {@code floci.dns.spoof-aws-endpoints} resolves the name to Floci.
      */
     private static final Pattern AWS_ECR_HOST = Pattern.compile(
             "^([0-9]{12})\\.dkr\\.ecr\\.([a-z0-9-]+)\\.(" + AwsPartitions.dnsSuffixRegex() + ")(?::[0-9]+)?$");
@@ -88,7 +89,7 @@ public class EcrRegistryDataPlane {
     private void handle(RoutingContext context) {
         Optional<RegistryRequest> request = requestFor(
                 RequestHost.of(context.request()), context.request().path(), context.request().query(),
-                config.services().ecr().uriStyle());
+                config.services().ecr().uriStyle(), config.dns().spoofAwsEndpoints());
         if (request.isEmpty() || !config.services().ecr().enabled()) {
             context.next();
             return;
@@ -317,7 +318,8 @@ public class EcrRegistryDataPlane {
 
     private String immutableTag(RoutingContext context, RegistryRequest request) {
         if (request.tag() == null || !"PUT".equals(context.request().method().name())
-                || !ecrService.isImageTagImmutable(request.repositoryName(), request.accountId(), request.region())) {
+                || !ecrService.isImageTagImmutable(request.repositoryName(), request.accountId(),
+                        request.region(), request.tag())) {
             return null;
         }
         return EcrService.immutableTagKey(request.accountId(), request.region(), request.repositoryName(), request.tag());
@@ -361,7 +363,8 @@ public class EcrRegistryDataPlane {
     }
 
     private void proxy(RoutingContext context, RegistryRequest request, Exchange exchange) {
-        URI backend = URI.create(registryManager.httpClient().baseUrl());
+        RegistryHttpClient registry = registryManager.httpClient();
+        URI backend = URI.create(registry.baseUrl());
         RequestOptions options = new RequestOptions()
                 .setHost(backend.getHost())
                 .setPort(backend.getPort() == -1 ? 80 : backend.getPort())
@@ -383,6 +386,8 @@ public class EcrRegistryDataPlane {
             }
             HttpClientRequest clientReq = upstreamRequest.result();
             copyRequestHeaders(context, clientReq);
+            // The client's own Authorization was checked here and never goes on; the registry takes Floci's alone.
+            registry.authorization().ifPresent(value -> clientReq.putHeader("Authorization", value));
             clientReq.response().onComplete(upstreamResponse -> {
                 if (upstreamResponse.failed()) {
                     exchange.end();
@@ -410,6 +415,19 @@ public class EcrRegistryDataPlane {
     private void handleRegistryResponse(RoutingContext context, RegistryRequest request, Exchange exchange,
                                         HttpClientResponse upstream) {
         if (exchange.ended()) {
+            return;
+        }
+        if (upstream.statusCode() == 401) {
+            // The registry refused Floci's own credential: it is not one this process can use, so it is unavailable,
+            // and nothing of its challenge reaches the client. Each Floci gives the registry it starts or adopts its
+            // own credential, so another Floci on this Docker daemon with the same resource namespace, which shares
+            // the registry's name, takes it over; a restart of this one takes it back.
+            LOG.warnv("The ECR backing registry refused this Floci''s credential for {0}. Another Floci on this Docker"
+                    + " daemon with the same floci.docker.resource-namespace may have taken the registry over; give each"
+                    + " Floci its own namespace, and restart this one to take it back", request.storageRepositoryName());
+            registryUnavailable(context);
+            upstream.resume();
+            exchange.end();
             return;
         }
         Runnable update = exchange.holdingWriteLock() ? manifestMetadataUpdate(context, request, upstream) : null;
@@ -500,7 +518,8 @@ public class EcrRegistryDataPlane {
     private static void copyRequestHeaders(RoutingContext context, HttpClientRequest upstream) {
         context.request().headers().forEach(header -> {
             if (!HOP_BY_HOP_HEADERS.contains(header.getKey().toLowerCase())
-                    && !"host".equalsIgnoreCase(header.getKey())) {
+                    && !"host".equalsIgnoreCase(header.getKey())
+                    && !"authorization".equalsIgnoreCase(header.getKey())) {
                 upstream.headers().add(header.getKey(), header.getValue());
             }
         });
@@ -518,7 +537,8 @@ public class EcrRegistryDataPlane {
                                             RegistryRequest request) {
         context.response().setStatusCode(upstream.statusCode());
         upstream.headers().forEach(header -> {
-            if (!HOP_BY_HOP_HEADERS.contains(header.getKey().toLowerCase())) {
+            if (!HOP_BY_HOP_HEADERS.contains(header.getKey().toLowerCase())
+                    && !"www-authenticate".equalsIgnoreCase(header.getKey())) {
                 String value = "location".equalsIgnoreCase(header.getKey())
                         ? externalLocation(header.getValue(), request)
                         : header.getValue();
@@ -690,12 +710,13 @@ public class EcrRegistryDataPlane {
         }
     }
 
-    static Optional<RegistryRequest> requestFor(String host, String path, String query, String uriStyle) {
+    static Optional<RegistryRequest> requestFor(String host, String path, String query, String uriStyle,
+                                                boolean spoofAwsEndpoints) {
         String registryPath = "/v2".equals(path) ? "/v2/" : path;
         if (!registryPath.startsWith("/v2/")) {
             return Optional.empty();
         }
-        Matcher hostMatch = registryHost(host, query);
+        Matcher hostMatch = registryHost(host, query, spoofAwsEndpoints);
         if (hostMatch != null) {
             String repository = "/v2/".equals(registryPath) ? "" : repositoryName(registryPath.substring("/v2/".length()));
             String storageRepositoryName = hostMatch.group(1) + "/" + hostMatch.group(2) + "/" + repository;
@@ -734,12 +755,18 @@ public class EcrRegistryDataPlane {
     /**
      * The registry a request is for: its host when that is a Floci repository host, else the registry a mirror request
      * names in {@code ns}, a Floci repository host or an account's AWS registry host in that region's partition. A request
-     * with an AWS registry host in its {@code Host} header is not routed here.
+     * with such an AWS registry host in its {@code Host} header is routed here only while AWS endpoint names are spoofed.
      */
-    private static Matcher registryHost(String host, String query) {
+    private static Matcher registryHost(String host, String query, boolean spoofAwsEndpoints) {
         Matcher byHost = ECR_HOST.matcher(host == null ? "" : host);
         if (byHost.matches()) {
             return byHost;
+        }
+        if (spoofAwsEndpoints) {
+            Matcher byAwsHost = AWS_ECR_HOST.matcher(host == null ? "" : host);
+            if (isInItsRegionsPartition(byAwsHost)) {
+                return byAwsHost;
+            }
         }
         String namespace = queryParameter(query, "ns");
         Matcher byNamespace = ECR_HOST.matcher(namespace);
@@ -747,7 +774,12 @@ public class EcrRegistryDataPlane {
             return byNamespace;
         }
         Matcher mirrored = AWS_ECR_HOST.matcher(namespace);
-        return mirrored.matches() && AwsRegions.dnsSuffixFor(mirrored.group(2)).equals(mirrored.group(3)) ? mirrored : null;
+        return isInItsRegionsPartition(mirrored) ? mirrored : null;
+    }
+
+    /** Whether an {@link #AWS_ECR_HOST} match names its region under that region's own partition suffix. */
+    private static boolean isInItsRegionsPartition(Matcher awsHost) {
+        return awsHost.matches() && AwsRegions.dnsSuffixFor(awsHost.group(2)).equals(awsHost.group(3));
     }
 
     private static boolean isLoopbackHost(String host) {

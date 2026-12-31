@@ -43,7 +43,7 @@
 # grouping accurate when you add or move a line.
 #
 #   cited          AWS documentation names the alias: elasticfilesystem, kinesisvideo, glue,
-#                  acm, ebs, s3, sqs, sns, ses.
+#                  acm, xray, ebs, s3, sqs, sns, ses.
 #   corroborated   production code in this repository already names the alias, independently of
 #                  any external source: ssm, redshift, codeartifact.
 #   recollection   not doc-verified. Believed correct, and each was checked against the test
@@ -71,6 +71,9 @@ keys:
   # output: https://docs.aws.amazon.com/kms/latest/APIReference/API_ListAliases.html
   - alias: "alias/aws/acm"
     description: "Default master key that protects my ACM private keys when no other key is defined"
+  # The X-Ray guide: "X-Ray provides an AWS managed key named aws/xray".
+  - alias: "alias/aws/xray"
+    description: "Default master key that protects my X-Ray traces when no other key is defined"
   # The ECS guide describes a default AWS managed key with the alias alias/aws/ebs, unique per account per Region.
   - alias: "alias/aws/ebs"
     description: "Default master key that protects my EBS volumes when no other key is defined"

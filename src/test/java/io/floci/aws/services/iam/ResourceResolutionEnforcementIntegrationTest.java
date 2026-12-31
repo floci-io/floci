@@ -186,17 +186,38 @@ class ResourceResolutionEnforcementIntegrationTest {
     void anUnmodelledResourceAfterAnInstanceStillRequiresPermission() {
         try (Ec2Client admin = ec2Admin()) {
             String first = instance(admin);
-            String vpc = admin.createVpc(r -> r.cidrBlock("10.98.0.0/16")).vpc().vpcId();
+            // Botocore gives no prefix for a transit gateway's id, so CreateTags checks it on "*".
+            String gateway = transitGateway(admin);
+            UserCredentials keys = user(policy(allow(instanceArn(first), null)));
+            try (Ec2Client caller = ec2Caller(keys)) {
+                denied(() -> caller.createTags(r -> r.resources(first, gateway).tags(tag("Owner", "x"))));
+                assertTags(admin, first, List.of());
+                assertEquals(List.of(), gatewayTags(admin, gateway));
+            }
+        }
+    }
+
+    @Test
+    void aVpcIdIsCheckedOnItsOwnArnWithItsOwnTags() {
+        try (Ec2Client admin = ec2Admin()) {
+            String instance = instance(admin);
+            String vpc = admin.createVpc(r -> r.cidrBlock("10.96.0.0/16")).vpc().vpcId();
             cleanup.register(() -> {
                 try (Ec2Client client = ec2Admin()) {
                     client.deleteVpc(r -> r.vpcId(vpc));
                 }
             });
-            UserCredentials keys = user(policy(allow(instanceArn(first), null)));
-            try (Ec2Client caller = ec2Caller(keys)) {
-                denied(() -> caller.createTags(r -> r.resources(first, vpc).tags(tag("Owner", "x"))));
-                assertTags(admin, first, List.of());
-                assertEquals(List.of(), admin.describeVpcs(r -> r.vpcIds(vpc)).vpcs().getFirst().tags());
+            admin.createTags(r -> r.resources(instance).tags(tag("Owner", "instance")));
+            admin.createTags(r -> r.resources(vpc).tags(tag("Owner", "vpc")));
+            // Botocore gives a VPC id's prefix, so the VPC is its own target: the grant on "*" for resources tagged
+            // Owner=vpc reaches it, and the instance's own grant reaches the instance.
+            String statements = allow(instanceArn(instance), null) + "," + allow("*", "vpc");
+            try (Ec2Client caller = ec2Caller(user(policy(statements)))) {
+                caller.createTags(r -> r.resources(instance, vpc).tags(tag("Extra", "changed")));
+                assertTrue(admin.describeVpcs(r -> r.vpcIds(vpc)).vpcs().getFirst().tags()
+                        .contains(tag("Extra", "changed")));
+                admin.createTags(r -> r.resources(vpc).tags(tag("Owner", "other")));
+                denied(() -> caller.deleteTags(r -> r.resources(instance, vpc).tags(tag("Extra", null))));
             }
         }
     }
@@ -206,36 +227,45 @@ class ResourceResolutionEnforcementIntegrationTest {
     void wildcardTagTargetsKeepEveryTargetContext(boolean explicitDeny, boolean wildcardFirst) {
         try (Ec2Client admin = ec2Admin()) {
             String instance = instance(admin);
-            String vpc = admin.createVpc(r -> r.cidrBlock("10.97.0.0/16")).vpc().vpcId();
-            cleanup.register(() -> {
-                try (Ec2Client client = ec2Admin()) {
-                    client.deleteVpc(r -> r.vpcId(vpc));
-                }
-            });
+            // Botocore gives no prefix for a transit gateway's id, so CreateTags checks it on "*".
+            String gateway = transitGateway(admin);
             admin.createTags(r -> r.resources(instance).tags(tag("Owner", "instance")));
-            admin.createTags(r -> r.resources(vpc).tags(tag("Owner", "vpc")));
-            admin.createTags(r -> r.resources(instance, vpc).tags(tag("Extra", "original")));
+            admin.createTags(r -> r.resources(gateway).tags(tag("Owner", "gateway")));
+            admin.createTags(r -> r.resources(instance, gateway).tags(tag("Extra", "original")));
             String statements = explicitDeny ? allow("*", null) + "," + """
                     {"Effect":"Deny","Action":["ec2:CreateTags","ec2:DeleteTags"],"NotResource":"%s",
                      "Condition":{"StringEquals":{"aws:ResourceTag/Owner":"instance"}}}
                     """.formatted(instanceArn(instance))
-                    : allow(instanceArn(instance), null) + "," + allow("*", "vpc");
-            List<String> targets = wildcardFirst ? List.of(vpc, instance) : List.of(instance, vpc);
+                    : allow(instanceArn(instance), null) + "," + allow("*", "gateway");
+            List<String> targets = wildcardFirst ? List.of(gateway, instance) : List.of(instance, gateway);
             try (Ec2Client caller = ec2Caller(user(policy(statements)))) {
                 denied(() -> caller.createTags(r -> r.resources(targets).tags(tag("Extra", "changed"))));
                 denied(() -> caller.deleteTags(r -> r.resources(targets).tags(tag("Extra", null))));
                 assertTrue(admin.describeInstances(r -> r.instanceIds(instance)).reservations().getFirst()
                         .instances().getFirst().tags().contains(tag("Extra", "original")));
-                assertTrue(admin.describeVpcs(r -> r.vpcIds(vpc)).vpcs().getFirst().tags()
-                        .contains(tag("Extra", "original")));
+                assertTrue(gatewayTags(admin, gateway).contains(tag("Extra", "original")));
                 // Once every context satisfies the wildcard policy, the same batch can proceed.
-                admin.createTags(r -> r.resources(instance).tags(tag("Owner", "vpc")));
+                admin.createTags(r -> r.resources(instance).tags(tag("Owner", "gateway")));
                 caller.createTags(r -> r.resources(targets).tags(tag("Extra", "changed")));
                 caller.deleteTags(r -> r.resources(targets).tags(tag("Extra", null)));
-                assertTags(admin, instance, List.of(tag("Owner", "vpc")));
-                assertEquals(List.of(tag("Owner", "vpc")), admin.describeVpcs(r -> r.vpcIds(vpc)).vpcs().getFirst().tags());
+                assertTags(admin, instance, List.of(tag("Owner", "gateway")));
+                assertEquals(List.of(tag("Owner", "gateway")), gatewayTags(admin, gateway));
             }
         }
+    }
+
+    private String transitGateway(Ec2Client admin) {
+        String gateway = admin.createTransitGateway(r -> {}).transitGateway().transitGatewayId();
+        cleanup.register(() -> {
+            try (Ec2Client client = ec2Admin()) {
+                client.deleteTransitGateway(r -> r.transitGatewayId(gateway));
+            }
+        });
+        return gateway;
+    }
+
+    private static List<Tag> gatewayTags(Ec2Client admin, String gateway) {
+        return admin.describeTransitGateways(r -> r.transitGatewayIds(gateway)).transitGateways().getFirst().tags();
     }
 
     @ParameterizedTest

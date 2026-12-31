@@ -64,9 +64,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 COPY_PAGE = "https://docs.aws.amazon.com/codeartifact/latest/ug/copy-package.html"
 POLICIES_PAGE = "https://docs.aws.amazon.com/codeartifact/latest/ug/repo-policies.html"
@@ -239,12 +240,6 @@ def build(copy_page: str, policies_page: str, reference_page: str) -> dict:
         "publishPermissions": read_publish_permissions(policies_page),
         "permissionsReference": read_permissions_reference(reference_page),
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def fetch_all(fetch=fetch_url) -> tuple[str, str, str]:

@@ -1,0 +1,16 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "job-runtime.sagemaker", "signingName": "sagemaker"},
+ "operations": {
+  "completeRollout": {"method": "POST", "uri": "/complete-rollout", "input": "CompleteRolloutRequest"},
+  "sample": {"method": "POST", "uri": "/sample", "input": "SampleRequest"},
+  "sampleWithResponseStream": {"method": "POST", "uri": "/sample-with-response-stream", "input": "SampleWithResponseStreamRequest"},
+  "updateReward": {"method": "POST", "uri": "/update-reward", "input": "UpdateRewardRequest"}
+ },
+ "shapes": {
+  "CompleteRolloutRequest": {"type": "structure", "members": {"JobArn": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Job-Arn"}, "TrajectoryId": {"shape": "string"}, "Status": {"shape": "string"}, "ClientToken": {"shape": "string"}}},
+  "DoubleList": {"type": "list", "member": "double"},
+  "SampleRequest": {"type": "structure", "members": {"JobArn": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Job-Arn"}, "TrajectoryId": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Trajectory-Id"}, "Body": {"shape": "blob"}}, "payload": "Body"},
+  "SampleWithResponseStreamRequest": {"type": "structure", "members": {"JobArn": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Job-Arn"}, "TrajectoryId": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Trajectory-Id"}, "Body": {"shape": "blob"}}, "payload": "Body"},
+  "UpdateRewardRequest": {"type": "structure", "members": {"JobArn": {"shape": "string", "location": "header", "locationName": "X-Amzn-SageMaker-Job-Arn"}, "TrajectoryId": {"shape": "string"}, "Rewards": {"shape": "DoubleList"}, "ClientToken": {"shape": "string"}}}
+ }
+}

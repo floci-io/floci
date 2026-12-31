@@ -1,15 +1,18 @@
 package io.floci.aws.services.signer;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.signer.model.SigningJob;
 import io.floci.aws.services.signer.model.SigningProfile;
 import io.floci.core.lifecycle.Resettable;
@@ -21,8 +24,11 @@ import tools.jackson.databind.JsonNode;
 
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,13 +43,13 @@ import java.util.regex.Pattern;
  *
  * <p>Signing profiles and jobs are metadata. Floci keeps the platform, the certificate a profile
  * signs with, the overrides and the S3 source and destination a job names, so SDK calls and
- * infrastructure-as-code round-trip, but no cryptographic signature is produced. A job started here
- * therefore ends as {@code Failed} with a {@code statusReason} saying so, and carries no
- * {@code signedObject}: nothing that has not been signed is reported as signed. Setting
- * {@code floci.services.signer.mock-signing-jobs=true} (or
- * {@code FLOCI_SERVICES_SIGNER_MOCK_SIGNING_JOBS}) opts into the other behaviour, where the job ends
- * {@code Succeeded} with the destination recorded as its signed object and no object is written to
- * S3. Both are documented on the service page and asserted by the service tests.
+ * infrastructure-as-code round-trip, but no S3 object is signed; only {@code SignPayload} produces a
+ * signature ({@link NotationSigner}). A job started by {@code StartSigningJob} therefore ends as {@code Failed} with a
+ * {@code statusReason} saying so, and carries no {@code signedObject}: nothing that has not been signed is reported as
+ * signed. Setting {@code floci.services.signer.mock-signing-jobs=true} (or {@code
+ * FLOCI_SERVICES_SIGNER_MOCK_SIGNING_JOBS}) opts into the other behaviour, where the job ends {@code Succeeded} with
+ * the destination recorded as its signed object and no object is written to S3. Both are documented on the service page
+ * and asserted by the service tests.
  */
 @ApplicationScoped
 public class SignerService implements Resettable, TagHandler, StoredResourceArns {
@@ -61,20 +67,22 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
     private static final Pattern CERTIFICATE_ARN = Pattern.compile(
             "arn:" + AwsArnUtils.PARTITION_REGEX + ":acm:[a-z0-9-]+:[0-9]+:certificate/.+");
 
+    private static final Pattern PLATFORM_ID = Pattern.compile("^[a-zA-Z0-9_-]+$");
+    private static final Pattern PROFILE_VERSION_RESOURCE = Pattern.compile("/signing-profiles/[^/]+/[^/]+");
+    private static final Pattern JOB_ARN_RESOURCE = Pattern.compile("/signing-jobs/[^/]+");
+    /** The digits of two hashes, of a certificate and of its issuer. */
+    private static final Pattern CERTIFICATE_HASH = Pattern.compile("[0-9a-fA-F]{128,256}");
+    private static final int MIN_ARN_LENGTH = 20;
+    private static final int MAX_ARN_LENGTH = 2048;
+    private static final int MAX_CERTIFICATE_HASHES = 5;
+    private static final int MAX_PAYLOAD_BYTES = 4096;
+
     private static final Set<String> VALIDITY_TYPES = Set.of("DAYS", "MONTHS", "YEARS");
     private static final Map<String, Integer> MAX_VALIDITY =
             Map.of("DAYS", 4105, "MONTHS", 135, "YEARS", 11);
     private static final Set<String> PROFILE_STATUSES = Set.of("Active", "Canceled", "Revoked");
     private static final Set<String> JOB_STATUSES = Set.of("InProgress", "Failed", "Succeeded");
     private static final Set<String> CATEGORIES = Set.of("AWSIoT", "AWSLambda", "Notation-OCI");
-    /**
-     * The actions AWS lets a profile permission name. {@code signer:SignPayload} is grantable even
-     * though the operation itself is not served: a policy that allows signing a payload is valid,
-     * and refusing the grant would break templates that provision it.
-     */
-    private static final Set<String> PROFILE_PERMISSION_ACTIONS = Set.of("signer:StartSigningJob",
-            "signer:SignPayload", "signer:GetSigningProfile", "signer:RevokeSignature");
-
     private static final int MAX_TAGS = 50;
     /** botocore caps both list operations' {@code maxResults} at 25, which is also their page size. */
     private static final int MAX_PAGE_SIZE = 25;
@@ -84,27 +92,25 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
     private final AccountAwareStorageBackend<SigningProfile> profiles;
     private final AccountAwareStorageBackend<SigningJob> jobs;
     private final boolean mockSigningJobs;
+    private final NotationSigner notationSigner;
     private final SecureRandom random = new SecureRandom();
 
     @Inject
-    public SignerService(StorageFactory storageFactory, EmulatorConfig config) {
+    public SignerService(StorageFactory storageFactory, EmulatorConfig config, NotationSigner notationSigner) {
         this(storageFactory.create(SERVICE, "signer-signing-profiles.json",
                         new TypeReference<Map<String, SigningProfile>>() {}),
                 storageFactory.create(SERVICE, "signer-signing-jobs.json",
                         new TypeReference<Map<String, SigningJob>>() {}),
-                config.services().signer().mockSigningJobs());
+                config.services().signer().mockSigningJobs(), notationSigner);
     }
 
     SignerService(AccountAwareStorageBackend<SigningProfile> profiles,
-                  AccountAwareStorageBackend<SigningJob> jobs) {
-        this(profiles, jobs, false);
-    }
-
-    SignerService(AccountAwareStorageBackend<SigningProfile> profiles,
-                  AccountAwareStorageBackend<SigningJob> jobs, boolean mockSigningJobs) {
+                  AccountAwareStorageBackend<SigningJob> jobs, boolean mockSigningJobs,
+                  NotationSigner notationSigner) {
         this.profiles = profiles;
         this.jobs = jobs;
         this.mockSigningJobs = mockSigningJobs;
+        this.notationSigner = notationSigner;
     }
 
     /** A page of results, with the token a caller passes back to continue. */
@@ -165,6 +171,12 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         String arn = AwsArnUtils.Arn.of(SERVICE, region, accountId, PROFILE_RESOURCE + profileName)
                 .toString();
         String version = newProfileVersion();
+        if (profile.getRevocationEffectiveFrom() != null) {
+            // Signatures of the version this replaces stay revoked.
+            Map<String, Long> revoked = new LinkedHashMap<>(profile.getRevokedVersions());
+            revoked.put(profile.getProfileVersion(), profile.getRevocationEffectiveFrom());
+            profile.setRevokedVersions(revoked);
+        }
         profile.setArn(arn);
         profile.setPlatformId(platform.platformId());
         profile.setPlatformDisplayName(platform.displayName());
@@ -319,9 +331,9 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         requireObject(request, "Request payload");
         SigningProfile profile = requireProfile(profileName, region);
         String action = requiredText(request, "action");
-        if (!PROFILE_PERMISSION_ACTIONS.contains(action)) {
-            throw validation("action " + action + " is not one of " + PROFILE_PERMISSION_ACTIONS
-                    + ".");
+        List<String> grantable = IamAuthorizedActions.resourcePolicyActions("signer", "signing-profile");
+        if (!grantable.contains(action)) {
+            throw validation("action " + action + " is not one of " + grantable + ".");
         }
         String principal = requiredText(request, "principal");
         String statementId = requiredText(request, "statementId");
@@ -408,22 +420,9 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         String destinationBucket = requiredText(destinationS3, "bucketName");
         String destinationPrefix = optionalText(destinationS3, "prefix");
 
-        String jobId = UUID.randomUUID().toString();
-        long now = Instant.now().getEpochSecond();
-        String accountId = jobs.accountId();
-        SigningJob job = new SigningJob();
-        job.setJobId(jobId);
+        SigningJob job = newJob(profile, region);
+        String jobId = job.getJobId();
         job.setClientRequestToken(clientRequestToken);
-        job.setJobArn(AwsArnUtils.Arn.of(SERVICE, region, accountId, JOB_RESOURCE + jobId).toString());
-        job.setProfileName(profileName);
-        job.setProfileVersion(profile.getProfileVersion());
-        job.setPlatformId(profile.getPlatformId());
-        job.setPlatformDisplayName(profile.getPlatformDisplayName());
-        job.setCreatedAt(now);
-        job.setCompletedAt(now);
-        job.setRequestedBy(accountId);
-        job.setJobOwner(accountId);
-        job.setJobInvoker(accountId);
         job.setSourceBucketName(sourceBucket);
         job.setSourceKey(sourceKey);
         job.setSourceVersion(sourceVersion);
@@ -434,7 +433,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
             job.setSignedObjectBucketName(destinationBucket);
             job.setSignedObjectKey(signedObjectKey(destinationPrefix, sourceKey));
             job.setSignatureExpiresAt(
-                    signatureExpiresAt(profile, platformOf(profile.getPlatformId()), now));
+                    signatureExpiresAt(profile, platformOf(profile.getPlatformId()), job.getCreatedAt()));
             LOG.debugv("Recorded signing job {0} for profile {1} as succeeded, as configured",
                     jobId, profileName);
         } else {
@@ -452,6 +451,72 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         }
         jobs.put(storageKey(region, jobId), job);
         return job;
+    }
+
+    /** A job of the caller's, completed as it is created. */
+    private SigningJob newJob(SigningProfile profile, String region) {
+        String jobId = UUID.randomUUID().toString();
+        long now = Instant.now().getEpochSecond();
+        String accountId = jobs.accountId();
+        SigningJob job = new SigningJob();
+        job.setJobId(jobId);
+        job.setJobArn(AwsArnUtils.Arn.of(SERVICE, region, accountId, JOB_RESOURCE + jobId).toString());
+        job.setProfileName(profile.getProfileName());
+        job.setProfileVersion(profile.getProfileVersion());
+        job.setPlatformId(profile.getPlatformId());
+        job.setPlatformDisplayName(profile.getPlatformDisplayName());
+        job.setCreatedAt(now);
+        job.setCompletedAt(now);
+        job.setRequestedBy(accountId);
+        job.setJobOwner(accountId);
+        job.setJobInvoker(accountId);
+        return job;
+    }
+
+    /** A payload's signature, with the job that signed it and the attributes answered next to it. */
+    public record SignedPayload(SigningJob job, Map<String, String> metadata, byte[] signature) {
+    }
+
+    /** Signs a payload at once, which AWS does on the Notation platform only. */
+    public SignedPayload signPayload(JsonNode request, String region) {
+        requireObject(request, "Request payload");
+        String profileName = requiredText(request, "profileName");
+        validateProfileName(profileName);
+        byte[] payload = payloadOf(request);
+        String format = requiredText(request, "payloadFormat");
+        if (!NotationSigner.PAYLOAD_FORMAT.equals(format)) {
+            throw validation("payloadFormat " + format + " is not " + NotationSigner.PAYLOAD_FORMAT + ".");
+        }
+        SigningProfile profile = requireProfile(profileName,
+                ownerAccount("profileOwner", optionalText(request, "profileOwner")), region);
+        if (!"Active".equals(profile.getStatus())) {
+            throw validation("Signing profile with name: " + profileName + " is in state " + profile.getStatus());
+        }
+        SignerPlatforms.Platform platform = platformOf(profile.getPlatformId());
+        if (!SignerPlatforms.NOTATION_OCI.equals(platform)) {
+            throw validation("Signing platform " + platform.platformId() + " does not sign payloads.");
+        }
+        FlociCertificateAuthority root = notationSigner.authority();
+        SigningJob job = newJob(profile, region);
+        job.setStatus("Succeeded");
+        job.setStatusReason("Completed signing.");
+        job.setSignatureExpiresAt(signatureExpiresAt(profile, platform, job.getCreatedAt()));
+        byte[] signature = notationSigner.sign(payload, profile, job, root);
+        jobs.put(storageKey(region, job.getJobId()), job);
+        return new SignedPayload(job, NotationSigner.metadata(profile, job), signature);
+    }
+
+    private static byte[] payloadOf(JsonNode request) {
+        byte[] payload;
+        try {
+            payload = Base64.getDecoder().decode(JsonNodes.asText(request.path("payload"), ""));
+        } catch (IllegalArgumentException e) {
+            throw validation("payload is not Base64-encoded.");
+        }
+        if (payload.length < 1 || payload.length > MAX_PAYLOAD_BYTES) {
+            throw validation("Payload does not meet size requirements: [1B - " + MAX_PAYLOAD_BYTES + "B]");
+        }
+        return payload;
     }
 
     public SigningJob describeSigningJob(String jobId, String region) {
@@ -508,12 +573,92 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
     }
 
     /**
-     * The revocation status of the signatures a caller asks about. Every signature a Floci job
-     * records is one Floci did not produce, so nothing this service issued can be revoked: the
-     * answer is always an empty list, which is what AWS answers for signatures it cannot match.
+     * Those of the job and the profile version that are revoked for a signature of that time: a job whenever it was
+     * revoked, a profile version from the time its revocation takes effect. One that does not exist is not revoked,
+     * and neither is a certificate, as nothing revokes one.
      */
-    public List<String> getRevocationStatus() {
-        return List.of();
+    public List<String> getRevocationStatus(String signatureTimestamp, String platformId, String profileVersionArn,
+                                            String jobArn, List<String> certificateHashes) {
+        List<String> violations = new ArrayList<>();
+        checkArnLength("jobArn", jobArn, violations);
+        checkArnLength("profileVersionArn", profileVersionArn, violations);
+        if (platformId == null) {
+            violations.add(SmithyValidationErrors.notNull("platformId"));
+        } else if (!PLATFORM_ID.matcher(platformId).matches()) {
+            violations.add(SmithyValidationErrors.pattern("platformId", platformId, PLATFORM_ID.pattern()));
+        }
+        if (signatureTimestamp == null) {
+            violations.add(SmithyValidationErrors.notNull("signatureTimestamp"));
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
+        if (SignerPlatforms.find(platformId).isEmpty()) {
+            throw validation("Invalid platformId: " + platformId);
+        }
+        if (certificateHashes == null || certificateHashes.isEmpty()) {
+            throw validation("certificateHashes must not be null or empty");
+        }
+        if (certificateHashes.size() > MAX_CERTIFICATE_HASHES) {
+            throw validation("certificateHashes must not contain more than " + MAX_CERTIFICATE_HASHES + " hashes");
+        }
+        for (String hash : certificateHashes) {
+            if (!CERTIFICATE_HASH.matcher(hash).matches()) {
+                throw validation("Certificate hash " + hash
+                        + " must be hexadecimal and between 128 and 256 bits long");
+            }
+        }
+        AwsArnUtils.Arn profileArn = signerArn("profileVersionArn", profileVersionArn, PROFILE_VERSION_RESOURCE);
+        AwsArnUtils.Arn job = signerArn("jobArn", jobArn, JOB_ARN_RESOURCE);
+        Instant signedAt = timestamp(signatureTimestamp);
+        if (signedAt.isAfter(Instant.now())) {
+            throw validation("Invalid signatureTimestamp: " + signedAt + " must be earlier than present time");
+        }
+
+        List<String> revoked = new ArrayList<>();
+        String[] profile = profileArn.resource().substring(PROFILE_RESOURCE.length()).split("/");
+        if (AccountAwareStorageBackend.readInAccount(profiles, profileArn.accountId(),
+                        storageKey(profileArn.region(), profile[0]))
+                .map(stored -> revokedFrom(stored, profile[1]))
+                .filter(from -> signedAt.getEpochSecond() >= from).isPresent()) {
+            revoked.add(profileVersionArn);
+        }
+        if (AccountAwareStorageBackend.readInAccount(jobs, job.accountId(),
+                        storageKey(job.region(), job.resource().substring(JOB_RESOURCE.length())))
+                .filter(SigningJob::isRevoked).isPresent()) {
+            revoked.add(jobArn);
+        }
+        return revoked;
+    }
+
+    /** When the revocation of a profile's version takes effect, null when it is not revoked. */
+    private static Long revokedFrom(SigningProfile profile, String version) {
+        return version.equals(profile.getProfileVersion())
+                ? profile.getRevocationEffectiveFrom() : profile.getRevokedVersions().get(version);
+    }
+
+    private static void checkArnLength(String member, String arn, List<String> violations) {
+        if (arn == null) {
+            violations.add(SmithyValidationErrors.notNull(member));
+        } else if (arn.length() < MIN_ARN_LENGTH || arn.length() > MAX_ARN_LENGTH) {
+            violations.add(SmithyValidationErrors.lengthOutOfRange(member, arn, MIN_ARN_LENGTH, MAX_ARN_LENGTH));
+        }
+    }
+
+    private static AwsArnUtils.Arn signerArn(String member, String arn, Pattern resource) {
+        if (!AwsArnUtils.isArnFor(arn, SERVICE)
+                || !resource.matcher(AwsArnUtils.parse(arn).resource()).matches()) {
+            throw validation("Invalid " + member + ": " + arn);
+        }
+        return AwsArnUtils.parse(arn);
+    }
+
+    private static Instant timestamp(String value) {
+        try {
+            return Instant.parse(value);
+        } catch (DateTimeParseException e) {
+            throw validation("Invalid signatureTimestamp: " + value);
+        }
     }
 
     // -------------------------------------------------------------- platforms
@@ -840,7 +985,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         }
         return switch (type) {
             case "DAYS" -> epochSeconds(created.plus(value, ChronoUnit.DAYS));
-            case "MONTHS" -> epochSeconds(created.plus(value * 30L, ChronoUnit.DAYS));
+            case "MONTHS" -> epochSeconds(created.atOffset(ZoneOffset.UTC).plusMonths(value).toInstant());
             case "YEARS" -> epochSeconds(created.plus(value * 365L, ChronoUnit.DAYS));
             default -> null;
         };

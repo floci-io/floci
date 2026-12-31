@@ -3,11 +3,14 @@ package io.floci.aws.services.lambdaweb;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.auth.SigV4HttpRequestAuthenticator;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
@@ -52,7 +55,7 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_
 @ApplicationScoped
 public class LambdaWebIamAuth {
 
-    private static final String ACTION = "lambda:InvokeWebFunctionEndpoint";
+    private static final String ACTION = IamAuthorizedActions.clientAction("lambda", "webFunctionEndpoint");
     private static final Logger LOG = Logger.getLogger(LambdaWebIamAuth.class);
     private static final String SERVICE = "lambda";
     private static final String CLOUDFRONT_SOURCE_ARN = "lambda-web-cloudfront-source-arn";
@@ -236,9 +239,10 @@ public class LambdaWebIamAuth {
     }
 
     private static Map<String, List<String>> resourceContext(WebFunctionTarget target) {
-        Map<String, List<String>> context = new HashMap<>();
-        context.put("lambda:Resource/WebFunctionAuthType", List.of(target.endpoint().authType));
-        target.function().tags.forEach((key, value) -> context.put("aws:ResourceTag/" + key, List.of(value)));
+        Map<String, List<String>> context = new HashMap<>(
+                IamConditionContextResolver.storedContext(ACTION, target.endpoint()));
+        String resourceTag = IamGlobalConditionKeys.tagKeyPrefix(ValueSource.RESOURCE_TAG);
+        target.function().tags.forEach((key, value) -> context.put(resourceTag + key, List.of(value)));
         return context;
     }
 

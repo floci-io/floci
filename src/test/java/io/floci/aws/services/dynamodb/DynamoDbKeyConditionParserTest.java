@@ -22,42 +22,42 @@ class DynamoDbKeyConditionParserTest {
 
     @Test
     void resolvesSimplePartitionKeyEquality() {
-        assertEquals("USER_alice", DynamoDbKeyConditionParser.partitionKeyEqualityValue(
+        assertEquals(json("{\"S\":\"USER_alice\"}"), DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                 "pk = :v", null, json("{\":v\":{\"S\":\"USER_alice\"}}"), "pk"));
     }
 
     @Test
     void resolvesPartitionKeyEqualityAlongsideASortKeyCondition() {
-        assertEquals("USER_alice", DynamoDbKeyConditionParser.partitionKeyEqualityValue(
+        assertEquals(json("{\"S\":\"USER_alice\"}"), DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                 "pk = :v AND sk > :s", null,
                 json("{\":v\":{\"S\":\"USER_alice\"},\":s\":{\"S\":\"2020\"}}"), "pk"));
     }
 
     @Test
     void resolvesPartitionKeyEqualityInsideAGroupedCondition() {
-        assertEquals("USER_alice", DynamoDbKeyConditionParser.partitionKeyEqualityValue(
+        assertEquals(json("{\"S\":\"USER_alice\"}"), DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                 "(h1 = :a AND h2 = :b) AND r1 = :c", null,
                 json("{\":a\":{\"S\":\"USER_alice\"},\":b\":{\"S\":\"x\"},\":c\":{\"S\":\"y\"}}"), "h1"));
     }
 
     @Test
     void resolvesAnAliasedPartitionKeyThroughExpressionAttributeNames() {
-        assertEquals("USER_alice", DynamoDbKeyConditionParser.partitionKeyEqualityValue(
+        assertEquals(json("{\"S\":\"USER_alice\"}"), DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                 "#p = :v", json("{\"#p\":\"pk\"}"),
                 json("{\":v\":{\"S\":\"USER_alice\"}}"), "pk"));
     }
 
     @Test
     void resolvesNumericAndBinaryPartitionKeys() {
-        assertEquals("42", DynamoDbKeyConditionParser.partitionKeyEqualityValue(
+        assertEquals(json("{\"N\":\"42\"}"), DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                 "pk = :v", null, json("{\":v\":{\"N\":\"42\"}}"), "pk"));
-        assertEquals("YWJj", DynamoDbKeyConditionParser.partitionKeyEqualityValue(
+        assertEquals(json("{\"B\":\"YWJj\"}"), DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                 "pk = :v", null, json("{\":v\":{\"B\":\"YWJj\"}}"), "pk"));
     }
 
     @Test
     void returnsNullWhenThePartitionKeyIsNotPinnedByEquality() {
-        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityValue(
+        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                 "sk > :s", null, json("{\":s\":{\"S\":\"2020\"}}"), "pk"));
     }
 
@@ -65,29 +65,29 @@ class DynamoDbKeyConditionParserTest {
     void returnsNullForABeginsWithConditionOnThePartitionKey() {
         // begins_with is a valid sort-key condition but never an equality; treating it as
         // one would pin the leading key to a prefix and wrongly allow a whole partition range.
-        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityValue(
+        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                 "begins_with(pk, :v)", null, json("{\":v\":{\"S\":\"USER_\"}}"), "pk"));
     }
 
     @Test
     void returnsNullWhenThePartitionKeyEqualityIsUnderAnOr() {
         // A top-level OR means the request is not constrained to a single partition value.
-        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityValue(
+        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                 "pk = :a OR pk = :b", null,
                 json("{\":a\":{\"S\":\"USER_alice\"},\":b\":{\"S\":\"USER_bob\"}}"), "pk"));
     }
 
     @Test
     void returnsNullOnUnparseableOrMissingInput() {
-        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityValue(
+        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                 "pk = = :v", null, json("{\":v\":{\"S\":\"x\"}}"), "pk"));
-        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityValue(
+        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                 null, null, json("{}"), "pk"));
-        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityValue(
+        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                 "pk = :v", null, null, "pk"));
-        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityValue(
+        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                 "pk = :v", null, json("{\":other\":{\"S\":\"x\"}}"), "pk"));
-        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityValue(
+        assertNull(DynamoDbKeyConditionParser.partitionKeyEqualityAttribute(
                 "pk = :v", null, json("{\":v\":{\"S\":\"x\"}}"), null));
     }
 }

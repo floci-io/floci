@@ -39,4 +39,15 @@ public record RequestTagChecks(List<Map<String, List<String>>> own, List<Tagging
                     checks);
         });
     }
+
+    /**
+     * The checks for {@code operation} when its tags arrive as a {@code tags} map rather than in {@code header} (a
+     * browser POST's {@code tagging} form field, which stands for the header of PutObject): the map is served as that
+     * header's query string, so the tags are read as the operation's own request reads them. Empty when the table
+     * gives the operation no tags in that header.
+     */
+    public static Optional<RequestTagChecks> ofTagSet(String operation, String header, Map<String, String> tags) {
+        String encoded = UrlEncodedTags.encode(tags);
+        return of(operation, name -> header.equals(name) ? encoded : null, Map.of(), null);
+    }
 }

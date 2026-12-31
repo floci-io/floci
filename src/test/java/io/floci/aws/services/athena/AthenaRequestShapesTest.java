@@ -27,7 +27,8 @@ class AthenaRequestShapesTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"CreateNamedQuery", "GetNamedQuery", "BatchGetNamedQuery", "UpdateNamedQuery",
-            "DeleteNamedQuery", "GetWorkGroup", "GetDataCatalog", "ListDatabases", "GetTableMetadata"})
+            "DeleteNamedQuery", "GetWorkGroup", "GetDataCatalog", "ListDatabases", "GetDatabase",
+            "GetTableMetadata"})
     void modelRequiredFieldsAreEnforced(String operation) throws Exception {
         refusal(operation, "{}");
     }
@@ -39,6 +40,9 @@ class AthenaRequestShapesTest {
             "ListNamedQueries|{\"NextToken\":false}",
             "ListNamedQueries|{\"WorkGroup\":\"bad group\"}",
             "GetNamedQuery|{\"NamedQueryId\":\"has space\"}",
+            "GetDatabase|{\"CatalogName\":\"absent\\ncatalog\",\"DatabaseName\":\"db\"}",
+            "GetDatabase|{\"CatalogName\":\"\",\"DatabaseName\":\"db\"}",
+            "GetDatabase|{\"CatalogName\":\"catalog\",\"DatabaseName\":\"db\",\"WorkGroup\":\"bad group\"}",
             "BatchGetNamedQuery|{\"NamedQueryIds\":[]}",
             "BatchGetNamedQuery|{\"NamedQueryIds\":[null]}",
             "CreateWorkGroup|{\"Name\":\"team\",\"Configuration\":{\"EnforceWorkGroupConfiguration\":1}}",

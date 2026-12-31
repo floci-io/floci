@@ -21,9 +21,8 @@ class NetworkFirewallStoredTagsTest {
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final AccountAwareStorageBackend<ObjectNode> firewalls = AccountAwareStorageBackend.inMemory(ACCOUNT);
-    private final NetworkFirewallService service = new NetworkFirewallService(mapper,
-            AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT), firewalls,
-            AccountAwareStorageBackend.inMemory(ACCOUNT));
+    private final NetworkFirewallService service = NetworkFirewallTestServices.over(mapper, firewalls,
+            () -> AccountAwareStorageBackend.inMemory(ACCOUNT));
 
     /**
      * A stateless or stateful rule group, a firewall policy or a firewall answers the tags Network Firewall keeps on

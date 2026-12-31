@@ -1,30 +1,32 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PlannedResources;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Tag;
-import io.floci.aws.services.ec2.model.VpcPeeringConnection;
-import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.context.ContextNotActiveException;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
- * Resolves EC2 names, attachments, and IAM instance profile and network ACL associations, the VPC a request reaches
- * through the peering connection it names, and reads the tags of the resource an ARN names.
+ * Resolves EC2 names, attachments, and IAM instance profile and network ACL associations, the resource a record it
+ * holds gives in the member the request-resources table names, and reads the tags of the resource an ARN names.
  */
 @ApplicationScoped
 public class Ec2StoredResourceArns implements StoredResourceArns {
@@ -33,11 +35,21 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
 
     private final Ec2Service ec2;
     private final RegionResolver regionResolver;
+    private final Instance<Ec2QueryHandler> queryHandler;
+    private final Instance<Ec2LaunchTemplateSelections> selections;
+
+    /** Reads what EC2 holds, and asks no handler what a request makes ({@link #planned}). */
+    public Ec2StoredResourceArns(Ec2Service ec2, RegionResolver regionResolver) {
+        this(ec2, regionResolver, null, null);
+    }
 
     @Inject
-    public Ec2StoredResourceArns(Ec2Service ec2, RegionResolver regionResolver) {
+    public Ec2StoredResourceArns(Ec2Service ec2, RegionResolver regionResolver, Instance<Ec2QueryHandler> queryHandler,
+                                 Instance<Ec2LaunchTemplateSelections> selections) {
         this.ec2 = ec2;
         this.regionResolver = regionResolver;
+        this.queryHandler = queryHandler;
+        this.selections = selections;
     }
 
     @Override
@@ -58,34 +70,66 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         }
         String account = arn.accountId().isEmpty() ? regionResolver.getAccountId() : arn.accountId();
         String region = arn.region().isEmpty() ? regionResolver.getRegion() : arn.region();
+        String id = parts[1];
+        if ("key-pair".equals(parts[0])) {
+            // A key pair's ARN names it by its name; its tags are kept under its id.
+            Optional<String> keyPairId = ec2.keyPairId(account, region, id);
+            if (keyPairId.isEmpty()) {
+                return Map.of();
+            }
+            id = keyPairId.get();
+        }
         Map<String, String> tags = new LinkedHashMap<>();
-        for (Tag tag : ec2.resourceTags(account, region, parts[1])) {
+        for (Tag tag : ec2.resourceTags(account, region, id)) {
             tags.put(tag.getKey(), tag.getValue() == null ? "" : tag.getValue());
         }
         return tags;
     }
 
     /**
-     * The VPC an AcceptVpcPeeringConnection request acts on through the peering connection it names
-     * ({@code VpcPeeringConnectionId}): the connection's accepter VPC, in its own Region and account, which the VPC
-     * Peering Guide's policy granting acceptance "if the VPC has the tag Purpose=Peering" reads, on {@code vpc/*} in
-     * the accepting account. None for a connection the caller does not see from the Region, which the handler refuses,
-     * and for another member.
+     * The ARN of the resource the caller's record named by {@code value} gives in its {@code described} member, filled
+     * by the structure key the request-resources table reads from that member of an EC2 type's record (a peering
+     * connection's {@code AccepterVpcInfo}, by {@code ec2:AccepterVpc}: the accepter VPC, in its own Region and
+     * account), as EC2 holds the record of that type for the caller ({@link Ec2Service#heldResources}, a read that
+     * writes nothing). Empty when no type's key reads that member, the caller holds no such record, as for a
+     * connection the caller does not see from the Region, which the handler refuses, or the structure leaves out a
+     * field the ARN needs.
      */
     @Override
-    public List<String> through(String member, String value, String region) {
-        if (!"VpcPeeringConnectionId".equals(member)) {
-            return List.of();
+    public Optional<String> described(String member, String value, String described, JsonNode request,
+                                      String region) {
+        return RequestResources.describedArn(namespace(), described,
+                type -> ec2.heldResources(region, type, List.of(value)).get(value), region, ec2.callerAccountId(),
+                regionResolver::partitionForRegion);
+    }
+
+    /**
+     * What EC2 holds for the caller under the id the ARN {@code resource} names, in the ARN's Region, the caller's
+     * where it names none, as its handlers find it ({@link Ec2Service#heldResources}, a read that writes nothing): the
+     * record the request-resources table reads the keys of its type from. The type is the one whose generated ARN
+     * format the ARN fits, and the id the one variable of that format past its partition, Region and account. Empty
+     * for an ARN of another account, whose resources the caller's handlers do not find, an id left open, an ARN of no
+     * type, or a resource EC2 holds no record of.
+     */
+    @Override
+    public Optional<Object> heldRecord(String resource) {
+        if (!AwsArnUtils.isArn(resource) || resource.contains("*") || resource.contains("?")) {
+            return Optional.empty();
         }
-        Object held = ec2.heldResources(region, "vpc-peering-connection", List.of(value)).get(value);
-        VpcPeeringConnectionVpcInfo accepter = held instanceof VpcPeeringConnection pcx
-                ? pcx.getAccepterVpcInfo() : null;
-        if (accepter == null || !isSet(accepter.getVpcId()) || !isSet(accepter.getOwnerId())
-                || !isSet(accepter.getRegion())) {
-            return List.of();
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+        String type = IamConditionContextResolver.resourceType(namespace(), resource);
+        Optional<String> id = type == null ? Optional.empty() : RequestResources.idOf(namespace(), type, resource);
+        if (id.isEmpty() || !arn.accountId().isEmpty() && !arn.accountId().equals(regionResolver.getAccountId())) {
+            return Optional.empty();
         }
-        return List.of(AwsArnUtils.Arn.of("ec2", accepter.getRegion(), accepter.getOwnerId(),
-                "vpc/" + accepter.getVpcId()).toString());
+        String region = arn.region().isEmpty() ? regionResolver.getRegion() : arn.region();
+        return Optional.ofNullable(ec2.heldResources(region, type, List.of(id.get())).get(id.get()));
+    }
+
+    /** The account holding EC2's resource of {@code type} under {@code id} ({@link Ec2Service#heldAccount}). */
+    @Override
+    public Optional<String> heldAccount(String type, String id, String region) {
+        return ec2.heldAccount(region, type, id);
     }
 
     @Override
@@ -133,158 +177,33 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * The launches of a CreateFleet request ({@link Ec2LaunchTemplateInputs#fleetConfigs}), one for each override of
-     * each config, or for a config giving none, each from the version of the launch template its config names, with
-     * what it takes from that version's data ({@link Ec2LaunchTemplateInputs#fleetTaken}), as the fleet applies them.
-     * A config naming no template the caller holds is left out.
+     * What a request makes and uses, as EC2's handler says while serving it as a dry run
+     * ({@link Ec2QueryHandler#handle} of the action the request names, with its own parameters and {@code DryRun}),
+     * once for the request: each record it would store and each it holds that it would use, and each launch a fleet
+     * makes from a launch template it names ({@link PlannedResources}). The dry run checks everything the request is
+     * refused for and stores nothing, and it pins what the request then takes (the subnet a launch naming none is
+     * placed in, the version of a launch template, the EBS defaults its volumes get), so the request makes what its
+     * authorization read. Nothing for a request of another action than {@code operation}, which is no check of what
+     * it makes.
      */
     @Override
-    public List<StoredResourceArns.Launch> launches(String operation, String type, Map<String, String> request,
-                                                   String region) {
-        if (!"ec2:CreateFleet".equals(operation) || !"launch-template".equals(type)) {
-            return List.of();
+    public PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
+        String action = request.get("Action");
+        if (queryHandler == null || action == null
+                || !operation.substring(operation.indexOf(':') + 1).equals(action)) {
+            return PlannedResources.Plan.NONE;
         }
-        MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
-        request.forEach(sent::putSingle);
-        List<StoredResourceArns.Launch> launches = new ArrayList<>();
-        for (Ec2LaunchTemplateInputs.FleetConfig config : Ec2LaunchTemplateInputs.fleetConfigs(sent)) {
-            Optional<LaunchTemplateData> data = ec2.heldLaunchTemplateData(region, config.launchTemplateId(),
-                    config.launchTemplateName(), config.version());
-            if (data.isEmpty()) {
-                continue;
-            }
-            Map<String, String> names = new LinkedHashMap<>();
-            putIfSent(names, "LaunchTemplateId", config.launchTemplateId());
-            putIfSent(names, "LaunchTemplateName", config.launchTemplateName());
-            putIfSent(names, "Version", config.version());
-            for (Ec2LaunchTemplateInputs.FleetOverride override : config.launches()) {
-                launches.add(new StoredResourceArns.Launch(Map.copyOf(names),
-                        MAPPER.valueToTree(Ec2LaunchTemplateInputs.fleetTaken(data.get(), override))));
-            }
-        }
-        return List.copyOf(launches);
-    }
-
-    private static void putIfSent(Map<String, String> names, String member, String value) {
-        if (value != null) {
-            names.put(member, value);
-        }
-    }
-
-    /**
-     * The resources RunInstances uses beside those its request names and those its launch template gives, as the
-     * launch applies them ({@link Ec2Service#runInstances}): the {@code default} security group of the launch's VPC
-     * where it has no group of its own or of its template's and is placed on no existing network interface, which
-     * brings its own; the network interface it makes where it is placed on none; and the root volume each launch makes
-     * from its EBS-backed image. None for another operation, or another type.
-     */
-    @Override
-    public List<String> used(String operation, String type, Map<String, String> request, String region) {
-        if (!"ec2:RunInstances".equals(operation)) {
-            return List.of();
-        }
-        Launch launch = launch(request, region);
-        return switch (type) {
-            case "volume" -> List.of(arn(region, "volume/*"));
-            case "network-interface" -> launch.existingInterface() != null ? List.of()
-                    : List.of(arn(region, "network-interface/*"));
-            case "security-group" -> launch.existingInterface() != null
-                    || !Ec2LaunchTemplateInputs.requestSecurityGroupIds(launch.sent()).isEmpty()
-                    || launch.taken() != null && !launch.taken().getSecurityGroupIds().isEmpty() ? List.of()
-                    : ec2.launchDefaultSecurityGroupId(region, launch.subnetId(),
-                            request.get("Placement.AvailabilityZone"), request.get("Placement.HostId"))
-                            .map(group -> arn(region, "security-group/" + group)).stream().toList();
-            default -> List.of();
+        Supplier<PlannedResources.Plan> dryRun = () -> {
+            MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
+            request.forEach(sent::putSingle);
+            sent.putSingle("DryRun", "true");
+            return PlannedResources.capture(() -> queryHandler.get().handle(action, sent, region));
         };
-    }
-
-    /**
-     * The resources RunInstances makes, each as EC2 will hold it once made ({@link Ec2Service#runInstances}): its
-     * instances, of the type and EBS optimization the request gives, else its launch template's, as the handler applies
-     * them ({@link Ec2Service#launchInstance}), one standing for them all as each holds the same keys; the network
-     * interface it makes where it is placed on none, in the subnet, VPC and zone it is placed in
-     * ({@link Ec2Service#launchPlacement}); and each volume its image and block device mappings give it, in that zone
-     * ({@link Ec2Service#launchVolumes}). None for another operation, or another type.
-     */
-    @Override
-    public List<Object> made(String operation, String type, Map<String, String> request, String region) {
-        if (!"ec2:RunInstances".equals(operation)
-                || !"instance".equals(type) && !"volume".equals(type) && !"network-interface".equals(type)) {
-            return List.of();
-        }
-        Launch launch = launch(request, region);
-        if ("instance".equals(type)) {
-            return List.of(Ec2Service.launchInstance(
-                    Ec2LaunchTemplateInputs.instanceType(launch.sent(), launch.taken()),
-                    Ec2LaunchTemplateInputs.ebsOptimized(launch.sent(), launch.taken())));
-        }
-        if ("network-interface".equals(type) && launch.existingInterface() != null) {
-            return List.of();
-        }
-        // Placed on an existing interface, the launch is in that interface's subnet, and refused where it names one the
-        // caller holds none under, making nothing.
-        Optional<String> held = launch.existingInterface() == null ? Optional.empty()
-                : ec2.heldInterfaceSubnetId(region, launch.existingInterface());
-        if (launch.existingInterface() != null && held.isEmpty()) {
-            return List.of();
-        }
-        String subnetId = held.orElse(launch.subnetId());
-        Optional<Ec2Service.LaunchPlacement> placement = ec2.launchPlacement(region, subnetId,
-                request.get("Placement.AvailabilityZone"), request.get("Placement.HostId"));
-        if ("network-interface".equals(type)) {
-            return placement.<List<Object>>map(found -> List.of(Ec2Service.launchInterface(found))).orElse(List.of());
-        }
-        List<LaunchTemplateData.BlockDeviceMapping> mappings;
         try {
-            mappings = Ec2LaunchTemplateInputs.launchMappings(launch.template(),
-                    Ec2LaunchTemplateInputs.blockDeviceMappings(launch.sent(), ""));
-        } catch (AwsException expected) {
-            // The launch refuses the same mappings itself, so it makes no volume to check.
-            return List.of();
+            return selections.get().plan(regionResolver.getAccountId(), region, request, dryRun);
+        } catch (ContextNotActiveException expected) {
+            return dryRun.get();
         }
-        String imageId = isSet(request.get("ImageId")) ? request.get("ImageId")
-                : launch.taken() == null ? null : launch.taken().getImageId();
-        return List.copyOf(ec2.launchVolumes(region, imageId, mappings,
-                placement.map(Ec2Service.LaunchPlacement::availabilityZone).orElse(null)));
-    }
-
-    /**
-     * A launch request as the handler reads it: its own parameters ({@code sent}), its launch template's data and what
-     * it takes from them ({@link Ec2LaunchTemplateInputs#taken}), null for none, the existing interface it is placed
-     * on, its own or its template's, null for none, and the subnet it names, its own else its template's primary
-     * interface's.
-     */
-    private record Launch(MultivaluedMap<String, String> sent, LaunchTemplateData template, LaunchTemplateData taken,
-                          String existingInterface, String subnetId) {
-    }
-
-    private Launch launch(Map<String, String> request, String region) {
-        MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
-        request.forEach(sent::putSingle);
-        LaunchTemplateData template = ec2.heldLaunchTemplateData(region,
-                request.get("LaunchTemplate.LaunchTemplateId"), request.get("LaunchTemplate.LaunchTemplateName"),
-                request.get("LaunchTemplate.Version")).orElse(null);
-        LaunchTemplateData taken = template == null ? null : Ec2LaunchTemplateInputs.taken(template, sent);
-        LaunchTemplateData.NetworkInterface placed = taken == null ? null : taken.primaryNetworkInterface();
-        String existingInterface = isSet(request.get("NetworkInterface.1.NetworkInterfaceId"))
-                ? request.get("NetworkInterface.1.NetworkInterfaceId")
-                : placed != null && isSet(placed.getNetworkInterfaceId()) ? placed.getNetworkInterfaceId() : null;
-        return new Launch(sent, template, taken, existingInterface, launchSubnetId(sent, placed));
-    }
-
-    /** The subnet a launch names, as the handler reads it: its own, else its launch template's primary interface's. */
-    private static String launchSubnetId(MultivaluedMap<String, String> request,
-                                         LaunchTemplateData.NetworkInterface placed) {
-        String own = Ec2LaunchTemplateInputs.requestSubnetId(request);
-        return own == null && placed != null ? placed.getSubnetId() : own;
-    }
-
-    private String arn(String region, String resource) {
-        return AwsArnUtils.Arn.of("ec2", region, ec2.callerAccountId(), resource).toString();
-    }
-
-    private static boolean isSet(String value) {
-        return value != null && !value.isBlank();
     }
 
     @Override

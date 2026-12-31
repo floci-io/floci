@@ -1,0 +1,2 @@
+# Cases S3 PutBucketPolicy answers differently from Floci, each with the reason: id<TAB>reason.
+# S3BucketPolicyAwsCorpusTest fails when a listed case starts matching, so remove it then.

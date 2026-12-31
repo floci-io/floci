@@ -1,8 +1,24 @@
+AWS::Amplify::App	AppId,AppName,Arn,DefaultDomain	AccessToken,AutoBranchCreationConfig,BasicAuthConfig,BuildSpec,CacheConfig,ComputeRoleArn,CustomHeaders,CustomRules,Description,EnableBranchAutoDeletion,EnvironmentVariables,IAMServiceRole,JobConfig,Name,OauthToken,Platform,Repository,Tags
+AWS::Amplify::Branch	Arn	AppId,Backend,BasicAuthConfig,BranchName,BuildSpec,ComputeRoleArn,Description,EnableAutoBuild,EnablePerformanceMode,EnablePullRequestPreview,EnableSkewProtection,EnvironmentVariables,Framework,PullRequestEnvironmentName,Stage,Tags
+AWS::Amplify::Domain	Arn,Certificate,CertificateRecord,DomainStatus,StatusReason,UpdateStatus	AppId,AutoSubDomainCreationPatterns,AutoSubDomainIAMRole,CertificateSettings,DomainName,EnableAutoSubDomain,SubDomainSettings
+AWS::Amplify::Webhook	Arn,WebhookId,WebhookUrl	AppId,BranchName,Description,Tags
+AWS::AmplifyGen3::App	AppArn,CreatedAt	AppName,Backend,PreviewEnvironment,ProductionEnvironment,SourceConfig,Tags,Web
+AWS::AmplifyGen3::DomainAssociation	CreatedAt,DomainAssociationArn	AppName,DnsManagementType,DomainName,Routing,Tags
+AWS::AmplifyGen3::Environment	CreatedAt,EnvironmentArn,Type	AppName,Backend,EnvironmentName,EnvironmentRoleArn,EnvironmentRolePermissionMode,EnvironmentVariables,GradualRolloutConfig,NetworkConfig,SourceConfig,Tags,WafLogConfigs,Web
+AWS::AmplifyGen3::IntegrationConfiguration	CreatedAt,IntegrationArn	EnvironmentVariables,IntegrationName,IntegrationTypeId,ResourceConfiguration,Tags
+AWS::AmplifyGen3::IntegrationConnection	ConnectionId,CreatedAt,IntegrationName	EnvironmentArn,IntegrationArn
+AWS::AmplifyGen3::NetworkConnector	CreatedAt,NetworkConnectorArn	NetworkConnectorName,NetworkConnectorRoleArn,SecurityGroupIds,SubnetIds,Tags
+AWS::AmplifyUIBuilder::Component	CreatedAt,Id,ModifiedAt	AppId,BindingProperties,Children,CollectionProperties,ComponentType,EnvironmentName,Events,Name,Overrides,Properties,SchemaVersion,SourceId,Tags,Variants
+AWS::AmplifyUIBuilder::Form	Id	AppId,Cta,DataType,EnvironmentName,Fields,FormActionType,LabelDecorator,Name,SchemaVersion,SectionalElements,Style,Tags
+AWS::AmplifyUIBuilder::Theme	CreatedAt,Id,ModifiedAt	AppId,EnvironmentName,Name,Overrides,Tags,Values
 AWS::ApiGateway::Account	Id	CloudWatchRoleArn
 AWS::ApiGateway::ApiKey	APIKeyId	CustomerId,Description,Enabled,GenerateDistinctId,Name,StageKeys,Tags,Value
 AWS::ApiGateway::Authorizer	AuthorizerId	AuthType,AuthorizerCredentials,AuthorizerResultTtlInSeconds,AuthorizerUri,IdentitySource,IdentityValidationExpression,JwtConfiguration,Name,ProviderARNs,RestApiId,Type
 AWS::ApiGateway::BasePathMapping		BasePath,DomainName,RestApiId,Stage
+AWS::ApiGateway::ClientCertificate	ClientCertificateId	Description,Tags
 AWS::ApiGateway::Deployment	DeploymentId	DeploymentCanarySettings,Description,RestApiId,StageDescription,StageName
+AWS::ApiGateway::DocumentationPart	DocumentationPartId	Location,Properties,RestApiId
+AWS::ApiGateway::DocumentationVersion		Description,DocumentationVersion,RestApiId
 AWS::ApiGateway::DomainName	DistributionDomainName,DistributionHostedZoneId,DomainNameArn,RegionalDomainName,RegionalHostedZoneId	CertificateArn,DomainName,EndpointAccessMode,EndpointConfiguration,MutualTlsAuthentication,OwnershipVerificationCertificateArn,RegionalCertificateArn,RoutingMode,SecurityPolicy,Tags
 AWS::ApiGateway::GatewayResponse	Id	ResponseParameters,ResponseTemplates,ResponseType,RestApiId,StatusCode
 AWS::ApiGateway::Method		ApiKeyRequired,AuthorizationScopes,AuthorizationType,AuthorizerId,HttpMethod,Integration,MethodResponses,OperationName,RequestModels,RequestParameters,RequestValidatorId,ResourceId,RestApiId
@@ -68,9 +84,10 @@ AWS::CloudWatch::Dashboard		DashboardBody,DashboardName,Tags
 AWS::CloudWatch::OTelEnrichment	AccountId,Status	EnableTagEnrichment,ExcludeFilters,IncludeFilters
 AWS::CloudWatch::ResourceMetricsConfiguration	CreatedAt,UpdatedAt	MetricSelections,ResourceArn
 AWS::CodeBuild::Project	Arn	Artifacts,AutoRetryLimit,BadgeEnabled,BuildBatchConfig,Cache,ConcurrentBuildLimit,Description,EncryptionKey,Environment,FileSystemLocations,LogsConfig,Name,QueuedTimeoutInMinutes,ResourceAccessRole,SecondaryArtifacts,SecondarySourceVersions,SecondarySources,ServiceRole,Source,SourceVersion,Tags,TimeoutInMinutes,Triggers,Visibility,VpcConfig
+AWS::CodeBuild::SourceCredential	Arn	AuthType,ServerType,Token,Username
 AWS::CodeDeploy::Application		ApplicationName,ComputePlatform,Tags
 AWS::CodeDeploy::DeploymentConfig		ComputePlatform,DeploymentConfigName,MinimumHealthyHosts,TrafficRoutingConfig,ZonalConfig
-AWS::CodeDeploy::DeploymentGroup		AlarmConfiguration,ApplicationName,AutoRollbackConfiguration,AutoScalingGroups,BlueGreenDeploymentConfiguration,Deployment,DeploymentConfigName,DeploymentGroupName,DeploymentStyle,ECSServices,Ec2DeploymentOptions,Ec2TagFilters,Ec2TagSet,LoadBalancerInfo,OnPremisesInstanceTagFilters,OnPremisesTagSet,OutdatedInstancesStrategy,ServiceRoleArn,Tags,TerminationHookEnabled,TriggerConfigurations
+AWS::CodeDeploy::DeploymentGroup		AlarmConfiguration,ApplicationName,AutoRollbackConfiguration,AutoScalingGroups,BlueGreenDeploymentConfiguration,Deployment,DeploymentConfigName,DeploymentGroupName,DeploymentQueue,DeploymentStyle,ECSServices,Ec2DeploymentOptions,Ec2TagFilters,Ec2TagSet,LoadBalancerInfo,OnPremisesInstanceTagFilters,OnPremisesTagSet,OutdatedInstancesStrategy,ServiceRoleArn,Tags,TerminationHookEnabled,TriggerConfigurations
 AWS::CodePipeline::CustomActionType	Id	Category,ConfigurationProperties,InputArtifactDetails,OutputArtifactDetails,Provider,Settings,Tags,Version
 AWS::CodePipeline::Pipeline	Arn,Version	ArtifactStore,ArtifactStores,DisableInboundStageTransitions,ExecutionMode,Name,PipelineType,RestartExecutionOnUpdate,RoleArn,Stages,Tags,Triggers,Variables
 AWS::CodePipeline::Webhook	Id,Url	Authentication,AuthenticationConfiguration,Filters,Name,RegisterWithThirdParty,Tags,TargetAction,TargetPipeline,TargetPipelineVersion
@@ -99,7 +116,7 @@ AWS::EC2::NetworkAclEntry	Id	CidrBlock,Egress,Icmp,Ipv6CidrBlock,NetworkAclId,Po
 AWS::EC2::PrefixList	Arn,OwnerId,PrefixListId,Version	AddressFamily,Entries,MaxEntries,PrefixListName,Tags
 AWS::EC2::Route	CidrBlock	CarrierGatewayId,CoreNetworkArn,DestinationCidrBlock,DestinationIpv6CidrBlock,DestinationPrefixListId,EgressOnlyInternetGatewayId,GatewayId,InstanceId,LocalGatewayId,NatGatewayId,NetworkInterfaceId,OdbNetworkArn,RouteTableId,TransitGatewayId,VpcEndpointId,VpcPeeringConnectionId
 AWS::EC2::RouteTable	RouteTableId	Tags,VpcId
-AWS::EC2::SecurityGroup	GroupId,Id	GroupDescription,GroupName,SecurityGroupEgress,SecurityGroupIngress,Tags,VpcId
+AWS::EC2::SecurityGroup	GroupId,Id	GroupDescription,GroupName,MaxRules,SecurityGroupEgress,SecurityGroupIngress,Tags,VpcId
 AWS::EC2::SecurityGroupEgress	Id	CidrIp,CidrIpv6,Description,DestinationPrefixListId,DestinationSecurityGroupId,FromPort,GroupId,IpProtocol,ToPort
 AWS::EC2::SecurityGroupIngress	Id	CidrIp,CidrIpv6,Description,FromPort,GroupId,GroupName,IpProtocol,SourcePrefixListId,SourceSecurityGroupId,SourceSecurityGroupName,SourceSecurityGroupOwnerId,ToPort
 AWS::EC2::Subnet	BlockPublicAccessStates,Ipv6CidrBlocks,NetworkAclAssociationId,SubnetId	AssignIpv6AddressOnCreation,AvailabilityZone,AvailabilityZoneId,CidrBlock,EnableDns64,EnableLniAtDeviceIndex,Ipv4IpamPoolId,Ipv4NetmaskLength,Ipv6CidrBlock,Ipv6IpamPoolId,Ipv6Native,Ipv6NetmaskLength,MapPublicIpOnLaunch,OutpostArn,PrivateDnsNameOptionsOnLaunch,Tags,VpcId
@@ -108,6 +125,9 @@ AWS::EC2::SubnetRouteTableAssociation	Id	RouteTableId,SubnetId
 AWS::EC2::VPC	CidrBlockAssociations,DefaultNetworkAcl,DefaultSecurityGroup,Ipv6CidrBlocks,VpcId	CidrBlock,EnableDnsHostnames,EnableDnsSupport,InstanceTenancy,Ipv4IpamPoolId,Ipv4NetmaskLength,Tags,VpcEncryptionControl
 AWS::EC2::VPCEndpoint	CreationTimestamp,DnsEntries,Id,NetworkInterfaceIds	DnsOptions,IpAddressType,PolicyDocument,PrivateDnsEnabled,ResourceConfigurationArn,RouteTableIds,SecurityGroupIds,ServiceName,ServiceNetworkArn,ServiceRegion,SubnetIds,Tags,VpcEndpointType,VpcId
 AWS::EC2::VPCGatewayAttachment	AttachmentType	InternetGatewayId,VpcId,VpnGatewayId
+AWS::ECR::PullTimeUpdateExclusion		PrincipalArn
+AWS::ECR::RegistryScanningConfiguration	RegistryId	Rules,ScanType
+AWS::ECR::ReplicationConfiguration	RegistryId	ReplicationConfiguration
 AWS::ECR::Repository	Arn,RepositoryUri	EmptyOnDelete,EncryptionConfiguration,ImageScanningConfiguration,ImageTagMutability,ImageTagMutabilityExclusionFilters,LifecyclePolicy,RepositoryName,RepositoryPolicyText,Tags
 AWS::ECS::CapacityProvider		AutoScalingGroupProvider,ClusterName,ManagedInstancesProvider,Name,Tags
 AWS::ECS::Cluster	Arn	CapacityProviders,ClusterName,ClusterSettings,Configuration,DefaultCapacityProviderStrategy,ServiceConnectDefaults,Tags
@@ -154,6 +174,7 @@ AWS::IAM::InstanceProfile	Arn	InstanceProfileName,Path,Roles
 AWS::IAM::ManagedPolicy	AttachmentCount,CreateDate,DefaultVersionId,IsAttachable,PermissionsBoundaryUsageCount,PolicyArn,PolicyId,UpdateDate	Description,Groups,ManagedPolicyName,Path,PolicyDocument,Roles,Users
 AWS::IAM::Policy	Id	Groups,PolicyDocument,PolicyName,Roles,Users
 AWS::IAM::Role	Arn,RoleId	AssumeRolePolicyDocument,Description,ManagedPolicyArns,MaxSessionDuration,MaxSigninSessionDuration,Path,PermissionsBoundary,Policies,RoleName,Tags
+AWS::IAM::ServiceLinkedRole	RoleName	AWSServiceName,CustomSuffix,Description
 AWS::IAM::User	Arn	Groups,LoginProfile,ManagedPolicyArns,Path,PermissionsBoundary,Policies,Tags,UserName
 AWS::IoT::Authorizer	Arn	AuthorizerFunctionArn,AuthorizerName,EnableCachingForHttp,SigningDisabled,Status,Tags,TokenKeyName,TokenSigningPublicKeys
 AWS::IoT::DomainConfiguration	Arn,DomainType,ServerCertificates	ApplicationProtocol,AuthenticationType,AuthorizerConfig,ClientCertificateConfig,DomainConfigurationName,DomainConfigurationStatus,DomainName,ServerCertificateArns,ServerCertificateConfig,ServiceType,Tags,TlsConfig,ValidationCertificateArn
@@ -173,6 +194,7 @@ AWS::Lambda::LayerVersion	LayerVersionArn	CompatibleArchitectures,CompatibleRunt
 AWS::Lambda::MicrovmImage	CreatedAt,ImageArn,LatestActiveImageVersion,LatestFailedImageVersion,State,UpdatedAt	AdditionalOsCapabilities,BaseImageArn,BaseImageVersion,BuildRoleArn,CodeArtifact,CpuConfigurations,Description,EgressNetworkConnectors,EnvironmentVariables,Hooks,KmsKeyIdentifier,Logging,Name,Resources,Tags
 AWS::Lambda::NetworkConnector	Arn,LatestVersion,LatestVersionArn,State	Configuration,Name,OperatorRole,Tags
 AWS::Lambda::Permission	Id	Action,EventSourceToken,FunctionName,FunctionUrlAuthType,InvokedViaFunctionUrl,Principal,PrincipalOrgID,SourceAccount,SourceArn
+AWS::Lambda::ResourcePolicy		PolicyDocument,ResourceArn
 AWS::Lambda::Url	FunctionArn,FunctionUrl	AuthType,Cors,InvokeMode,Qualifier,TargetFunctionArn
 AWS::Lambda::Version	FunctionArn,Version	CodeSha256,Description,FunctionName,FunctionScalingConfig,ProvisionedConcurrencyConfig,RuntimePolicy
 AWS::Lambda::WebFunction	CreatedAt,FunctionArn,State,StateReason,UpdatedAt	FunctionName,Tags
@@ -181,6 +203,7 @@ AWS::Lambda::WebFunctionRevision	CreatedAt,FunctionArn,RevisionArn,RevisionId,St
 AWS::Logs::LogGroup	Arn,LogGroupArn	BearerTokenAuthenticationEnabled,DataProtectionPolicy,DeletionProtectionEnabled,FieldIndexPolicies,KmsKeyId,LogGroupClass,LogGroupName,ResourcePolicyDocument,RetentionInDays,Tags
 AWS::Logs::LogStream		LogGroupName,LogStreamName
 AWS::Logs::MetricFilter		ApplyOnTransformedLogs,EmitSystemFieldDimensions,FieldSelectionCriteria,FilterName,FilterPattern,LogGroupName,MetricTransformations
+AWS::MWAA::Environment	Arn,CeleryExecutorQueue,DatabaseVpcEndpointService,WebserverUrl,WebserverVpcEndpointService	AirflowConfigurationOptions,AirflowVersion,DagS3Path,EndpointManagement,EnvironmentClass,ExecutionRoleArn,IdentityCenterConfiguration,KmsKey,LoggingConfiguration,MaxWebservers,MaxWorkers,MinWebservers,MinWorkers,Name,NetworkConfiguration,PluginsS3ObjectVersion,PluginsS3Path,RequirementsS3ObjectVersion,RequirementsS3Path,Schedulers,SourceBucketArn,StartupScriptS3ObjectVersion,StartupScriptS3Path,Tags,Teams,WebserverAccessMode,WeeklyMaintenanceWindowStart,WorkerReplacementStrategy
 AWS::ObservabilityAdmin::TelemetryEnrichment	Status	Scope
 AWS::Organizations::Account	AccountId,Arn,JoinedMethod,JoinedTimestamp,Paths,State,Status	AccountName,Email,ParentIds,RoleName,Tags
 AWS::Organizations::Organization	Arn,Id,ManagementAccountArn,ManagementAccountEmail,ManagementAccountId,RootId	FeatureSet
@@ -201,7 +224,9 @@ AWS::Redshift::ClusterParameterGroup		Description,ParameterGroupFamily,Parameter
 AWS::Redshift::ClusterSecurityGroup	Id	Description,Tags
 AWS::Redshift::ClusterSubnetGroup	ClusterSubnetGroupName	Description,SubnetIds,Tags
 AWS::Redshift::EventSubscription	CustSubscriptionId,CustomerAwsId,EventCategoriesList,SourceIdsList,Status,SubscriptionCreationTime	Enabled,EventCategories,Severity,SnsTopicArn,SourceIds,SourceType,SubscriptionName,Tags
-AWS::RedshiftServerless::Namespace	Namespace	AdminPasswordSecretKmsKeyId,AdminUserPassword,AdminUsername,DbName,DefaultIamRoleArn,FinalSnapshotName,FinalSnapshotRetentionPeriod,IamRoles,KmsKeyId,LogExports,ManageAdminPassword,NamespaceName,NamespaceResourcePolicy,RedshiftIdcApplicationArn,SnapshotCopyConfigurations,Tags
+AWS::Redshift::Integration	CreateTime,IntegrationArn	AdditionalEncryptionContext,IntegrationName,KMSKeyId,SourceArn,Tags,TargetArn
+AWS::Redshift::ScheduledAction	NextInvocations,State	Enable,EndTime,IamRole,Schedule,ScheduledActionDescription,ScheduledActionName,StartTime,TargetAction
+AWS::RedshiftServerless::Namespace	Namespace	AdminPasswordSecretKmsKeyId,AdminUserPassword,AdminUsername,DbName,DefaultIamRoleArn,FinalSnapshotName,FinalSnapshotRetentionPeriod,IamRoles,KmsKeyId,LogExports,ManageAdminPassword,NamespaceName,NamespaceResourcePolicy,RedshiftIdcApplicationArn,SnapshotCopyConfigurations,SystemTableIntegration,Tags
 AWS::RedshiftServerless::Workgroup		BaseCapacity,ConfigParameters,EnhancedVpcRouting,MaxCapacity,NamespaceName,Port,PricePerformanceTarget,PubliclyAccessible,RecoveryPointId,SecurityGroupIds,SnapshotArn,SnapshotName,SnapshotOwnerAccount,SubnetIds,Tags,TrackName,Workgroup,WorkgroupName
 AWS::Route53::HealthCheck	HealthCheckId	HealthCheckConfig,HealthCheckTags
 AWS::Route53::HostedZone	Id,NameServers	DelegationSetId,HostedZoneConfig,HostedZoneFeatures,HostedZoneTags,Name,QueryLoggingConfig,VPCs
@@ -209,9 +234,11 @@ AWS::Route53::RecordSet		AZAffinity,AliasTarget,CidrRoutingConfig,Comment,Failov
 AWS::Route53::RecordSetGroup	Id	Comment,HostedZoneId,HostedZoneName,RecordSets
 AWS::S3::Bucket	Arn,DomainName,DualStackDomainName,RegionalDomainName,WebsiteURL	AbacStatus,AccelerateConfiguration,AccessControl,AnalyticsConfigurations,BucketEncryption,BucketName,BucketNamePrefix,BucketNamespace,CorsConfiguration,DefaultStorageClass,IntelligentTieringConfigurations,InventoryConfigurations,LifecycleConfiguration,LoggingConfiguration,MetadataConfiguration,MetadataTableConfiguration,MetricsConfigurations,NotificationConfiguration,ObjectLockConfiguration,ObjectLockEnabled,OwnershipControls,PublicAccessBlockConfiguration,ReplicationConfiguration,Tags,VersioningConfiguration,WebsiteConfiguration
 AWS::S3::BucketPolicy		Bucket,PolicyDocument
+AWS::S3Tables::Namespace		Namespace,TableBucketARN
+AWS::S3Tables::TableBucket	TableBucketARN	EncryptionConfiguration,LoggingConfiguration,MetricsConfiguration,ReplicationConfiguration,StorageClassConfiguration,TableBucketName,Tags,UnreferencedFileRemoval
 AWS::S3Vectors::Index	CreationTime,IndexArn	DataType,Dimension,DistanceMetric,EncryptionConfiguration,IndexName,MetadataConfiguration,Tags,VectorBucketArn,VectorBucketName
 AWS::S3Vectors::VectorBucket	CreationTime,VectorBucketArn	EncryptionConfiguration,LoggingConfiguration,Tags,VectorBucketName
-AWS::SES::ConfigurationSet		ArchivingOptions,DeliveryOptions,Name,ReputationOptions,SendingOptions,SuppressionOptions,Tags,TrackingOptions,VdmOptions
+AWS::SES::ConfigurationSet		ArchivingOptions,ContactListOptions,DeliveryOptions,Name,ReputationOptions,SendingOptions,SuppressionOptions,Tags,TrackingOptions,VdmOptions
 AWS::SES::ConfigurationSetEventDestination	Id	ConfigurationSetName,EventDestination
 AWS::SES::EmailIdentity	DkimDNSTokenName1,DkimDNSTokenName2,DkimDNSTokenName3,DkimDNSTokenValue1,DkimDNSTokenValue2,DkimDNSTokenValue3	ConfigurationSetAttributes,DkimAttributes,DkimSigningAttributes,EmailIdentity,FeedbackAttributes,MailFromAttributes,Tags
 AWS::SES::ReceiptRule	RuleName	After,Rule,RuleSetName
@@ -231,6 +258,7 @@ AWS::ServiceDiscovery::PrivateDnsNamespace	Arn,HostedZoneId,Id	Description,Name,
 AWS::ServiceDiscovery::PublicDnsNamespace	Arn,HostedZoneId,Id	Description,Name,Properties,Tags
 AWS::ServiceDiscovery::Service	Arn,Id	Description,DnsConfig,HealthCheckConfig,HealthCheckCustomConfig,Name,NamespaceId,ServiceAttributes,Tags,Type
 AWS::Signer::SigningProfile	Arn,ProfileName,ProfileVersion,ProfileVersionArn	PlatformId,SignatureValidityPeriod,Tags
+AWS::StepFunctions::Activity	Arn	EncryptionConfiguration,Name,Tags
 AWS::StepFunctions::StateMachine	Arn,Name,StateMachineRevisionId	Definition,DefinitionS3Location,DefinitionString,DefinitionSubstitutions,EncryptionConfiguration,LoggingConfiguration,RoleArn,StateMachineName,StateMachineType,Tags,TracingConfiguration
 AWS::Transfer::Server	Arn,As2ServiceManagedEgressIpAddresses,ServerId,State	Certificate,CreateWithHostKey,Domain,EndpointDetails,EndpointType,IdentityProviderDetails,IdentityProviderType,IpAddressType,LoggingRole,PostAuthenticationLoginBanner,PreAuthenticationLoginBanner,ProtocolDetails,Protocols,S3StorageOptions,SecurityPolicyName,StructuredLogDestinations,Tags,WorkflowDetails
 AWS::Transfer::User	Arn	HomeDirectory,HomeDirectoryMappings,HomeDirectoryType,Policy,PosixProfile,Role,ServerId,SshPublicKeys,Tags,UserName

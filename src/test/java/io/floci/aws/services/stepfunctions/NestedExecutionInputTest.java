@@ -93,6 +93,21 @@ class NestedExecutionInputTest {
         assertEquals("hello", child.asString());
     }
 
+    @Test
+    void readsInputAsJsonText_coversJsonataAndJsonToString() {
+        assertTrue(NestedExecutionInput.readsInputAsJsonText(null), "JSONata Task: no Parameters template");
+        assertTrue(NestedExecutionInput.readsInputAsJsonText(node(j("{'Input.$':'States.JsonToString($.x)'}"))));
+        assertFalse(NestedExecutionInput.readsInputAsJsonText(node(j("{'Input.$':'$.y'}"))));
+    }
+
+    @Test
+    void childInput_blankOrTrailingTextIsQuotedNotVerbatim() {
+        assertEquals("\"\"", NestedExecutionInput.childInput(StringNode.valueOf(""), true, OM));
+        assertEquals("\"  \"", NestedExecutionInput.childInput(StringNode.valueOf("  "), true, OM));
+        assertEquals("\"{} {}\"", NestedExecutionInput.childInput(StringNode.valueOf("{} {}"), true, OM));
+        assertEquals("42", NestedExecutionInput.childInput(StringNode.valueOf("42"), true, OM));
+    }
+
     private JsonNode node(String json) {
         try {
             return OM.readTree(json);

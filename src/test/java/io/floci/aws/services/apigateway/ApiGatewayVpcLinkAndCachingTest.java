@@ -377,6 +377,31 @@ class ApiGatewayVpcLinkAndCachingTest {
     }
 
     @Test
+    void flushStageCacheEmptiesThatStagesCacheOnly() {
+        backendHits.set(0);
+        String apiId = createApi("cache-flushed", "", ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+        deployTo(apiId, "prod", ",\"cacheClusterEnabled\":true");
+        patchNamedStage(apiId, "prod", replaceOp("/~1widget/GET/caching/enabled", "true")).statusCode(200);
+        getWidget(apiId, "test", 1);
+        getWidget(apiId, "prod", 2);
+
+        given().when().delete("/restapis/" + apiId + "/stages/test/cache/data").then().statusCode(202);
+
+        getWidget(apiId, "test", 3);
+        getWidget(apiId, "test", 3);
+        getWidget(apiId, "prod", 2);
+    }
+
+    @Test
+    void flushStageCacheIsAcceptedForAStageWithoutACacheCluster() {
+        String apiId = createApi("cache-flush-off", "", "");
+
+        given().when().delete("/restapis/" + apiId + "/stages/test/cache/data").then().statusCode(202);
+        given().when().delete("/restapis/" + apiId + "/stages/test/cache/data").then().statusCode(202);
+    }
+
+    @Test
     void aStageCreatedAgainStartsWithAnEmptyCache() {
         backendHits.set(0);
         String apiId = createApi("cache-stage-again", "", ",\"cacheClusterEnabled\":true");

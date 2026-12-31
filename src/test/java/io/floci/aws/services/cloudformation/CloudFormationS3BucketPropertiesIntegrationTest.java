@@ -4,9 +4,15 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
 import static io.floci.aws.testing.CfnStackWaits.awaitStatus;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -78,7 +84,7 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
         String stackId = stack("CreateStack", stackName, ownershipTemplate(bucket, "BucketOwnerEnforced", "create"));
         awaitStatus(stackId, "CREATE_COMPLETE");
         bucketGet(bucket, "ownershipControls").body(containsString("<ObjectOwnership>BucketOwnerEnforced</ObjectOwnership>"));
-        given().header("x-amz-acl", "public-read")
+        given().header("x-amz-acl", "private")
             .when().put("/" + bucket + "?acl")
             .then().statusCode(400).body(containsString("AccessControlListNotSupported"));
         bucketGet(bucket, "acl");
@@ -404,6 +410,78 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
         bucketGet(bucket, "versioning").body(containsString("<Status>Enabled</Status>"));
     }
 
+    /** Both bounds are exclusive, so an object of exactly either size is none of the rule's. */
+    @Test
+    void aLifecycleRuleExpiresOnlyObjectsBetweenItsSizes() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-lifecycle-sizes-" + suffix;
+        String stackId = stack("CreateStack", "cfn-lifecycle-sizes-stack-" + suffix, """
+            { "Resources": { "b": { "Type": "AWS::S3::Bucket", "Properties": { "BucketName": "%s",
+              "LifecycleConfiguration": { "Rules": [
+                { "Id": "between", "Status": "Enabled", "Prefix": "logs/", "ExpirationInDays": 1,
+                  "ObjectSizeGreaterThan": "00000000000000000010", "ObjectSizeLessThan": "12" },
+                { "Id": "tagged", "Status": "Enabled", "ExpirationInDays": 1, "ObjectSizeLessThan": "5",
+                  "TagFilters": [ { "Key": "class", "Value": "scratch" } ] },
+                { "Id": "large", "Status": "Enabled", "ExpirationInDays": 1, "ObjectSizeGreaterThan": "20" }
+              ] } } } } }
+            """.formatted(bucket));
+        awaitStatus(stackId, "CREATE_COMPLETE");
+
+        bucketGet(bucket, "lifecycle")
+            .body("LifecycleConfiguration.Rule[0].Filter.And.Prefix", equalTo("logs/"))
+            .body("LifecycleConfiguration.Rule[0].Filter.And.ObjectSizeLessThan", equalTo("12"))
+            .body("LifecycleConfiguration.Rule[1].Filter.And.Tag.Key", equalTo("class"))
+            .body("LifecycleConfiguration.Rule[2].Filter.And.Prefix", equalTo(""))
+            .body("LifecycleConfiguration.Rule[2].Filter.And.ObjectSizeGreaterThan", equalTo("20"));
+        Map<String, String> ruleOfObject = new LinkedHashMap<>();
+        ruleOfObject.put("logs/ten,10,", null);
+        ruleOfObject.put("logs/eleven,11,", "between");
+        ruleOfObject.put("logs/twelve,12,", null);
+        ruleOfObject.put("other/eleven,11,", null);
+        ruleOfObject.put("other/four,4,class=scratch", "tagged");
+        ruleOfObject.put("other/five,5,class=scratch", null);
+        ruleOfObject.put("other/four-untagged,4,", null);
+        ruleOfObject.put("other/twenty,20,", null);
+        ruleOfObject.put("other/twenty-one,21,", "large");
+        ruleOfObject.forEach((object, rule) -> {
+            String[] keySizeTags = object.split(",", -1);
+            int size = Integer.parseInt(keySizeTags[1]);
+            assertEquals(rule, expiringRule(bucket, keySizeTags[0], size, keySizeTags[2]), object);
+        });
+    }
+
+    /** A size and a tag that name nothing limit the rule to no object, where dropping them would take them all. */
+    @Test
+    void aLifecycleRuleWithAnEmptyConditionExpiresNothing() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-lifecycle-empty-" + suffix;
+        String stackId = stack("CreateStack", "cfn-lifecycle-empty-stack-" + suffix, """
+            { "Parameters": { "Least": { "Type": "String", "Default": "" } },
+              "Resources": { "b": { "Type": "AWS::S3::Bucket", "Properties": { "BucketName": "%s",
+              "LifecycleConfiguration": { "Rules": [
+                { "Id": "size", "Status": "Enabled", "Prefix": "size/", "ExpirationInDays": 1,
+                  "ObjectSizeGreaterThan": { "Ref": "Least" } },
+                { "Id": "tag", "Status": "Enabled", "Prefix": "tag/", "ExpirationInDays": 1,
+                  "TagFilters": { "Ref": "Least" } },
+                { "Id": "all", "Status": "Enabled", "Prefix": "all/", "ExpirationInDays": 1 }
+              ] } } } } }
+            """.formatted(bucket));
+        awaitStatus(stackId, "CREATE_COMPLETE");
+
+        assertEquals("size: null, tag: null, all: all", Stream.of("size", "tag", "all")
+                .map(prefix -> prefix + ": " + expiringRule(bucket, prefix + "/object", 5, ""))
+                .collect(Collectors.joining(", ")));
+    }
+
+    /** The id of the lifecycle rule that expires a new object of {@code size} bytes, or null for none. */
+    private static String expiringRule(String bucket, String key, int size, String tagging) {
+        given().header("x-amz-tagging", tagging).body("x".repeat(size))
+                .when().put("/" + bucket + "/" + key).then().statusCode(200);
+        String expiration = given().when().head("/" + bucket + "/" + key).then().statusCode(200)
+                .extract().header("x-amz-expiration");
+        return expiration == null ? null : expiration.replaceFirst(".*rule-id=\"(.*)\"$", "$1");
+    }
+
     @Test
     void aBucketDeclaringNoneOfItStaysBare() {
         String suffix = Long.toString(System.nanoTime(), 36);
@@ -456,6 +534,124 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
         .when().post("/").then().statusCode(200).extract().asString();
         assertEquals(bucket, physicalIdOf(xml, "recordsBucketPolicy"),
                 "the policy's physical id is its bucket: " + xml);
+    }
+
+    private static String yamlPolicyTemplate(String bucket, String statement) {
+        return """
+            Resources:
+              PolicyBucket:
+                Type: AWS::S3::Bucket
+                Properties:
+                  BucketName: %s
+              PolicyBucketPolicy:
+                Type: AWS::S3::BucketPolicy
+                Properties:
+                  Bucket: !Ref PolicyBucket
+                  PolicyDocument:
+                    Version: 2012-10-17
+                    Statement:
+            %s
+            """.formatted(bucket, statement.indent(10).stripTrailing());
+    }
+
+    /**
+     * An unquoted {@code Version: 2012-10-17} is the string CloudFormation and AWS's own YAML
+     * examples use, not a YAML timestamp, so the policy reaches S3 with the version as written.
+     */
+    @Test
+    void aYamlPolicyWithAnUnquotedVersionIsPutAsWritten() throws InterruptedException {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-yaml-policy-" + suffix;
+        String stackId = stack("CreateStack", "cfn-yaml-policy-stack-" + suffix, yamlPolicyTemplate(bucket, """
+                - Sid: DenyInsecureTransport
+                  Effect: Deny
+                  Principal: "*"
+                  Action: s3:*
+                  Resource: !Sub "${PolicyBucket.Arn}/*"
+                  Condition:
+                    Bool:
+                      aws:SecureTransport: "false"
+                """));
+        awaitStatus(stackId, "CREATE_COMPLETE");
+
+        bucketGet(bucket, "policy")
+            .body(containsString("\"Version\":\"2012-10-17\""))
+            .body(containsString("DenyInsecureTransport"));
+    }
+
+    /** The bucket policy grammar applies to a document from a template as it does to PutBucketPolicy. */
+    @Test
+    void aYamlPolicyMissingAPrincipalFailsTheCreate() throws InterruptedException {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-yaml-policy-bad-" + suffix;
+        String stackId = stack("CreateStack", "cfn-yaml-policy-bad-stack-" + suffix, yamlPolicyTemplate(bucket, """
+                - Effect: Allow
+                  Action: s3:GetObject
+                  Resource: !Sub "${PolicyBucket.Arn}/*"
+                """));
+        awaitStatus(stackId, "ROLLBACK_COMPLETE");
+
+        String reason = failureReasonOf(stackEvents(stackId), "PolicyBucketPolicy", "CREATE_FAILED");
+        assertTrue(reason.contains("Missing required field Principal"),
+                "the policy failed on its missing principal: " + reason);
+        given().when().head("/" + bucket).then().statusCode(404);
+    }
+
+    /** {@code AWS::NoValue} removes the member or item it stands for, so the policy S3 checks has no gap. */
+    @Test
+    void aPolicyUsingNoValueIsPutWithoutTheOmittedMembers() throws InterruptedException {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "cfn-novalue-policy-" + suffix;
+        String template = """
+            Conditions:
+              Never: !Equals [a, b]
+            Resources:
+              PolicyBucket:
+                Type: AWS::S3::Bucket
+                Properties:
+                  BucketName: %s
+              PolicyBucketPolicy:
+                Type: AWS::S3::BucketPolicy
+                Properties:
+                  Bucket: !Ref PolicyBucket
+                  PolicyDocument:
+                    Version: 2012-10-17
+                    Statement:
+                      - Sid: DenyInsecureTransport
+                        Effect: Deny
+                        Principal: "*"
+                        Action: s3:*
+                        Resource: !Sub "${PolicyBucket.Arn}/*"
+                        Condition: !If [Never, {Bool: {aws:SecureTransport: "false"}}, !Ref AWS::NoValue]
+                      - !If [Never, {Effect: Allow, Principal: "*", Action: s3:GetObject}, !Ref AWS::NoValue]
+            """.formatted(bucket);
+        String stackId = stack("CreateStack", "cfn-novalue-policy-stack-" + suffix, template);
+        awaitStatus(stackId, "CREATE_COMPLETE");
+
+        bucketGet(bucket, "policy")
+            .body(containsString("DenyInsecureTransport"))
+            .body(not(containsString("Condition")))
+            .body(not(containsString("GetObject")));
+    }
+
+    /** The ResourceStatusReason of the event for one resource reaching one status. */
+    private static String failureReasonOf(String eventsXml, String logicalId, String status) {
+        String marker = "<LogicalResourceId>" + logicalId + "</LogicalResourceId>";
+        int from = 0;
+        while (true) {
+            int at = eventsXml.indexOf(marker, from);
+            assertTrue(at > 0, logicalId + " never reached " + status + ": " + eventsXml);
+            int memberStart = eventsXml.lastIndexOf("<member>", at);
+            int memberEnd = eventsXml.indexOf("</member>", at);
+            String member = eventsXml.substring(memberStart, memberEnd);
+            if (member.contains("<ResourceStatus>" + status + "</ResourceStatus>")) {
+                int reasonStart = member.indexOf("<ResourceStatusReason>");
+                assertTrue(reasonStart > 0, logicalId + " has no reason: " + member);
+                reasonStart += "<ResourceStatusReason>".length();
+                return member.substring(reasonStart, member.indexOf("</ResourceStatusReason>", reasonStart));
+            }
+            from = memberEnd;
+        }
     }
 
     /** The PhysicalResourceId of one member of a DescribeStackResources response. */

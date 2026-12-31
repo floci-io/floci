@@ -6,6 +6,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.EndpointException;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.RedshiftTarget;
 import io.floci.aws.services.dms.migration.DmsEndpointResolver.SourceDatabase;
+import io.floci.aws.services.iam.ServiceCaller;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.rds.RdsEndpointLocator;
 import io.floci.aws.services.rds.RdsService;
@@ -76,15 +77,15 @@ class DmsEndpointResolverTest {
         openedWith = new AtomicReference<>();
         when(rdsService.listDbInstances(isNull(), any())).thenReturn(List.of());
         when(rdsService.listDbClusters(isNull(), any())).thenReturn(List.of());
-        when(authorizer.refusal(any(), any(), any(), isNull(), anyList())).thenReturn(Optional.empty());
+        when(authorizer.refusal(any(), any(), any(ServiceCaller.class), anyList())).thenReturn(Optional.empty());
         RdsBackendConnector connector = new RdsBackendConnector(gate, backendEndpoints,
                 (engine, endpoint, database, username, password) -> {
                     openedWith.set(endpoint.host() + ":" + endpoint.port() + "/" + database + " as " + username
                             + "/" + password);
                     return mock(Connection.class);
                 });
-        resolver = new DmsEndpointResolver(new RdsEndpointLocator(rdsService), connector, redshiftTargets,
-                new RoleSecretReader(secretsManager, authorizer, JSON));
+        resolver = new DmsEndpointResolver(new RdsEndpointLocator(rdsService), gate, backendEndpoints, connector,
+                redshiftTargets, new RoleSecretReader(secretsManager, authorizer, JSON));
     }
 
     private static ObjectNode endpoint(String json) {
@@ -160,14 +161,14 @@ class DmsEndpointResolverTest {
 
         assertEquals("svc", source.username());
         assertEquals("fromSecret", source.password());
-        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq("dms.amazonaws.com"), isNull(),
+        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq(ServiceCaller.of("dms.amazonaws.com", null, ACCOUNT)),
                 eq(List.of(new ServiceRoleAuthorizer.Permission("secretsmanager:GetSecretValue", SECRET))));
     }
 
     @Test
     void aSecretTheAccessRoleMayNotReadIsRefusedBeforeItIsRead() {
         secret("{\"username\":\"svc\",\"password\":\"pw\"}");
-        when(authorizer.refusal(any(), any(), any(), isNull(), anyList()))
+        when(authorizer.refusal(any(), any(), any(ServiceCaller.class), anyList()))
                 .thenReturn(Optional.of("not authorized to perform secretsmanager:GetSecretValue"));
         Run run = new Run(endpoint("{\"EndpointArn\":\"arn:src\",\"ServerName\":\"localhost\",\"Port\":15432,"
                 + "\"DatabaseName\":\"shop\",\"PostgreSQLSettings\":{\"SecretsManagerSecretId\":\"" + SECRET + "\","
@@ -187,7 +188,7 @@ class DmsEndpointResolverTest {
                 + "\"SecretsManagerAccessRoleArn\":\"" + ROLE + "\"}}"), null, endpoint("{}"), null);
 
         assertEquals("svc", resolver.resolvePostgresSource(run).username());
-        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq("dms.amazonaws.com"), isNull(),
+        verify(authorizer).refusal(eq(ROLE), eq(ACCOUNT), eq(ServiceCaller.of("dms.amazonaws.com", null, ACCOUNT)),
                 eq(List.of(new ServiceRoleAuthorizer.Permission("secretsmanager:GetSecretValue", SECRET))));
     }
 
@@ -234,6 +235,49 @@ class DmsEndpointResolverTest {
 
         EndpointException error = assertThrows(EndpointException.class, () -> resolver.resolvePostgresSource(run));
         assertTrue(error.getMessage().contains("has no DatabaseName"), error.getMessage());
+    }
+
+    @Test
+    void aMySqlSourceResolvesToAMySqlOrMariaDbInstanceAndOpensWithNoDefaultDatabase() throws Exception {
+        for (DatabaseEngine engine : List.of(DatabaseEngine.MYSQL, DatabaseEngine.MARIADB)) {
+            postgresInstance(engine);
+            Run run = new Run(endpoint("{\"EndpointArn\":\"arn:src\",\"ServerName\":\"localhost\",\"Port\":15432,"
+                    + "\"DatabaseName\":\"ignored\",\"Username\":\"admin\"}"), "s3cret", endpoint("{}"), null);
+
+            SourceDatabase source = resolver.resolveMySqlSource(run);
+
+            assertEquals(new SourceDatabase("runtime-src", engine, "", "admin", "s3cret"), source);
+            RdsBackendGate.Lease lease = mock(RdsBackendGate.Lease.class);
+            when(gate.enterRuntime("runtime-src", true)).thenReturn(lease);
+            when(backendEndpoints.resolveBackendEndpoint("runtime-src", engine))
+                    .thenReturn(new EndpointInfo("src.internal", 3306));
+            try (BackendConnection ignored = resolver.openSource(source)) {
+                assertEquals("src.internal:3306/ as admin/s3cret", openedWith.get());
+            }
+        }
+    }
+
+    @Test
+    void aMySqlSourceNeedsNoDatabaseNameAndTakesItsSecretFromMySqlSettings() {
+        postgresInstance(DatabaseEngine.MYSQL);
+        secret("{\"username\":\"dms\",\"password\":\"pw\"}");
+        Run run = new Run(endpoint("{\"EndpointArn\":\"arn:src\",\"ServerName\":\"localhost\",\"Port\":15432,"
+                + "\"MySQLSettings\":{\"SecretsManagerSecretId\":\"" + SECRET + "\","
+                + "\"SecretsManagerAccessRoleArn\":\"" + ROLE + "\"}}"), null, endpoint("{}"), null);
+
+        SourceDatabase source = resolver.resolveMySqlSource(run);
+
+        assertEquals(new SourceDatabase("runtime-src", DatabaseEngine.MYSQL, "", "dms", "pw"), source);
+    }
+
+    @Test
+    void aMySqlSourceThatIsPostgresIsRefused() {
+        postgresInstance(DatabaseEngine.POSTGRES);
+        Run run = new Run(endpoint("{\"EndpointArn\":\"arn:src\",\"ServerName\":\"localhost\",\"Port\":15432,"
+                + "\"Username\":\"admin\"}"), "pw", endpoint("{}"), null);
+
+        EndpointException error = assertThrows(EndpointException.class, () -> resolver.resolveMySqlSource(run));
+        assertTrue(error.getMessage().contains("not MySQL or MariaDB"), error.getMessage());
     }
 
     @Test
@@ -361,6 +405,49 @@ class DmsEndpointResolverTest {
 
         @Override
         public void tableCancelled(TableName table) {
+        }
+
+        @Override
+        public Set<TableName> erroredTables() {
+            return Set.of();
+        }
+
+        @Override
+        public String recoveryCheckpoint() {
+            return null;
+        }
+
+        @Override
+        public boolean resumed() {
+            return false;
+        }
+
+        @Override
+        public String cdcStartPosition() {
+            return null;
+        }
+
+        @Override
+        public Double cdcStartTime() {
+            return null;
+        }
+
+        @Override
+        public String cdcStopPosition() {
+            return null;
+        }
+
+        @Override
+        public void tableChanges(TableName table, long inserts, long updates, long deletes, String through) {
+        }
+
+        @Override
+        public String changesCountedThrough(TableName table) {
+            return null;
+        }
+
+        @Override
+        public void checkpoint(String checkpoint) {
         }
     }
 }

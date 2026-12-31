@@ -45,6 +45,20 @@ class EcrImagePushApiIntegrationTest {
     }
 
     @Test
+    void repositoryTagFiltersRequireAValue() {
+        String body = """
+                {"repositoryName":"%s","imageTagMutability":"MUTABLE_WITH_EXCLUSION",
+                 "imageTagMutabilityExclusionFilters":[{"filterType":"WILDCARD"}]}
+                """.formatted(REPO);
+        for (String action : new String[]{"CreateRepository", "PutImageTagMutability"}) {
+            call(action, body).statusCode(400)
+                    .body("__type", equalTo("InvalidParameterException"))
+                    .body("message", equalTo("Invalid parameter at 'imageTagMutabilityExclusionFilters.filter' "
+                            + "failed to satisfy constraint: 'Member must not be null'"));
+        }
+    }
+
+    @Test
     void everyActionNeedsAnExistingRepository() {
         String missing = "\"repositoryName\":\"push-api-it/missing\"";
         String[][] calls = {

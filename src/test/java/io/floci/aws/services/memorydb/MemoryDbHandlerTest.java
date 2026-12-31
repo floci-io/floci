@@ -24,9 +24,11 @@ import java.util.Map;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -39,7 +41,7 @@ class MemoryDbHandlerTest {
     @BeforeEach
     void setUp() {
         service = mock(MemoryDbService.class);
-        handler = new MemoryDbHandler(service, objectMapper);
+        handler = new MemoryDbHandler(service, mock(MemoryDbGroupService.class), objectMapper);
         when(service.createCluster(any(), any())).thenAnswer(inv -> {
             Cluster spec = inv.getArgument(0);
             spec.setStatus(ClusterStatus.AVAILABLE);
@@ -61,6 +63,56 @@ class MemoryDbHandlerTest {
         ArgumentCaptor<Cluster> captor = ArgumentCaptor.forClass(Cluster.class);
         verify(service).createCluster(captor.capture(), eq("us-east-1"));
         assertEquals("app-acl", captor.getValue().getAclName());
+    }
+
+    /** TLSEnabled is read as IAM reads {@code memorydb:TLSEnabled}: {@code "TRUE"} is true, a number is refused. */
+    @Test
+    void createClusterReadsTlsEnabledAsIamReadsIt() throws Exception {
+        handler.handle("CreateCluster", objectMapper.readTree(
+                "{\"ClusterName\":\"tls\",\"ACLName\":\"open-access\",\"TLSEnabled\":\"TRUE\"}"), "us-east-1");
+        ArgumentCaptor<Cluster> captor = ArgumentCaptor.forClass(Cluster.class);
+        verify(service).createCluster(captor.capture(), eq("us-east-1"));
+        assertTrue(captor.getValue().isTlsEnabled());
+
+        Response refused = handler.handle("CreateCluster", objectMapper.readTree(
+                "{\"ClusterName\":\"tls-number\",\"ACLName\":\"open-access\",\"TLSEnabled\":1}"), "us-east-1");
+        assertEquals(400, refused.getStatus());
+        AwsErrorResponse error = (AwsErrorResponse) refused.getEntity();
+        assertEquals("SerializationException", error.type());
+        assertEquals("NUMBER_VALUE can not be converted to a Boolean", error.message());
+        verify(service, times(1)).createCluster(any(), any());
+    }
+
+    /**
+     * A cluster is created with in-transit encryption unless the request turns it off, as the developer guide says of
+     * it, "This is enabled by default", and as IAM reads {@code memorydb:TLSEnabled} where the request gives none: a
+     * policy allowing only TLS clusters then allows only clusters that have it.
+     */
+    @Test
+    void createClusterEncryptsInTransitUnlessTheRequestTurnsItOff() throws Exception {
+        handler.handle("CreateCluster", objectMapper.readTree(
+                "{\"ClusterName\":\"absent\",\"ACLName\":\"open-access\"}"), "us-east-1");
+        handler.handle("CreateCluster", objectMapper.readTree(
+                "{\"ClusterName\":\"null\",\"ACLName\":\"open-access\",\"TLSEnabled\":null}"), "us-east-1");
+        handler.handle("CreateCluster", objectMapper.readTree(
+                "{\"ClusterName\":\"off\",\"ACLName\":\"open-access\",\"TLSEnabled\":false}"), "us-east-1");
+        ArgumentCaptor<Cluster> captor = ArgumentCaptor.forClass(Cluster.class);
+        verify(service, times(3)).createCluster(captor.capture(), eq("us-east-1"));
+        assertEquals(List.of(true, true, false), captor.getAllValues().stream().map(Cluster::isTlsEnabled).toList());
+    }
+
+    /**
+     * An operation MemoryDB's model has and Floci does not serve is answered as unknown whatever its body holds, before
+     * the body is checked against the model: DescribeEngineVersions with a number for a boolean.
+     */
+    @Test
+    void anOperationNotServedIsUnknownWhateverItsBodyHolds() throws Exception {
+        Response response = handler.handle("DescribeEngineVersions",
+                objectMapper.readTree("{\"DefaultOnly\":1}"), "us-east-1");
+        assertEquals(400, response.getStatus());
+        AwsErrorResponse error = (AwsErrorResponse) response.getEntity();
+        assertEquals("UnknownOperationException", error.type());
+        assertEquals("Operation DescribeEngineVersions is not supported.", error.message());
     }
 
     @Test

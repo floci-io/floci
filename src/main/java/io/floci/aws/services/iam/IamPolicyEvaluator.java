@@ -6,9 +6,11 @@ import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsServiceNamespaces;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.ResourcePolicyRequirements;
-import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.PolicySource;
 import io.floci.aws.services.iam.model.PolicyStatement;
@@ -28,6 +30,8 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -123,8 +127,11 @@ public class IamPolicyEvaluator {
     /** What a request came to: allowed, denied by an explicit Deny, or denied for want of an Allow. */
     public enum Outcome { ALLOW, EXPLICIT_DENY, IMPLICIT_DENY }
 
-    /** The policy family that decided a request. */
-    public enum PolicyLayer { IDENTITY, RESOURCE, SESSION, PERMISSIONS_BOUNDARY, SERVICE_CONTROL }
+    /**
+     * The policy family that decided a request. {@link #VPC_ENDPOINT}, the policy of the VPC endpoint a request was
+     * made through, decides only on the enforcement path, beside what this evaluator decided.
+     */
+    public enum PolicyLayer { IDENTITY, RESOURCE, SESSION, PERMISSIONS_BOUNDARY, SERVICE_CONTROL, VPC_ENDPOINT }
 
     /**
      * The statement that decided a request.
@@ -533,7 +540,8 @@ public class IamPolicyEvaluator {
             Map<String, List<String>> conditionCtx) {
         String callerArn = principalArn;
         if (callerArn == null) {
-            List<String> principalArns = normalizeConditionContext(conditionCtx).get("aws:principalarn");
+            List<String> principalArns = normalizeConditionContext(conditionCtx)
+                    .get(IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ARN).toLowerCase(Locale.ROOT));
             if (principalArns != null && !principalArns.isEmpty()) {
                 callerArn = principalArns.getFirst();
             }
@@ -559,7 +567,7 @@ public class IamPolicyEvaluator {
         if (resourcePolicies == null || resourcePolicies.isEmpty()) {
             return ResourcePolicyDecision.NEUTRAL;
         }
-        Map<String, List<String>> ctx = resourcePolicyContext(conditionCtx);
+        Map<String, List<String>> ctx = resourcePolicyContext(conditionCtx, resource);
         String loweredAction = lowercase(action);
         List<PolicyStatement> stmts = parseAll(resourcePolicies);
         if (firstResourceExplicitDeny(stmts, principal, loweredAction, resource, ctx) >= 0) {
@@ -578,12 +586,13 @@ public class IamPolicyEvaluator {
     /**
      * {@code decision}, made on {@code resource}'s own policy, as the enforcement path takes it: a policy that allows
      * the request neither for the caller nor for its account is {@link ResourcePolicyDecision#MISSING_REQUIRED_ALLOW}
-     * on a resource whose policy must allow it ({@link ResourcePolicyRequirements}). A resource with no policy
-     * ({@code hasPolicy} false), a KMS key that does not exist among them, is left to its service to answer.
+     * on a resource whose policy must allow {@code action} ({@link ResourcePolicyRequirements}). A resource with no
+     * policy ({@code hasPolicy} false), a KMS key that does not exist among them, is left to its service to answer.
      */
     public static ResourcePolicyDecision withRequirement(ResourcePolicyDecision decision, boolean hasPolicy,
-                                                         String resource) {
-        return decision == ResourcePolicyDecision.NEUTRAL && hasPolicy && ResourcePolicyRequirements.requires(resource)
+                                                         String action, String resource) {
+        return decision == ResourcePolicyDecision.NEUTRAL && hasPolicy
+                && ResourcePolicyRequirements.requires(action, resource)
                 ? ResourcePolicyDecision.MISSING_REQUIRED_ALLOW : decision;
     }
 
@@ -742,8 +751,8 @@ public class IamPolicyEvaluator {
         // a simulation cannot answer differently from the request it models.
         return new SimulatedPolicies(
                 parseEach(caller.identityPolicies()),
-                caller.sessionPolicyDocument() == null
-                        ? null : parseEach(List.of(caller.sessionPolicyDocument())),
+                caller.sessionPolicyDocuments().isEmpty()
+                        ? null : parseEach(caller.sessionPolicyDocuments()),
                 caller.boundaryPolicyDocument() == null
                         ? null : parseEach(List.of(caller.boundaryPolicyDocument())),
                 scpWalk(caller.scpLevels(), action, resource, ctx));
@@ -816,7 +825,7 @@ public class IamPolicyEvaluator {
     private List<MatchedStatement> matchedResourceStatements(DecisionRecord record, CachedDocument document,
             RequestPrincipal principal, ResourceAccountRelationship relationship, SimulationDecision boundaryDecision,
             String action, String resource, Map<String, List<String>> requestCtx) {
-        Map<String, List<String>> ctx = resourcePolicyContext(requestCtx);
+        Map<String, List<String>> ctx = resourcePolicyContext(requestCtx, resource);
         PolicySource source = PolicySource.resource();
         if (record.outcome() == Outcome.EXPLICIT_DENY && record.layer() == PolicyLayer.RESOURCE) {
             int index = firstResourceExplicitDeny(document.statements(), principal, action, resource, ctx);
@@ -1031,22 +1040,35 @@ public class IamPolicyEvaluator {
             return false;
         }
         for (PolicyStatement stmt : parseAll(List.of(policyDocument))) {
-            if (!stmt.isAllow()) {
-                continue;
-            }
-            if (stmt.getActions() != null) {
-                for (String pattern : stmt.getActions()) {
-                    if (actionPatternReaches(pattern, serviceNamespace)) {
-                        return true;
-                    }
-                }
-            } else if (stmt.getNotActions() != null && !excludesEntirely(stmt.getNotActions(), serviceNamespace)) {
-                // Allow + NotAction grants everything the list does not carve out, so the
-                // namespace is still reachable unless the list removes all of it.
+            if (stmt.isAllow() && reachesNamespace(stmt.getActions(), stmt.getNotActions(), serviceNamespace)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Whether a policy statement, an Allow's or a Deny's, reaches an action in {@code serviceNamespace}, its
+     * {@code Action} and {@code NotAction} elements read as the evaluator reads them ({@link #reachesNamespace}).
+     */
+    public static boolean statementReachesNamespace(JsonNode statement, String serviceNamespace) {
+        List<String> actions = lowercaseAll(patternValues(statement.get("Action")));
+        List<String> notActions = lowercaseAll(patternValues(statement.get("NotAction")));
+        return reachesNamespace(actions.isEmpty() ? null : actions, notActions.isEmpty() ? null : notActions,
+                serviceNamespace);
+    }
+
+    /**
+     * Whether a statement's {@code actions}, or its {@code notActions} when it has no {@code Action} element (null),
+     * reach an action in {@code serviceNamespace}: an action pattern whose service part matches the namespace, or a
+     * NotAction list that does not carve out all of it, since a NotAction statement covers everything the list does not
+     * remove.
+     */
+    private static boolean reachesNamespace(List<String> actions, List<String> notActions, String serviceNamespace) {
+        if (actions != null) {
+            return actions.stream().anyMatch(pattern -> actionPatternReaches(pattern, serviceNamespace));
+        }
+        return notActions != null && !excludesEntirely(notActions, serviceNamespace);
     }
 
     /**
@@ -1410,18 +1432,19 @@ public class IamPolicyEvaluator {
      * ForAnyValue does not match).
      */
     /**
-     * The context a resource policy is evaluated in: the request's, without the keys read for identity policies alone
-     * ({@link IamConditionContextResolver#identityPolicyKeys}), which AWS gives such a policy no value for, as the KMS
-     * developer guide says of a key policy and {@code kms:ResourceAliases} ("IAM policies only").
+     * The context the policy of {@code resource} is evaluated in: the request's, without the keys read on it for
+     * identity policies alone ({@link IamConditionContextResolver#identityPolicyKeys}), which AWS gives such a policy
+     * no value for, as the KMS developer guide says of a key policy, {@code kms:ResourceAliases} ("IAM policies only")
+     * and {@code aws:ResourceTag/tag-key} ("It isn't supported in key policies").
      */
-    private Map<String, List<String>> resourcePolicyContext(Map<String, List<String>> conditionCtx) {
+    private Map<String, List<String>> resourcePolicyContext(Map<String, List<String>> conditionCtx, String resource) {
         Map<String, List<String>> ctx = normalizeConditionContext(conditionCtx);
-        Set<String> identityOnly = IamConditionContextResolver.identityPolicyKeys();
-        if (ctx.keySet().stream().noneMatch(identityOnly::contains)) {
+        Predicate<String> identityOnly = IamConditionContextResolver.identityPolicyKeys(resource);
+        if (ctx.keySet().stream().noneMatch(identityOnly)) {
             return ctx;
         }
         Map<String, List<String>> kept = new LinkedHashMap<>(ctx);
-        kept.keySet().removeAll(identityOnly);
+        kept.keySet().removeIf(identityOnly);
         return kept;
     }
 
@@ -1650,7 +1673,7 @@ public class IamPolicyEvaluator {
                 Map<String, List<String>> fieldMap = opEntry.getValue();
                 if (fieldMap != null) {
                     for (Map.Entry<String, List<String>> field : fieldMap.entrySet()) {
-                        if ("aws:PrincipalArn".equalsIgnoreCase(field.getKey())) {
+                        if (IamGlobalConditionKeys.key(ValueSource.PRINCIPAL_ARN).equalsIgnoreCase(field.getKey())) {
                             List<String> values = field.getValue();
                             if (values != null && values.contains(principalArn)) {
                                 return true;
@@ -1781,9 +1804,8 @@ public class IamPolicyEvaluator {
                 }
             } else if ("Service".equalsIgnoreCase(type)) {
                 if (principal.type() == RequestPrincipal.Type.SERVICE && principal.servicePrincipal() != null) {
-                    String wanted = ServicePrincipals.canonical(principal.servicePrincipal());
                     for (String pattern : patterns) {
-                        if (!"*".equals(pattern) && ServicePrincipals.canonical(pattern).equals(wanted)) {
+                        if (!"*".equals(pattern) && principal.isService(pattern)) {
                             return PrincipalMatch.CALLER;
                         }
                     }
@@ -1868,38 +1890,11 @@ public class IamPolicyEvaluator {
         if (patterns == null) {
             return false;
         }
-        String alias = logGroupResourceAlias(action, resource);
+        // Matched inside each statement, so a denial, NotResource and a caller's ceilings keep their precedence.
         boolean matched = matchesAnyResource(patterns, resource, ctx, policyVariables(stmt))
-                || alias != null && matchesAnyResource(patterns, alias, ctx, policyVariables(stmt));
+                || RequestResources.otherPolicyArn(action, resource)
+                .filter(other -> matchesAnyResource(patterns, other, ctx, policyVariables(stmt))).isPresent();
         return stmt.getResources() != null ? matched : !matched;
-    }
-
-    /**
-     * Group-management policies accept both documented bare group ARNs and legacy :* ARNs.
-     * Match them inside each statement so explicit denies, NotResource and caller ceilings
-     * retain their normal precedence. Stream actions and the three ARN tag APIs stay distinct.
-     */
-    private static String logGroupResourceAlias(String action, String resource) {
-        if (action == null || !switch (action) {
-            case "logs:createloggroup", "logs:deleteloggroup", "logs:putretentionpolicy",
-                    "logs:deleteretentionpolicy", "logs:tagloggroup" -> true;
-            default -> false;
-        } || !AwsArnUtils.isArnFor(resource, "logs")) {
-            return null;
-        }
-        String target = AwsArnUtils.parse(resource).resource();
-        if (!target.startsWith("log-group:")) {
-            return null;
-        }
-        String name = target.substring("log-group:".length());
-        boolean suffixed = name.endsWith(":*");
-        if (suffixed) {
-            name = name.substring(0, name.length() - 2);
-        }
-        if (name.isEmpty() || name.indexOf(':') >= 0 || name.indexOf('*') >= 0 || name.indexOf('?') >= 0) {
-            return null;
-        }
-        return suffixed ? resource.substring(0, resource.length() - 2) : resource + ":*";
     }
 
     /**
@@ -2023,7 +2018,7 @@ public class IamPolicyEvaluator {
             Map.entry("DateLessThan", true), Map.entry("DateLessThanEquals", true),
             Map.entry("DateGreaterThan", true), Map.entry("DateGreaterThanEquals", true),
             Map.entry("IpAddress", true), Map.entry("NotIpAddress", true),
-            Map.entry("Null", true), Map.entry("BinaryEquals", false));
+            Map.entry("Null", true), Map.entry("BinaryEquals", true));
 
     /**
      * The operators a policy variable may be used with: "Conditions support variables when you
@@ -2214,11 +2209,38 @@ public class IamPolicyEvaluator {
             case "DateGreaterThanEquals"     -> compareDates(ctxValue, condValue, order -> order >= 0);
             case "IpAddress"                 -> matchesIpAddress(condValue, ctxValue);
             case "NotIpAddress"              -> !matchesIpAddress(condValue, ctxValue);
+            case "BinaryEquals"              -> binaryEquals(ctxValue, condValue);
             default -> {
                 LOG.warnv("Unsupported condition operator: {0} — treating as no-match", operator);
                 yield false;
             }
         };
+    }
+
+    /**
+     * IAM's binary comparison, "byte for byte against a base-64 encoded representation of the binary value in the
+     * policy": both sides are read as the bytes they encode, so a side encoding none never matches. What encodes bytes
+     * is their standard base64, padding included, as DynamoDB's guide requires of a binary partition key's value.
+     */
+    private static boolean binaryEquals(String ctxValue, String condValue) {
+        byte[] reached = binary(ctxValue);
+        byte[] stated = binary(condValue);
+        return reached != null && stated != null && Arrays.equals(reached, stated);
+    }
+
+    /** The bytes {@code text} is the standard base64 of, or null when it is no such encoding. */
+    private static byte[] binary(String text) {
+        if (text == null) {
+            return null;
+        }
+        String body = text.trim();
+        try {
+            byte[] bytes = Base64.getDecoder().decode(body);
+            return Base64.getEncoder().encodeToString(bytes).equals(body) ? bytes : null;
+        } catch (IllegalArgumentException ignored) {
+            // Not base64 at all: it encodes nothing, so it matches no binary value.
+            return null;
+        }
     }
 
     /**
@@ -2610,7 +2632,7 @@ public class IamPolicyEvaluator {
      * entries name nothing excludes nothing, and a statement excluding nothing covers every action
      * or every resource there is. Naming no value leaves the statement matching neither instead.
      */
-    private List<String> patternValues(JsonNode node) {
+    private static List<String> patternValues(JsonNode node) {
         List<String> values = new ArrayList<>();
         if (node == null) {
             return values;

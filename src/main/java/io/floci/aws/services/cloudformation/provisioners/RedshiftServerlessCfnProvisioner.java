@@ -73,6 +73,12 @@ public class RedshiftServerlessCfnProvisioner implements CfnResourceProvisioner 
     }
 
     @Override
+    public Map<String, Set<String>> commaListAttributes() {
+        return Map.of(NAMESPACE, Set.of("Namespace.IamRoles", "Namespace.LogExports"),
+                WORKGROUP, Set.of("Workgroup.SecurityGroupIds", "Workgroup.SubnetIds"));
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
         boolean priorIsStub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);

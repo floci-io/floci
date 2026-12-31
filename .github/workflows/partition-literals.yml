@@ -16,11 +16,13 @@ on:
     paths:
       - 'src/main/java/**'
       - 'src/main/resources/aws/**'
+      - 'src/main/aws-sdk-models/**'
       - 'src/main/resources/eks/addon-versions.json'
       - 'tools/partition/**'
       - 'tools/java_sources.py'
       - 'tools/rename/**'
       - 'tools/aws/**'
+      - 'tools/aws-capture/**'
       - 'tools/slr/**'
       - 'src/main/resources/iam/service-linked-roles.tsv'
       - 'src/main/resources/iam/managed-policy-documents.json'
@@ -34,11 +36,13 @@ on:
     paths:
       - 'src/main/java/**'
       - 'src/main/resources/aws/**'
+      - 'src/main/aws-sdk-models/**'
       - 'src/main/resources/eks/addon-versions.json'
       - 'tools/partition/**'
       - 'tools/java_sources.py'
       - 'tools/rename/**'
       - 'tools/aws/**'
+      - 'tools/aws-capture/**'
       - 'tools/slr/**'
       - 'src/main/resources/iam/service-linked-roles.tsv'
       - 'src/main/resources/iam/managed-policy-documents.json'
@@ -104,6 +108,9 @@ jobs:
       - name: Run generator tests
         run: make aws-data-test
 
+      - name: Run capture tool tests
+        run: make aws-capture-test
+
       - name: Check DynamoDB condition request members
         run: make dynamodb-condition-keys-check
 
@@ -139,6 +146,14 @@ jobs:
       # archive: shape here, the online comparison in cfn-schema-drift.yml.
       - name: Check the vendored CloudFormation property types are well-formed
         run: make cfn-property-types-check
+
+      # And for the permissions of the CloudFormation resource handlers, from the same archive.
+      - name: Check the vendored CloudFormation handler permissions are well-formed
+        run: make cfn-handler-permissions-check
+
+      # And for the requests of Cloud Control's resource handlers, generated from vendored sources alone.
+      - name: Check the Cloud Control handler requests are what their vendored sources give
+        run: make cloudcontrol-handler-requests-check
 
       # Also offline: the service-linked role table is checked against the vendored managed
       # policy documents and documentation pages in the repository, never against AWS. The half

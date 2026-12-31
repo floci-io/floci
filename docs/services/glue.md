@@ -31,7 +31,7 @@ descriptor keeps the `AdditionalLocations`, `BucketColumns`, `SortColumns`, `Ske
 |--------|-------------|
 | CreateDatabase | Creates a database in the local Glue Data Catalog. |
 | GetDatabase | Returns a stored Data Catalog database. |
-| GetDatabases | Lists databases in pages using `MaxResults` and `NextToken`. |
+| GetDatabases | Lists databases in pages using `MaxResults` and `NextToken`, cut down by [`AttributesToGet`](#database-attributes). |
 | DeleteDatabase | Deletes a database from the local Glue Data Catalog. |
 
 #### Tables
@@ -40,7 +40,7 @@ descriptor keeps the `AdditionalLocations`, `BucketColumns`, `SortColumns`, `Ske
 |--------|-------------|
 | CreateTable | Creates a table definition in the local Glue Data Catalog. |
 | GetTable | Returns a stored table definition and resolves schema references when possible. |
-| GetTables | Lists table definitions for a database in pages using `MaxResults` and `NextToken`. |
+| GetTables | Lists table definitions for a database in pages using `MaxResults` and `NextToken`, filtered by [`Expression`](#table-name-patterns) and cut down by [`AttributesToGet`](#table-attributes). |
 | UpdateTable | Replaces a table definition; the previous version is archived unless `SkipArchive` is set. |
 | DeleteTable | Deletes a table definition from a database. |
 | BatchDeleteTable | Deletes several tables of a database, reporting the missing ones in `Errors`. |
@@ -445,9 +445,38 @@ Catalog-scoped database, table, partition, version, column-statistics and user-d
 | `FLOCI_SERVICES_GLUE_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_GLUE_JOB_RUN_DURATION_SECONDS` | `0` | Seconds a job run stays `RUNNING` before it succeeds; `0` finishes it as soon as it starts |
 | `FLOCI_SERVICES_GLUE_RUNNER_MODE` | `immediate` | `docker` runs the script of a `glueetl` job in a container; `immediate` runs no script |
-| `FLOCI_SERVICES_GLUE_IMAGE` | `public.ecr.aws/glue/aws-glue-libs:5` | The image a `docker` job run uses |
+| `FLOCI_SERVICES_GLUE_IMAGE` | `amazon/aws-glue-libs:5` | The image a `docker` job run uses |
 | `FLOCI_SERVICES_GLUE_DOCKER_NETWORK` | | Docker network for the job containers; unset uses the global default |
 | `FLOCI_SERVICES_GLUE_CRAWLER_RUN_DURATION_SECONDS` | `0` | Seconds a crawl keeps the crawler `RUNNING` before it succeeds; `0` finishes it as soon as it starts |
+
+## Table name patterns
+
+The `Expression` of `GetTables` is a pattern for the whole table name, in its case, read as AWS reads it:
+
+- `*` stands for any characters: `*` finds every table, and `sales*` finds `sales` and `sales_2020`.
+- `|` divides the expression into patterns of their own: `sales*|orders`. It does so inside a group too, so `sales_(a|b)` is refused as an unclosed group. Write `sales_a|sales_b`.
+- The rest is a regular expression. `.` is one character, so `sales.*` needs at least one after `sales`, and `sales?` finds `sale` as well as `sales`.
+
+A `*` or `|` that is escaped or in a character class is literal. AWS's reading of those is not known. A malformed pattern fails with `InvalidInputException`. Floci matches with RE2, so lookarounds, backreferences and possessive quantifiers are refused, and so is an expression that compiles too large. For a [federated S3 Tables catalog](#catalogs-and-amazon-s3-tables), `Expression` is not applied.
+
+## Database attributes
+
+With `AttributesToGet` set to `["NAME"]`, `GetDatabases` returns `Name`, `CatalogId` and an empty `CreateTableDefaultPermissions` list for each database.
+
+Adding `TARGET_DATABASE` gives the same result in Floci. Floci does not model resource links, so its databases have no `TargetDatabase`. What AWS returns for `TARGET_DATABASE` is not known.
+
+An empty list, an unknown attribute and a list without `NAME` fail with `InvalidInputException`. The API reference rules out the empty list and the list without `NAME`; that AWS answers all three with the messages of `GetTables` is inferred. A `NextToken` continues the listing whatever attributes the next request asks for.
+
+## Table attributes
+
+The `AttributesToGet` of `GetTables` selects what is returned of each table:
+
+- `NAME` returns `Name` with `DatabaseName`, `Retention` as `0`, `IsRegisteredWithLakeFormation`, and for a [federated S3 Tables catalog](#catalogs-and-amazon-s3-tables) `CatalogId`.
+- `NAME` with `TABLE_TYPE` also returns `TableType`, when the table has one.
+
+AWS also returns `CatalogId` for the default catalog, `DatabaseId` and `IsRowFilteringEnabled`, and `IsMaterializedView` with `TABLE_TYPE`. Floci's tables do not have these. That `Retention` is `0` even for a table that was given one is inferred.
+
+An empty list, an unknown attribute and a list without `NAME` fail with `InvalidInputException`. AWS's API model also knows `DEFAULT` and `LATEST_ICEBERG_METADATA`, but does not document them for `GetTables`: next to `NAME`, Floci returns the whole table for them. A `NextToken` continues the listing whatever attributes the next request asks for.
 
 ## Integration with Athena
 

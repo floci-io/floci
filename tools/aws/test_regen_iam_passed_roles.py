@@ -25,6 +25,9 @@ def reference(namespace: str, operations: dict[str, list[str] | None], clients: 
     return {"Name": namespace, "Operations": entries}
 
 
+PASSING = {"action": "iam:PassRole", "serviceKey": "iam:PassedToService"}
+
+
 def model(operations: dict[str, dict], shapes: dict[str, dict], protocol: str = "json") -> dict:
     """A botocore model whose operations take the input shape each names."""
     return {"metadata": {"protocol": protocol},
@@ -72,7 +75,22 @@ def test_a_passed_to_service_that_is_no_principal_is_a_malformed_response():
 
 def test_an_unusable_namespace_is_rejected():
     with pytest.raises(ValueError, match="not usable"):
-        r.passed_role_operations([{"Name": "Not A Namespace", "Operations": []}])
+        r.passed_role_operations([reference("svc", {"CreateThing": ["svc"]}),
+                                  {"Name": "Not A Namespace", "Operations": []}])
+
+
+def test_the_action_passing_a_role_is_the_one_the_reference_gives_the_key_naming_its_service():
+    assert r.role_passing([reference("svc", {"CreateThing": ["svc"], "GetThing": None})]) == PASSING
+
+
+def test_a_reference_giving_another_context_key_leaves_no_one_action_passing_a_role():
+    document = reference("svc", {"CreateThing": ["svc"]})
+    document["Operations"][0]["AuthorizedActions"].append({"Service": "svc", "Name": "Tag",
+                                                           "Context": {"svc:Other": ["x"]}})
+    with pytest.raises(ValueError, match="not one key of one action"):
+        r.role_passing([document])
+    with pytest.raises(ValueError, match="not one key of one action"):
+        r.role_passing([reference("svc", {"GetThing": None})])
 
 
 def test_an_operation_of_a_rest_client_is_read_under_the_namespace_its_requests_are_authorized_under():
@@ -386,7 +404,8 @@ def test_a_vendored_role_names_an_instance_profile_a_role_by_name_or_one_a_condi
     entry = r.entry_for("svc:RunJobFlow", ["other", "svc"], JOB_FLOW)
     assert entry["roles"] == [{"member": "JobFlowRole", "passedTo": "other", "instanceProfile": True},
                               {"member": "ServiceRole", "passedTo": "svc", "byName": True}]
-    assert r.validate({"_source": {}, "namespaces": {"svc": ["svc"]}, "notCovered": {}, "otherNamespaces": [],
+    assert r.validate({"_source": {}, "passing": PASSING, "namespaces": {"svc": ["svc"]},
+                       "notCovered": {}, "otherNamespaces": [],
                        "operations": {"svc:RunJobFlow": entry}}) == []
 
 
@@ -512,7 +531,8 @@ def test_the_runbooks_aws_owns_are_given_where_an_operation_reads_a_runbook(corr
 def test_the_runbooks_aws_owns_render_one_to_a_line_and_derive_from_the_role_sources(corrections, tmp_path):
     role_document(corrections, tmp_path, owned(("AWS-RestartThing", "AutomationAssumeRole"))
                   | variables(("account", "global:ACCOUNT_ID")))
-    document = {"_source": {}, "namespaces": {"svc": ["svc"]}, "notCovered": {}, "otherNamespaces": [],
+    document = {"_source": {}, "passing": PASSING, "namespaces": {"svc": ["svc"]},
+                "notCovered": {}, "otherNamespaces": [],
                 "ownedRunbooks": {"AWS-RestartThing": "AutomationAssumeRole"},
                 "runbookVariables": {"account": "global:ACCOUNT_ID"},
                 "operations": {"svc:StartThing": {"passedTo": ["svc"], "roles": [RUNBOOK_ROLE]}}}
@@ -911,7 +931,8 @@ def test_an_import_whose_body_is_an_openapi_definition_reads_its_extensions(corr
     assert entry["roles"] == [{"member": "body", "passedTo": "svc", "payload": True, "openApi": {
         "operation": {"x-integration": "credentials"}, "securityScheme": {"x-authorizer": "authorizerCredentials"},
         "anyMethod": "x-any-method"}}]
-    assert r.validate({"_source": {}, "namespaces": {"svc": ["svc"]}, "notCovered": {}, "otherNamespaces": [],
+    assert r.validate({"_source": {}, "passing": PASSING, "namespaces": {"svc": ["svc"]},
+                       "notCovered": {}, "otherNamespaces": [],
                        "operations": {"svc:ImportThing": entry}}) == []
 
 
@@ -945,7 +966,7 @@ PIPELINE = {"sourceRoles": ["aws.sts_role_arn"], "extensionRoles": ["aws.secrets
 
 
 def pipeline_file(entry: dict) -> dict:
-    return {"_source": {}, "namespaces": {"svc": ["svc"]}, "notCovered": {}, "otherNamespaces": [],
+    return {"_source": {}, "passing": PASSING, "namespaces": {"svc": ["svc"]}, "notCovered": {}, "otherNamespaces": [],
             "operations": {"svc:CreatePipeline": entry}}
 
 
@@ -1225,7 +1246,7 @@ def test_a_client_signing_by_its_endpoint_prefix_alone_is_a_sibling_too(tmp_path
 
 
 def good_document() -> dict:
-    return {"namespaces": {"svc": ["svc"]}, "operations": {
+    return {"passing": PASSING, "namespaces": {"svc": ["svc"]}, "operations": {
         "svc:A": {"passedTo": ["svc"], "roles": [{"member": "Rule.Actions[].RoleArn", "passedTo": "svc"}]},
         "svc:B": {"passedTo": ["svc"], "roles": [{"member": "RoleArn", "passedTo": "svc"}]},
         "svc:C": {"passedTo": [], "notRead": "no member of the request names a role"}}}
@@ -1304,7 +1325,7 @@ def test_verify_fails_on_a_claim_aws_does_not_make_and_reports_an_added_operatio
                 "elsewhere:E": {"passedTo": ["x"], "clients": ["elsewhere"]}}
     untrue, added = r.verify_against(vendored, upstream)
     assert len(untrue) == 2 and any("svc:B" in u for u in untrue) and any("svc:C" in u for u in untrue)
-    assert added == ["svc:D"]
+    assert added == ["elsewhere:E", "svc:D"]
 
 
 def test_verify_fails_when_aws_lists_an_operation_for_a_client_the_file_does_not_read():
@@ -1383,7 +1404,8 @@ def test_the_vendored_file_is_well_formed():
 # --------------------------------------------------------------------------- #
 def namespaced(namespaces: list[str], operations: list[str], not_covered: dict[str, str],
                others: tuple[str, ...] = ()) -> dict:
-    return {"namespaces": {namespace: [namespace] for namespace in namespaces}, "notCovered": dict(not_covered),
+    return {"passing": PASSING, "namespaces": {namespace: [namespace] for namespace in namespaces},
+            "notCovered": dict(not_covered),
             "otherNamespaces": list(others), "operations": {operation: {} for operation in operations}}
 
 
@@ -1443,3 +1465,29 @@ def test_check_fails_a_file_its_generators_namespaces_no_longer_match(correction
     corrections.setattr(r, "NOT_COVERED", {"gone": "not read yet"})
     assert r.main(["--check", "--output", str(output)]) == 1
     assert "for ['gone']; regenerate it" in capsys.readouterr().err
+
+
+def test_a_role_a_rest_request_carries_outside_its_body_is_read_from_there(corrections):
+    m = model({"Op": "In"}, {"In": structure(roleArn={"shape": "String", "location": "uri", "locationName": "role"},
+                                             QueryRoleArn={"shape": "String", "location": "querystring"},
+                                             HeadRoleArn={"shape": "String", "location": "header",
+                                                          "locationName": "x-role-arn"},
+                                             Token={"shape": "String", "location": "header"})}, protocol="rest-json")
+    assert r.entry_for("svc:Op", ["svc"], {"svc": m})["roles"] == [
+        {"member": "HeadRoleArn", "passedTo": "svc", "in": "^x-role-arn"},
+        {"member": "QueryRoleArn", "passedTo": "svc", "in": "?QueryRoleArn"},
+        {"member": "roleArn", "passedTo": "svc", "in": "{role}"}]
+
+
+def test_a_role_another_client_carries_in_its_body_is_read_from_the_body(corrections):
+    old = model({"Op": "In"}, {"In": structure(Role={"shape": "String", "location": "querystring"})},
+                protocol="rest-json")
+    new = model({"Op": "In"}, {"In": structure(Role="String")}, protocol="rest-json")
+    assert r.entry_for("svc:Op", ["svc"], {"svc": new, "svc@2014-11-11": old})["roles"] == [
+        {"member": "Role", "passedTo": "svc"}]
+
+
+def test_an_operation_of_a_namespace_the_file_does_not_have_is_added_unless_it_says_it_leaves_it_out():
+    vendored = {"operations": {}, "namespaces": {"svc": ["svc"]}, "notCovered": {"left": "why"}}
+    upstream = {operation: {"passedTo": [], "clients": []} for operation in ("left:Get", "new:Get", "svc:Get")}
+    assert r.verify_against(vendored, upstream) == ([], ["new:Get", "svc:Get"])

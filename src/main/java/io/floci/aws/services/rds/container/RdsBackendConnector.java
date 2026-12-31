@@ -4,8 +4,6 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Properties;
@@ -93,17 +91,16 @@ public final class RdsBackendConnector {
     }
 
     /**
-     * The JDBC URL for {@code database}, the name encoded by {@link #databasePath}, as AWS passes the name to
+     * The JDBC URL for {@code database}, the name encoded by {@link JdbcConnections#encodeDatabasePath}, as AWS passes the name to
      * the engine as an identifier. A name the engine does not know is then the engine's error.
      *
      * @throws IllegalArgumentException for an engine no in-process client connects to
      */
     public static String jdbcUrl(DatabaseEngine engine, String host, int port, String database) {
         return switch (engine) {
-            case MYSQL, MARIADB -> "jdbc:mysql://" + host + ":" + port + "/" + databasePath(database)
+            case MYSQL, MARIADB -> "jdbc:mysql://" + host + ":" + port + "/" + JdbcConnections.encodeDatabasePath(database)
                     + "?useSSL=false&allowPublicKeyRetrieval=true";
-            case POSTGRES -> "jdbc:postgresql://" + host + ":" + port + "/" + databasePath(database)
-                    + "?sslmode=disable";
+            case POSTGRES -> JdbcConnections.postgresUrl(host, port, JdbcConnections.encodeDatabasePath(database), "sslmode=disable");
             case SQLSERVER -> throw new IllegalArgumentException(
                     "In-process JDBC connections are not supported for SQL Server");
         };
@@ -116,18 +113,8 @@ public final class RdsBackendConnector {
      * trust material to verify it against: the channel is encrypted, not authenticated.
      */
     public static String mysqlJdbcUrlRequiringTls(String host, int port, String database) {
-        return "jdbc:mysql://" + host + ":" + port + "/" + databasePath(database)
+        return "jdbc:mysql://" + host + ":" + port + "/" + JdbcConnections.encodeDatabasePath(database)
                 + "?sslMode=REQUIRED&allowPublicKeyRetrieval=false";
-    }
-
-    /**
-     * {@code database} percent-encoded as a JDBC URL path, so that both drivers read back exactly the name given
-     * and nothing in it can start, add or override a connection property. {@link URLEncoder} writes a literal
-     * {@code +} as {@code %2B} and a space as {@code +}, which is replaced by {@code %20}: both drivers decode a
-     * bare {@code +} in the path as a space.
-     */
-    private static String databasePath(String database) {
-        return URLEncoder.encode(database, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     /** The user, password and connect timeout, in the unit each driver expects. */

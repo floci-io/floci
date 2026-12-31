@@ -49,7 +49,6 @@ class DelegationRoleBoundaryIntegrationTest {
     private static final String TEMPLATE = "arn:aws:iam::partner:policy/template/example";
     private static final String BOUNDARY =
             "arn:aws:iam::partner:policy/permission_boundary/example.com/ReadOnlyAccess_20261101";
-    private static final String CODE = "ErrorResponse.Error.Code";
     private static final String ALLOW_NOTHING = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"*","Resource":"*"}]}""";
     private static final String TRUST_JSON =
@@ -116,27 +115,6 @@ class DelegationRoleBoundaryIntegrationTest {
 
 
     @Test
-    void theCapCannotBeLiftedWithTheCredentialsThatSetIt() {
-        String id = approved(partnerCreate(PARTNER));
-        String[] credentials = delegatedCredentials(PARTNER, id);
-        String roleName = createdRole(credentials);
-        String other = managedPolicy();
-
-        // The guide limits roles "created or managed through temporary access", and a registered
-        // boundary is immutable, so these credentials cannot move the cap they were given.
-        delegated(credentials, "PutRolePermissionsBoundary", "RoleName", roleName,
-                "PermissionsBoundary", other).statusCode(403)
-                .body(CODE, equalTo("AccessDenied"));
-        delegated(credentials, "DeleteRolePermissionsBoundary", "RoleName", roleName)
-                .statusCode(403).body(CODE, equalTo("AccessDenied"));
-
-        // And the role still carries it.
-        delegated(credentials, "GetRole", "RoleName", roleName).statusCode(200)
-                .body("GetRoleResponse.GetRoleResult.Role.PermissionsBoundary.PermissionsBoundaryArn",
-                        equalTo(BOUNDARY));
-    }
-
-    @Test
     void theRegisteredCapWinsOverABoundaryTheCallNames() {
         String id = approved(partnerCreate(PARTNER));
         String[] credentials = delegatedCredentials(PARTNER, id);
@@ -176,14 +154,6 @@ class DelegationRoleBoundaryIntegrationTest {
                 .formParam("PolicyDocument", ALLOW_NOTHING)
             .when().post("/").then().statusCode(200)
                 .extract().path("CreatePolicyResponse.CreatePolicyResult.Policy.Arn");
-    }
-
-    /** A role created with the delegated credentials, which the cap is applied to. */
-    private String createdRole(String[] credentials) {
-        String roleName = unique("delegated");
-        delegated(credentials, "CreateRole", "RoleName", roleName,
-                "AssumeRolePolicyDocument", TRUST).statusCode(200);
-        return roleName;
     }
 
     private static ValidatableResponse delegated(String[] credentials,

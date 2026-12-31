@@ -14,7 +14,7 @@ public class KmsKey {
     private String arn;
     private String description;
     private boolean enabled = true;
-    private String keyState = "Enabled"; // Enabled, Disabled, PendingDeletion, PendingImport
+    private String keyState = "Enabled"; // Enabled, Disabled, PendingDeletion, PendingReplicaDeletion, PendingImport
     private String origin = "AWS_KMS";
     // CUSTOMER for keys a customer created, AWS for the per-service keys AWS ships under the
     // reserved alias/aws/* aliases. DescribeKey reports it, and it is what tells a caller the
@@ -34,8 +34,14 @@ public class KmsKey {
     // its use was recorded loads with none (0), and is given the time its record is first read.
     private long trackingStartDate;
     private long deletionDate;
+    // The waiting period of a multi-Region primary key in PendingReplicaDeletion, which has no deletion date yet.
+    private Integer pendingDeletionWindowInDays;
     private String policy;
     private boolean keyRotationEnabled = false;
+    // The automatic rotation period EnableKeyRotation set, and when rotation was enabled in epoch milliseconds. Both
+    // are unset while rotation is off, and on an AWS managed key or a key stored before they were recorded.
+    private Integer rotationPeriodInDays;
+    private long rotationEnabledDate;
     private Map<String, String> tags = new HashMap<>();
     private String privateKeyEncoded;
     private String publicKeyEncoded;
@@ -76,8 +82,11 @@ public class KmsKey {
         this.creationDate = source.creationDate;
         this.trackingStartDate = source.trackingStartDate;
         this.deletionDate = source.deletionDate;
+        this.pendingDeletionWindowInDays = source.pendingDeletionWindowInDays;
         this.policy = source.policy;
         this.keyRotationEnabled = source.keyRotationEnabled;
+        this.rotationPeriodInDays = source.rotationPeriodInDays;
+        this.rotationEnabledDate = source.rotationEnabledDate;
         this.tags = source.tags == null ? null : new HashMap<>(source.tags);
         this.privateKeyEncoded = source.privateKeyEncoded;
         this.publicKeyEncoded = source.publicKeyEncoded;
@@ -148,11 +157,22 @@ public class KmsKey {
     public long getDeletionDate() { return deletionDate; }
     public void setDeletionDate(long deletionDate) { this.deletionDate = deletionDate; }
 
+    public Integer getPendingDeletionWindowInDays() { return pendingDeletionWindowInDays; }
+    public void setPendingDeletionWindowInDays(Integer pendingDeletionWindowInDays) {
+        this.pendingDeletionWindowInDays = pendingDeletionWindowInDays;
+    }
+
     public String getPolicy() { return policy; }
     public void setPolicy(String policy) { this.policy = policy; }
 
     public boolean isKeyRotationEnabled() { return keyRotationEnabled; }
     public void setKeyRotationEnabled(boolean keyRotationEnabled) { this.keyRotationEnabled = keyRotationEnabled; }
+
+    public Integer getRotationPeriodInDays() { return rotationPeriodInDays; }
+    public void setRotationPeriodInDays(Integer rotationPeriodInDays) { this.rotationPeriodInDays = rotationPeriodInDays; }
+
+    public long getRotationEnabledDate() { return rotationEnabledDate; }
+    public void setRotationEnabledDate(long rotationEnabledDate) { this.rotationEnabledDate = rotationEnabledDate; }
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }

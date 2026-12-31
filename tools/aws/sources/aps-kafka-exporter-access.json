@@ -1,0 +1,50 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/prom-msk-kafka-exporter.html",
+    "fetcher": "tools/aws/fetch_aps_kafka_exporter_access.py",
+    "retrieved": "2026-12-24",
+    "note": "The page's member naming the Amazon MSK cluster a scraper's managed Kafka exporter reads, the actions the scraper's service-linked role needs with what each is on, the resource the page's policy example gives each, and the clusters that refuse a cluster policy with actions of a namespace, as they stand, with what each names."
+  },
+  "exporter": {
+    "member": "kafkaConfiguration",
+    "clusterMember": "clusterArn",
+    "cluster": "the cluster",
+    "sentence": "For an Amazon MSK cluster, provide a kafkaConfiguration with the clusterArn of the cluster."
+  },
+  "access": {
+    "sentence": "Add an Amazon MSK cluster policy that allows the scraper's service-linked role the following actions:",
+    "grants": [
+      {
+        "action": "kafka-cluster:Connect",
+        "on": "the cluster"
+      },
+      {
+        "action": "kafka-cluster:DescribeTopic",
+        "on": "its topics"
+      },
+      {
+        "action": "kafka-cluster:DescribeGroup",
+        "on": "its consumer groups"
+      }
+    ]
+  },
+  "policy": [
+    {
+      "action": "kafka-cluster:Connect",
+      "resource": "arn:aws:kafka:us-west-2:111122223333:cluster/my-cluster/cluster-id"
+    },
+    {
+      "action": "kafka-cluster:DescribeTopic",
+      "resource": "arn:aws:kafka:us-west-2:111122223333:topic/my-cluster/cluster-id/*"
+    },
+    {
+      "action": "kafka-cluster:DescribeGroup",
+      "resource": "arn:aws:kafka:us-west-2:111122223333:group/my-cluster/cluster-id/*"
+    }
+  ],
+  "refused": {
+    "clusters": "Serverless",
+    "namespace": "kafka-cluster",
+    "sentence": "Serverless clusters do not accept cluster policies with kafka-cluster actions."
+  }
+}

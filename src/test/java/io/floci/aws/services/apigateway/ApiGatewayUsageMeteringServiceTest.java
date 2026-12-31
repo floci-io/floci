@@ -48,7 +48,8 @@ class ApiGatewayUsageMeteringServiceTest {
     private ApiGatewayService service(StorageFactory storageFactory) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         return new ApiGatewayService(storageFactory, config, mock(TlsCertificateManager.class), regionResolver,
-                new ApiGatewayV2Service(storageFactory, config, regionResolver), clock);
+                new ApiGatewayV2Service(storageFactory, config, regionResolver),
+                mock(ApiGatewayClientCertificateService.class), clock);
     }
 
     private String plan(Map<String, Object> limits) {

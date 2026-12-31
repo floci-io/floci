@@ -41,9 +41,6 @@ public final class JacksonConfig {
 
     // Jackson 2's longest string; Jackson 3 raised the default to 100 MB.
     private static final int JACKSON2_MAX_STRING_LENGTH = 20_000_000;
-    // Jackson 2's read and write nesting limit; Jackson 3 lowered both defaults to 500, and its
-    // builderWithJackson2Defaults() / configureForJackson2() leave them at 500.
-    private static final int JACKSON2_MAX_NESTING_DEPTH = 1000;
 
     private JacksonConfig() {
     }
@@ -76,8 +73,9 @@ public final class JacksonConfig {
     }
 
     /**
-     * Jackson 2 defaults and the large-payload string limit, for a handler that reads bodies real AWS accepts
-     * beyond Jackson's default (an inline Lambda ZipFile).
+     * Jackson 2 defaults without a string limit, for a check that reads a request's body before its operation does:
+     * it reads every body the operation can, whatever {@code floci.jackson.max-string-length} is. The size of a
+     * request bounds it. The setting is not read here, since a static mapper is built while the native image is.
      */
     public static JsonMapper.Builder largePayloadMapperBuilder() {
         JsonFactory factory = JsonFactory.builderWithJackson2Defaults()
@@ -244,19 +242,19 @@ public final class JacksonConfig {
         }
     }
 
+    // Jackson 2's read and write nesting limit, which floci-core sets on the Quarkus-managed mapper too. Jackson 3
+    // lowered both defaults to 500, and its builderWithJackson2Defaults() / configureForJackson2() leave them at 500.
     private static StreamReadConstraints.Builder jackson2ReadConstraints() {
         return StreamReadConstraints.builder()
-                .maxNestingDepth(JACKSON2_MAX_NESTING_DEPTH)
+                .maxNestingDepth(CoreJackson.JACKSON2_MAX_NESTING_DEPTH)
                 .maxStringLength(JACKSON2_MAX_STRING_LENGTH);
     }
 
     private static StreamWriteConstraints jackson2WriteConstraints() {
-        return StreamWriteConstraints.builder().maxNestingDepth(JACKSON2_MAX_NESTING_DEPTH).build();
+        return StreamWriteConstraints.builder().maxNestingDepth(CoreJackson.JACKSON2_MAX_NESTING_DEPTH).build();
     }
 
     private static StreamReadConstraints largePayloadConstraints() {
-        // floci.jackson.max-string-length: 100 MB by default, since Lambda accepts a 50 MB ZipFile inline, which
-        // base64 grows to about 67 MB.
-        return jackson2ReadConstraints().maxStringLength(CoreJackson.maxStringLength()).build();
+        return jackson2ReadConstraints().maxStringLength(Integer.MAX_VALUE).build();
     }
 }

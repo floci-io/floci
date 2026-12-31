@@ -1,14 +1,8 @@
 package io.floci.aws.services.eventbridgev2;
 
-import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
-import io.floci.aws.services.kms.KmsService;
-import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -29,7 +23,6 @@ import static org.mockito.Mockito.mock;
 
 class EventBridgeV2ClassicBusTargetTest {
     private static final String REGION = "us-east-1";
-    private static final String ACCOUNT = "000000000000";
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
     private static final String CLASSIC = "arn:aws:events:us-east-1:000000000000:event-bus/classic";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -53,15 +46,8 @@ class EventBridgeV2ClassicBusTargetTest {
 
     @BeforeEach
     void setUp() {
-        Clock clock = Clock.fixed(Instant.parse("2026-12-11T10:00:00Z"), ZoneOffset.UTC);
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
-                "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class),
-                mock(KmsService.class));
-        service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
-                regionResolver, mock(EventBridgeV2Delivery.class), eventSources, clock, true);
+        service = EventBridgeV2DeliveryFixture.service(mock(EventBridgeV2Delivery.class),
+                Clock.fixed(Instant.parse("2026-12-11T10:00:00Z"), ZoneOffset.UTC));
         ordersBus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
     }
 

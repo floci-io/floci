@@ -42,8 +42,6 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -703,25 +701,6 @@ public class EmrServerlessJobRunService implements Resettable {
     }
 
     /**
-     * A ListJobRuns time filter. Query-string timestamps are ISO 8601 in restJson1; epoch seconds
-     * are accepted too.
-     */
-    static Instant parseTimestamp(String value, String member) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        try {
-            return OffsetDateTime.parse(value).toInstant();
-        } catch (DateTimeParseException notIso) {
-            try {
-                return Instant.ofEpochMilli(Math.round(Double.parseDouble(value) * 1000));
-            } catch (NumberFormatException notEpoch) {
-                throw new AwsException("ValidationException", member + " must be a timestamp.", 400);
-            }
-        }
-    }
-
-    /**
      * Sets on {@code run} what a run takes from the request that starts it, as it holds it: its name, role, policy,
      * configuration overrides, driver, tags (none where the request gives none), execution timeout
      * ({@value #DEFAULT_EXECUTION_TIMEOUT_MINUTES} minutes where it gives none), mode and retry policy.
@@ -1354,8 +1333,7 @@ public class EmrServerlessJobRunService implements Resettable {
     /**
      * The inline policy of a run's executionIamPolicy, which scopes its credentials: "The resulting job IAM role
      * permissions will be an intersection of this policy and the policy associated with your job execution role".
-     * Null where it has none. Its policyArns are not applied, as Floci's IAM applies no managed session policy, an
-     * assumed role's included.
+     * Null where it has none. Its policyArns are not applied.
      */
     private synchronized String inlinePolicy(String jobRunId) {
         return store.get(jobRunId).map(record -> record.getJobRun().getExecutionIamPolicy())

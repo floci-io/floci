@@ -30,20 +30,33 @@ final class XrayFilterExpression {
                  double duration, Integer httpStatus, Map<String, Object> annotations) {
     }
 
+    /** Finds whether a trace belongs to the group an expression names by its name or, for {@code byArn}, its ARN. */
+    @FunctionalInterface
+    interface Groups {
+        Predicate<Facts> membership(String identifier, boolean byArn);
+    }
+
     private final String source;
+    private final Groups groups;
     private final List<String> tokens;
     private int position;
 
-    private XrayFilterExpression(String source, List<String> tokens) {
+    private XrayFilterExpression(String source, List<String> tokens, Groups groups) {
         this.source = source;
+        this.groups = groups;
         this.tokens = tokens;
     }
 
+    /** The expression of a group, which names no other group. */
     static Predicate<Facts> compile(String expression) {
+        return compile(expression, null);
+    }
+
+    static Predicate<Facts> compile(String expression, Groups groups) {
         if (expression == null || expression.isBlank()) {
             return facts -> true;
         }
-        XrayFilterExpression parser = new XrayFilterExpression(expression, tokenize(expression));
+        XrayFilterExpression parser = new XrayFilterExpression(expression, tokenize(expression), groups);
         Predicate<Facts> predicate = parser.parseOr();
         if (parser.position < parser.tokens.size()) {
             throw parser.invalid("unexpected '" + parser.peek() + "'");
@@ -111,6 +124,8 @@ final class XrayFilterExpression {
                 String service = literal();
                 expect(")");
                 return facts -> facts.services().contains(service);
+            case "group.name", "group.arn":
+                return parseGroup(name);
             case "duration":
                 return numberComparison(name, Facts::duration);
             case "responsetime":
@@ -142,6 +157,19 @@ final class XrayFilterExpression {
                 }
                 throw invalid("'" + name + "' is not a predicate Floci evaluates");
         }
+    }
+
+    private Predicate<Facts> parseGroup(String name) {
+        if (groups == null) {
+            throw invalid("a group's expression cannot name a group");
+        }
+        String operator = nextOperator();
+        Predicate<Facts> members = groups.membership(literal(), "group.arn".equals(name));
+        return switch (operator) {
+            case "=" -> members;
+            case "!=" -> members.negate();
+            default -> throw invalid(name + " is compared with = or !=");
+        };
     }
 
     private Predicate<Facts> numberComparison(String name, ToDoubleFunction<Facts> value) {

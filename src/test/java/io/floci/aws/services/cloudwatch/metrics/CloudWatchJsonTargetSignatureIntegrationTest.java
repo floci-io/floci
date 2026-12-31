@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudwatch.metrics;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.SignedRestRequests;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -14,7 +15,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -58,12 +58,11 @@ class CloudWatchJsonTargetSignatureIntegrationTest {
     @ValueSource(strings = {CURRENT_TARGET, CONSOLE_TARGET})
     void presignedRequestsAreServedAndWrongSecretsAreRefused(String prefix) throws Exception {
         AwsRequestSigner root = AwsRequestSigner.signedAs("test", "test", "monitoring");
-        byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
-        json(prefix, "ListMetrics").urlEncodingEnabled(false)
-                .post(root.presignedUri("POST", endpoint, Map.of(), body))
+        Map<String, String> target = Map.of("X-Amz-Target", prefix + "ListMetrics");
+        SignedRestRequests.sendPresigned(endpoint, root, "POST", "/", "{}", "application/x-amz-json-1.0", target)
                 .then().statusCode(200).body("Metrics", notNullValue());
-        json(prefix, "ListMetrics").urlEncodingEnabled(false)
-                .post(root.withSecret("wrong-secret").presignedUri("POST", endpoint, Map.of(), body))
+        SignedRestRequests.sendPresigned(endpoint, root.withSecret("wrong-secret"), "POST", "/", "{}",
+                        "application/x-amz-json-1.0", target)
                 .then().statusCode(403).body("__type", equalTo("InvalidSignatureException"));
     }
 

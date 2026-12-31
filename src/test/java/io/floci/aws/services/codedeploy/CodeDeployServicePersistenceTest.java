@@ -53,8 +53,13 @@ class CodeDeployServicePersistenceTest {
         first.tagResource(first.applicationArn(REGION, "web-app"),
                 List.of(Map.of("Key", "env", "Value", "prod")));
 
+        Map<String, Object> revision = Map.of("revisionType", "GitHub",
+                "gitHubLocation", Map.of("repository", "acme/site", "commitId", "abc123"));
+        first.registerApplicationRevision(REGION, "web-app", "kept", revision);
+
         CodeDeployService reloaded = serviceWithStorage(storage);
 
+        assertEquals("kept", reloaded.getApplicationRevision(REGION, "web-app", revision).description());
         assertEquals(List.of("web-app"), reloaded.listApplications(REGION));
         DeploymentGroup group = reloaded.getDeploymentGroup(REGION, "web-app", "prod-group");
         assertEquals("CodeDeployDefault.OneAtATime", group.getDeploymentConfigName());
@@ -160,6 +165,22 @@ class CodeDeployServicePersistenceTest {
 
         CodeDeployService reloaded = serviceWithStorage(storage);
         assertEquals(List.of(), reloaded.listTagsForResource(arn));
+    }
+
+    @Test
+    void deregisteredRecordsSavedByOlderVersionsDoNotBlockReRegistration() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        CodeDeployService first = serviceWithStorage(storage);
+        first.registerOnPremisesInstance(REGION, "old-host", "arn:aws:sts::000000000000:session/s", null);
+        first.registerOnPremisesInstance(REGION, "live-host", "arn:aws:sts::000000000000:session/s", null);
+        // Older versions kept the record on deregister, marked Deregistered.
+        first.getOnPremisesInstance(REGION, "old-host").setRegistrationStatus("Deregistered");
+
+        CodeDeployService reloaded = serviceWithStorage(storage);
+
+        assertEquals(List.of("live-host"), reloaded.listOnPremisesInstances(REGION, null, null));
+        assertNotNull(reloaded.registerOnPremisesInstance(REGION, "old-host",
+                "arn:aws:sts::000000000000:session/s", null));
     }
 
     private static CodeDeployService serviceWithStorage(StorageFactory storage) {

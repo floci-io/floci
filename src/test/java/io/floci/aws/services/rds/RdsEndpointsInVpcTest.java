@@ -1649,7 +1649,8 @@ class RdsEndpointsInVpcTest {
     }
 
     private DbInstance createMember(String id, String clusterId, Integer port) {
-        return rdsService.createDbInstance(id, "aurora-postgresql", "16.3", null, null, "app", "db.r6g.large", 20,
+        DbCluster cluster = rdsService.getDbCluster(clusterId);
+        return rdsService.createDbInstance(id, cluster.getEngineIdentifier(), cluster.getEngineVersion(), null, null, "app", "db.r6g.large", 20,
                 false, null, null, clusterId, null, false, false, null, Map.of(), List.of(), null, null, true,
                 DbInstanceSettings.defaults(), null, port);
     }

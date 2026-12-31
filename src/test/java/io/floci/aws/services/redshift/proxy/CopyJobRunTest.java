@@ -47,7 +47,7 @@ class CopyJobRunTest {
                 .thenReturn(new S3Service.ListObjectsResult(List.of(longer), List.of(), false, null));
         CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
                 "COPY t FROM 's3://bucket/prefix/a' CSV");
-        S3CopySimulator.CopyInput input = S3CopySimulator.prepareObjectCopy(spec, s3, null, null, List.of());
+        S3CopySimulator.CopyInput input = S3CopySimulator.prepareObjectCopy(spec, s3, null, new RedshiftRoleCaller(null, List.of()));
         assertEquals(List.of("prefix/a"), input.keys());
         verify(s3, never()).listObjectsWithPrefixes("bucket", "prefix/a", null, 1000, null, null);
     }

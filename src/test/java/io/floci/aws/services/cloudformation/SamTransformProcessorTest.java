@@ -7,15 +7,23 @@ import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -32,6 +40,222 @@ class SamTransformProcessorTest {
     void setUp() {
         objectMapper = JacksonConfig.jsonMapper();
         processor = new SamTransformProcessor(objectMapper);
+    }
+
+    /** What aws-sam-translator writes: the trust policy of the role it creates, and the permission of an API event. */
+    @Test
+    void theRoleAndThePermissionOfAFunctionAreTheOnesSamWrites() {
+        JsonNode resources = processor.expandSamTemplate(objectMapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Resources":{
+                  "Fn":{"Type":"AWS::Serverless::Function","Properties":{
+                    "Runtime":"python3.13","Handler":"index.handler","InlineCode":"pass",
+                    "Events":{"Get":{"Type":"Api","Properties":{"Path":"/","Method":"get"}}}
+                  }}
+                }}
+                """)).path("Resources");
+
+        assertEquals(objectMapper.readTree("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Action":["sts:AssumeRole"],"Effect":"Allow","Principal":{"Service":["lambda.amazonaws.com"]}}]}
+                """), resources.at("/FnRole/Properties/AssumeRolePolicyDocument"));
+        List<String> actions = resources.valueStream()
+                .filter(resource -> "AWS::Lambda::Permission".equals(resource.path("Type").asString()))
+                .map(resource -> resource.at("/Properties/Action").asString()).toList();
+        assertEquals(List.of("lambda:InvokeFunction"), actions);
+    }
+
+    /** What aws-sam-translator writes for each event: one permission, for the method and path of its route alone. */
+    @Test
+    void eachApiRouteGetsAPermissionForItsMethodAndPath() {
+        JsonNode resources = processor.expandSamTemplate(objectMapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31",
+                 "Globals":{"Api":{"Auth":{"Authorizers":{"Own":{"FunctionPayloadType":"REQUEST",
+                   "FunctionArn":"arn:aws:lambda:us-east-1:000000000000:function:auth",
+                   "Identity":{"Headers":["Authorization"]}}}}}},
+                 "Resources":{
+                  "Web":{"Type":"AWS::Serverless::HttpApi","Properties":{}},
+                  "Fn":{"Type":"AWS::Serverless::Function","Properties":{
+                    "Runtime":"python3.13","Handler":"index.handler","InlineCode":"pass",
+                    "Events":{
+                      "Root":{"Type":"Api","Properties":{"Path":"/","Method":"get"}},
+                      "Item":{"Type":"Api","Properties":{"Path":"/items/{id}/","Method":"post"}},
+                      "Rest":{"Type":"Api","Properties":{"Path":"/{rest+}","Method":"any"}},
+                      "Order":{"Type":"HttpApi",
+                        "Properties":{"ApiId":{"Ref":"Web"},"Path":"/orders/{id}","Method":"get"}},
+                      "Default":{"Type":"HttpApi","Properties":{"ApiId":{"Ref":"Web"},"Path":"$default","Method":"any"}}
+                    }}}
+                }}
+                """)).path("Resources");
+
+        String api = "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${__ApiId__}/";
+        List<List<String>> granted = resources.valueStream()
+                .filter(resource -> "AWS::Lambda::Permission".equals(resource.path("Type").asString()))
+                .map(resource -> resource.path("Properties"))
+                .map(permission -> List.of(permission.path("Action").asString(),
+                        permission.path("Principal").asString(),
+                        permission.at("/SourceArn/Fn::Sub/1/__ApiId__/Ref").asString(),
+                        permission.at("/SourceArn/Fn::Sub/0").asString()))
+                .toList();
+        String invoke = "lambda:InvokeFunction";
+        String principal = "apigateway.amazonaws.com";
+        assertEquals(Set.of(
+                List.of(invoke, principal, "ServerlessRestApi", api + "authorizers/*"),
+                List.of(invoke, principal, "ServerlessRestApi", api + "*/GET/"),
+                List.of(invoke, principal, "ServerlessRestApi", api + "*/POST/items/*"),
+                List.of(invoke, principal, "ServerlessRestApi", api + "*/*/*"),
+                List.of(invoke, principal, "Web", api + "*/GET/orders/*"),
+                List.of(invoke, principal, "Web", api + "*/*")), Set.copyOf(granted));
+        assertEquals(6, granted.size());
+    }
+
+    /** The source ARN aws-sam-translator writes without a method, for any method of the path {@code /$default}. */
+    @Test
+    void anyMethodOfADefaultPathIsGrantedWithoutTheMethod() {
+        JsonNode permission = SamPolicies.apiEventPermission("HttpApi", objectMapper.readTree("\"id\""), "*",
+                "/$default");
+
+        assertEquals("arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${__ApiId__}/*/$default",
+                permission.at("/SourceArn/Fn::Sub/0").asString());
+        assertEquals("id", permission.at("/SourceArn/Fn::Sub/1/__ApiId__").asString());
+    }
+
+    @Test
+    void webFunctionUsesSuppliedRoleAndDefaultEndpoint() {
+        JsonNode template = objectMapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Resources":{
+                  "Site":{"Type":"AWS::Serverless::WebFunction","Condition":"Deploy","Properties":{
+                    "Runtime":"nodejs24.x","AuthType":"IamAuth","ExecutionRoleArn":{"Ref":"RoleArn"},
+                    "CodeUri":{"Bucket":{"Ref":"Code"},"Key":"server.zip","Version":"v1"},
+                    "Timeout":45,"EntryPoint":"server.js","EnvironmentVariables":{"PORT_NUMBER":8080}
+                  }}
+                }}
+                """);
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+        assertEquals(3, resources.size());
+        assertFalse(resources.has("SiteRole"));
+        assertEquals("AWS::Lambda::WebFunction", resources.at("/Site/Type").asString());
+        assertEquals("AWS::Lambda::WebFunctionRevision", resources.at("/SiteRevision/Type").asString());
+        assertEquals("AWS::Lambda::WebFunctionEndpoint", resources.at("/SiteEndpoint/Type").asString());
+        for (JsonNode resource : resources) {
+            assertEquals("Deploy", resource.path("Condition").asString());
+        }
+        assertEquals("Retain", resources.at("/SiteRevision/UpdateReplacePolicy").asString());
+        JsonNode revision = resources.at("/SiteRevision/Properties");
+        assertEquals("Site", revision.at("/FunctionName/Ref").asString());
+        assertEquals(objectMapper.readTree("""
+                {"Bucket":{"Ref":"Code"},"Key":"server.zip","VersionId":"v1"}
+                """), revision.at("/BuildConfig/CodeConfig/S3Object"));
+        assertEquals(objectMapper.readTree("""
+                {"ExecutionRoleArn":{"Ref":"RoleArn"},"TimeoutSeconds":45,
+                 "EnvironmentVariables":{"PORT_NUMBER":"8080","AWS_LAMBDA_NODEJS_ENTRYPOINT":"server.js"}}
+                """), revision.path("ServiceConfig"));
+        JsonNode endpoint = resources.at("/SiteEndpoint/Properties");
+        assertEquals("Site", endpoint.at("/FunctionName/Ref").asString());
+        assertEquals("prod", endpoint.path("EndpointName").asString());
+        assertEquals("HomeRegion", endpoint.path("EndpointType").asString());
+        assertEquals("IamAuth", endpoint.path("AuthType").asString());
+        assertEquals(objectMapper.readTree("""
+                [{"RevisionId":{"Fn::GetAtt":["SiteRevision","RevisionId"]},"Weight":100}]
+                """), endpoint.path("RevisionWeights"));
+    }
+
+    @Test
+    void webFunctionPreservesExplicitRoutingAndRevisionPolicy() {
+        JsonNode template = objectMapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Resources":{
+                  "Site":{"Type":"AWS::Serverless::WebFunction","UpdateReplacePolicy":"Delete","Properties":{
+                    "FunctionName":"site","Runtime":"nodejs24.x","AuthType":"IamAuth",
+                    "CodeUri":"s3://packages/app.zip?versionId=v2","AutoDeploymentMode":"Disabled",
+                    "RevisionWeights":{"rev-abcde":100}
+                  }}
+                }}
+                """);
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+        assertEquals("site", resources.at("/Site/Properties/FunctionName").asString());
+        assertEquals("Delete", resources.at("/SiteRevision/UpdateReplacePolicy").asString());
+        assertEquals("v2", resources.at("/SiteRevision/Properties/BuildConfig/CodeConfig/S3Object/VersionId").asString());
+        assertEquals(objectMapper.readTree("[\"Site\",\"SiteRevision\"]"), resources.at("/SiteEndpoint/DependsOn"));
+        assertEquals(objectMapper.readTree("""
+                [{"RevisionId":"rev-abcde","Weight":100}]
+                """), resources.at("/SiteEndpoint/Properties/RevisionWeights"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', textBlock = """
+            {} | Either 'InlineCode' or 'CodeUri' must be set.
+            {"InlineCode":"hello"} | 'InlineCode' is not yet supported for 'AWS::Serverless::WebFunction'. Please use 'CodeUri' instead.
+            {"InlineCode":"hello","CodeUri":"s3://b/k"} | Only one of 'InlineCode' or 'CodeUri' can be set.
+            {"CodeUri":{}} | 'CodeUri' requires Bucket and Key properties to be specified.
+            {"CodeUri":"local/"} | 'CodeUri' is not a valid S3 Uri of the form 's3://bucket/key' with optional versionId query parameter.
+            {"CodeUri":"s3://b/k","RevisionWeights":{"rev-abcde":100}} | 'RevisionWeights' cannot be specified when 'AutoDeploymentMode' is 'LatestRevision'.
+            {"CodeUri":"s3://b/k","AutoDeploymentMode":"Disabled"} | 'RevisionWeights' must be specified when 'AutoDeploymentMode' is 'Disabled'. Set 'AutoDeploymentMode' to 'LatestRevision' to route all traffic to the latest revision.
+            {"CodeUri":{"Ref":"Package"}} | 'CodeUri' requires Bucket and Key properties to be specified.
+            {"CodeUri":"s3://b/k","AutoDeploymentMode":"Latest"} | 'AutoDeploymentMode' must be one of ['LatestRevision', 'Disabled'], got 'Latest'.
+            {"CodeUri":"s3://b/k","AutoDeploymentMode":{"Ref":"Mode"}} | 'AutoDeploymentMode' must be one of ['LatestRevision', 'Disabled'], got 'Manual'.
+            {"CodeUri":"s3://b/k","AutoDeploymentMode":{"Fn::If":["C","Disabled","LatestRevision"]}} | 'AutoDeploymentMode' must resolve to one of ['LatestRevision', 'Disabled'] at transform time; unresolved intrinsic functions are not supported because it is not passed through to CloudFormation.
+            {"CodeUri":"s3://b/k","EndpointType":"MultiRegion"} | 'AutoDeploymentMode' must be 'Disabled' when 'EndpointType' is 'MultiRegion'.
+            {"CodeUri":"s3://b/k","AutoDeploymentMode":"Disabled","EndpointType":{"Fn::If":["C","PerRegion","HomeRegion"]}} | 'RevisionWeights' must be specified when 'AutoDeploymentMode' is 'Disabled'. Set 'AutoDeploymentMode' to 'LatestRevision' to route all traffic to the latest revision.
+            {"CodeUri":"s3://b/k","AutoDeploymentMode":"Disabled","RevisionWeights":{"Fn::If":["C",{"r":100},{"q":100}]}} | 'RevisionWeights' does not support top-level intrinsic functions; provide a map of revision IDs to weights (e.g., {"rev-id": 100}). Intrinsic functions may be used for individual weight values.
+            {"CodeUri":"s3://b/k","EntryPoint":"server.js","EnvironmentVariables":{"Fn::If":["C",{"A":"1"},{"Ref":"AWS::NoValue"}]}} | 'EntryPoint' cannot be used when 'EnvironmentVariables' is an intrinsic function.
+            """)
+    void webFunctionRejectsInvalidCodeOrRouting(String properties, String reason) {
+        JsonNode template = objectMapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Resources":{
+                  "App":{"Type":"AWS::Serverless::WebFunction","Properties":%s}},
+                 "Parameters":{"Package":{"Type":"String","Default":"s3://b/k"},
+                               "Mode":{"Type":"String","Default":"Manual"}},
+                 "Globals":{"WebFunction":{"Runtime":"nodejs24.x","AuthType":"IamAuth"}}}
+                """.formatted(properties));
+        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("Resource with id [App] is invalid. " + reason, error.getMessage());
+    }
+
+    @Test
+    void webFunctionKeepsAConditionalEnvironmentMap() {
+        JsonNode template = objectMapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Resources":{
+                  "Site":{"Type":"AWS::Serverless::WebFunction","Properties":{
+                    "Runtime":"nodejs24.x","AuthType":"IamAuth","CodeUri":"s3://packages/app.zip",
+                    "EnvironmentVariables":{"Fn::If":["HasEnv",{"STAGE":"dev"},{"Ref":"AWS::NoValue"}]}}}
+                }}
+                """);
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+        assertEquals(template.at("/Resources/Site/Properties/EnvironmentVariables"),
+                resources.at("/SiteRevision/Properties/ServiceConfig/EnvironmentVariables"));
+    }
+
+    @Test
+    void webFunctionWritesTheNodeEntryPointVariableForAPythonRuntime() {
+        JsonNode template = objectMapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Resources":{
+                  "Site":{"Type":"AWS::Serverless::WebFunction","Properties":{
+                    "Runtime":"python3.14","AuthType":"IamAuth","CodeUri":"s3://packages/app.zip",
+                    "EntryPoint":"app.py"}}
+                }}
+                """);
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+        assertEquals(objectMapper.readTree("""
+                {"AWS_LAMBDA_NODEJS_ENTRYPOINT":"app.py"}
+                """), resources.at("/SiteRevision/Properties/ServiceConfig/EnvironmentVariables"));
+    }
+
+    @Test
+    void webFunctionCannotOverwriteAnExistingEndpointLogicalId() {
+        JsonNode template = objectMapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Resources":{
+                  "Site":{"Type":"AWS::Serverless::WebFunction","Properties":{
+                    "Runtime":"nodejs24.x","AuthType":"IamAuth","CodeUri":"s3://packages/app.zip"}},
+                  "SiteEndpoint":{"Type":"AWS::S3::Bucket"}
+                }}
+                """);
+        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("Transforming resource with id [Site] attempts to create a new resource with id [SiteEndpoint]"
+                + " and type \"AWS::Lambda::WebFunctionEndpoint\". A resource with that id already exists within this template."
+                + " Please use a different id for that resource.", error.getMessage());
     }
 
     @Test
@@ -1430,6 +1654,189 @@ class SamTransformProcessorTest {
         // Stage should have the specified name
         assertEquals("prod",
                 resources.path("MyApiStage").path("Properties").path("StageName").asString());
+    }
+
+    @Test
+    void apiDeploymentReferenceResolvesToTheGeneratedDeployment() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "MyApi": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "prod"}},
+                "Canary": {
+                  "Type": "AWS::ApiGateway::Stage",
+                  "Properties": {
+                    "RestApiId": {"Ref": "MyApi"},
+                    "StageName": "canary",
+                    "DeploymentId": {"Ref": "MyApi.Deployment"}
+                  }
+                }
+              },
+              "Outputs": {
+                "DeploymentId": {"Value": {"Ref": "MyApi.Deployment"}},
+                "StageName": {"Value": {"Ref": "MyApi.Stage"}}
+              }
+            }
+            """);
+
+        JsonNode expanded = processor.expandSamTemplate(template);
+        JsonNode resources = expanded.path("Resources");
+
+        assertEquals("MyApiDeployment",
+                resources.path("Canary").path("Properties").path("DeploymentId").path("Ref").asString());
+        assertEquals(resources.path("MyApiStage").path("Properties").path("DeploymentId"),
+                resources.path("Canary").path("Properties").path("DeploymentId"));
+        assertEquals("MyApiDeployment", expanded.at("/Outputs/DeploymentId/Value/Ref").asString());
+        assertEquals("MyApiStage", expanded.at("/Outputs/StageName/Value/Ref").asString());
+    }
+
+    @Test
+    void apiStageDependenciesResolveForListsAndPreserveOtherResourceNames() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Consumer": {
+                  "Type": "AWS::SQS::Queue",
+                  "DependsOn": ["ApiGammaStage", "Other"],
+                  "Properties": {"QueueName": "ApiGammaStage"}
+                },
+                "Api": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "Gamma"}},
+                "Other": {"Type": "AWS::SQS::Queue"}
+              }
+            }
+            """);
+
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+        JsonNode consumer = resources.path("Consumer");
+
+        assertEquals(List.of("ApiStage", "Other"), consumer.path("DependsOn").values().stream()
+                .map(JsonNode::asString).toList());
+        assertEquals("ApiGammaStage", consumer.path("Properties").path("QueueName").asString());
+        assertEquals("Gamma", resources.path("ApiStage").path("Properties").path("StageName").asString());
+    }
+
+    @Test
+    void apiStageDependencyKeepsAnExplicitlyDeclaredTarget() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Consumer": {"Type": "AWS::SQS::Queue", "DependsOn": "ApiGammaStage"},
+                "Api": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "Gamma"}},
+                "ApiGammaStage": {"Type": "AWS::SQS::Queue"}
+              }
+            }
+            """);
+
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+
+        assertEquals("ApiGammaStage", resources.path("Consumer").path("DependsOn").asString());
+        assertEquals("AWS::SQS::Queue", resources.path("ApiGammaStage").path("Type").asString());
+    }
+
+    @Test
+    void generatedStageOfAnotherApiDoesNotShadowTheRequestedStage() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Api": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "Gamma"}},
+                "Consumer": {"Type": "AWS::SQS::Queue", "DependsOn": "ApiGammaStage"},
+                "ApiGamma": {
+                  "Type": "AWS::Serverless::Api",
+                  "DependsOn": "Consumer",
+                  "Properties": {"StageName": "Delta"}
+                }
+              }
+            }
+            """);
+
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+
+        assertEquals("ApiStage", resources.path("Consumer").path("DependsOn").asString());
+        assertEquals("Delta", resources.path("ApiGammaStage").path("Properties").path("StageName").asString());
+        assertEquals("Consumer", resources.path("ApiGamma").path("DependsOn").asString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void ambiguousStageDependencyRequiresAnExplicitTargetInEitherOrder(boolean reverseOrder) throws Exception {
+        String first = """
+                "A": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "BC"}}""";
+        String second = """
+                "AB": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "C"}}""";
+        ObjectNode template = (ObjectNode) objectMapper.readTree("""
+            {"Transform": "AWS::Serverless-2016-10-31", "Resources": {%s, %s}}
+            """.formatted(reverseOrder ? second : first, reverseOrder ? first : second));
+        ObjectNode resources = (ObjectNode) template.path("Resources");
+
+        JsonNode stages = processor.expandSamTemplate(template).path("Resources");
+        assertTrue(stages.has("AStage"));
+        assertTrue(stages.has("ABStage"));
+
+        ObjectNode consumer = resources.putObject("Consumer");
+        consumer.put("Type", "AWS::SQS::Queue");
+        consumer.putArray("DependsOn").add("ABCStage");
+        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("Ambiguous SAM API stage dependency 'ABCStage'.", error.getMessage());
+
+        resources.putObject("ABCStage").put("Type", "AWS::SQS::Queue");
+        JsonNode explicit = processor.expandSamTemplate(template).path("Resources");
+        assertEquals("ABCStage", explicit.path("Consumer").path("DependsOn").get(0).asString());
+        assertEquals("AWS::SQS::Queue", explicit.path("ABCStage").path("Type").asString());
+    }
+
+    /** Each stage name with the logical ID SAM's translator gives its stage, which templates name in DependsOn. */
+    static Stream<Arguments> httpApiStageNames() {
+        return Stream.of(
+                Arguments.of("{}", "\"$default\"", "ApiApiGatewayDefaultStage"),
+                Arguments.of("{\"StageName\": null}", "\"$default\"", "ApiApiGatewayDefaultStage"),
+                Arguments.of("{\"StageName\": \"\"}", "\"$default\"", "ApiApiGatewayDefaultStage"),
+                Arguments.of("{\"StageName\": \"$default\"}", "\"$default\"", "ApiApiGatewayDefaultStage"),
+                Arguments.of("{\"StageName\": \"Prod\"}", "\"Prod\"", "ApiProdStage"),
+                Arguments.of("{\"StageName\": {\"Ref\": \"Name\"}}", "{\"Ref\": \"Name\"}", "ApiStage"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("httpApiStageNames")
+    void httpApiStageTakesTheDeclaredNameAndResolvesItsSamLogicalId(String properties, String stageName,
+                                                                    String samStageId) throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Consumer": {"Type": "AWS::SQS::Queue", "DependsOn": "%s",
+                             "Properties": {"QueueName": {"Ref": "Api.Stage"}}},
+                "Api": {"Type": "AWS::Serverless::HttpApi", "Properties": %s}
+              }
+            }
+            """.formatted(samStageId, properties));
+
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+
+        assertEquals(objectMapper.readTree("""
+                {"ApiId": {"Ref": "Api"}, "StageName": %s, "AutoDeploy": true}
+                """.formatted(stageName)), resources.at("/ApiApiDefaultStage/Properties"));
+        assertEquals("ApiApiDefaultStage", resources.at("/Consumer/DependsOn").asString());
+        assertEquals("ApiApiDefaultStage", resources.at("/Consumer/Properties/QueueName/Ref").asString());
+    }
+
+    @Test
+    void stageNameInHttpApiGlobalsIsRefused() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Globals": {"HttpApi": {"StageName": "prod"}},
+              "Resources": {"Api": {"Type": "AWS::Serverless::HttpApi"}}
+            }
+            """);
+
+        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("'Globals' section is invalid. 'StageName' is not a supported property of 'HttpApi'.",
+                error.getMessage());
     }
 
     @Test

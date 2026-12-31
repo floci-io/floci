@@ -1,10 +1,20 @@
 package io.floci.aws.services.iam;
 
-import io.floci.aws.core.common.*;
+import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.AwsQueryController;
 import io.floci.aws.core.common.AwsQueryLists;
+import io.floci.aws.core.common.AwsQueryResponse;
+import io.floci.aws.core.common.AwsServiceNamespaces;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
+import io.floci.aws.core.common.IamGlobalConditionKeys.ValueSource;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.iam.IamPolicyEvaluator.SimulatedResourcePolicy;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccessKeyLastUsed;
@@ -1625,13 +1635,15 @@ public class IamQueryHandler {
         String document = getParam(params, "PolicyDocument");
         Map<String, String> tags = extractTags(params, false);
         IamPolicy policy = iamService.createPolicy(policyName, path, description, document, tags);
-        String result = new XmlBuilder().start("Policy").raw(policyXml(policy, true)).end("Policy").build();
+        String result = new XmlBuilder().start("Policy")
+                .raw(policyXml(policy, true, iamService.permissionsBoundaryUsageCounts())).end("Policy").build();
         return Response.ok(AwsQueryResponse.envelope("CreatePolicy", AwsNamespaces.IAM, result)).build();
     }
 
     private Response handleGetPolicy(MultivaluedMap<String, String> params) {
         IamPolicy policy = iamService.getPolicy(getParam(params, "PolicyArn"));
-        String result = new XmlBuilder().start("Policy").raw(policyXml(policy, true)).end("Policy").build();
+        String result = new XmlBuilder().start("Policy")
+                .raw(policyXml(policy, true, iamService.permissionsBoundaryUsageCounts())).end("Policy").build();
         return Response.ok(AwsQueryResponse.envelope("GetPolicy", AwsNamespaces.IAM, result)).build();
     }
 
@@ -1642,9 +1654,11 @@ public class IamQueryHandler {
 
     private Response handleListPolicies(MultivaluedMap<String, String> params) {
         boolean onlyAttached = getBooleanParam(params, "OnlyAttached", false);
+        Map<String, Integer> boundaryUsageCounts = iamService.permissionsBoundaryUsageCounts();
         return pagedList("ListPolicies",
                 iamService.listPolicies(getParam(params, "Scope"), getParam(params, "PathPrefix"), onlyAttached),
-                IamQueryHandler::policyKey, params, (xml, p) -> xml.start("member").raw(policyXml(p, false)).end("member"));
+                IamQueryHandler::policyKey, params,
+                (xml, p) -> xml.start("member").raw(policyXml(p, false, boundaryUsageCounts)).end("member"));
     }
 
     private Response handleListEntitiesForPolicy(MultivaluedMap<String, String> params) {
@@ -2306,38 +2320,14 @@ public class IamQueryHandler {
     private Response handlePutRolePermissionsBoundary(MultivaluedMap<String, String> params) {
         String roleName = requireParam(params, "RoleName");
         String boundaryArn = requireParam(params, "PermissionsBoundary");
-        refuseLiftingADelegatedCap(roleName);
         iamService.putRolePermissionsBoundary(roleName, boundaryArn);
         return Response.ok(AwsQueryResponse.envelope("PutRolePermissionsBoundary", AwsNamespaces.IAM, "")).build();
     }
 
     private Response handleDeleteRolePermissionsBoundary(MultivaluedMap<String, String> params) {
         String roleName = requireParam(params, "RoleName");
-        refuseLiftingADelegatedCap(roleName);
         iamService.deleteRolePermissionsBoundary(roleName);
         return Response.ok(AwsQueryResponse.envelope("DeleteRolePermissionsBoundary", AwsNamespaces.IAM, "")).build();
-    }
-
-    /**
-     * A delegation's cap stays on the role it capped. The guide says long-term permissions limit
-     * roles "that are created or managed through temporary access", and the boundary is registered
-     * out of band and immutable, so the credentials a delegation issued cannot replace or remove
-     * the boundary it gave a role: that would leave the role outside the cap by the same door it
-     * came through. No source gives a sentence for this refusal, so it is this emulator's own, and
-     * it reaches only a caller holding a delegated session whose registration the role carries.
-     */
-    private void refuseLiftingADelegatedCap(String roleName) {
-        String delegated = iamService.delegatedRoleBoundaryArn(requestContext.getAccessKeyId())
-                .orElse(null);
-        if (delegated == null) {
-            return;
-        }
-        String current = iamService.getValidatedRole(roleName).getPermissionsBoundaryArn();
-        if (delegated.equals(current)) {
-            throw new AwsException("AccessDenied", "The permissions boundary on role " + roleName
-                    + " was set by the delegation these credentials come from and cannot be changed"
-                    + " with them.", 403);
-        }
     }
 
     /**
@@ -2390,7 +2380,7 @@ public class IamQueryHandler {
         // credential, which is what the keys above it describe.
         String sourceAccount = AwsArnUtils.accountOrDefault(userArn == null ? policySourceArn : userArn, null);
         if (sourceAccount != null) {
-            populated.put("aws:PrincipalAccount", List.of(sourceAccount));
+            IamGlobalConditionKeys.put(populated, ValueSource.PRINCIPAL_ACCOUNT, List.of(sourceAccount));
             // The same lookup an enforced request takes, so a simulation reads the keys an
             // evaluation would: an account in no organization carries none of them, and a policy
             // matching on one then matches nothing, as an absent key always means.
@@ -3955,7 +3945,7 @@ public class IamQueryHandler {
      * {@code Tags} on the same grounds ("this operation does not return tags"), so one flag
      * governs both.
      */
-    private String policyXml(IamPolicy p, boolean detailed) {
+    private String policyXml(IamPolicy p, boolean detailed, Map<String, Integer> boundaryUsageCounts) {
         return new XmlBuilder()
                 .elem("PolicyName", p.getPolicyName())
                 .elem("PolicyId", p.getPolicyId())
@@ -3963,6 +3953,7 @@ public class IamQueryHandler {
                 .elem("Path", p.getPath())
                 .elem("DefaultVersionId", p.getDefaultVersionId())
                 .elem("AttachmentCount", (long) p.getAttachmentCount())
+                .elem("PermissionsBoundaryUsageCount", (long) boundaryUsageCounts.getOrDefault(p.getArn(), 0))
                 .elem("IsAttachable", true)
                 .elem("CreateDate", isoDate(p.getCreateDate()))
                 .elem("UpdateDate", isoDate(p.getUpdateDate()))

@@ -21,6 +21,17 @@ every service-linked role's ARN does, the page warning "Do not try to guess the 
     https://docs.aws.amazon.com/autoscaling/application/userguide/
     application-auto-scaling-service-linked-roles.html
 
+A page may instead say only that its service creates a role it names, and give the role's ARN in its example
+policies, as DynamoDB's global tables page does:
+
+    Amazon DynamoDB automatically creates the AWSServiceRoleForDynamoDBReplication service-linked role (SLR)
+    when you create your first global table.
+
+    "Resource": ["arn:aws:iam::123456789012:role/aws-service-role/replication.dynamodb.amazonaws.com/
+                 AWSServiceRoleForDynamoDBReplication"]
+
+    https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html
+
 The IAM User Guide's table of AWS services that work with IAM links such a page from its "Service-linked
 roles" column, but not every one: it says "No" for Amazon Detective, Amazon EventBridge and others whose
 guides state roles. And a role's statement is not always on a page named after service-linked roles:
@@ -28,7 +39,9 @@ DynamoDB's Contributor Insights role is stated on the guide's "Using IAM" page. 
 each guide the table links from any column, every page its table of contents titles or names after IAM,
 roles, permissions, security or service-linked roles. It copies each trust statement as it stands, with
 the roles and principals it names, and each sentence of the statement's section naming an AWS managed
-policy of the service-role path in src/main/resources/iam/managed-policies.yaml. A statement's section is
+policy of the service-role path in src/main/resources/iam/managed-policies.yaml, and each role the page says its
+service creates and states no trust for, with the one principal the paths of the role's ARNs on the page give it,
+code blocks included. A statement's section is
 the part of the page under its heading, down to the next heading of its level or above, as a role's policy is
 named before its statement as often as after it: Network Flow Monitor states each of its two roles under a
 heading of its own, the policy first, and AWS Support names its role's policy under a heading below the one
@@ -41,7 +54,8 @@ role the policy its section names.
 --verify reads the vendored pages again and fails when one no longer says what the file does. A page
 the table of contents gains is found only by fetching again. Fetching again reads the pages the file already
 holds too, and refuses to drop one, or a role one states, that AWS no longer serves or states, unless
---allow-dropped says to. Only pages of AWS's documentation are read, redirects included.
+--allow-dropped says to. Only pages of AWS's documentation are read, redirects included: a page that redirects
+off it, as a retired service's do, is one AWS no longer serves.
 
 Run from anywhere in the repo:
     python3 tools/slr/fetch_slr_docs.py           # rewrite the vendored file, reading the guides again
@@ -130,9 +144,19 @@ TRUST_RES = (
 )
 ROLE_RE = re.compile(ROLE)
 PRINCIPAL_RE = re.compile(PRINCIPAL)
-# A role's ARN in Application Auto Scaling's reference, its account the replaceable 012345678910.
-ARN_RE = re.compile(r"^arn:aws:iam::(?:\d{12}|\{\d{12}\}):role/aws-service-role/(?P<principal>" + PRINCIPAL
-                    + r")/(?P<role>" + ROLE + r")$")
+# A sentence saying a service creates a role it names, stating no principal: the DynamoDB developer guide's global
+# tables page, "Amazon DynamoDB automatically creates the AWSServiceRoleForDynamoDBReplication service-linked role (SLR)
+# when you create your first global table", and "The Application Auto Scaling service creates a service-linked role
+# (SLR) named AWSServiceRoleForApplicationAutoScaling_DynamoDBTable".
+CREATED_RE = re.compile(rf"creates (?:the (?P<roles>{ROLE}) service-linked role|a service-linked role(?: \(SLR\))? "
+                        rf"named (?P<named>{ROLE}))")
+# The path of a service-linked role's ARN, which carries the principal and the role, as the page above gives its role in
+# the example policies allowing iam:CreateServiceLinkedRole on arn:aws:iam::123456789012:role/aws-service-role/
+# replication.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBReplication.
+ROLE_PATH = rf"role/aws-service-role/(?P<principal>{PRINCIPAL})/(?P<role>{ROLE})"
+ROLE_PATH_RE = re.compile(ROLE_PATH)
+# A role's ARN in Application Auto Scaling's reference, its account the replaceable 012345678910: the same path.
+ARN_RE = re.compile(r"^arn:aws:iam::(?:\d{12}|\{\d{12}\}):" + ROLE_PATH + "$")
 
 
 # The tags that mark up text within a line, which the page renders with no space of their own.
@@ -227,11 +251,51 @@ def roles_of(match: re.Match) -> list[str]:
     return named if len(named) == 1 else []
 
 
+def role_paths(page: str) -> dict[str, set[str]]:
+    """Each role the paths of service-linked role ARNs on a page name, its code blocks included, with the principals
+    those paths give it. A role name a reader replaces with their own is no name (`REPLACEABLE_RE`)."""
+    match = re.search(r'<div id="main-col-body">(?P<body>.*)', page, re.S)
+    body = html.unescape(re.sub(r"<[^>]+>", " ", inline(match.group("body") if match else page)))
+    paths: dict[str, set[str]] = {}
+    for path in ROLE_PATH_RE.finditer(body):
+        paths.setdefault(path.group("role"), set()).add(path.group("principal"))
+    return paths
+
+
+def created_statements(page: str, body: str, marks: list[tuple[int, int]], policies: re.Pattern,
+                       stated: set[str]) -> list[dict]:
+    """Each role a page says its service creates (`CREATED_RE`) and states no trust for, whose principal the path of
+    the role's ARN on the page gives (`role_paths`), the one principal every such path gives it: the sentence, the
+    role, the principal, the path, and each sentence of the heading's section naming a service-role policy. A role
+    whose ARN the page does not give, or gives under two principals, is not read."""
+    paths = role_paths(page)
+    read = []
+    for match in CREATED_RE.finditer(body):
+        role = match.group("roles") or match.group("named")
+        principals = sorted(paths.get(role, ()))
+        if role in stated or len(principals) != 1:
+            continue
+        stated.add(role)
+        under_start, level = max(((start, level) for start, level in marks if start <= match.start()), default=(0, 0))
+        under_end = min((start for start, other in marks if start > match.start() and 0 < other <= level),
+                        default=len(body))
+        named = []
+        for policy in policies.finditer(body, under_start, under_end):
+            entry = {"policy": policy.group("policy"), "sentence": sentence(body, policy.start(), policy.end())}
+            if entry not in named:
+                named.append(entry)
+        read.append({"sentence": sentence(body, match.start(), match.end()), "roles": [role],
+                     "principals": principals, "rolePath": f"role/aws-service-role/{principals[0]}/{role}",
+                     "policies": named})
+    return read
+
+
 def statements(page: str, policies: re.Pattern) -> list[dict]:
     """Each trust statement of a page: the sentence as it stands, the roles and principals it names, and each
     sentence of its section naming a service-role policy. A statement's section is the part of the page under its
     heading, down to the next heading of its level or above, or, where several statements share it, the part from
-    the statement to the next, the first's from the heading."""
+    the statement to the next, the first's from the heading. Then each role the page says its service creates and
+    whose ARN it gives, stating no trust for it (`created_statements`)."""
     body = prose(page)
     marks = headings(page)
     found = sorted((match for trust in TRUST_RES for match in trust.finditer(body) if roles_of(match)),
@@ -264,7 +328,8 @@ def statements(page: str, policies: re.Pattern) -> list[dict]:
         if match.groupdict().get("respectively"):
             statement["respectively"] = True
         read.append(statement)
-    return read
+    stated = {role for statement in read for role in statement["roles"]}
+    return read + created_statements(page, body, marks, policies, stated)
 
 
 def table_rows(table: str) -> list[list[tuple[str, str]]]:
@@ -353,11 +418,25 @@ def documentation(url: str) -> str:
     return url
 
 
+class LeftDocumentation(ValueError):
+    """A page that redirects off AWS's documentation, as a retired service's pages do to its product page: AWS's
+    documentation no longer serves it."""
+
+
 class DocumentationRedirects(urllib.request.HTTPRedirectHandler):
-    """Follows a redirect only to another page of AWS's documentation."""
+    """Follows a redirect only to another page of AWS's documentation. A redirect to it over http is followed over
+    https, as AWS's own next hop would be: a moved guide's root answers `https://.../userguide` with
+    `http://.../userguide/`, which in turn answers with its https form."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return super().redirect_request(req, fp, code, msg, headers, documentation(newurl))
+        parts = urllib.parse.urlsplit(newurl)
+        if parts.scheme == "http" and parts.netloc == urllib.parse.urlsplit(DOCS).netloc:
+            newurl = urllib.parse.urlunsplit(parts._replace(scheme="https"))
+        try:
+            target = documentation(newurl)
+        except ValueError as e:
+            raise LeftDocumentation(f"{req.full_url} redirects off AWS's documentation: {e}") from None
+        return super().redirect_request(req, fp, code, msg, headers, target)
 
 
 OPENER = urllib.request.build_opener(DocumentationRedirects)
@@ -370,10 +449,13 @@ def fetch_url(url: str) -> str:
 
 
 def fetch_many(urls: list[str], fetch) -> dict[str, str | None]:
-    """Each page, read once by a few workers; None for one AWS does not serve."""
+    """Each page, read once by a few workers; None for one AWS does not serve, or that redirects off its
+    documentation."""
     def read(url: str) -> tuple[str, str | None]:
         try:
             return url, fetch(url)
+        except LeftDocumentation:
+            return url, None
         except urllib.error.HTTPError as e:
             if e.code in (403, 404):
                 return url, None

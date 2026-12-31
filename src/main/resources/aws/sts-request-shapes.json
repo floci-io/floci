@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_sts_shapes.py",
-    "botocore": "botocore 1.44.22 (installed package)"
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
   },
   "operations": {
     "GetAccessKeyInfo": "GetAccessKeyInfoRequest",
@@ -363,6 +363,7 @@
   },
   "sessionLimits": {
     "GetFederationToken": {
+      "longTermCaller": true,
       "iamWithMfa": false,
       "stsOperations": [
         "GetCallerIdentity",
@@ -371,6 +372,7 @@
       ]
     },
     "GetSessionToken": {
+      "longTermCaller": true,
       "iamWithMfa": true,
       "stsOperations": [
         "AssumeRole",
@@ -379,6 +381,38 @@
         "GetScopedCredentials",
         "GetWebIdentityToken"
       ]
+    }
+  },
+  "sessionNamespaces": {
+    "iam": "iam",
+    "sts": "sts"
+  },
+  "policyArnLimits": {
+    "AssumeRole": {
+      "member": "PolicyArns",
+      "limit": 10
+    },
+    "AssumeRoleWithSAML": {
+      "member": "PolicyArns",
+      "limit": 10
+    },
+    "AssumeRoleWithWebIdentity": {
+      "member": "PolicyArns",
+      "limit": 10
+    },
+    "GetFederationToken": {
+      "member": "PolicyArns",
+      "limit": 10
+    }
+  },
+  "mfaMembers": {
+    "sts:AssumeRole": {
+      "device": "SerialNumber",
+      "code": "TokenCode"
+    },
+    "sts:GetSessionToken": {
+      "device": "SerialNumber",
+      "code": "TokenCode"
     }
   }
 }

@@ -106,6 +106,12 @@ class S3BucketCreationIamEnforcementIntegrationTest {
                 .when().put("/" + denied)
                 .then().statusCode(403).body(containsString("AccessDenied"));
         assertMissing(denied);
+        String writeDenied = uniqueName("grant-write-denied");
+        createRequest(accessKeyId, "x-amz-object-ownership", "ObjectWriter")
+                .header("x-amz-grant-write", "id=\"123456789012\"")
+                .when().put("/" + writeDenied)
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        assertMissing(writeDenied);
 
         userPolicy(user, List.of("s3:CreateBucket", "s3:PutBucketOwnershipControls", "s3:PutBucketAcl"));
         String allowed = uniqueName("grant-allowed");

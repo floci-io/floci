@@ -47,7 +47,7 @@ class FirehoseRedshiftDestinationIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
-    private static ValidatableResponse post(String action, String body) {
+    static ValidatableResponse post(String action, String body) {
         return given()
                 .contentType(CONTENT_TYPE)
                 .header("X-Amz-Target", TARGET_PREFIX + action)

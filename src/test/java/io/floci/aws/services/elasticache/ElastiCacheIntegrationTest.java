@@ -1,5 +1,6 @@
 package io.floci.aws.services.elasticache;
 
+import io.floci.aws.testing.DockerAvailability;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
@@ -58,8 +59,8 @@ class ElastiCacheIntegrationTest {
     private static int crossGroupPort;
 
     @BeforeAll
-    static void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(), "Docker daemon must be available for ElastiCache integration tests");
+    static void requireDocker() throws InterruptedException {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker daemon must be available for ElastiCache integration tests");
     }
 
     @AfterAll
@@ -912,18 +913,6 @@ class ElastiCacheIntegrationTest {
                 .extract()
                 .xmlPath()
                 .getInt("CreateReplicationGroupResponse.CreateReplicationGroupResult.ReplicationGroup.NodeGroups.NodeGroup.PrimaryEndpoint.Port");
-    }
-
-    static boolean isDockerAvailable() {
-        try {
-            Process process = new ProcessBuilder("docker", "version", "--format", "{{.Server.Version}}")
-                    .redirectErrorStream(true)
-                    .start();
-            int exit = process.waitFor();
-            return exit == 0;
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     private static Socket openSocket(int port) throws IOException {

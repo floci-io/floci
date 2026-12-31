@@ -499,7 +499,7 @@ class EcsServiceConnectRegistrationIntegrationTest {
     }
 
     private static void assertRefused(String code, String message, Executable call) {
-        assertEquals(message, AwsSdkErrors.assertAwsError(code, 400, call).awsErrorDetails().errorMessage());
+        AwsSdkErrors.assertAwsError(code, 400, message, call);
     }
 
     /** Describes the Cloud Map service as ECS does the ones it creates, and checks its tag. */

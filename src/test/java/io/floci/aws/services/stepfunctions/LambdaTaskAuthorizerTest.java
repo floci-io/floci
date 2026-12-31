@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ResourceArnBuilder;
@@ -15,10 +16,12 @@ import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.lambda.LambdaResourcePolicyProvider;
 import io.floci.aws.services.stepfunctions.LambdaTaskAuthorizer.Permission;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
+import io.floci.aws.testing.TableKeyFixtures;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -64,6 +67,10 @@ class LambdaTaskAuthorizerTest {
     private static final String STATES_DESCRIBE_ANYTHING = """
             {"Version":"2012-10-17","Statement":[
               {"Effect":"Allow","Action":"states:DescribeRegions","Resource":"*"}]}""";
+    private static final String CHILD = "arn:aws:states:us-east-1:" + SFN_ACCOUNT + ":execution:child:run-1";
+    private static final String STOP_EXECUTIONS = """
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Action":"states:StopExecution","Resource":"*"}]}""";
     private static final String STATES_TRUST = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:AssumeRole",
               "Principal":{"Service":"states.amazonaws.com"}}]}""";
@@ -72,6 +79,7 @@ class LambdaTaskAuthorizerTest {
     private LambdaResourcePolicyProvider functionPolicies;
     private ResourcePolicyProvider bucketPolicies;
     private Instance<ScpProvider> scpProvider;
+    private Instance<ResourcePolicyProvider> providers;
     private LambdaTaskAuthorizer authorizer;
 
     @BeforeEach
@@ -89,7 +97,7 @@ class LambdaTaskAuthorizerTest {
         bucketPolicies = mock(ResourcePolicyProvider.class);
         when(bucketPolicies.getResourcePolicies(anyString(), anyString(), anyString())).thenReturn(List.of());
         when(bucketPolicies.resolveResourceArn(anyString(), anyString())).thenCallRealMethod();
-        Instance<ResourcePolicyProvider> providers = mock(Instance.class);
+        providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies, bucketPolicies).iterator());
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
@@ -612,6 +620,87 @@ class LambdaTaskAuthorizerTest {
                 refused.cause);
     }
 
+    /**
+     * A DynamoDB task's role also needs the request DynamoDB makes as it on the customer managed key of the table the
+     * task reads, its {@code kms:Decrypt}: refused, the task fails with the integration's error, as DynamoDB refuses
+     * the same request made directly. Permissions given no operation ask for nothing more.
+     */
+    @Test
+    void aDynamoDbTaskNeedsTheRequestItsOperationMakesAsTheRoleOnItsTablesKey() {
+        String table = TableKeyFixtures.TABLE;
+        String key = TableKeyFixtures.KEY;
+        String readTable = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:GetItem","Resource":"%s"}]}"""
+                .formatted(table);
+        roleWithPolicies(readTable);
+        executionRole(STATES_TRUST);
+        LambdaTaskAuthorizer held = authorizerOverTableKey();
+        TaskPermissions read = TaskPermissions.accessDenied("DynamoDB.",
+                List.of(new Permission("dynamodb:GetItem", table)));
+
+        held.authorize(machine(), null, read);
+        AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
+                () -> held.authorize(machine(), null, read.madeAs("dynamodb:GetItem")));
+
+        assertEquals("DynamoDB.AccessDeniedException", refused.error);
+        assertEquals("User: " + SESSION + " is not authorized to perform: kms:Decrypt on resource: " + key
+                + " because no identity-based policy allows the kms:Decrypt action", refused.cause);
+        roleWithPolicies(readTable, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"kms:Decrypt","Resource":"%s"}]}"""
+                .formatted(key));
+        executionRole(STATES_TRUST);
+        held.authorize(machine(), null, read.madeAs("dynamodb:GetItem"));
+    }
+
+    /**
+     * A DynamoDB task whose request has DynamoDB create a service-linked role the account has none of yet needs the
+     * role's {@code iam:CreateServiceLinkedRole} on it, as the same request made directly does: refused before the task
+     * runs, it fails with the integration's error.
+     */
+    @Test
+    void aDynamoDbTaskNeedsTheServiceLinkedRoleItsRequestHasDynamoDbCreate() {
+        String table = TableKeyFixtures.TABLE;
+        IamAuthorizedActions.CreatedRole created =
+                IamAuthorizedActions.createdRoles("dynamodb:UpdateContributorInsights").getFirst();
+        String linkedRole = "arn:aws:iam::" + SFN_ACCOUNT + ":role/aws-service-role/" + created.principal() + "/"
+                + created.role();
+        when(iamService.serviceLinkedRoleArn(created.principal())).thenReturn(linkedRole);
+        String updateTable = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:UpdateContributorInsights",
+                  "Resource":"%s"}]}""".formatted(table);
+        roleWithPolicies(updateTable);
+        executionRole(STATES_TRUST);
+        ObjectNode enable = JacksonConfig.jsonMapper().createObjectNode().put("TableName", table)
+                .put("ContributorInsightsAction", "ENABLE");
+        TaskPermissions update = TaskPermissions.accessDenied("DynamoDB.",
+                List.of(new Permission("dynamodb:UpdateContributorInsights", table)))
+                .madeAs("dynamodb:UpdateContributorInsights", enable);
+
+        AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
+                () -> authorizer.authorize(machine(), null, update));
+
+        assertEquals("DynamoDB.AccessDeniedException", refused.error);
+        assertEquals("User: " + SESSION + " is not authorized to perform: iam:CreateServiceLinkedRole on resource: "
+                + linkedRole + " because no identity-based policy allows the iam:CreateServiceLinkedRole action",
+                refused.cause);
+        roleWithPolicies(updateTable, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"iam:CreateServiceLinkedRole",
+                  "Resource":"%s"}]}""".formatted(linkedRole));
+        executionRole(STATES_TRUST);
+        authorizer.authorize(machine(), null, update);
+    }
+
+    /** This test's authorizer, over a DynamoDB table under a customer managed key ({@link TableKeyFixtures}). */
+    private LambdaTaskAuthorizer authorizerOverTableKey() {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
+        RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iamService, evaluator, providers,
+                scpProvider, TableKeyFixtures.builder(TableKeyFixtures.tables(true), TableKeyFixtures.keys(true)),
+                mock(IamConditionContextResolver.class));
+        return new LambdaTaskAuthorizer(iamService, evaluator, new AssumeRolePolicyEvaluator(mapper, evaluator),
+                providers, access);
+    }
+
     private void executionRole(String trustPolicy) {
         IamRole role = new IamRole();
         role.setArn(ROLE);
@@ -626,7 +715,7 @@ class LambdaTaskAuthorizerTest {
         executionRole(STATES_TRUST);
 
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorizeMapS3(machine(), "States.ResultWriterFailed",
+                () -> authorizer.authorizeMap(machine(), "States.ResultWriterFailed",
                         List.of(new Permission("s3:PutObject", BUCKET))));
 
         assertEquals("States.ResultWriterFailed", refused.error);
@@ -639,7 +728,7 @@ class LambdaTaskAuthorizerTest {
         roleWithPolicies(READ_OBJECTS);
         executionRole(STATES_TRUST);
 
-        authorizer.authorizeMapS3(machine(), "States.ItemReaderFailed", List.of(new Permission("s3:GetObject", BUCKET)));
+        authorizer.authorizeMap(machine(), "States.ItemReaderFailed", List.of(new Permission("s3:GetObject", BUCKET)));
     }
 
     @Test
@@ -648,9 +737,58 @@ class LambdaTaskAuthorizerTest {
         executionRole(trust("{\"Service\":\"lambda.amazonaws.com\"}"));
 
         AslExecutor.FailStateException refused = assertThrows(AslExecutor.FailStateException.class,
-                () -> authorizer.authorizeMapS3(machine(), "States.ItemReaderFailed", List.of()));
+                () -> authorizer.authorizeMap(machine(), "States.ItemReaderFailed", List.of()));
 
         assertEquals("States.Permissions", refused.error);
+    }
+
+    /** The call cancelling a .sync task's job is the task's role's to make, as the same call made directly is. */
+    @Test
+    void aCancelCallTheRoleMayMakeIsNotRefused() {
+        roleWithPolicies(STOP_EXECUTIONS);
+
+        assertEquals(Optional.empty(), authorizer.cancelRefusal(machine(), null,
+                List.of(new Permission("states:StopExecution", CHILD))));
+    }
+
+    @Test
+    void aCancelCallTheRoleMayNotMakeIsRefusedWithWhy() {
+        roleWithPolicies(READ_OBJECTS);
+
+        assertEquals(Optional.of("User: " + SESSION + " is not authorized to perform: states:StopExecution on resource: "
+                        + CHILD + " because no identity-based policy allows the states:StopExecution action"),
+                authorizer.cancelRefusal(machine(), null, List.of(new Permission("states:StopExecution", CHILD))));
+    }
+
+    /** A task's Credentials role makes the call, so the execution role has first to be able to assume it. */
+    @Test
+    void aCancelCallAsACredentialsRoleTheExecutionRoleCannotAssumeIsRefusedForThat() {
+        roleWithPolicies(STOP_EXECUTIONS);
+        taskRole(TASK_ROLE, trust("{\"AWS\":\"" + ROLE + "\"}"));
+
+        assertEquals(assumeDenied(TASK_ROLE, "because no identity-based policy allows the sts:AssumeRole action"),
+                authorizer.cancelRefusal(machine(), TASK_ROLE, List.of(new Permission("states:StopExecution", CHILD))));
+    }
+
+    @Test
+    void aCancelCallAsAnAssumedCredentialsRoleIsDecidedOnItsPolicies() {
+        roleWithPolicies(ASSUME_ANY_ROLE, STOP_EXECUTIONS);
+        taskRole(OWN_TASK_ROLE, trust("{\"AWS\":\"" + ROLE + "\"}"));
+
+        assertEquals(Optional.empty(), authorizer.cancelRefusal(machine(), OWN_TASK_ROLE,
+                List.of(new Permission("states:StopExecution", CHILD))));
+    }
+
+    /** A Credentials role in another account stops a child of this one only where the resource's policy lets it. */
+    @Test
+    void aCancelCallAsACredentialsRoleOfAnotherAccountNeedsTheResourcesGrantToo() {
+        roleWithPolicies(ASSUME_ANY_ROLE, STOP_EXECUTIONS);
+        taskRole(TASK_ROLE, trust("{\"AWS\":\"" + ROLE + "\"}"));
+
+        assertEquals(Optional.of("User: arn:aws:sts::" + FUNCTION_ACCOUNT + ":assumed-role/LambdaRole is not authorized "
+                        + "to perform: states:StopExecution on resource: " + CHILD
+                        + " because no resource-based policy allows the states:StopExecution action"),
+                authorizer.cancelRefusal(machine(), TASK_ROLE, List.of(new Permission("states:StopExecution", CHILD))));
     }
 
     private static StateMachine machine() {
@@ -704,6 +842,7 @@ class LambdaTaskAuthorizerTest {
         when(provider.effectiveScpLevels(SFN_ACCOUNT)).thenReturn(List.of(List.of(document)));
         when(scpProvider.isResolvable()).thenReturn(true);
         when(scpProvider.get()).thenReturn(provider);
+        when(iamService.effectiveScpLevels(SFN_ACCOUNT)).thenReturn(List.of(List.of(document)));
     }
 
     private void functionPolicy(String functionArn, String owner, String document) {

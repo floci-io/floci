@@ -2,23 +2,29 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.RequestShapeCheck.ByPosition;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.core.common.RequestShapeModel.Shape;
+import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.SmithyValidationErrors.Violations;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.TokenStreamLocation;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 /**
@@ -36,6 +42,8 @@ public final class DynamoDbRequestShapes {
 
     private static final String UNKNOWN_ERROR = "UnknownError";
     private static final String SEARCH_VECTORS = "SearchVectors";
+    private static final String ATTRIBUTE_VALUE = "AttributeValue";
+    private static final String TABLE_CREATION_PARAMETERS = "TableCreationParameters";
     // How the SearchVectors frontend names the type a null required member should have had.
     private static final Map<String, String> SEARCH_VECTORS_TYPE_NAMES = Map.of(
             "string", "a string", "list", "a sequence", "integer", "i32");
@@ -50,6 +58,16 @@ public final class DynamoDbRequestShapes {
     // These calls refuse a binary value that lacks its Base64 padding. The others read it padded.
     private static final Set<String> PADDING_REQUIRED =
             Set.of("BatchWriteItem", "ExecuteStatement", "BatchExecuteStatement", "ExecuteTransaction");
+
+    private static final String STREAMS_RESOURCE = "aws/dynamodbstreams-request-shapes.json";
+    private static final RequestShapeCheck.Operations STREAMS = new RequestShapeCheck.Operations(
+            STREAMS_RESOURCE, "DynamoDB Streams request shapes", MESSAGES);
+    private static final RequestConstraintCheck STREAMS_CONSTRAINTS = RequestConstraintCheck.load(
+            STREAMS_RESOURCE, "DynamoDB Streams request constraints",
+            RequestConstraintCheck.standardMessages("ValidationException"), RequestConstraintCheck.ViolationOrder.STANDARD,
+            null, Violations.WITHOUT_VALUES);
+    // The order AWS lists their violations in.
+    private static final List<String> SHARD_ITERATOR_MEMBERS = List.of("SequenceNumber", "ShardIteratorType", "ShardId");
 
     private static final class Holder {
         static final RequestShapeModel MODEL = RequestShapeModel.load(RESOURCE_NAME, "DynamoDB request shapes");
@@ -82,6 +100,19 @@ public final class DynamoDbRequestShapes {
         check(Holder.MODEL, action, request);
     }
 
+    /** Checks a DynamoDB Streams request body against the input shape of {@code action}, if the model has one. */
+    public static void checkStreams(String action, JsonNode request) {
+        STREAMS.checkKnown(action, request);
+    }
+
+    /** Refuses a GetShardIterator request whose members break their constraints, every violation at once. */
+    public static void checkShardIteratorConstraints(JsonNode request) {
+        List<String> violations = STREAMS_CONSTRAINTS.violations("GetShardIterator", SHARD_ITERATOR_MEMBERS, request);
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
+    }
+
     static void check(RequestShapeModel model, String action, JsonNode request) {
         String input = model.operations().get(action);
         if (input == null) {
@@ -104,6 +135,75 @@ public final class DynamoDbRequestShapes {
         } catch (AwsException alsoRefused) {
             return false;
         }
+    }
+
+    /**
+     * The request without the null members of its structures, which DynamoDB reads as absent. It keeps a null
+     * list element, map value or attribute value type, and SearchVectors, which names the null member it refuses.
+     */
+    static JsonNode withoutNullMembers(String action, JsonNode request) {
+        String input = Holder.MODEL.operations().get(action);
+        if (input == null || SEARCH_VECTORS.equals(action)
+                || !anyStructure(input, request, DynamoDbRequestShapes::holdsNullMember)) {
+            return request;
+        }
+        JsonNode copy = request.deepCopy();
+        anyStructure(input, copy, DynamoDbRequestShapes::dropNullMembers);
+        return copy;
+    }
+
+    /** Visits the structures of a request, outermost first, until {@code visitor} answers true for one. */
+    private static boolean anyStructure(String shapeName, JsonNode node, Predicate<ObjectNode> visitor) {
+        if (!node.isContainer() || ATTRIBUTE_VALUE.equals(shapeName)) {
+            return false;
+        }
+        Shape shape = Holder.MODEL.shapes().get(shapeName);
+        if (shape.element() != null) {
+            for (JsonNode element : node) {
+                if (anyStructure(shape.element(), element, visitor)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (node instanceof ObjectNode structure && visitor.test(structure)) {
+            return true;
+        }
+        for (Map.Entry<String, JsonNode> member : node.properties()) {
+            String memberShape = shape.members().get(member.getKey());
+            if (memberShape != null && anyStructure(memberShape, member.getValue(), visitor)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean holdsNullMember(ObjectNode structure) {
+        for (JsonNode member : structure) {
+            if (member.isNull()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean dropNullMembers(ObjectNode structure) {
+        structure.properties().removeIf(member -> member.getValue().isNull());
+        return false;
+    }
+
+    /**
+     * An ImportTable request without the table parameters an import does not have, such as LocalSecondaryIndexes.
+     * DynamoDB ignores them.
+     */
+    static JsonNode withKnownTableParameters(JsonNode request) {
+        if (!request.path(TABLE_CREATION_PARAMETERS).isObject()) {
+            return request;
+        }
+        JsonNode copy = request.deepCopy();
+        ((ObjectNode) copy.get(TABLE_CREATION_PARAMETERS))
+                .retain(Holder.MODEL.shapes().get(TABLE_CREATION_PARAMETERS).members().keySet());
+        return copy;
     }
 
     /**

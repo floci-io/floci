@@ -1,0 +1,296 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_servicequotas_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateSupportCase": "CreateSupportCaseRequest",
+    "DeleteServiceQuotaIncreaseRequestFromTemplate": "DeleteServiceQuotaIncreaseRequestFromTemplateRequest",
+    "GetQuotaUtilizationReport": "GetQuotaUtilizationReportRequest",
+    "GetServiceQuotaIncreaseRequestFromTemplate": "GetServiceQuotaIncreaseRequestFromTemplateRequest",
+    "ListRequestedServiceQuotaChangeHistory": "ListRequestedServiceQuotaChangeHistoryRequest",
+    "ListServiceQuotaIncreaseRequestsInTemplate": "ListServiceQuotaIncreaseRequestsInTemplateRequest",
+    "ListTagsForResource": "ListTagsForResourceRequest",
+    "PutServiceQuotaIncreaseRequestIntoTemplate": "PutServiceQuotaIncreaseRequestIntoTemplateRequest",
+    "StartAutoManagement": "StartAutoManagementRequest",
+    "TagResource": "TagResourceRequest",
+    "UntagResource": "UntagResourceRequest",
+    "UpdateAutoManagement": "UpdateAutoManagementRequest"
+  },
+  "shapes": {
+    "AmazonResourceName": {
+      "type": "string",
+      "min": 1,
+      "max": 1011,
+      "pattern": "arn:aws(-[\\w]+)*:*:.+:[0-9]{12}:.+"
+    },
+    "AppliedLevelEnum": {
+      "type": "string",
+      "enum": [
+        "ACCOUNT",
+        "RESOURCE",
+        "ALL"
+      ]
+    },
+    "AwsRegion": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[a-zA-Z][a-zA-Z0-9-]{1,128}"
+    },
+    "CreateSupportCaseRequest": {
+      "type": "structure",
+      "required": [
+        "RequestId"
+      ],
+      "members": {
+        "RequestId": "RequestId"
+      }
+    },
+    "DeleteServiceQuotaIncreaseRequestFromTemplateRequest": {
+      "type": "structure",
+      "required": [
+        "ServiceCode",
+        "QuotaCode",
+        "AwsRegion"
+      ],
+      "members": {
+        "ServiceCode": "ServiceCode",
+        "QuotaCode": "QuotaCode",
+        "AwsRegion": "AwsRegion"
+      }
+    },
+    "ExcludedLimit": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[A-Za-z0-9-_ /]{1,128}"
+    },
+    "ExcludedQuotaList": {
+      "type": "list",
+      "member": "ExcludedLimit"
+    },
+    "ExcludedService": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[A-Za-z0-9-_ /]{1,128}"
+    },
+    "ExclusionList": {
+      "type": "map",
+      "key": "ExcludedService",
+      "value": "ExcludedQuotaList"
+    },
+    "GetQuotaUtilizationReportRequest": {
+      "type": "structure",
+      "required": [
+        "ReportId"
+      ],
+      "members": {
+        "ReportId": "ReportId",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResultsUtilization"
+      }
+    },
+    "GetServiceQuotaIncreaseRequestFromTemplateRequest": {
+      "type": "structure",
+      "required": [
+        "ServiceCode",
+        "QuotaCode",
+        "AwsRegion"
+      ],
+      "members": {
+        "ServiceCode": "ServiceCode",
+        "QuotaCode": "QuotaCode",
+        "AwsRegion": "AwsRegion"
+      }
+    },
+    "InputTagKeys": {
+      "type": "list",
+      "member": "TagKey"
+    },
+    "InputTags": {
+      "type": "list",
+      "min": 1,
+      "member": "Tag"
+    },
+    "ListRequestedServiceQuotaChangeHistoryRequest": {
+      "type": "structure",
+      "members": {
+        "ServiceCode": "ServiceCode",
+        "Status": "RequestStatus",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults",
+        "QuotaRequestedAtLevel": "AppliedLevelEnum"
+      }
+    },
+    "ListServiceQuotaIncreaseRequestsInTemplateRequest": {
+      "type": "structure",
+      "members": {
+        "ServiceCode": "ServiceCode",
+        "AwsRegion": "AwsRegion",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "ListTagsForResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceARN"
+      ],
+      "members": {
+        "ResourceARN": "AmazonResourceName"
+      }
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "MaxResultsUtilization": {
+      "type": "integer",
+      "min": 1,
+      "max": 1000
+    },
+    "NextToken": {
+      "type": "string",
+      "max": 2048,
+      "pattern": "^[a-zA-Z0-9/+]*={0,2}$"
+    },
+    "OptInLevel": {
+      "type": "string",
+      "enum": [
+        "ACCOUNT"
+      ]
+    },
+    "OptInType": {
+      "type": "string",
+      "enum": [
+        "NotifyOnly",
+        "NotifyAndAdjust"
+      ]
+    },
+    "PutServiceQuotaIncreaseRequestIntoTemplateRequest": {
+      "type": "structure",
+      "required": [
+        "QuotaCode",
+        "ServiceCode",
+        "AwsRegion",
+        "DesiredValue"
+      ],
+      "members": {
+        "QuotaCode": "QuotaCode",
+        "ServiceCode": "ServiceCode",
+        "AwsRegion": "AwsRegion",
+        "DesiredValue": "QuotaValue"
+      }
+    },
+    "QuotaCode": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[a-zA-Z][a-zA-Z0-9-]{1,128}"
+    },
+    "QuotaValue": {
+      "type": "double",
+      "min": 0,
+      "max": 10000000000
+    },
+    "ReportId": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[0-9a-zA-Z][a-zA-Z0-9-]{1,128}"
+    },
+    "RequestId": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[0-9a-zA-Z][a-zA-Z0-9-]{1,128}"
+    },
+    "RequestStatus": {
+      "type": "string",
+      "enum": [
+        "PENDING",
+        "CASE_OPENED",
+        "APPROVED",
+        "DENIED",
+        "CASE_CLOSED",
+        "NOT_APPROVED",
+        "INVALID_REQUEST"
+      ]
+    },
+    "ServiceCode": {
+      "type": "string",
+      "min": 1,
+      "max": 63,
+      "pattern": "[a-zA-Z][a-zA-Z0-9-]{1,63}"
+    },
+    "StartAutoManagementRequest": {
+      "type": "structure",
+      "required": [
+        "OptInLevel",
+        "OptInType"
+      ],
+      "members": {
+        "OptInLevel": "OptInLevel",
+        "OptInType": "OptInType",
+        "NotificationArn": "AmazonResourceName",
+        "ExclusionList": "ExclusionList"
+      }
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value"
+      ],
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "TagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceARN",
+        "Tags"
+      ],
+      "members": {
+        "ResourceARN": "AmazonResourceName",
+        "Tags": "InputTags"
+      }
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "UntagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceARN",
+        "TagKeys"
+      ],
+      "members": {
+        "ResourceARN": "AmazonResourceName",
+        "TagKeys": "InputTagKeys"
+      }
+    },
+    "UpdateAutoManagementRequest": {
+      "type": "structure",
+      "members": {
+        "OptInType": "OptInType",
+        "NotificationArn": "AmazonResourceName",
+        "ExclusionList": "ExclusionList"
+      }
+    }
+  }
+}

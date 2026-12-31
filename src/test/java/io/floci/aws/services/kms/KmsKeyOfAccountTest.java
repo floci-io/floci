@@ -1,5 +1,6 @@
 package io.floci.aws.services.kms;
 
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
@@ -9,6 +10,7 @@ import io.floci.aws.services.kms.model.KmsKeyLastUse;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -133,7 +135,6 @@ class KmsKeyOfAccountTest {
         assertEquals(Optional.of(key.getArn()), stored.findInAccount("key", List.of("alias/snapshots"), OWNER, REGION));
         assertEquals(Optional.empty(), stored.findInAccount("key", List.of(key.getKeyId()), CALLER, REGION));
         assertEquals(Optional.empty(), stored.find("alias", List.of("alias/snapshots"), REGION));
-        assertFalse(stored.grantsItsAccountThroughServices(key.getArn()));
     }
 
     /**
@@ -185,10 +186,12 @@ class KmsKeyOfAccountTest {
 
     /**
      * The reserved {@code alias/aws/redshift}, as a default copy grant records it, names AWS's managed key of the
-     * account, which is there before anything read KMS, and whose policy lets the account use it through Redshift.
+     * account, which is there before anything read KMS, and whose policy, beside the default key policy, holds the
+     * statement the developer guide gives an AWS managed key: every principal of the account may use it through
+     * Redshift, the service its alias names, by its ViaService name in the key's Region.
      */
     @Test
-    void aReservedAliasNamesTheAccountsAwsManagedKeyWhichGrantsItsAccountThroughServices() {
+    void aReservedAliasNamesTheAccountsAwsManagedKeyWhosePolicyLetsItsAccountUseItThroughItsService() {
         AccountAwareStorageBackend<KmsKey> keys = new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, OWNER);
         AccountAwareStorageBackend<KmsAlias> aliases = new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null,
                 OWNER);
@@ -198,8 +201,28 @@ class KmsKeyOfAccountTest {
         String managed = stored.find("key", List.of("arn:aws:kms:" + REGION + ":" + OWNER + ":alias/aws/redshift"),
                 REGION).orElseThrow();
         assertTrue(fresh.isAwsManagedKey(managed));
-        assertTrue(stored.grantsItsAccountThroughServices(managed));
-        // Another account's reserved alias is not seeded for it, so it names no key here.
-        assertEquals(Optional.empty(), fresh.findKeyArnOfAccount("alias/aws/redshift", CALLER, REGION));
+        JsonNode statements = JacksonConfig.jsonMapper().readTree(fresh.findKeyPolicy(managed).orElseThrow())
+                .path("Statement");
+        assertEquals(2, statements.size());
+        assertEquals("arn:aws:iam::" + OWNER + ":root", statements.get(0).path("Principal").path("AWS").asString());
+        JsonNode through = statements.get(1);
+        assertEquals("*", through.path("Principal").path("AWS").asString());
+        assertEquals(OWNER, through.path("Condition").path("StringEquals").path("kms:CallerAccount").asString());
+        assertEquals("redshift." + REGION + ".amazonaws.com",
+                through.path("Condition").path("StringEquals").path("kms:ViaService").asString());
+        assertEquals(fresh.findKeyPolicy(managed).orElseThrow(),
+                fresh.getKeyPolicy(managed, REGION).get("Policy"));
+        // Another account's reserved alias names that account's own AWS managed key, there though no request of it
+        // read KMS before, kept in that account, and admitting that account's principals, not this one's.
+        String others = fresh.findKeyArnOfAccount("alias/aws/redshift", CALLER, REGION).orElseThrow();
+        assertNotEquals(managed, others);
+        assertThat(others, containsString(":" + CALLER + ":key/"));
+        assertTrue(fresh.isAwsManagedKey(others));
+        assertTrue(AccountAwareStorageBackend.getInAccount(keys, CALLER,
+                REGION + "::" + others.substring(others.indexOf(":key/") + ":key/".length())).isPresent());
+        JsonNode othersThrough = JacksonConfig.jsonMapper().readTree(fresh.findKeyPolicy(others).orElseThrow())
+                .path("Statement").get(1);
+        assertEquals(CALLER, othersThrough.path("Condition").path("StringEquals").path("kms:CallerAccount").asString());
+        assertEquals(Optional.of(others), fresh.findKeyArnOfAccount("alias/aws/redshift", CALLER, REGION));
     }
 }

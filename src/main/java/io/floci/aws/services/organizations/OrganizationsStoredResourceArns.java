@@ -54,14 +54,13 @@ public class OrganizationsStoredResourceArns implements StoredResourceArns {
 
     @Override
     public Map<String, String> storedTags(String arn) {
-        return StoredResourceArns.withEmptyValues(organizations.storedTags(arn));
+        return StoredResourceArns.withEmptyValues(organizations.storedTags(regionResolver.getAccountId(), arn));
     }
 
     /**
      * A handshake the caller receives, which its organization's management account holds: the recipient acts on it in
-     * that account, on its own policies alone, as on a RAM invitation sent to it. Any other resource of the
-     * organization a member names is judged across accounts, its organization's resource policy deciding beside the
-     * member's own.
+     * that account. Any other resource of the organization a member names is one Organizations acts on as the
+     * organization's.
      */
     @Override
     public boolean reachedInItsAccount(String arn, String accountId) {

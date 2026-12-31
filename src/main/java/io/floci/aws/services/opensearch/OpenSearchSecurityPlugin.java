@@ -34,8 +34,11 @@ import java.util.Map;
  */
 final class OpenSearchSecurityPlugin {
 
-    /** Where the image reads the plugin's configuration from when it first writes the security index. */
+    /** Where an image since 2.0 reads the plugin's configuration from when it first writes the security index. */
     static final String CONFIG_DIRECTORY = "/usr/share/opensearch/config/opensearch-security";
+
+    /** Where a 1.x image reads it from: a directory of the plugin's own, which holds the image's demo configuration. */
+    static final String CONFIG_DIRECTORY_1X = "/usr/share/opensearch/plugins/opensearch-security/securityconfig";
 
     /** The plugin's health check, which answers without credentials once the security index is read. */
     static final String HEALTH_PATH = "/_plugins/_security/health";

@@ -126,6 +126,27 @@ class SqsMessagePersistenceTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"persistent", "hybrid", "wal"})
+    void aDeadLetteredMessageKeepsWhatItArrivedWithAfterReload(String mode) throws IOException {
+        try (Store source = open(mode, tempDir.resolve("source"))) {
+            Message message = new Message("dead-lettered");
+            message.setReceiveCount(2);
+            message.setReceiveCountOnArrival(2);
+            message.setDeadLetterQueueSourceArn("arn:aws:sqs:us-east-1:000000000000:origin");
+            // An earlier version left the producer's ID on a dead-lettered message
+            message.setMessageDeduplicationId("sent-by-the-producer");
+            source.queue().addMessage(message);
+
+            try (Store restored = restore(mode, source)) {
+                Message reloaded = restored.queue().peekAll().getFirst();
+                assertEquals(2, reloaded.getReceiveCountOnArrival());
+                assertEquals(message.getDeadLetterQueueSourceArn(), reloaded.getDeadLetterQueueSourceArn());
+                assertEquals("sent-by-the-producer", reloaded.getMessageDeduplicationId());
+            }
+        }
+    }
+
     @Test
     void legacyMessageWithoutDeliveryStateRemainsReadable() throws IOException {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
@@ -133,6 +154,8 @@ class SqsMessagePersistenceTest {
         assertEquals("old body", message.getBody());
         assertNull(message.getReceiptHandle());
         assertNull(message.getVisibleAt());
+        assertEquals(0, message.getReceiveCountOnArrival());
+        assertNull(message.getDeadLetterQueueSourceArn());
         assertTrue(message.isVisible());
         assertFalse(mapper.valueToTree(message).has("visible"));
     }

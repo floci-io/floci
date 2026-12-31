@@ -9,6 +9,7 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
+import software.amazon.awssdk.services.cloudwatchlogs.model.GetLogEventsResponse;
 import software.amazon.awssdk.services.cloudwatchlogs.model.InvalidParameterException;
 import software.amazon.awssdk.services.cloudwatchlogs.model.ResourceNotFoundException;
 
@@ -40,6 +41,26 @@ class CloudWatchLogsMissingResourceIntegrationTest {
                 put(logs, group);
                 assertEquals(1, logs.getLogEvents(request -> request.logGroupName(group).logStreamName(STREAM))
                         .events().size());
+            } finally {
+                logs.deleteLogGroup(request -> request.logGroupName(group));
+            }
+        }
+    }
+
+    @Test
+    void getLogEventsReportsTheMissingGroupThenTheMissingStreamAsAwsDoes() {
+        String group = "/get-missing-resource/" + UUID.randomUUID();
+        try (CloudWatchLogsClient logs = client()) {
+            assertResourceNotFound("The specified log group does not exist.", () -> get(logs, group));
+
+            logs.createLogGroup(request -> request.logGroupName(group));
+            try {
+                assertResourceNotFound("The specified log stream does not exist.", () -> get(logs, group));
+
+                logs.createLogStream(request -> request.logGroupName(group).logStreamName(STREAM));
+                assertEquals(0, get(logs, group).events().size());
+                logs.deleteLogStream(request -> request.logGroupName(group).logStreamName(STREAM));
+                assertResourceNotFound("The specified log stream does not exist.", () -> get(logs, group));
             } finally {
                 logs.deleteLogGroup(request -> request.logGroupName(group));
             }
@@ -99,6 +120,10 @@ class CloudWatchLogsMissingResourceIntegrationTest {
     private static void put(CloudWatchLogsClient logs, String group) {
         logs.putLogEvents(request -> request.logGroupName(group).logStreamName(STREAM)
                 .logEvents(event -> event.timestamp(Instant.now().toEpochMilli()).message("x")));
+    }
+
+    private static GetLogEventsResponse get(CloudWatchLogsClient logs, String group) {
+        return logs.getLogEvents(request -> request.logGroupName(group).logStreamName(STREAM));
     }
 
     private static void assertResourceNotFound(String message, Executable call) {

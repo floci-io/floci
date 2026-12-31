@@ -1,9 +1,11 @@
 package io.floci.aws.services.ssm;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.ssm.model.Parameter;
 import io.floci.aws.services.ssm.model.ParameterHistory;
@@ -31,13 +33,15 @@ public class SsmSecureStringReads {
     private static final int REFUSAL_STATUS = 400;
 
     private final IamEnforcementFilter iamEnforcementFilter;
+    private final RoleResourceAccessAuthorizer roleAccess;
     private final KmsService kms;
     private final RegionResolver regionResolver;
 
     @Inject
-    public SsmSecureStringReads(IamEnforcementFilter iamEnforcementFilter, KmsService kms,
-                                RegionResolver regionResolver) {
+    public SsmSecureStringReads(IamEnforcementFilter iamEnforcementFilter, RoleResourceAccessAuthorizer roleAccess,
+                                KmsService kms, RegionResolver regionResolver) {
         this.iamEnforcementFilter = iamEnforcementFilter;
+        this.roleAccess = roleAccess;
         this.kms = kms;
         this.regionResolver = regionResolver;
     }
@@ -69,11 +73,11 @@ public class SsmSecureStringReads {
     }
 
     /**
-     * {@code stored}'s plaintext, which the caller {@code authorization} names reads with {@code operation}'s request
-     * {@code request}. The caller is checked first, for the requests the generated table gives the read, on the key the
-     * value is encrypted under, as AWS KMS reads it from the ciphertext, against its policies and the key's, with
-     * {@code kms:ViaService} naming Parameter Store's endpoint and the encryption context Parameter Store sends. The
-     * value is then decrypted through KMS, which records the key's use.
+     * {@code stored}'s plaintext, which {@code caller}, the signer of the request or the role an integration calls as,
+     * reads with {@code operation}'s request {@code request}. The caller is checked first, for the requests the
+     * generated table gives the read, on the key the value is encrypted under, as AWS KMS reads it from the ciphertext,
+     * against its policies and the key's, with {@code kms:ViaService} naming Parameter Store's endpoint and the
+     * encryption context Parameter Store sends. The value is then decrypted through KMS, which records the key's use.
      *
      * @throws AwsException {@code AccessDeniedException} with KMS's message where the caller's policies or the key's
      *         refuse a request the read has Parameter Store make: the Systems Manager user guide gives Parameter
@@ -82,9 +86,9 @@ public class SsmSecureStringReads {
      *         where KMS refuses the key itself, as the AWS KMS developer guide gives it: "When this occurs, Parameter
      *         Store returns an InvalidKeyId exception with a detailed error message from AWS KMS"
      */
-    String plaintext(String operation, JsonNode request, String authorization, Stored stored, String region) {
+    String plaintext(String operation, JsonNode request, SsmCaller caller, Stored stored, String region) {
         String key = key(stored, region);
-        authorize(operation, request, authorization, stored, key, region);
+        authorize(operation, request, caller, stored, key, region);
         AwsException refused = keyRefusal(stored, key, region);
         if (refused != null) {
             throw refused;
@@ -107,9 +111,9 @@ public class SsmSecureStringReads {
         return stored.keyId();
     }
 
-    private void authorize(String operation, JsonNode request, String authorization, Stored stored, String key,
+    private void authorize(String operation, JsonNode request, SsmCaller caller, Stored stored, String key,
                            String region) {
-        if (authorization == null || !iamEnforcementFilter.enforces()) {
+        if (caller.nobody() || !iamEnforcementFilter.enforces()) {
             return;
         }
         for (IamAuthorizedActions.Forwarded use : IamAuthorizedActions.forwarded("ssm:" + operation)) {
@@ -117,10 +121,13 @@ public class SsmSecureStringReads {
                 continue;
             }
             JsonNode kmsRequest = use.context() == null ? null : use.context().request(stored.parameterArn());
-            iamEnforcementFilter.forwardedRefusal(authorization, use, key, null, region, kmsRequest)
-                    .ifPresent(refusal -> {
-                        throw new AwsException("AccessDeniedException", refusal, REFUSAL_STATUS);
-                    });
+            Optional<String> refused = caller.roleArn() == null
+                    ? iamEnforcementFilter.forwardedRefusal(caller.authorization(), use, key, null, region, kmsRequest)
+                    : roleAccess.forwardedRefusal(caller.roleArn(), use, key,
+                            AwsArnUtils.parse(stored.parameterArn()).accountId(), region, kmsRequest);
+            refused.ifPresent(refusal -> {
+                throw new AwsException("AccessDeniedException", refusal, REFUSAL_STATUS);
+            });
         }
     }
 

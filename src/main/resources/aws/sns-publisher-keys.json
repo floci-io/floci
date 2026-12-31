@@ -1,0 +1,21 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_sns_publisher_keys.py",
+    "source": "tools/aws/sources/sns-source-keys.json",
+    "pages": [
+      "https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html",
+      "https://docs.aws.amazon.com/sns/latest/dg/toc-contents.json"
+    ],
+    "note": "Each key the Amazon SNS developer guide says a service publishing to a topic sets that the IAM user guide's global condition keys page does not describe, with the key of the guide's paragraph the page describes, whose value it holds, and the principals the guide's policy statements grant under it, each with the namespaces of the actions granted."
+  },
+  "keys": {
+    "aws:SourceOwner": {
+      "valueOf": "aws:SourceAccount",
+      "principals": {
+        "ses.amazonaws.com": [
+          "sns"
+        ]
+      }
+    }
+  }
+}

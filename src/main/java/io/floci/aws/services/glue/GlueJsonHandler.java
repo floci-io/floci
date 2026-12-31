@@ -4,9 +4,49 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
-import io.floci.aws.services.glue.model.*;
+import io.floci.aws.services.glue.model.Classifier;
+import io.floci.aws.services.glue.model.Connection;
+import io.floci.aws.services.glue.model.ConnectionInput;
+import io.floci.aws.services.glue.model.Crawler;
+import io.floci.aws.services.glue.model.CreateCrawlerRequest;
+import io.floci.aws.services.glue.model.CreateJobRequest;
+import io.floci.aws.services.glue.model.CreateJobResponse;
+import io.floci.aws.services.glue.model.DataCatalogEncryptionSettings;
+import io.floci.aws.services.glue.model.DataQualityRuleset;
+import io.floci.aws.services.glue.model.Database;
+import io.floci.aws.services.glue.model.DeleteCrawlerRequest;
+import io.floci.aws.services.glue.model.DeleteJobRequest;
+import io.floci.aws.services.glue.model.DeleteJobResponse;
+import io.floci.aws.services.glue.model.EventBatchingCondition;
+import io.floci.aws.services.glue.model.GetCrawlerRequest;
+import io.floci.aws.services.glue.model.GetCrawlerResponse;
+import io.floci.aws.services.glue.model.GetCrawlersRequest;
+import io.floci.aws.services.glue.model.GetCrawlersResponse;
+import io.floci.aws.services.glue.model.GetJobRequest;
+import io.floci.aws.services.glue.model.GetJobResponse;
+import io.floci.aws.services.glue.model.GlueCatalog;
+import io.floci.aws.services.glue.model.GluePolicy;
+import io.floci.aws.services.glue.model.Job;
+import io.floci.aws.services.glue.model.JobRun;
+import io.floci.aws.services.glue.model.NotificationProperty;
+import io.floci.aws.services.glue.model.Partition;
+import io.floci.aws.services.glue.model.PartitionIndex;
+import io.floci.aws.services.glue.model.Predicate;
+import io.floci.aws.services.glue.model.Schedule;
+import io.floci.aws.services.glue.model.SecurityConfiguration;
+import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.glue.model.Trigger;
+import io.floci.aws.services.glue.model.TriggerAction;
+import io.floci.aws.services.glue.model.UpdateCrawlerRequest;
+import io.floci.aws.services.glue.model.UpdateJobRequest;
+import io.floci.aws.services.glue.model.UpdateJobResponse;
+import io.floci.aws.services.glue.model.UserDefinedFunction;
+import io.floci.aws.services.glue.model.Workflow;
+import io.floci.aws.services.glue.model.WorkflowRun;
 import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
+import io.floci.aws.services.glue.schemaregistry.model.MetadataInfo;
 import io.floci.aws.services.glue.schemaregistry.model.Registry;
 import io.floci.aws.services.glue.schemaregistry.model.RegistryId;
 import io.floci.aws.services.glue.schemaregistry.model.Schema;
@@ -183,7 +223,7 @@ public class GlueJsonHandler {
                 String tableName = JsonNodes.asText(request.get("Name"));
                 String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
                 Table table = catalogService.isDefaultCatalog(catalogId)
-                        ? glueService.getTable(dbName, tableName)
+                        ? glueService.getTableEntity(dbName, tableName)
                         : catalogService.getTable(catalogId, dbName, tableName, region);
                 yield Response.ok(Map.of("Table", GlueService.withReadDefaults(table))).build();
             }
@@ -216,11 +256,12 @@ public class GlueJsonHandler {
                 String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
                 String dbName = JsonNodes.asText(request.get("DatabaseName"));
                 String expression = Pagination.parseNextToken(request, "Expression", "InvalidInputException");
+                GlueTableProjection projection = GlueTableProjection.of(request.get("AttributesToGet"));
                 String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
                 GlueService.Page<Table> page = catalogService.isDefaultCatalog(catalogId)
                         ? glueService.getTables(dbName, expression, maxResults, nextToken)
                         : catalogService.getTables(catalogId, dbName, maxResults, nextToken, region);
-                List<Table> tables = page.items().stream().map(GlueService::withReadDefaults).toList();
+                List<Object> tables = page.items().stream().map(projection::apply).toList();
                 yield Response.ok(pageResponse("TableList", tables, page.nextToken())).build();
             }
             case "UpdateTable" -> {
@@ -1261,11 +1302,13 @@ public class GlueJsonHandler {
     private Response handleGetDatabases(JsonNode request, String region) {
         Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException");
         String nextToken = Pagination.parseNextToken(request, "NextToken", "InvalidInputException");
+        GlueDatabaseProjection projection = GlueDatabaseProjection.of(request.get("AttributesToGet"));
         String catalogId = JsonNodes.asText(request.path("CatalogId"), null);
         GlueService.Page<Database> page = catalogService.isDefaultCatalog(catalogId)
                 ? glueService.getDatabases(maxResults, nextToken)
                 : catalogService.getDatabases(catalogId, maxResults, nextToken, region);
-        return Response.ok(pageResponse("DatabaseList", page.items(), page.nextToken())).build();
+        List<Object> databases = page.items().stream().map(projection::apply).toList();
+        return Response.ok(pageResponse("DatabaseList", databases, page.nextToken())).build();
     }
 
     private Integer readMaxResults(JsonNode request) {
@@ -1409,10 +1452,20 @@ public class GlueJsonHandler {
                 filters.add(new GlueSchemaRegistryService.MetadataKeyValueFilter(k, v));
             }
         }
-        Map<String, ?> infoMap = schemaRegistryService.querySchemaVersionMetadata(svId, filters, region);
+        PaginatedResult<Map.Entry<String, MetadataInfo>> page = schemaRegistryService.querySchemaVersionMetadata(
+                svId, filters, region,
+                Pagination.parseMaxResults(request, "MaxResults", "InvalidInputException"),
+                Pagination.parseNextToken(request, "NextToken", "InvalidInputException"));
+        Map<String, Object> infoMap = new LinkedHashMap<>();
+        for (Map.Entry<String, MetadataInfo> entry : page.items()) {
+            infoMap.put(entry.getKey(), entry.getValue());
+        }
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("MetadataInfoMap", infoMap);
         response.put("SchemaVersionId", svId);
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
         return Response.ok(response).build();
     }
 

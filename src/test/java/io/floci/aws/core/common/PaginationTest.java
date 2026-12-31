@@ -181,6 +181,15 @@ class PaginationTest {
     }
 
     @Test
+    void validatePageSize_preservesAnOperationSpecificErrorMessage() {
+        AwsException error = assertThrows(AwsException.class,
+                () -> Pagination.validatePageSize(0, 100, 1000, "InvalidParameterException",
+                        "maxResults must be between 1 and 1000."));
+        assertEquals("InvalidParameterException", error.getErrorCode());
+        assertEquals("maxResults must be between 1 and 1000.", error.getMessage());
+    }
+
+    @Test
     void tokenStartsWith_matchesTheDecodedCursorPrefix() {
         String token = page(1, null, "ns").nextToken();
 
@@ -212,6 +221,19 @@ class PaginationTest {
     void boundedNamespacedPaging_refusesOutOfRangeSizes() {
         for (int size : new int[] {-1, 0, 4}) {
             AwsException error = assertInvalid(() -> bounded(size, null));
+            assertEquals("Page size must be between 1 and 3.", error.getMessage());
+        }
+    }
+
+    @Test
+    void checkPageSize_defaultsAnAbsentSizeAndRefusesOneOutOfRange() {
+        assertEquals(3, Pagination.checkPageSize(null, 3, 3, "ValidationException"));
+        assertEquals(2, Pagination.checkPageSize(2, 3, 3, "ValidationException"));
+        for (int size : new int[] {0, 4}) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> Pagination.checkPageSize(size, 3, 3, "ValidationException"));
+            assertEquals("ValidationException", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
             assertEquals("Page size must be between 1 and 3.", error.getMessage());
         }
     }

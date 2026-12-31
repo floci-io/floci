@@ -15,7 +15,6 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -90,12 +89,24 @@ class ServiceRoleAuthorizerTest {
     }
 
     @Test
-    void roleOfAnotherAccountIsRefusedWithoutLookup() {
+    void roleOfAnotherAccountIsLookedUpInItsOwnAccount() {
         Optional<String> refusal = authorizer.refusal("arn:aws:iam::999999999999:role/service-role",
                 ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN, List.of(PERMISSION));
 
-        assertTrue(refusal.orElseThrow().contains("belongs to another account"));
-        verify(iamService, never()).findRole(anyString(), anyString());
+        assertTrue(refusal.orElseThrow().contains("does not exist"));
+        verify(iamService).findRole("999999999999", "service-role");
+        verify(iamService, never()).findRole(ACCOUNT_ID, "service-role");
+    }
+
+    @Test
+    void roleOfAnotherAccountIsDecidedByItsOwnTrustAndPolicies() {
+        String otherRoleArn = "arn:aws:iam::999999999999:role/service-role";
+        when(iamService.findRole("999999999999", "service-role"))
+                .thenReturn(Optional.of(new IamRole("id", "service-role", "/", otherRoleArn, TRUST)));
+        when(iamService.resolvePrincipalContext(otherRoleArn)).thenReturn(CallerContext.of(List.of(ALLOW)));
+
+        assertTrue(authorizer.refusal(otherRoleArn, ACCOUNT_ID, SERVICE_PRINCIPAL, SOURCE_ARN,
+                List.of(PERMISSION)).isEmpty());
     }
 
     @Test

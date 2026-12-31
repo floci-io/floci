@@ -71,7 +71,8 @@ public final class QueryConstraintCheck {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** The shape types a Query parameter can carry on its own, without an index or an entry. */
-    private static final Set<String> SCALAR_TYPES = Set.of("string", "integer", "long", "boolean");
+    private static final Set<String> SCALAR_TYPES = Set.of("string", "integer", "long", "boolean",
+            "double", "float");
 
     /** A number as the protocol writes one, of any width: the model's bounds are what hold it. */
     private static final Pattern INTEGER = Pattern.compile("[+-]?\\d+");
@@ -133,6 +134,9 @@ public final class QueryConstraintCheck {
     private void requireReadable(String operation, String member, String shapeName, Set<String> seen) {
         JsonNode shape = shapes.path(shapeName);
         String type = JsonNodes.asText(shape.path("type"));
+        if (("double".equals(type) || "float".equals(type)) && (shape.has("min") || shape.has("max"))) {
+            throw refusal(operation, member, type + " with a range");
+        }
         if (SCALAR_TYPES.contains(type) || !seen.add(shapeName)) {
             return;
         }
@@ -411,7 +415,7 @@ public final class QueryConstraintCheck {
     }
 
     /**
-     * A value that is no number is left to the operation: this package answers one with
+     * A value that is no number is left to the operation, as every value of a {@code double} is: this package answers one with
      * {@code InvalidParameterValue} rather than with a constraint violation, and which member
      * reports it that way is the operation's own reading.
      *

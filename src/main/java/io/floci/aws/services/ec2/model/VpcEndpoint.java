@@ -5,7 +5,9 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -32,6 +34,11 @@ public class VpcEndpoint {
      */
     private List<VpcEndpointSubnetConfiguration> subnetConfigurations = new ArrayList<>();
     private List<Tag> tags = new ArrayList<>();
+    // The CreateVpcEndpoint ClientToken and the request it came with, kept so a retry can be told
+    // from a reuse with other parameters. The tags are the request's, not the endpoint's current ones.
+    private String clientToken;
+    private List<String> requestParameters = new ArrayList<>();
+    private Map<String, String> requestTags = new LinkedHashMap<>();
 
     public VpcEndpoint() {}
 
@@ -81,4 +88,13 @@ public class VpcEndpoint {
 
     public List<Tag> getTags() { return tags; }
     public void setTags(List<Tag> tags) { this.tags = tags; }
+
+    public String getClientToken() { return clientToken; }
+    public void setClientToken(String clientToken) { this.clientToken = clientToken; }
+
+    public List<String> getRequestParameters() { return requestParameters; }
+    public void setRequestParameters(List<String> value) { requestParameters = new ArrayList<>(value); }
+
+    public Map<String, String> getRequestTags() { return requestTags; }
+    public void setRequestTags(Map<String, String> requestTags) { this.requestTags = requestTags; }
 }

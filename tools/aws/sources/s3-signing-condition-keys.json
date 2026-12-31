@@ -1,0 +1,136 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/bucket-policy-s3-sigv4-conditions.html",
+      "https://docs.aws.amazon.com/prescriptive-guidance/latest/presigned-url-best-practices/additional-guardrails.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/amazon-s3-policy-keys.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sigv4-auth-using-authorization-header.html"
+    ],
+    "fetcher": "tools/aws/fetch_s3_signing_condition_keys.py",
+    "retrieved": "2026-12-21",
+    "note": "Each S3 condition key the pages say holds a property of how the request was signed or sent, with what gives its value and the facts and sentences of the pages saying so, copied as they stand. A way of signing is named by the words of METHODS.",
+    "methods": {
+      "authorizationHeader": [
+        "header-based",
+        "the Authorization header"
+      ],
+      "queryString": [
+        "query string"
+      ],
+      "postForm": [
+        "POST"
+      ]
+    }
+  },
+  "keys": [
+    {
+      "key": "s3:TlsVersion",
+      "valueFrom": "tlsVersion",
+      "example": "1.2",
+      "sentences": [
+        {
+          "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/amazon-s3-policy-keys.html",
+          "sentence": "You can use the s3:TlsVersion condition key to write IAM, virtual private cloud endpoint (VPCE), or bucket policies that restrict user or application access to Amazon S3 buckets based on the TLS version that's used by the client."
+        },
+        {
+          "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/amazon-s3-policy-keys.html",
+          "sentence": "The following example bucket policy denies PutObject requests by clients that have a TLS version earlier than 1.2, for example, 1.1 or 1.0."
+        }
+      ]
+    },
+    {
+      "key": "s3:authType",
+      "valueFrom": "authenticationMethod",
+      "sentences": [
+        {
+          "page": "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/bucket-policy-s3-sigv4-conditions.html",
+          "sentence": "Amazon S3 supports various methods of authentication (see Authenticating Requests (AWS Signature Version 4). You can optionally use this condition key to restrict incoming requests to use a specific authentication method. For example, you can allow only the HTTP Authorization header to be used in request authentication. Valid values: REST-HEADER REST-QUERY-STRING POST"
+        },
+        {
+          "page": "https://docs.aws.amazon.com/prescriptive-guidance/latest/presigned-url-best-practices/additional-guardrails.html",
+          "sentence": "REST-QUERY-STRING is the s3:authType value for query strings, and POST is the s3:authType value for POST."
+        },
+        {
+          "page": "https://docs.aws.amazon.com/prescriptive-guidance/latest/presigned-url-best-practices/additional-guardrails.html",
+          "sentence": "The policy uses s3:authType to allow only header-based authentication."
+        }
+      ],
+      "values": {
+        "authorizationHeader": "REST-HEADER",
+        "postForm": "POST",
+        "queryString": "REST-QUERY-STRING"
+      }
+    },
+    {
+      "key": "s3:signatureAge",
+      "valueFrom": "signatureAge",
+      "unit": "milliseconds",
+      "sentences": [
+        {
+          "page": "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/bucket-policy-s3-sigv4-conditions.html",
+          "sentence": "The length of time, in milliseconds, that a signature is valid in an authenticated request. This condition works for: Presigned URLs \u2014 where the most restrictive condition wins. For more information, see Working with presigned URLs. Presigned POST \u2014 upload files directly to S3 using pre-signed POST. For more information, see Amazon S3 POST Policy. In Signature Version 2, this value is always set to 0. In Signature Version 4, the signing key is valid for up to seven days. Therefore, the signatures are also valid for up to seven days. You can use this condition to further limit the signature age. For more information, see Introduction to Signing Requests. Example value: 100"
+        },
+        {
+          "page": "https://docs.aws.amazon.com/prescriptive-guidance/latest/presigned-url-best-practices/additional-guardrails.html",
+          "sentence": "Presigned URLs use query string authentication, and presigned POSTs use POST authentication."
+        },
+        {
+          "page": "https://docs.aws.amazon.com/prescriptive-guidance/latest/presigned-url-best-practices/additional-guardrails.html",
+          "sentence": "s3:signatureAge limits the maximum age of X-Amz-Date in a signature only for presigned requests. s3:signatureAge denies requests that are older than the specified age, even if the expiration in X-Amz-Expires or a POST policy would have declared them valid. s3:signatureAge doesn't change the valid period for requests that don't include an explicit expiration."
+        }
+      ],
+      "methods": [
+        "postForm",
+        "queryString"
+      ]
+    },
+    {
+      "key": "s3:signatureversion",
+      "valueFrom": "signatureVersion",
+      "values": {
+        "2": "AWS",
+        "4": "AWS4-HMAC-SHA256"
+      },
+      "sentences": [
+        {
+          "page": "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/bucket-policy-s3-sigv4-conditions.html",
+          "sentence": "Identifies the version of AWS Signature that you want to support for authenticated requests. For authenticated requests, Amazon S3 supports both Signature Version 4 and Signature Version 2. You can add this condition in your bucket policy to require a specific signature version. Valid values: \"AWS\" identifies Signature Version 2 \"AWS4-HMAC-SHA256\" identifies Signature Version 4"
+        }
+      ]
+    },
+    {
+      "key": "s3:x-amz-content-sha256",
+      "valueFrom": "header",
+      "header": "x-amz-content-sha256",
+      "methods": [
+        "authorizationHeader"
+      ],
+      "signatureVersions": {
+        "4": "AWS4-HMAC-SHA256",
+        "4A": "AWS4-ECDSA-P256-SHA256"
+      },
+      "sentences": [
+        {
+          "page": "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/bucket-policy-s3-sigv4-conditions.html",
+          "sentence": "You can use this condition key to disallow unsigned content in your bucket. When you use Signature Version 4, for requests that use the Authorization header, you add the x-amz-content-sha256 header in the signature calculation and then set its value to the hash payload. Note that this condition key doesn't support the x-amz-content-sha256 header as a query string parameter. You can use this condition key in your bucket policy to deny any uploads where payloads are not signed. For example, you can deny uploads that use the Authorization header to authenticate requests but don't sign the payload. For more information, see Signature Calculations for the Authorization Header: Transferring Payload in a Single Chunk (AWS Signature Version 4). Valid value: UNSIGNED-PAYLOAD"
+        },
+        {
+          "page": "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sigv4-auth-using-authorization-header.html",
+          "sentence": "When signing your requests, you can use either AWS Signature Version 4 or AWS Signature Version 4A."
+        },
+        {
+          "page": "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/bucket-policy-s3-sigv4-conditions.html",
+          "sentence": "Identifies the version of AWS Signature that you want to support for authenticated requests. For authenticated requests, Amazon S3 supports both Signature Version 4 and Signature Version 2. You can add this condition in your bucket policy to require a specific signature version. Valid values: \"AWS\" identifies Signature Version 2 \"AWS4-HMAC-SHA256\" identifies Signature Version 4"
+        },
+        {
+          "page": "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sigv4-auth-using-authorization-header.html",
+          "sentence": "With AWS Signature Version 4A, the signature does not include Region-specific information and is calculated using the AWS4-ECDSA-P256-SHA256 algorithm."
+        },
+        {
+          "page": "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sigv4-auth-using-authorization-header.html",
+          "sentence": "When you send a request, you must tell Amazon S3 which of the preceding options you have chosen in your signature calculation, by adding the x-amz-content-sha256 header with one of the following values:"
+        }
+      ]
+    }
+  ]
+}

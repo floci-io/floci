@@ -1,0 +1,76 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-collector-how-to.html#AMP-collector-eks-access-entry-setup",
+    "generator": "tools/aws/regen_aps_eks_access_entry.py",
+    "botocore": "botocore 1.45.5 (installed package)",
+    "retrieved": "2026-12-23",
+    "note": "The authentication modes the section says a cluster needs for AMP to make a scraper's access entry, each one botocore's EKS model gives AuthenticationMode, and the access entry policy the section prints, as it prints it."
+  },
+  "authenticationModes": [
+    "API",
+    "API_AND_CONFIG_MAP"
+  ],
+  "accessEntryPolicy": {
+    "rules": [
+      {
+        "effect": "allow",
+        "apiGroups": [
+          ""
+        ],
+        "resources": [
+          "nodes",
+          "nodes/proxy",
+          "nodes/metrics",
+          "services",
+          "endpoints",
+          "pods",
+          "ingresses",
+          "configmaps"
+        ],
+        "verbs": [
+          "get",
+          "list",
+          "watch"
+        ]
+      },
+      {
+        "effect": "allow",
+        "apiGroups": [
+          "extensions",
+          "networking.k8s.io"
+        ],
+        "resources": [
+          "ingresses/status",
+          "ingresses"
+        ],
+        "verbs": [
+          "get",
+          "list",
+          "watch"
+        ]
+      },
+      {
+        "effect": "allow",
+        "apiGroups": [
+          "metrics.eks.amazonaws.com"
+        ],
+        "resources": [
+          "kcm/metrics",
+          "ksh/metrics"
+        ],
+        "verbs": [
+          "get"
+        ]
+      },
+      {
+        "effect": "allow",
+        "nonResourceURLs": [
+          "/metrics"
+        ],
+        "verbs": [
+          "get"
+        ]
+      }
+    ]
+  }
+}

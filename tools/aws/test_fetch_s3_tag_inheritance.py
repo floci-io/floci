@@ -22,10 +22,11 @@ def page(*parts: str) -> str:
     return f'<div id="main-col-body">{"".join(parts)}</div><div class="prev-next"></div>'
 
 
-def test_the_parent_the_abac_sentence_and_the_object_example_are_copied_as_they_stand():
+def test_the_parent_sentence_the_abac_sentence_and_the_object_example_are_copied_as_they_stand():
+    # No type is read from the sentence's words: the generator takes the parent from the example's object.
     built = f.build(page(PARENT), page(ABAC, EXAMPLE))
-    assert built["parents"] == [{"type": "bucket", "sentence": "In your IAM policies, you can control access to S3 "
-                                 "resources based on the bucket's tags by using condition keys."}]
+    assert built["parents"] == [{"sentence": "In your IAM policies, you can control access to S3 resources based on "
+                                 "the bucket's tags by using condition keys."}]
     assert built["abac"] == f.ABAC
     assert built["objectExample"] == {"actions": ["s3:ListBucket", "s3:GetObject", "s3:PutObject"],
                                       "resource": "arn:aws:s3:::aws-s3-demo/*",
@@ -47,7 +48,8 @@ def test_stale_compares_everything_but_the_date():
     assert f.stale(built, page(PARENT.replace("the bucket's", "the resource's")), page(ABAC, EXAMPLE))
 
 
-def test_the_vendored_file_names_the_bucket_as_the_parent():
+def test_the_vendored_file_names_no_type_and_gives_an_object_as_its_example():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
-    assert [parent["type"] for parent in vendored["parents"]] == ["bucket"]
+    assert [sorted(parent) for parent in vendored["parents"]] == [["sentence"]]
+    assert vendored["objectExample"]["resource"] == "arn:aws:s3:::aws-s3-demo/*"
     assert vendored["abac"] == f.ABAC

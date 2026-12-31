@@ -25,7 +25,21 @@ Floci implements the AWS Security Hub CSPM organization and central-configuratio
 | `BatchDisableStandards` | Removes subscriptions, answered as `DELETING`; an unknown one is `ResourceNotFoundException`, and then none of the batch is removed |
 | `GetEnabledStandards` | Lists subscriptions, all or the named ones. Controls and findings are not evaluated |
 | `BatchImportFindings` | Imports up to 100 ASFF findings for the caller's default product, with per-finding failures |
-| `GetFindings` | Reads imported findings with eight string-filter fields and cursor pagination |
+| `GetFindings` | Reads imported findings with up to 10 filters and cursor pagination |
+| `CreateInsight` | Creates a custom insight, up to 100 in a Region |
+| `GetInsights` | Lists the custom insights, all or the named ones; an unknown one is `ResourceNotFoundException`. There are no managed insights |
+| `GetInsightResults` | Counts the matching findings by the insight's attribute, the 100 most frequent values first |
+| `UpdateInsight` | Changes the name, the filters or the attribute, and keeps what is not given |
+| `DeleteInsight` | - |
+| `CreateActionTarget` | Creates a custom action, up to 50 in a Region |
+| `DescribeActionTargets` | Lists the custom actions, all or the named ones; an unknown one is left out |
+| `UpdateActionTarget` | - |
+| `DeleteActionTarget` | - |
+| `CreateAutomationRule` | Creates a rule for findings imported from then on, up to 100 in a Region |
+| `ListAutomationRules` | Lists the rules in the order they apply, without their criteria and actions |
+| `BatchGetAutomationRules` | Returns the named rules; an unknown one is listed in `UnprocessedAutomationRules` |
+| `BatchUpdateAutomationRules` | Changes the named rules; when an item is invalid, none changes |
+| `BatchDeleteAutomationRules` | Deletes the named rules; an unknown one is listed in `UnprocessedAutomationRules` |
 | `ListFindingAggregators` | - |
 | `CreateFindingAggregator` | - |
 | `GetFindingAggregator` | - |
@@ -49,7 +63,7 @@ Floci implements the AWS Security Hub CSPM organization and central-configuratio
 
 ## Supported behavior
 
-The supported surface includes Security Hub CSPM enablement and configuration, delegated administrator management, finding aggregators, organization configuration, configuration policies, policy associations, and resource tags.
+The supported surface includes Security Hub CSPM enablement and configuration, delegated administrator management, finding aggregators, organization configuration, configuration policies, policy associations, resource tags, findings, custom insights, custom actions, and automation rules.
 
 `EnableOrganizationAdminAccount` supports the AWS `SecurityHub` and `SecurityHubV2` feature values. Legacy `SecurityHub` delegation enables Security Hub CSPM for the delegated administrator in the current Region, matching AWS organization behavior.
 
@@ -59,11 +73,17 @@ Member accounts follow the AWS organization model. `CreateMembers` from the dele
 
 Finding aggregators support `ALL_REGIONS`, `ALL_REGIONS_EXCEPT_SPECIFIED`, `SPECIFIED_REGIONS`, and `NO_REGIONS`. `GetFindingAggregator` accepts the complete finding-aggregator ARN carried in the greedy AWS REST path.
 
-`BatchImportFindings` stores findings in the requested Region and reports invalid items individually. `GetFindings` reads findings from that Region and supports the `EQUALS`, `NOT_EQUALS`, and `PREFIX` comparisons for its documented string filters. `SortCriteria`, other filter comparisons, cross-Region aggregation of findings, and `BatchUpdateFindings` are not implemented.
+`BatchImportFindings` stores findings in the requested Region and reports invalid items individually. `GetFindings` reads findings from that Region. `SortCriteria`, cross-Region aggregation of findings, an administrator's view of its members' findings, and `BatchUpdateFindings` are not implemented.
+
+`GetFindings`, insights, and automation rules accept every filter attribute of the AWS model except `Keyword`: string, map, number, date, IP, and Boolean filters. A string filter compares with `EQUALS`, `NOT_EQUALS`, `PREFIX`, and `PREFIX_NOT_EQUALS`, and a map filter with `EQUALS` and `NOT_EQUALS`; automation rules also accept `CONTAINS` and `NOT_CONTAINS` in both. `CONTAINS_WORD` is refused. A filter reads what the imported finding holds: Floci does not fill in `AwsAccountName` or a resource's tags from other services.
+
+Automation rules apply when a finding is imported, in `RuleOrder` and then by `UpdatedAt`. Each rule looks at the finding its provider sent, so a rule does not see the changes of the rules before it; a later rule wins where two change the same field, and a terminal rule is the last one applied. Only an account that is not a member of another administrator can manage rules and their tags, and an administrator's rules also apply to the findings its enabled members import. Rules can be tagged.
+
+Custom actions are only stored. Sending findings to one is a console action, so no EventBridge event is sent.
 
 Central organization configuration models asynchronous convergence. Changing to `CENTRAL` first reports organization status `PENDING`; a subsequent poll converges to `ENABLED`. Central configuration forces `AutoEnable` to `false` and `AutoEnableStandards` to `NONE`, as AWS does in the home and linked Regions. Configuration-policy association behaves similarly with `PENDING` followed by `SUCCESS`. Disassociation is represented as a pending transition before the association disappears.
 
-Configuration-policy and hub tags are persisted and returned through the shared Security Hub tagging routes. Tag keys and values use the AWS Security Hub constraints, including the reserved `aws:` prefix restriction.
+Automation-rule, configuration-policy, and hub tags are persisted and returned through the shared Security Hub tagging routes. Tag keys and values use the AWS Security Hub constraints, including the reserved `aws:` prefix restriction.
 
 ## AWS-compatible failures
 

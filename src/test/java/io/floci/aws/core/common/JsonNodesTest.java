@@ -1,8 +1,12 @@
 package io.floci.aws.core.common;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
+
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -49,5 +53,33 @@ class JsonNodesTest {
         assertEquals(asBoolean, JsonNodes.asBoolean(missing, true));
         assertEquals(asTextDefault, JsonNodes.asText(missing, "d"));
         assertEquals("", JsonNodes.asText(missing));
+    }
+
+    @Test
+    void textsOfAListAndAnObjectKeepTheirOrderAndAreNoneForAnyOtherNode() {
+        JsonNode node = JacksonConfig.jsonMapper()
+                .readTree("{\"list\":[\"b\",1,true],\"object\":{\"z\":1,\"a\":\"x\"},\"text\":\"t\",\"none\":null}");
+
+        assertEquals(List.of("b", "1", "true"), JsonNodes.asTexts(node.path("list")));
+        assertEquals("{z=1, a=x}", JsonNodes.asTextMap(node.path("object")).toString());
+        for (String other : List.of("text", "none", "missing")) {
+            assertEquals(List.of(), JsonNodes.asTexts(node.path(other)));
+            assertEquals(Map.of(), JsonNodes.asTextMap(node.path(other)));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "{\"a\":null,\"b\":\"\",\"c\":0}       | {\"b\":\"\",\"c\":0}",
+        "{\"a\":{\"b\":null,\"c\":{\"d\":null}}} | {\"a\":{\"c\":{}}}",
+        "{\"a\":[null,{\"b\":null},[null]]}   | {\"a\":[null,{},[null]]}",
+        "null                              | null",
+    })
+    void aCopyWithoutNullsKeepsThoseOfAList(String json, String expected) {
+        JsonNode node = JacksonConfig.jsonMapper().readTree(json);
+        String before = node.toString();
+
+        assertEquals(expected, JsonNodes.withoutNulls(node).toString());
+        assertEquals(before, node.toString());
     }
 }

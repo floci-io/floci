@@ -93,7 +93,7 @@ class AwsIamHttpDataSourceIntegrationTest {
     void signedSchedulerRequestReachesTheLocalServiceInTheConfiguredRegionAndAccount() {
         Map<?, ?> result = invoke();
         assertEquals(404, result.get("statusCode"));
-        assertTrue(result.get("body").toString().contains("ResourceNotFoundException"));
+        assertTrue(result.get("headers").toString().contains("ResourceNotFoundException"));
         assertSessionWasRemoved();
     }
 

@@ -1,0 +1,380 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_rum_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "BatchCreateRumMetricDefinitions": "BatchCreateRumMetricDefinitionsRequest",
+    "BatchDeleteRumMetricDefinitions": "BatchDeleteRumMetricDefinitionsRequest",
+    "BatchGetRumMetricDefinitions": "BatchGetRumMetricDefinitionsRequest",
+    "DeleteRumMetricsDestination": "DeleteRumMetricsDestinationRequest",
+    "GetAppMonitorData": "GetAppMonitorDataRequest",
+    "ListRumMetricsDestinations": "ListRumMetricsDestinationsRequest",
+    "PutResourcePolicy": "PutResourcePolicyRequest",
+    "PutRumEvents": "PutRumEventsRequest",
+    "PutRumMetricsDestination": "PutRumMetricsDestinationRequest",
+    "UpdateRumMetricDefinition": "UpdateRumMetricDefinitionRequest"
+  },
+  "shapes": {
+    "Alias": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "AppMonitorDetails": {
+      "type": "structure",
+      "members": {
+        "name": "String",
+        "id": "String",
+        "version": "String"
+      }
+    },
+    "AppMonitorName": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "(?!\\.)[\\.\\-_#A-Za-z0-9]+"
+    },
+    "BatchCreateRumMetricDefinitionsRequest": {
+      "type": "structure",
+      "required": [
+        "AppMonitorName",
+        "Destination",
+        "MetricDefinitions"
+      ],
+      "members": {
+        "AppMonitorName": "AppMonitorName",
+        "Destination": "MetricDestination",
+        "DestinationArn": "DestinationArn",
+        "MetricDefinitions": "MetricDefinitionsRequest"
+      }
+    },
+    "BatchDeleteRumMetricDefinitionsRequest": {
+      "type": "structure",
+      "required": [
+        "AppMonitorName",
+        "Destination",
+        "MetricDefinitionIds"
+      ],
+      "members": {
+        "AppMonitorName": "AppMonitorName",
+        "Destination": "MetricDestination",
+        "DestinationArn": "DestinationArn",
+        "MetricDefinitionIds": "MetricDefinitionIds"
+      }
+    },
+    "BatchGetRumMetricDefinitionsRequest": {
+      "type": "structure",
+      "required": [
+        "AppMonitorName",
+        "Destination"
+      ],
+      "members": {
+        "AppMonitorName": "AppMonitorName",
+        "Destination": "MetricDestination",
+        "DestinationArn": "DestinationArn",
+        "MaxResults": "MaxResultsInteger",
+        "NextToken": "String"
+      }
+    },
+    "DeleteRumMetricsDestinationRequest": {
+      "type": "structure",
+      "required": [
+        "AppMonitorName",
+        "Destination"
+      ],
+      "members": {
+        "AppMonitorName": "AppMonitorName",
+        "Destination": "MetricDestination",
+        "DestinationArn": "DestinationArn"
+      }
+    },
+    "DestinationArn": {
+      "type": "string",
+      "min": 0,
+      "max": 2048,
+      "pattern": ".*arn:[^:]*:[^:]*:[^:]*:[^:]*:.*"
+    },
+    "DimensionKey": {
+      "type": "string",
+      "min": 1,
+      "max": 280
+    },
+    "DimensionKeysMap": {
+      "type": "map",
+      "min": 0,
+      "max": 29,
+      "key": "DimensionKey",
+      "value": "DimensionName"
+    },
+    "DimensionName": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "(?!:).*[^\\s].*"
+    },
+    "EventPattern": {
+      "type": "string",
+      "min": 0,
+      "max": 4000
+    },
+    "GetAppMonitorDataRequest": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "TimeRange"
+      ],
+      "members": {
+        "Name": "AppMonitorName",
+        "TimeRange": "TimeRange",
+        "Filters": "QueryFilters",
+        "MaxResults": "MaxQueryResults",
+        "NextToken": "Token"
+      }
+    },
+    "IamRoleArn": {
+      "type": "string",
+      "pattern": ".*arn:[^:]*:[^:]*:[^:]*:[^:]*:.*"
+    },
+    "JsonValue": {
+      "type": "string"
+    },
+    "ListRumMetricsDestinationsRequest": {
+      "type": "structure",
+      "required": [
+        "AppMonitorName"
+      ],
+      "members": {
+        "AppMonitorName": "AppMonitorName",
+        "MaxResults": "MaxResultsInteger",
+        "NextToken": "String"
+      }
+    },
+    "MaxQueryResults": {
+      "type": "integer",
+      "min": 0,
+      "max": 100
+    },
+    "MaxResultsInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "MetricDefinitionId": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "MetricDefinitionIds": {
+      "type": "list",
+      "member": "MetricDefinitionId"
+    },
+    "MetricDefinitionRequest": {
+      "type": "structure",
+      "required": [
+        "Name"
+      ],
+      "members": {
+        "Name": "MetricName",
+        "ValueKey": "ValueKey",
+        "UnitLabel": "UnitLabel",
+        "DimensionKeys": "DimensionKeysMap",
+        "EventPattern": "EventPattern",
+        "Namespace": "Namespace"
+      }
+    },
+    "MetricDefinitionsRequest": {
+      "type": "list",
+      "member": "MetricDefinitionRequest"
+    },
+    "MetricDestination": {
+      "type": "string",
+      "enum": [
+        "CloudWatch",
+        "Evidently"
+      ]
+    },
+    "MetricName": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "Namespace": {
+      "type": "string",
+      "min": 1,
+      "max": 237,
+      "pattern": ".*[a-zA-Z0-9-._/#:]+"
+    },
+    "PolicyRevisionId": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "PutResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "PolicyDocument"
+      ],
+      "members": {
+        "Name": "AppMonitorName",
+        "PolicyDocument": "String",
+        "PolicyRevisionId": "PolicyRevisionId"
+      }
+    },
+    "PutRumEventsRequest": {
+      "type": "structure",
+      "required": [
+        "Id",
+        "BatchId",
+        "AppMonitorDetails",
+        "UserDetails",
+        "RumEvents"
+      ],
+      "members": {
+        "Id": "PutRumEventsRequestIdString",
+        "BatchId": "PutRumEventsRequestBatchIdString",
+        "AppMonitorDetails": "AppMonitorDetails",
+        "UserDetails": "UserDetails",
+        "RumEvents": "RumEventList",
+        "Alias": "Alias",
+        "SessionMetadata": "JsonValue"
+      }
+    },
+    "PutRumEventsRequestBatchIdString": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}"
+    },
+    "PutRumEventsRequestIdString": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}"
+    },
+    "PutRumMetricsDestinationRequest": {
+      "type": "structure",
+      "required": [
+        "AppMonitorName",
+        "Destination"
+      ],
+      "members": {
+        "AppMonitorName": "AppMonitorName",
+        "Destination": "MetricDestination",
+        "DestinationArn": "DestinationArn",
+        "IamRoleArn": "IamRoleArn"
+      }
+    },
+    "QueryFilter": {
+      "type": "structure",
+      "members": {
+        "Name": "QueryFilterKey",
+        "Values": "QueryFilterValueList"
+      }
+    },
+    "QueryFilterKey": {
+      "type": "string"
+    },
+    "QueryFilterValue": {
+      "type": "string"
+    },
+    "QueryFilterValueList": {
+      "type": "list",
+      "member": "QueryFilterValue"
+    },
+    "QueryFilters": {
+      "type": "list",
+      "member": "QueryFilter"
+    },
+    "QueryTimestamp": {
+      "type": "long"
+    },
+    "RumEvent": {
+      "type": "structure",
+      "required": [
+        "id",
+        "timestamp",
+        "type",
+        "details"
+      ],
+      "members": {
+        "id": "RumEventIdString",
+        "type": "String",
+        "metadata": "JsonValue",
+        "details": "JsonValue"
+      }
+    },
+    "RumEventIdString": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}"
+    },
+    "RumEventList": {
+      "type": "list",
+      "member": "RumEvent"
+    },
+    "String": {
+      "type": "string"
+    },
+    "TimeRange": {
+      "type": "structure",
+      "required": [
+        "After"
+      ],
+      "members": {
+        "After": "QueryTimestamp",
+        "Before": "QueryTimestamp"
+      }
+    },
+    "Token": {
+      "type": "string"
+    },
+    "UnitLabel": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "UpdateRumMetricDefinitionRequest": {
+      "type": "structure",
+      "required": [
+        "AppMonitorName",
+        "Destination",
+        "MetricDefinition",
+        "MetricDefinitionId"
+      ],
+      "members": {
+        "AppMonitorName": "AppMonitorName",
+        "Destination": "MetricDestination",
+        "DestinationArn": "DestinationArn",
+        "MetricDefinition": "MetricDefinitionRequest",
+        "MetricDefinitionId": "MetricDefinitionId"
+      }
+    },
+    "UserDetails": {
+      "type": "structure",
+      "members": {
+        "userId": "UserDetailsUserIdString",
+        "sessionId": "UserDetailsSessionIdString"
+      }
+    },
+    "UserDetailsSessionIdString": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}"
+    },
+    "UserDetailsUserIdString": {
+      "type": "string",
+      "min": 36,
+      "max": 36,
+      "pattern": "[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}"
+    },
+    "ValueKey": {
+      "type": "string",
+      "min": 1,
+      "max": 280
+    }
+  }
+}

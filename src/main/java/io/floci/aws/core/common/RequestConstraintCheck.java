@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -29,7 +30,8 @@ import java.util.regex.Pattern;
  * wording, {@link #violations} collects all of them in the Smithy wording.
  *
  * <p>Paths start with the operation name: {@code PutReplicationConfiguration.replicationConfiguration.rules[]},
- * with {@code []} for a list element and {@code .key} for a map key.
+ * with {@code []} for a list element and {@code .key} for a map key. A service whose {@link Messages#element} says
+ * otherwise has the elements {@link #check} names by their index.
  */
 public final class RequestConstraintCheck {
 
@@ -49,64 +51,120 @@ public final class RequestConstraintCheck {
         /** A string does not match the shape's {@code pattern}. */
         AwsException pattern(String path, String pattern);
 
+        /** The same violation, for a service that quotes the {@code value} sent. */
+        default AwsException pattern(String path, String pattern, String value) {
+            return pattern(path, pattern);
+        }
+
         /** A value is not one of the shape's {@code values}. */
         AwsException enumValue(String path, List<String> values);
 
         /** The structure member at {@code path} is required but missing or null. */
         AwsException required(String path);
+
+        /** The structure at {@code path} leaves out {@code missing}, for a service that names them all at once. */
+        default AwsException required(String path, List<String> missing) {
+            return required(path + "." + missing.getFirst());
+        }
+
+        /**
+         * The union at {@code path} sets no member or more than one. Only a model generated with {@code union=True}
+         * marks a union, so a service that does not opt in never reaches this.
+         */
+        default AwsException union(String path) {
+            return type(path, "union");
+        }
+
+        /** The path of the element at {@code index} of the list at {@code path}, for a service that names it so. */
+        default String element(String path, int index) {
+            return path + "[]";
+        }
     }
 
     /** Standard member-constraint messages, using the service's error code and HTTP 400. */
     public static Messages standardMessages(String errorCode) {
-        return new Messages() {
-            @Override
-            public AwsException type(String path, String type) {
-                return invalid(path, "Member must be a " + type);
-            }
+        return new StandardMessages(errorCode);
+    }
 
-            @Override
-            public AwsException bounds(String path, String type, Long min, Long max, Number size) {
-                boolean fractional = "float".equals(type) || "double".equals(type);
-                String measure = fractional || "integer".equals(type) || "long".equals(type) ? "value" : "length";
-                boolean below = min != null && (fractional ? size.doubleValue() < min : size.longValue() < min);
-                return below
-                        ? invalid(path, "Member must have " + measure + " greater than or equal to " + min)
-                        : invalid(path, "Member must have " + measure + " less than or equal to " + max);
-            }
+    /** Smithy's wording of each kind of violation, for a service to answer in its own error and member naming. */
+    public abstract static class SmithyMessages implements Messages {
+        /** The error for the {@code rule} broken at {@code path}, such as {@code Operation.Member.Elements[]}. */
+        protected abstract AwsException refuse(String path, String rule);
 
-            @Override
-            public AwsException pattern(String path, String pattern) {
-                return invalid(path, "must satisfy regular expression '" + pattern + "'");
-            }
+        @Override
+        public AwsException type(String path, String type) {
+            return refuse(path, "Member must be a " + type);
+        }
 
-            @Override
-            public AwsException enumValue(String path, List<String> values) {
-                return invalid(path, "Member must satisfy enum value set: " + values);
-            }
+        @Override
+        public AwsException bounds(String path, String type, Long min, Long max, Number size) {
+            boolean fractional = "float".equals(type) || "double".equals(type);
+            String measure = fractional || "integer".equals(type) || "long".equals(type) ? "value" : "length";
+            boolean below = min != null && (fractional ? size.doubleValue() < min : size.longValue() < min);
+            return below
+                    ? refuse(path, "Member must have " + measure + " greater than or equal to " + min)
+                    : refuse(path, "Member must have " + measure + " less than or equal to " + max);
+        }
 
-            @Override
-            public AwsException required(String path) {
-                return invalid(path, "Member must not be null");
-            }
+        @Override
+        public AwsException pattern(String path, String pattern) {
+            return refuse(path, "Member must satisfy regular expression pattern: " + pattern);
+        }
 
-            private AwsException invalid(String path, String rule) {
-                int dot = path.indexOf('.');
-                String member = (dot < 0 ? "" : path.substring(dot + 1)).replace("[]", "");
-                return new AwsException(errorCode,
-                        "Invalid parameter at '" + member + "' failed to satisfy constraint: '" + rule + "'", 400);
-            }
-        };
+        @Override
+        public AwsException enumValue(String path, List<String> values) {
+            return refuse(path, "Member must satisfy enum value set: " + values);
+        }
+
+        @Override
+        public AwsException required(String path) {
+            return refuse(path, "Member must not be null");
+        }
     }
 
     /**
-     * The orders of a violation list that the vendored file cannot say. A service measures them on AWS.
+     * The standard messages under a service's error code, for a service to extend, overriding only the kinds it words
+     * differently.
+     */
+    public static class StandardMessages extends SmithyMessages {
+        private final String errorCode;
+
+        public StandardMessages(String errorCode) {
+            this.errorCode = errorCode;
+        }
+
+        @Override
+        public AwsException pattern(String path, String pattern) {
+            return refuse(path, "must satisfy regular expression '" + pattern + "'");
+        }
+
+        @Override
+        protected AwsException refuse(String path, String rule) {
+            int dot = path.indexOf('.');
+            String member = (dot < 0 ? "" : path.substring(dot + 1)).replace("[]", "");
+            return new AwsException(errorCode,
+                    "Invalid parameter at '" + member + "' failed to satisfy constraint: '" + rule + "'", 400);
+        }
+    }
+
+    /**
+     * What the vendored file cannot say of a violation list: its orders and one rule. A service measures them on AWS.
      *
      * @param patternBeforeLength a string reports its pattern before its length
      * @param mapsInHashOrder a map is quoted in the order of a {@link HashMap} sized for its entries, not in
      *                        request order
+     * @param nullRuleAlways the rules of a list's elements or a map's values name "Member must not be null" whenever
+     *                       one is broken, not only when one is null
+     * @param nullElementsPass a null element of a list or a null value of a map breaks nothing, and the rules never
+     *                         name it
      */
-    public record ViolationOrder(boolean patternBeforeLength, boolean mapsInHashOrder) {
-        public static final ViolationOrder STANDARD = new ViolationOrder(false, false);
+    public record ViolationOrder(boolean patternBeforeLength, boolean mapsInHashOrder, boolean nullRuleAlways,
+                                 boolean nullElementsPass) {
+        public static final ViolationOrder STANDARD = new ViolationOrder(false, false, true);
+
+        public ViolationOrder(boolean patternBeforeLength, boolean mapsInHashOrder, boolean nullRuleAlways) {
+            this(patternBeforeLength, mapsInHashOrder, nullRuleAlways, false);
+        }
     }
 
     /** The text a structure is quoted as inside the violation of the list that holds it. */
@@ -130,17 +188,21 @@ public final class RequestConstraintCheck {
     private final StructureText structureText;
     /** The form every member answers in, or {@code null} to follow each shape's {@code sensitive} flag. */
     private final SmithyValidationErrors.Violations memberForm;
+    /** The form every list and map answers in, or {@code null} to follow each shape's {@code sensitive} flag. */
+    private final SmithyValidationErrors.Violations collectionForm;
     private final Set<String> wordable = ConcurrentHashMap.newKeySet();
     /** {@link #canWord}'s answer for each operation, which the model never changes. */
     private final Map<String, Boolean> canWord = new ConcurrentHashMap<>();
 
     private RequestConstraintCheck(JsonNode model, Messages messages, ViolationOrder order,
-                                   StructureText structureText, SmithyValidationErrors.Violations memberForm) {
+                                   StructureText structureText, SmithyValidationErrors.Violations memberForm,
+                                   SmithyValidationErrors.Violations collectionForm) {
         this.model = model;
         this.messages = messages;
         this.order = order;
         this.structureText = structureText;
         this.memberForm = memberForm;
+        this.collectionForm = collectionForm;
         this.patterns = VendoredShapes.patterns(model.path("shapes"));
     }
 
@@ -169,7 +231,7 @@ public final class RequestConstraintCheck {
                                               SmithyValidationErrors.Violations memberForm) {
         return VendoredResources.read(name, description,
                 input -> new RequestConstraintCheck(MAPPER.readTree(input), messages, order, structureText,
-                        memberForm));
+                        memberForm, null));
     }
 
     public static RequestConstraintCheck of(JsonNode model, Messages messages) {
@@ -188,7 +250,12 @@ public final class RequestConstraintCheck {
     public static RequestConstraintCheck of(JsonNode model, Messages messages, ViolationOrder order,
                                             StructureText structureText,
                                             SmithyValidationErrors.Violations memberForm) {
-        return new RequestConstraintCheck(model, messages, order, structureText, memberForm);
+        return new RequestConstraintCheck(model, messages, order, structureText, memberForm, null);
+    }
+
+    /** This check with every list and map answering in {@code form} too, as a service that quotes neither does. */
+    public RequestConstraintCheck withCollectionForm(SmithyValidationErrors.Violations form) {
+        return new RequestConstraintCheck(model, messages, order, structureText, memberForm, form);
     }
 
     /**
@@ -296,6 +363,8 @@ public final class RequestConstraintCheck {
             case "structure", "map" -> value.isObject();
             case "list" -> value.isArray();
             case "string" -> value.isString();
+            // Its bytes: a caller of a JSON protocol decodes the base64 text first, as the collected check takes it.
+            case "blob" -> value.isBinary();
             case "boolean" -> value.isBoolean();
             case "integer" -> value.isIntegralNumber() && JsonNodes.canConvertToInt(value);
             case "long" -> value.isIntegralNumber() && JsonNodes.canConvertToLong(value);
@@ -307,13 +376,14 @@ public final class RequestConstraintCheck {
         }
         Number size = switch (type) {
             case "string" -> value.stringValue(null).codePointCount(0, value.stringValue(null).length());
+            case "blob" -> value.binaryValue().length;
             case "integer", "long" -> JsonNodes.longValue(value);
             case "float", "double" -> JsonNodes.doubleValue(value);
             default -> value.size();
         };
         checkBounds(shape, path, type, size);
         if (patterns.containsKey(name) && !patterns.get(name).matcher(JsonNodes.asText(value)).matches()) {
-            throw messages.pattern(path, VendoredPatterns.quoted(shape));
+            throw messages.pattern(path, VendoredPatterns.quoted(shape), JsonNodes.asText(value));
         }
         if (shape.has("enum")) {
             boolean known = false;
@@ -328,10 +398,24 @@ public final class RequestConstraintCheck {
         }
         switch (type) {
             case "structure" -> {
+                if (JsonNodes.asBoolean(shape.path("union"), false)) {
+                    // As the collected check does, before the members.
+                    int set = 0;
+                    for (String member : shape.path("members").propertyNames()) {
+                        set += value.hasNonNull(member) ? 1 : 0;
+                    }
+                    if (set != 1) {
+                        throw messages.union(path);
+                    }
+                }
+                List<String> missing = new ArrayList<>();
                 for (JsonNode required : shape.path("required")) {
                     if (!value.hasNonNull(JsonNodes.asText(required))) {
-                        throw messages.required(path + "." + JsonNodes.asText(required));
+                        missing.add(JsonNodes.asText(required));
                     }
+                }
+                if (!missing.isEmpty()) {
+                    throw messages.required(path, missing);
                 }
                 for (Map.Entry<String, JsonNode> field : value.properties()) {
                     JsonNode member = shape.path("members").get(field.getKey());
@@ -341,8 +425,8 @@ public final class RequestConstraintCheck {
                 }
             }
             case "list" -> {
-                for (JsonNode item : value) {
-                    checkValue(JsonNodes.asText(shape.get("member")), item, path + "[]");
+                for (int i = 0; i < value.size(); i++) {
+                    checkValue(JsonNodes.asText(shape.get("member")), value.get(i), messages.element(path, i));
                 }
             }
             case "map" -> {
@@ -387,7 +471,7 @@ public final class RequestConstraintCheck {
      * JSON type is thrown at once through {@link Messages#type}. A list of
      * structures words each element's members at {@code list.N.member.field}, counting from 1, as AWS's JSON services
      * word a member of a filter list, and its own size without quoting it, as {@link
-     * SmithyValidationErrors#sizeOutOfRange} does.
+     * SmithyValidationErrors#sizeOutOfRange} does. A list of maps is worded the same way.
      * With a {@link StructureText}, a list of structures it {@linkplain StructureText#quotes quotes} is quoted
      * instead, and a null element is one violation.
      *
@@ -442,6 +526,33 @@ public final class RequestConstraintCheck {
         return found;
     }
 
+    /**
+     * The constraints {@code operation}'s top-level {@code members} break, in the order given: a required one that
+     * is missing, or what its value breaks as {@link #violations(String, String, JsonNode)} words it. It suits a
+     * service that lists violations in an order of its own, or checks only some members.
+     */
+    public List<String> violations(String operation, List<String> members, JsonNode request) {
+        String input = JsonNodes.asText(model.path("operations").path(operation), "");
+        JsonNode inputShape = model.path("shapes").path(input);
+        Set<String> required = new HashSet<>();
+        inputShape.path("required").forEach(name -> required.add(JsonNodes.asText(name)));
+        List<String> found = new ArrayList<>();
+        for (String member : members) {
+            JsonNode shapeName = inputShape.path("members").get(member);
+            if (shapeName == null) {
+                throw new IllegalArgumentException("No member " + member + " in the input of " + operation);
+            }
+            JsonNode value = request == null ? null : request.get(member);
+            if ((value == null || value.isNull()) && required.contains(member)) {
+                JsonNode memberShape = model.path("shapes").path(JsonNodes.asText(shapeName));
+                found.add(formOf(memberShape).notNull(VendoredShapes.memberName(member)));
+            } else {
+                found.addAll(violations(operation, member, value));
+            }
+        }
+        return found;
+    }
+
     private void requireWordable(String operation) {
         if (wordable.contains(operation)) {
             return;
@@ -473,7 +584,8 @@ public final class RequestConstraintCheck {
                 String elementName = JsonNodes.asText(shape.path("member"));
                 JsonNode element = model.path("shapes").path(elementName);
                 String elementType = JsonNodes.asText(element.path("type"));
-                if ("structure".equals(elementType)) {
+                if ("structure".equals(elementType) || "map".equals(elementType)
+                        || "list".equals(elementType) && holdsStructures(element)) {
                     requireWordableMember(operation, member + "[]", elementName, seen);
                     return;
                 }
@@ -501,6 +613,11 @@ public final class RequestConstraintCheck {
         }
     }
 
+    private boolean holdsStructures(JsonNode list) {
+        JsonNode element = model.path("shapes").path(JsonNodes.asText(list.path("member")));
+        return "structure".equals(JsonNodes.asText(element.path("type")));
+    }
+
     private static IllegalStateException unwordable(String operation, String member, String type) {
         return new IllegalStateException(operation + "'s " + member + " is a " + type
                 + ", which this check does not word yet");
@@ -511,7 +628,16 @@ public final class RequestConstraintCheck {
         if (!value.isObject()) {
             throw messages.type(errorPath, "structure");
         }
-        Set<String> required = new HashSet<>();
+        if (JsonNodes.asBoolean(shape.path("union"), false)) {
+            int set = 0;
+            for (String member : shape.path("members").propertyNames()) {
+                set += value.hasNonNull(member) ? 1 : 0;
+            }
+            if (set != 1) {
+                throw messages.union(errorPath);
+            }
+        }
+        Set<String> required = new LinkedHashSet<>();
         shape.path("required").forEach(member -> required.add(JsonNodes.asText(member)));
         for (Map.Entry<String, JsonNode> member : shape.path("members").properties()) {
             String field = member.getKey();
@@ -525,6 +651,12 @@ public final class RequestConstraintCheck {
                 continue;
             }
             collectValue(JsonNodes.asText(member.getValue()), child, memberPath, errorPath + "." + field, found);
+        }
+        // A required member the generated model leaves out, a blob say, is still refused when it is missing.
+        for (String field : required) {
+            if (!shape.path("members").has(field) && !value.hasNonNull(field)) {
+                found.add(formOf(shape).notNull((path.isEmpty() ? "" : path + ".") + VendoredShapes.memberName(field)));
+            }
         }
     }
 
@@ -563,8 +695,8 @@ public final class RequestConstraintCheck {
                     throw messages.type(errorPath, type);
                 }
             }
-            case "list" -> collectList(name, shape, value, path, errorPath, shapeFormOf(shape), found);
-            case "map" -> collectMap(shape, value, path, errorPath, shapeFormOf(shape), found);
+            case "list" -> collectList(name, shape, value, path, errorPath, collectionFormOf(shape), found);
+            case "map" -> collectMap(shape, value, path, errorPath, collectionFormOf(shape), found);
             default -> throw unwordable(errorPath, path, type);
         }
     }
@@ -590,7 +722,8 @@ public final class RequestConstraintCheck {
             throw messages.type(errorPath, "list");
         }
         String memberName = JsonNodes.asText(shape.path("member"));
-        if ("structure".equals(JsonNodes.asText(model.path("shapes").path(memberName).path("type")))) {
+        String memberType = JsonNodes.asText(model.path("shapes").path(memberName).path("type"));
+        if (Set.of("structure", "list", "map").contains(memberType)) {
             collectStructures(name, shape, memberName, value, path, errorPath, form, found);
             return;
         }
@@ -600,17 +733,20 @@ public final class RequestConstraintCheck {
             found.add(form.constraint(path, listText, size));
         }
         boolean broken = false;
+        boolean nullElement = false;
         for (JsonNode item : value) {
-            broken |= item.isNull() || scalarBroken(memberName, item, errorPath + "[]");
+            nullElement |= item.isNull();
+            broken |= elementBroken(memberName, item, errorPath + "[]");
         }
         if (broken) {
-            found.add(form.constraint(path, listText, "Member must satisfy constraint: " + nullableRules(memberName)));
+            found.add(form.constraint(path, listText,
+                    "Member must satisfy constraint: " + elementRules(memberName, nullElement)));
         }
     }
 
     /**
-     * A list of structures: its size, unquoted unless the structure text quotes the list shape {@code name}, then
-     * each element's members at {@code path.N.member}.
+     * A list of structures or maps, or of lists of structures: its size, unquoted unless the structure text quotes
+     * the list shape {@code name}, then what each element breaks at {@code path.N.member}.
      */
     private void collectStructures(String name, JsonNode shape, String memberName, JsonNode value, String path,
                                    String errorPath, SmithyValidationErrors.Violations form, List<String> found) {
@@ -618,17 +754,20 @@ public final class RequestConstraintCheck {
             collectQuotedStructures(shape, memberName, value, path, errorPath, form, found);
             return;
         }
-        String size = SmithyValidationErrors.sizeOutOfRange(path, value.size(),
-                JsonNodes.asInt(shape.path("min"), 0), JsonNodes.asInt(shape.path("max"), Integer.MAX_VALUE));
+        String size = sizeViolation(shape, value.size());
         if (size != null) {
-            found.add(size);
+            found.add((memberForm == SmithyValidationErrors.Violations.OF_THE_INPUT ? memberForm
+                    : SmithyValidationErrors.Violations.WITHOUT_VALUES).constraint(path, null, size));
         }
         for (int i = 0; i < value.size(); i++) {
             String itemPath = path + "." + (i + 1) + ".member";
             if (value.get(i).isNull()) {
-                found.add(memberForm != null ? memberForm.notNull(itemPath) : SmithyValidationErrors.notNull(itemPath));
+                if (!order.nullElementsPass()) {
+                    found.add(memberForm != null ? memberForm.notNull(itemPath)
+                            : SmithyValidationErrors.notNull(itemPath));
+                }
             } else {
-                collectStructure(memberName, value.get(i), itemPath, errorPath + "[]", found);
+                collectValue(memberName, value.get(i), itemPath, errorPath + "[]", found);
             }
         }
     }
@@ -647,7 +786,7 @@ public final class RequestConstraintCheck {
         if (size != null) {
             found.add(form.constraint(path, listText, size));
         }
-        if (nullElement) {
+        if (nullElement && !order.nullElementsPass()) {
             found.add(form.constraint(path, listText, "Member must satisfy constraint: [Member must not be null]"));
         }
         for (int i = 0; i < value.size(); i++) {
@@ -671,17 +810,22 @@ public final class RequestConstraintCheck {
         String valueName = JsonNodes.asText(shape.path("value"));
         boolean brokenKey = false;
         boolean brokenValue = false;
+        boolean nullValue = false;
         for (Map.Entry<String, JsonNode> entry : value.properties()) {
             brokenKey |= scalarBroken(keyName, StringNode.valueOf(entry.getKey()), errorPath + ".key");
-            brokenValue |= entry.getValue().isNull()
-                    || scalarBroken(valueName, entry.getValue(), errorPath + "." + entry.getKey());
+            nullValue |= entry.getValue().isNull();
+            brokenValue |= elementBroken(valueName, entry.getValue(), errorPath + "." + entry.getKey());
         }
         if (brokenKey) {
             found.add(form.mapKeys(path, mapText, rulesOf(keyName)));
         }
         if (brokenValue) {
-            found.add(form.mapValues(path, mapText, nullableRules(valueName)));
+            found.add(form.mapValues(path, mapText, elementRules(valueName, nullValue)));
         }
+    }
+
+    private boolean elementBroken(String name, JsonNode item, String errorPath) {
+        return item.isNull() ? !order.nullElementsPass() : scalarBroken(name, item, errorPath);
     }
 
     /** Whether a non-null scalar breaks its shape's rules. A value of another JSON type is a type error. */
@@ -724,9 +868,11 @@ public final class RequestConstraintCheck {
         return rules;
     }
 
-    private List<String> nullableRules(String name) {
+    private List<String> elementRules(String name, boolean nullElement) {
         List<String> rules = rulesOf(name);
-        rules.add("Member must not be null");
+        if (!order.nullElementsPass() && (order.nullRuleAlways() || nullElement)) {
+            rules.add("Member must not be null");
+        }
         return rules;
     }
 
@@ -771,7 +917,12 @@ public final class RequestConstraintCheck {
         return memberForm != null ? memberForm : shapeFormOf(shape);
     }
 
-    /** The form {@code shape}'s own {@code sensitive} flag picks, which a list or a map is always quoted in. */
+    /** The form a list or a map of {@code shape} answers in: the fixed collection form when there is one. */
+    private SmithyValidationErrors.Violations collectionFormOf(JsonNode shape) {
+        return collectionForm != null ? collectionForm : shapeFormOf(shape);
+    }
+
+    /** The form {@code shape}'s own {@code sensitive} flag picks. */
     private static SmithyValidationErrors.Violations shapeFormOf(JsonNode shape) {
         return JsonNodes.asBoolean(shape.path("sensitive"), false)
                 ? SmithyValidationErrors.Violations.WITHOUT_VALUES

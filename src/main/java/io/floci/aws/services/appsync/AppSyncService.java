@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.BoundedMaps;
 import io.floci.aws.core.common.CloudFrontEdgeDomain;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
@@ -11,14 +12,35 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.appsync.graphql.SchemaCreationWorker;
 import io.floci.aws.services.appsync.graphql.SchemaRegistry;
+import io.floci.aws.services.appsync.graphql.SidecarSchemaCompiler;
 import io.floci.aws.services.appsync.graphql.auth.LambdaAuthorizerCache;
-import io.floci.aws.services.appsync.model.*;
+import io.floci.aws.services.appsync.model.AdditionalAuthenticationProvider;
+import io.floci.aws.services.appsync.model.ApiAssociation;
+import io.floci.aws.services.appsync.model.ApiKey;
+import io.floci.aws.services.appsync.model.AppSyncType;
+import io.floci.aws.services.appsync.model.AuthenticationType;
+import io.floci.aws.services.appsync.model.ChannelNamespace;
+import io.floci.aws.services.appsync.model.DataSource;
+import io.floci.aws.services.appsync.model.DataSourceType;
+import io.floci.aws.services.appsync.model.DomainName;
+import io.floci.aws.services.appsync.model.FunctionConfiguration;
+import io.floci.aws.services.appsync.model.GraphqlApi;
+import io.floci.aws.services.appsync.model.Resolver;
+import io.floci.aws.services.appsync.model.ResolverKind;
+import io.floci.aws.services.appsync.model.ResolverRuntimeName;
+import io.floci.aws.services.appsync.model.SchemaCreationStatus;
+import io.floci.aws.services.appsync.model.SchemaCreationStatusType;
+import io.floci.aws.services.appsync.model.SourceApiAssociation;
+import io.floci.aws.services.appsync.model.SourceApiAssociationConfig;
+import io.floci.aws.services.appsync.model.SourceApiAssociationSummary;
+import io.floci.aws.services.appsync.model.TypeFormat;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.security.SecureRandom;
@@ -26,7 +48,16 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -55,12 +86,14 @@ public class AppSyncService {
     // Instance field on purpose: a static SecureRandom would be captured in the native image heap.
     private final SecureRandom apiKeyRandom = new SecureRandom();
     private final StorageBackend<String, AppSyncType> typeStore;
+    private final Map<String, Map<String, String>> jsonTypesBySdl = BoundedMaps.leastRecentlyUsed(16);
     private final StorageBackend<String, DomainName> domainStore;
     private final StorageBackend<String, String> associationStore;
     private final StorageBackend<String, ChannelNamespace> channelNamespaceStore;
     private final StorageBackend<String, SourceApiAssociation> mergedApiAssociationStore;
     private final RegionResolver regionResolver;
     private final SchemaRegistry schemaRegistry;
+    private final SidecarSchemaCompiler schemaCompiler;
     private final SchemaCreationWorker schemaCreationWorker;
     private final Instance<RequestContext> requestContextInstance;
     private final ObjectMapper objectMapper;
@@ -72,6 +105,7 @@ public class AppSyncService {
     @Inject
     public AppSyncService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                           SchemaRegistry schemaRegistry, SchemaCreationWorker schemaCreationWorker,
+                          SidecarSchemaCompiler schemaCompiler,
                           Instance<RequestContext> requestContextInstance, ObjectMapper objectMapper,
                           AccountAwareStorageBackend<SchemaCreationStatus> schemaStatusStore,
                           AccountAwareStorageBackend<String> schemaStore,
@@ -97,6 +131,7 @@ public class AppSyncService {
         this.mergedApiAssociationStore = storageFactory.create("appsync", "appsync-merged-api-associations.json", new TypeReference<>() {});
         this.regionResolver = regionResolver;
         this.schemaRegistry = schemaRegistry;
+        this.schemaCompiler = schemaCompiler;
         this.schemaCreationWorker = schemaCreationWorker;
         this.requestContextInstance = requestContextInstance;
         this.objectMapper = objectMapper;
@@ -173,10 +208,12 @@ public class AppSyncService {
     }
 
     /** The request's Region's GraphQL API {@code apiId}: another Region's is not found, as one that doesn't exist. */
+    private Optional<GraphqlApi> regionalApi(String apiId) {
+        return apiStore.get(apiId).filter(api -> regionResolver.inRequestRegion(api.getArn()));
+    }
+
     public GraphqlApi getGraphqlApi(String apiId) {
-        return apiStore.get(apiId)
-                .filter(api -> regionResolver.inRequestRegion(api.getArn()))
-                .map(this::refreshGraphqlApiUris)
+        return regionalApi(apiId).map(this::refreshGraphqlApiUris)
                 .orElseThrow(() -> new AwsException("NotFoundException", "GraphQL API not found: " + apiId, 404));
     }
 
@@ -596,19 +633,20 @@ public class AppSyncService {
     public synchronized AppSyncType createType(String apiId, Map<String, Object> request) {
         assertSchemaNotBusy(apiId);
         getGraphqlApi(apiId);
-        String definition = (String) request.get("definition");
-        if (definition == null) {
-            throw new AwsException("BadRequestException", "A type definition is required", 400);
-        }
+        String definition = typeDefinition(request);
+        String sdl = schemaStore.get(apiId).orElse(null);
         String name = (String) request.get("name");
-        if (name == null || name.isBlank()) {
-            name = extractTypeNameFromDefinition(definition);
+        if (sdl != null) {
+            name = schemaCompiler.requireTypeName(definition, name);
+        } else if (name == null || name.isBlank()) {
+            name = schemaCompiler.typeDefinitions(definition).keySet().stream().findFirst()
+                    .orElseGet(() -> extractTypeNameFromDefinition(definition));
         }
         if (name == null || name.isBlank()) {
             throw new AwsException("BadRequestException", "A type name is required", 400);
         }
         String typeKey = apiKey(apiId, name);
-        if (typeStore.get(typeKey).isPresent()) {
+        if (sdl == null ? typeStore.get(typeKey).isPresent() : schemaCompiler.typeDefinitions(sdl).containsKey(name)) {
             throw new AwsException("BadRequestException", "Type with name %s already exists.".formatted(name), 400);
         }
         Object formatValue = request.get("format");
@@ -621,26 +659,98 @@ public class AppSyncService {
         type.setName(name);
         type.setDefinition(definition);
         type.setDescription((String) request.get("description"));
-        type.setFormat(format);
+        type.setFormat(format.name());
 
-        typeStore.put(typeKey, type);
+        if (sdl == null) {
+            typeStore.put(typeKey, type);
+        } else {
+            saveSchema(apiId, sdl + "\n" + definition);
+        }
         return type;
     }
 
     public AppSyncType getType(String apiId, String typeName) {
+        return getType(apiId, typeName, null);
+    }
+
+    public AppSyncType getType(String apiId, String typeName, String format) {
         assertSchemaNotBusy(apiId);
-        return typeStore.get(apiKey(apiId, typeName))
-                .orElseThrow(() -> new AwsException("NotFoundException", "Type not found: " + typeName, 404));
+        String sdl = regionalApi(apiId).flatMap(api -> schemaStore.get(apiId)).orElse(null);
+        AppSyncType type = sdl == null ? typeStore.get(apiKey(apiId, typeName)).orElse(null)
+                : schemaTypes(apiId, sdl, format).get(typeName);
+        if (type == null) {
+            throw new AwsException("NotFoundException", "Type not found.", 404);
+        }
+        return type;
     }
 
     public Page<AppSyncType> listTypes(String apiId, Integer maxResults, String nextToken) {
+        return listTypes(apiId, maxResults, nextToken, null);
+    }
+
+    public Page<AppSyncType> listTypes(String apiId, Integer maxResults, String nextToken, String format) {
         getGraphqlApi(apiId);
         assertSchemaNotBusy(apiId);
-        return paginate(typeStore.scan(k -> k.startsWith(apiId + "::")), nextToken, maxResults);
+        String sdl = schemaStore.get(apiId).orElse(null);
+        // Before the first successful upload, CreateType can build an incomplete schema one type at a time.
+        List<AppSyncType> types = sdl == null ? typeStore.scan(k -> k.startsWith(apiId + "::"))
+                : new ArrayList<>(schemaTypes(apiId, sdl, format).values());
+        return paginate(types, nextToken, maxResults);
+    }
+
+    private Map<String, AppSyncType> schemaTypes(String apiId, String sdl, String format) {
+        Map<String, AppSyncType> types = new LinkedHashMap<>();
+        boolean json = "JSON".equals(format);
+        Map<String, String> definitions = json ? jsonTypeDefinitions(sdl) : schemaCompiler.typeDefinitions(sdl);
+        definitions.forEach((name, definition) -> {
+            AppSyncType type = new AppSyncType();
+            type.setApiId(apiId);
+            type.setName(name);
+            type.setFormat(format == null ? "SDL" : format);
+            type.setDefinition(json ? definition : schemaCompiler.printDefinition(definition));
+            types.put(name, type);
+        });
+        return types;
+    }
+
+    private Map<String, String> jsonTypeDefinitions(String sdl) {
+        Map<String, String> cached = jsonTypesBySdl.get(sdl);
+        if (cached != null) {
+            return cached;
+        }
+        // Keep the sidecar call outside the cache lock so unrelated schemas can load concurrently.
+        Map<String, String> definitions = schemaCompiler.typeDefinitions(sdl);
+        JsonNode result = objectMapper.valueToTree(schemaCompiler.introspect(sdl));
+        Map<String, String> json = new HashMap<>();
+        for (JsonNode node : result.at("/data/__schema/types")) {
+            String name = node.path("name").asString();
+            if (definitions.containsKey(name)) {
+                json.put(name, schemaCompiler.jsonDefinition(definitions.get(name), node));
+            }
+        }
+        if (json.size() != definitions.size()) {
+            throw new AwsException("InternalFailureException", "GraphQL schema introspection failed.", 500);
+        }
+        definitions.replaceAll((name, definition) -> json.get(name));
+        jsonTypesBySdl.put(sdl, definitions);
+        return definitions;
+    }
+
+    private String typeDefinition(Map<String, Object> request) {
+        String definition = (String) request.get("definition");
+        if (definition == null || definition.isBlank()) {
+            throw new AwsException("BadRequestException", "A type definition is required", 400);
+        }
+        return definition;
+    }
+
+    private void saveSchema(String apiId, String sdl) {
+        schemaCompiler.validate(sdl);
+        schemaStore.put(apiId, sdl);
+        schemaRegistry.register(apiId, sdl);
     }
 
     public synchronized AppSyncType updateType(String apiId, String typeName, Map<String, Object> request) {
-        assertSchemaNotBusy(apiId);
         AppSyncType existing = getType(apiId, typeName);
         Object formatValue = request.get("format");
         if (formatValue == null) {
@@ -648,20 +758,30 @@ public class AppSyncService {
         }
         TypeFormat format = parseEnum(TypeFormat.class, formatValue);
         if (request.containsKey("definition")) {
-            existing.setDefinition((String) request.get("definition"));
+            existing.setDefinition(typeDefinition(request));
         }
         if (request.containsKey("description")) {
             existing.setDescription((String) request.get("description"));
         }
-        existing.setFormat(format);
-        typeStore.put(apiKey(apiId, typeName), existing);
+        existing.setFormat(format.name());
+        String sdl = schemaStore.get(apiId).orElse(null);
+        if (sdl == null) {
+            typeStore.put(apiKey(apiId, typeName), existing);
+        } else if (request.containsKey("definition")) {
+            schemaCompiler.requireTypeName(existing.getDefinition(), typeName);
+            saveSchema(apiId, schemaCompiler.replaceType(sdl, typeName, existing.getDefinition()));
+        }
         return existing;
     }
 
     public synchronized void deleteType(String apiId, String typeName) {
-        assertSchemaNotBusy(apiId);
         getType(apiId, typeName);
-        typeStore.delete(apiKey(apiId, typeName));
+        String sdl = schemaStore.get(apiId).orElse(null);
+        if (sdl == null) {
+            typeStore.delete(apiKey(apiId, typeName));
+        } else {
+            saveSchema(apiId, schemaCompiler.replaceType(sdl, typeName, ""));
+        }
     }
 
     // ──────────────────────────── API Keys ────────────────────────────

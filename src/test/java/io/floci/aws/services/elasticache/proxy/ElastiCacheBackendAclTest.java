@@ -49,6 +49,25 @@ class ElastiCacheBackendAclTest {
     }
 
     @Test
+    void backendWithoutAclReportsTheRequiredCommand() throws IOException {
+        try (FakeRespServer legacy = new FakeRespServer(command -> "-ERR unknown command 'ACL', with args: SETUSER test-user\r\n");
+                Socket backend = new Socket("localhost", legacy.port())) {
+            IOException failure = assertThrows(IOException.class, () -> acl.authenticate(backend, "reader", "on ~* +get"));
+            assertEquals("Backend ACL command unavailable. Use an ACL-enabled Valkey or Redis 6+ image.",
+                    failure.getMessage());
+        }
+    }
+
+    @Test
+    void otherBackendRefusalsKeepTheGenericError() throws IOException {
+        refuseNextCommands = true;
+        try (Socket backend = new Socket("localhost", server.port())) {
+            IOException failure = assertThrows(IOException.class, () -> acl.authenticate(backend, "reader", "on ~* +get"));
+            assertEquals("Could not establish the backend cache user's permissions", failure.getMessage());
+        }
+    }
+
+    @Test
     void reapplyInstallsTheNewRulesOnTheBackendUserThatLoginCreated() throws Exception {
         login("app", "on ~app:* -@all +get");
         int afterLogin = commands.size();

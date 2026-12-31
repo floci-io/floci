@@ -140,7 +140,11 @@ class ApiGatewayEndpointConfigurationIntegrationTest {
                 .when().post("/restapis")
                 .then()
                 .statusCode(400)
-                .body("message", containsString("REGIONAL, EDGE, or PRIVATE"));
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("1 validation error detected: Value '[INVALID]' at "
+                        + "'createRestApiInput.endpointConfiguration.types' failed to satisfy constraint: "
+                        + "Member must satisfy constraint: [Member must satisfy enum value set: "
+                        + "[PRIVATE, EDGE, REGIONAL]]"));
     }
 
     @Test

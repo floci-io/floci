@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codebuild.CodeBuildJsonHandler;
+import io.floci.aws.services.codebuild.CodeBuildService;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -20,15 +21,17 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /** The CodeBuild CFN provisioner in isolation, with the handler mocked. */
 class CodeBuildCfnProvisionerTest {
 
     private final CodeBuildJsonHandler handler = mock(CodeBuildJsonHandler.class);
+    private final CodeBuildService codeBuild = mock(CodeBuildService.class);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CodeBuildCfnProvisioner provisioner =
-            new CodeBuildCfnProvisioner(handler, mock(RegionResolver.class), mapper);
+            new CodeBuildCfnProvisioner(handler, codeBuild, mock(RegionResolver.class), mapper);
 
     private ProvisionContext ctx() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
@@ -116,5 +119,93 @@ class CodeBuildCfnProvisionerTest {
 
         assertEquals("arn:aws:codebuild:us-east-1:000000000000:project/from-handler",
                 r.getAttributes().get("Arn"));
+    }
+
+    @Test
+    void aProjectWithoutTriggersOrVisibilityMakesNoFurtherCall() throws Exception {
+        when(handler.handle(eq("CreateProject"), any(), any(), any()))
+                .thenReturn(Response.ok(mapper.createObjectNode()).build());
+
+        provisioner.provision(installer(), mapper.createObjectNode().put("Name", "installer"), ctx());
+
+        verify(handler).handle(eq("CreateProject"), any(), any(), any());
+        verifyNoMoreInteractions(handler);
+    }
+
+    @Test
+    void triggersAndVisibilityAreAppliedToTheCreatedProject() throws Exception {
+        when(handler.handle(any(), any(), any(), any()))
+                .thenAnswer(inv -> Response.ok(mapper.createObjectNode()).build());
+        ObjectNode props = mapper.createObjectNode().put("Name", "installer").put("Visibility", "PUBLIC_READ")
+                .put("ResourceAccessRole", "arn:aws:iam::000000000000:role/public");
+        ObjectNode triggers = props.putObject("Triggers").put("Webhook", "true").put("BuildType", "BUILD");
+        triggers.putArray("FilterGroups").addArray().addObject().put("Type", "EVENT").put("Pattern", "PUSH")
+                .put("ExcludeMatchedPattern", false);
+        triggers.putObject("ScopeConfiguration").put("Name", "acme").put("Scope", "GITHUB_ORGANIZATION");
+        triggers.putObject("PullRequestBuildPolicy").put("RequiresCommentApproval", "DISABLED");
+
+        provisioner.provision(installer(), props, ctx());
+
+        verify(handler).handle("CreateWebhook", mapper.readTree("""
+                {"projectName":"installer","buildType":"BUILD",
+                 "filterGroups":[[{"type":"EVENT","pattern":"PUSH","excludeMatchedPattern":false}]],
+                 "scopeConfiguration":{"name":"acme","scope":"GITHUB_ORGANIZATION"},
+                 "pullRequestBuildPolicy":{"requiresCommentApproval":"DISABLED"}}"""), "us-east-1", "000000000000");
+        verify(handler).handle("UpdateProjectVisibility", mapper.readTree("""
+                {"projectArn":"arn:aws:codebuild:us-east-1:000000000000:project/installer",
+                 "projectVisibility":"PUBLIC_READ","resourceAccessRole":"arn:aws:iam::000000000000:role/public"}"""),
+                "us-east-1", "000000000000");
+    }
+
+    @Test
+    void aWebhookThatIsAsTheTemplateAsksIsLeftAlone() throws Exception {
+        existingWebhook("""
+                {"payloadUrl":"http://localhost/hook","manualCreation":true,"status":"ACTIVE",
+                 "filterGroups":[[{"type":"EVENT","pattern":"PUSH"}]]}""");
+        ObjectNode props = mapper.createObjectNode().put("Name", "installer");
+        props.putObject("Triggers").put("Webhook", true).putArray("FilterGroups").addArray().addObject()
+                .put("Type", "EVENT").put("Pattern", "PUSH");
+
+        provisioner.provision(installed(), props, ctx());
+
+        verify(handler).handle(eq("UpdateProject"), any(), any(), any());
+        verifyNoMoreInteractions(handler);
+    }
+
+    @Test
+    void webhookSettingsTheTemplateDroppedGoBackToTheirDefaults() throws Exception {
+        existingWebhook("""
+                {"payloadUrl":"http://localhost/hook","branchFilter":"main","buildType":"BUILD_BATCH",
+                 "filterGroups":[[{"type":"EVENT","pattern":"PUSH"}]],
+                 "pullRequestBuildPolicy":{"requiresCommentApproval":"DISABLED"}}""");
+        ObjectNode props = mapper.createObjectNode().put("Name", "installer");
+        props.putObject("Triggers").put("Webhook", true);
+
+        provisioner.provision(installed(), props, ctx());
+
+        verify(handler).handle("UpdateWebhook", mapper.readTree("""
+                {"projectName":"installer","branchFilter":"","buildType":"BUILD","filterGroups":[],
+                 "pullRequestBuildPolicy":{"requiresCommentApproval":"ALL_PULL_REQUESTS"}}"""),
+                "us-east-1", "000000000000");
+    }
+
+    private void existingWebhook(String webhook) throws Exception {
+        ObjectNode answer = mapper.createObjectNode();
+        answer.putObject("project").set("webhook", mapper.readTree(webhook));
+        when(handler.handle(any(), any(), any(), any())).thenAnswer(inv -> Response.ok(answer).build());
+    }
+
+    private static StackResource installed() {
+        StackResource resource = installer();
+        resource.setPhysicalId("installer");
+        return resource;
+    }
+
+    private static StackResource installer() {
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Installer");
+        resource.setResourceType("AWS::CodeBuild::Project");
+        resource.setAttributes(new HashMap<>());
+        return resource;
     }
 }

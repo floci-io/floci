@@ -28,18 +28,19 @@ class CloudFormationIgnoredPropertiesIntegrationTest {
 
         createStack(stack, template(stack, """
                 "LoggingConfiguration": {"LogFilePrefix": "logs/"},
-                "WebsiteConfiguration": {"Fn::If": ["Never", {"IndexDocument": "index.html"}, {"Ref": "AWS::NoValue"}]}
+                "MetricsConfigurations": [{"Id": "counts"}],
+                "AccessControl": {"Fn::If": ["Never", "Private", {"Ref": "AWS::NoValue"}]}
                 """));
         CfnStackWaits.awaitStatus(stack, "CREATE_COMPLETE", CFN_AUTH);
         assertEquals("Floci does not apply these properties of AWS::S3::Bucket: AccelerateConfiguration, "
-                + "LoggingConfiguration. They were accepted and have no effect.", reason(stack, "CREATE_COMPLETE"));
+                + "MetricsConfigurations. They were accepted and have no effect.", reason(stack, "CREATE_COMPLETE"));
 
         cfn("UpdateStack", stack).formParam("TemplateBody", template(stack, """
-                "WebsiteConfiguration": {"IndexDocument": "index.html"}
+                "AccessControl": "Private"
                 """)).when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE", CFN_AUTH);
         assertEquals("Floci does not apply these properties of AWS::S3::Bucket: AccelerateConfiguration, "
-                + "WebsiteConfiguration. They were accepted and have no effect.", reason(stack, "UPDATE_COMPLETE"));
+                + "AccessControl. They were accepted and have no effect.", reason(stack, "UPDATE_COMPLETE"));
 
         cfn("DeleteStack", stack).when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStackDeleted(stack);

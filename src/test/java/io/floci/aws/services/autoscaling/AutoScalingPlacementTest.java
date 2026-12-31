@@ -305,7 +305,7 @@ class AutoScalingPlacementTest {
                 new AwsException("InsufficientInstanceCapacity", "fixture allocation failure", 400);
 
         Fixture(Map<String, String> zones, List<String> declaredSubnets) {
-            reconciler = new AutoScalingReconciler(groups, ec2, mock(ElbV2Service.class));
+            reconciler = AutoScalingReconcilers.create(groups, ec2, mock(ElbV2Service.class));
             doAnswer(call -> {
                 call.<Runnable>getArgument(1).run();
                 return null;

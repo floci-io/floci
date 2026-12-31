@@ -35,6 +35,15 @@ class SmithyValidationErrorsTest {
     }
 
     @Test
+    void memberLengthOutOfRange_quotesTheListAndNestsTheMemberRules() {
+        assertEquals("Value '[ok, ]' at 'names' failed to satisfy constraint: Member must satisfy constraint:"
+                + " [Member must have length less than or equal to 255, Member must have length greater than or"
+                + " equal to 1]", SmithyValidationErrors.memberLengthOutOfRange("names", List.of("ok", ""), 1, 255));
+        assertNull(SmithyValidationErrors.memberLengthOutOfRange("names", List.of("ok"), 1, 255));
+        assertNull(SmithyValidationErrors.memberLengthOutOfRange("names", List.of(), 1, 255));
+    }
+
+    @Test
     void exception_carriesTheGivenCodeAsA400() {
         AwsException e = SmithyValidationErrors.exception("ValidationError", List.of("v"));
         assertEquals("ValidationError", e.getErrorCode());
