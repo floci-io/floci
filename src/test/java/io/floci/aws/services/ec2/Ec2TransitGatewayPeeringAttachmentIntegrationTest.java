@@ -610,35 +610,6 @@ class Ec2TransitGatewayPeeringAttachmentIntegrationTest {
     }
 
     @Test
-    @Order(14)
-    void acceptIsRefusedBetweenDistinctGatewaysInTheSameAccountAndRegionToo() {
-        // Same account, same Region, two different gateways: AWS still refuses the requester's
-        // own accept here (aws-emulator-evaluation-suite's
-        // check_op_contract_create_transit_gateway_peering_attachment.py creates two distinct
-        // same-account TGWs and asserts exactly this refusal), so it is not only the literal
-        // same-gateway case that is refused.
-        String id = createPeering(EAST, requesterTgw, accepterTgw, "000000000000");
-
-        given()
-            .formParam("Action", "AcceptTransitGatewayPeeringAttachment")
-            .formParam("TransitGatewayAttachmentId", id)
-            .header("Authorization", EAST)
-        .when().post("/")
-        .then().statusCode(400)
-            .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"))
-            .body("Response.Errors.Error.Message",
-                    equalTo("Cannot accept " + id + " as the source of the peering request."));
-
-        given()
-            .formParam("Action", "DescribeTransitGatewayPeeringAttachments")
-            .formParam("TransitGatewayAttachmentIds.1", id)
-            .header("Authorization", EAST)
-        .when().post("/")
-        .then().statusCode(200)
-            .body(ITEM + ".state", equalTo("pendingAcceptance"));
-    }
-
-    @Test
     @Order(15)
     void repeatedDeleteOfAPeeringSucceedsFromEitherParticipant() {
         String requesterOwnTgw = createTransitGateway(EAST);

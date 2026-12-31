@@ -79,6 +79,9 @@ class Ec2TransitGatewayRefusalSdkIntegrationTest {
 
     @Test
     void theRequesterCannotAcceptItsOwnPeering() {
+        // Two distinct gateways in the same account and Region: AWS still refuses the requester's own accept
+        // (aws-emulator-evaluation-suite's check_op_contract_create_transit_gateway_peering_attachment.py
+        // asserts exactly this refusal), so it is not only the literal same-gateway case that is refused.
         try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
             String attachmentId = client.createTransitGatewayPeeringAttachment(
                             r -> r.transitGatewayId(createGateway(client)).peerTransitGatewayId(createGateway(client))

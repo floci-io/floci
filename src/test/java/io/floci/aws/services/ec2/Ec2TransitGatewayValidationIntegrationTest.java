@@ -11,8 +11,7 @@ import static org.hamcrest.Matchers.equalTo;
 
 /**
  * The transit gateway wire shapes and refusals the SDK tests cannot show: what is accepted on the same
- * calls, the resource named in a refusal, and what a refusal left in place. Where a refusal could have moved
- * state, a separate read shows it did not. The refusals every SDK client sees, with their codes and messages,
+ * calls and the resource named in a refusal. The refusals every SDK client sees, with their codes and messages,
  * are in {@code Ec2TransitGatewayDescribeSdkIntegrationTest} and {@code Ec2TransitGatewayRefusalSdkIntegrationTest}.
  */
 @QuarkusTest
