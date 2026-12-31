@@ -5781,7 +5781,7 @@ class RdsServiceTest {
                 20, false, "does-not-exist", null, null));
 
         assertEquals("DBParameterGroupNotFound", exception.getErrorCode());
-        assertEquals("DBParameterGroupName doesn't refer to an existing DB parameter group.", exception.getMessage());
+        assertEquals("DBParameterGroup not found: does-not-exist", exception.getMessage());
     }
 
     @Test
