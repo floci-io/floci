@@ -104,11 +104,6 @@ class RedshiftDataResourceResolver {
         }
         boolean needsProxy = needsProxy(request);
         if (hasText(request, "WorkgroupName")) {
-            // The PostgreSQL runtime truncates overlong startup names rather than
-            // rejecting them. Do not let a request select a different database.
-            if (database.getBytes(StandardCharsets.UTF_8).length > MAX_POSTGRES_IDENTIFIER_BYTES) {
-                throw validation("Database cannot exceed 63 UTF-8 bytes.");
-            }
             return resolveWorkgroup(request, region, database, needsProxy, principal);
         }
 
@@ -130,6 +125,13 @@ class RedshiftDataResourceResolver {
         }
         RedshiftServerlessService.WorkgroupTarget workgroup =
                 serverlessService.getWorkgroupTarget(JsonNodes.asText(request.get("WorkgroupName")), region);
+        // CreateNamespace accepts an initial dbName up to 127 characters. Preserve its
+        // exact name, but reject overlong alternate names so PostgreSQL cannot truncate
+        // them to a different database.
+        if (!database.equals(workgroup.database())
+                && database.getBytes(StandardCharsets.UTF_8).length > MAX_POSTGRES_IDENTIFIER_BYTES) {
+            throw validation("Database cannot exceed 63 UTF-8 bytes.");
+        }
         String accountId = AwsArnUtils.parse(workgroup.arn()).accountId();
         String backendKey = accountId + ":" + RedshiftServerlessRuntime.backendId(region, workgroup.workgroupName());
         SpectrumSession spectrum = new SpectrumSession(accountId,

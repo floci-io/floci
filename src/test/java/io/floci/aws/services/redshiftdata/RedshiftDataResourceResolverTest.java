@@ -176,9 +176,13 @@ class RedshiftDataResourceResolverTest {
     }
 
     private static RedshiftServerlessService.WorkgroupTarget workgroupTarget() {
+        return workgroupTarget("analytics");
+    }
+
+    private static RedshiftServerlessService.WorkgroupTarget workgroupTarget(String database) {
         return new RedshiftServerlessService.WorkgroupTarget(
                 "arn:aws:redshift-serverless:us-east-1:" + ACCOUNT + ":workgroup/wg-id", "wg-1",
-                "127.0.0.1", 55433, "analytics", "root", "Secret123", "root",
+                "127.0.0.1", 55433, database, "root", "Secret123", "root",
                 List.of("arn:aws:iam::" + ACCOUNT + ":role/Spectrum"));
     }
 
@@ -366,15 +370,33 @@ class RedshiftDataResourceResolverTest {
     }
 
     @Test
-    void rejectsOverlongServerlessDatabaseBeforeLookingUpBackend() {
+    void acceptsTheExactInitialDatabaseNameEvenBeyondTheBackendByteLimit() {
+        RedshiftDataResourceResolver resolver = resolver(mock(RedshiftService.class), mock(SecretsManagerService.class));
+        for (int length : List.of(64, 127)) {
+            String database = "a".repeat(length);
+            when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(workgroupTarget(database));
+            ObjectNode request = mapper.createObjectNode().put("WorkgroupName", "wg-1").put("Database", database);
+            RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, REGION);
+            assertEquals(database, target.database());
+            assertEquals(database, target.spectrum().databaseName());
+            // A different overlong name with the same PostgreSQL prefix must still be rejected.
+            request.put("Database", database.substring(0, length - 1) + "b");
+            AwsException error = assertThrows(AwsException.class, () -> resolver.resolve(request, REGION));
+            assertEquals("ValidationException", error.getErrorCode());
+            assertEquals("Database cannot exceed 63 UTF-8 bytes.", error.getMessage());
+        }
+    }
+
+    @Test
+    void rejectsOverlongAlternateServerlessDatabase() {
         when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(workgroupTarget());
         RedshiftDataResourceResolver resolver = resolver(mock(RedshiftService.class), mock(SecretsManagerService.class));
         for (String database : List.of("a".repeat(64), "é".repeat(32))) {
             ObjectNode request = mapper.createObjectNode().put("WorkgroupName", "wg-1").put("Database", database);
-            assertEquals("ValidationException", assertThrows(AwsException.class,
-                    () -> resolver.resolve(request, REGION)).getErrorCode());
+            AwsException error = assertThrows(AwsException.class, () -> resolver.resolve(request, REGION));
+            assertEquals("ValidationException", error.getErrorCode());
+            assertEquals("Database cannot exceed 63 UTF-8 bytes.", error.getMessage());
         }
-        verifyNoInteractions(serverless);
     }
 
     @Test

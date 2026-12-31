@@ -112,14 +112,7 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
                 {"Sql": "%s", "WorkgroupName": "%s", "Database": "dev"}
                 """.formatted(sql, workgroup)).then().statusCode(200)
                 .extract().path("Id");
-        Awaitility.await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofMillis(250)).until(() -> {
-                    String status = RestAssuredJsonUtils.awsAction("RedshiftData", "DescribeStatement",
-                            "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract().path("Status");
-                    assertFalse("FAILED".equals(status) || "ABORTED".equals(status),
-                            () -> "statement " + id + " ended " + status);
-                    return "FINISHED".equals(status);
-                });
+        awaitStatementFinished(id);
         return id;
     }
 
@@ -253,15 +246,20 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
         }
     }
 
+    private void awaitStatementFinished(String id) {
+        Awaitility.await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO)
+                .pollInterval(Duration.ofMillis(250)).until(() -> {
+                    ExtractableResponse<Response> described = RestAssuredJsonUtils.awsAction("RedshiftData",
+                            "DescribeStatement", "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract();
+                    String status = described.path("Status");
+                    assertFalse("FAILED".equals(status) || "ABORTED".equals(status),
+                            () -> "statement " + id + " ended " + status + ": " + described.path("Error"));
+                    return "FINISHED".equals(status);
+                });
+    }
+
     private void assertStatementDatabase(String id, String database) {
-        Awaitility.await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(250)).until(() -> {
-            ExtractableResponse<Response> described = RestAssuredJsonUtils.awsAction("RedshiftData", "DescribeStatement",
-                    "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract();
-            String status = described.path("Status");
-            assertFalse("FAILED".equals(status) || "ABORTED".equals(status),
-                    () -> "statement " + id + " ended " + status + ": " + described.path("Error"));
-            return "FINISHED".equals(status);
-        });
+        awaitStatementFinished(id);
         String actual = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
                 "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract().path("Records[0][0].stringValue");
         assertEquals(database, actual);
@@ -405,14 +403,7 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
                 {"Sql": "%s", "WorkgroupName": "%s", "Database": "dev", "SecretArn": "%s"}
                 """.formatted(sql, workgroup, secretArn)).then().statusCode(200)
                 .extract().path("Id");
-        Awaitility.await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofMillis(250)).until(() -> {
-                    String status = RestAssuredJsonUtils.awsAction("RedshiftData", "DescribeStatement",
-                            "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract().path("Status");
-                    assertFalse("FAILED".equals(status) || "ABORTED".equals(status),
-                            () -> "statement " + id + " ended " + status);
-                    return "FINISHED".equals(status);
-                });
+        awaitStatementFinished(id);
         return id;
     }
 }
