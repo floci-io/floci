@@ -104,7 +104,7 @@ final class CopyEtlLoader {
         try {
             long rows = switch (spec) {
                 case CopyStatementParser.S3CopyFrom copy -> load(backend, copy, null, null, s3, iam, caller,
-                        false, parquetWriter);
+                        false, null, parquetWriter);
                 case CopyStatementParser.S3CopyJobRun run -> CopyJobRunner.load(backend, run.name(), s3, iam, caller,
                         parquetWriter);
                 default -> throw new IllegalArgumentException("Expected COPY statement");
@@ -128,21 +128,17 @@ final class CopyEtlLoader {
 
     static long executeObject(CopyBackendSession backend, CopyStatementParser.S3CopyFrom spec,
                               String expectedETag, String versionId,
-                              S3Service s3, IamService iam, RedshiftRoleCaller caller) throws IOException {
-        return executeObject(backend, spec, expectedETag, versionId, s3, iam, caller, null);
-    }
-
-    static long executeObject(CopyBackendSession backend, CopyStatementParser.S3CopyFrom spec,
-                              String expectedETag, String versionId,
                               S3Service s3, IamService iam, RedshiftRoleCaller caller,
-                              RedshiftParquetWriter parquetWriter) throws IOException {
-        return load(backend, spec, expectedETag, versionId, s3, iam, caller, true, parquetWriter);
+                              RedshiftParquetWriter parquetWriter,
+                              S3CopySimulator.JobJsonPaths jsonPaths) throws IOException {
+        return load(backend, spec, expectedETag, versionId, s3, iam, caller, true, jsonPaths, parquetWriter);
     }
 
     private static long load(CopyBackendSession backend, CopyStatementParser.S3CopyFrom spec,
                              String expectedETag, String versionId,
                              S3Service s3, IamService iam, RedshiftRoleCaller caller,
-                             boolean exactObject, RedshiftParquetWriter parquetWriter) throws IOException {
+                             boolean exactObject, S3CopySimulator.JobJsonPaths jsonPaths,
+                             RedshiftParquetWriter parquetWriter) throws IOException {
         List<ColumnInfo> catalog = columns(backend, spec);
         List<String> discovered = spec.jsonAuto() && (spec.columns() == null || spec.columns().isEmpty())
                 ? catalog.stream().map(ColumnInfo::name).toList() : null;
@@ -154,7 +150,7 @@ final class CopyEtlLoader {
                 backend.query("SELECT (SELECT oid FROM pg_roles WHERE rolname = session_user), pg_backend_pid(), "
                         + "to_regclass(" + PostgresWire.quoteLiteral(spec.targetTable()) + ")::oid"));
         CopyInput input = exactObject
-                ? S3CopySimulator.prepareObjectCopy(spec, s3, iam, caller, expectedETag, versionId)
+                ? S3CopySimulator.prepareObjectCopy(spec, s3, iam, caller, expectedETag, versionId, jsonPaths)
                 : S3CopySimulator.prepareCopy(spec, s3, iam, caller);
         try {
             try {
@@ -204,7 +200,7 @@ final class CopyEtlLoader {
                                      List<Integer> scales, List<ColumnInfo> catalog, CopyLoadError.Context context)
             throws IOException {
         CopyStatementParser.S3CopyFrom spec = input.spec();
-        List<String> jsonColumns = S3CopySimulator.jsonColumns(spec, discovered);
+        JsonMapping json = spec.jsonAuto() ? JsonMapping.of(input, discovered) : null;
         String sql = S3CopySimulator.copyBackendSql(spec, discovered);
         String rowSavepoint = "floci_row_" + UUID.randomUUID().toString().replace("-", "");
         long accepted = 0;
@@ -213,7 +209,7 @@ final class CopyEtlLoader {
             S3CopySimulator.authorizeCopyObject(spec, input.s3(), input.iamService(), input.roleSession(), key);
             S3Object object = input.readObject(key);
             byte[] data = object != null && object.getData() != null ? object.getData() : new byte[0];
-            try (Cursor cursor = new Cursor(spec, data, jsonColumns, widths, kinds, scales)) {
+            try (Cursor cursor = new Cursor(spec, data, json, widths, kinds, scales)) {
                 while (true) {
                     byte[] record;
                     try {
@@ -248,7 +244,7 @@ final class CopyEtlLoader {
         return accepted;
     }
 
-    static byte[] transform(CopyStatementParser.S3CopyFrom spec, byte[] record, List<String> jsonColumns,
+    static byte[] transform(CopyStatementParser.S3CopyFrom spec, byte[] record, JsonMapping json,
                                     List<Integer> widths, List<CopyRecordTransformer.ColumnKind> kinds,
                                     List<Integer> scales, int[] heldMib) throws IOException {
         if (!spec.jsonAuto() && isBlankLine(record)) {
@@ -275,14 +271,14 @@ final class CopyEtlLoader {
 
                 private void check() {
                     if (count > S3CopySimulator.COPY_TRANSFORM_MAX_OBJECT_BYTES) {
-                        throw new S3TransferException("54000", "COPY transformed record exceeds the size limit", null);
+                        throw S3CopySimulator.transformedRecordTooLarge();
                     }
                     if (heldMib != null) {
                         acquireTransformHeap(heldMib, (int) ((record.length + 2L * count) / (1024 * 1024)) + 1);
                     }
                 }
             };
-            JsonLinesToCsvConverter.convert(new ByteArrayInputStream(record), jsonColumns, bounded, spec.jsonAutoIgnoreCase());
+            JsonLinesToCsvConverter.convert(new ByteArrayInputStream(record), json, bounded);
             CopyStatementParser.S3CopyFrom csvSpec = new CopyStatementParser.S3CopyFrom(spec.targetTable(),
                     spec.columns(), spec.bucket(), spec.keyOrPrefix(), ",", 0, false, true, null, null,
                     false, false, false, spec.transforms());
@@ -297,7 +293,7 @@ final class CopyEtlLoader {
 
     private static void checkOutputBudget(int bytes, long inputBytes, int[] heldMib) {
         if (bytes > S3CopySimulator.COPY_TRANSFORM_MAX_OBJECT_BYTES) {
-            throw new S3TransferException("54000", "COPY transformed record exceeds the size limit", null);
+            throw S3CopySimulator.transformedRecordTooLarge();
         }
         if (heldMib != null) {
             acquireTransformHeap(heldMib, (int) ((inputBytes + 2L * bytes) / (1024 * 1024)) + 1);
