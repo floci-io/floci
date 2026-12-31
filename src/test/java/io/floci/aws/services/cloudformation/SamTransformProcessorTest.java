@@ -8,7 +8,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -21,6 +23,7 @@ import java.util.Set;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -1777,12 +1780,63 @@ class SamTransformProcessorTest {
         consumer.putArray("DependsOn").add("ABCStage");
         AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
         assertEquals("ValidationError", error.getErrorCode());
-        assertEquals("Ambiguous SAM REST API stage dependency 'ABCStage'.", error.getMessage());
+        assertEquals("Ambiguous SAM API stage dependency 'ABCStage'.", error.getMessage());
 
         resources.putObject("ABCStage").put("Type", "AWS::SQS::Queue");
         JsonNode explicit = processor.expandSamTemplate(template).path("Resources");
         assertEquals("ABCStage", explicit.path("Consumer").path("DependsOn").get(0).asString());
         assertEquals("AWS::SQS::Queue", explicit.path("ABCStage").path("Type").asString());
+    }
+
+    /** Each stage name with the logical ID SAM's translator gives its stage, which templates name in DependsOn. */
+    static Stream<Arguments> httpApiStageNames() {
+        return Stream.of(
+                Arguments.of("{}", "\"$default\"", "ApiApiGatewayDefaultStage"),
+                Arguments.of("{\"StageName\": null}", "\"$default\"", "ApiApiGatewayDefaultStage"),
+                Arguments.of("{\"StageName\": \"\"}", "\"$default\"", "ApiApiGatewayDefaultStage"),
+                Arguments.of("{\"StageName\": \"$default\"}", "\"$default\"", "ApiApiGatewayDefaultStage"),
+                Arguments.of("{\"StageName\": \"Prod\"}", "\"Prod\"", "ApiProdStage"),
+                Arguments.of("{\"StageName\": {\"Ref\": \"Name\"}}", "{\"Ref\": \"Name\"}", "ApiStage"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("httpApiStageNames")
+    void httpApiStageTakesTheDeclaredNameAndResolvesItsSamLogicalId(String properties, String stageName,
+                                                                    String samStageId) throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Resources": {
+                "Consumer": {"Type": "AWS::SQS::Queue", "DependsOn": "%s",
+                             "Properties": {"QueueName": {"Ref": "Api.Stage"}}},
+                "Api": {"Type": "AWS::Serverless::HttpApi", "Properties": %s}
+              }
+            }
+            """.formatted(samStageId, properties));
+
+        JsonNode resources = processor.expandSamTemplate(template).path("Resources");
+
+        assertEquals(objectMapper.readTree("""
+                {"ApiId": {"Ref": "Api"}, "StageName": %s, "AutoDeploy": true}
+                """.formatted(stageName)), resources.at("/ApiApiDefaultStage/Properties"));
+        assertEquals("ApiApiDefaultStage", resources.at("/Consumer/DependsOn").asString());
+        assertEquals("ApiApiDefaultStage", resources.at("/Consumer/Properties/QueueName/Ref").asString());
+    }
+
+    @Test
+    void stageNameInHttpApiGlobalsIsRefused() throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Globals": {"HttpApi": {"StageName": "prod"}},
+              "Resources": {"Api": {"Type": "AWS::Serverless::HttpApi"}}
+            }
+            """);
+
+        AwsException error = assertThrows(AwsException.class, () -> processor.expandSamTemplate(template));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("'Globals' section is invalid. 'StageName' is not a supported property of 'HttpApi'.",
+                error.getMessage());
     }
 
     @Test

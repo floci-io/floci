@@ -34,6 +34,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -230,6 +232,28 @@ class CognitoCustomSrpAuthTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"false,false", "true,false", "false,true", "true,true"})
+    void theSecretHashIsReadBeforeTheUserAndTheTriggers(boolean admin, boolean srp) {
+        UserPoolClient server = service.createUserPoolClient(pool.getId(), "server", true, false, List.of(), List.of());
+        server.setExplicitAuthFlows(List.of("ALLOW_CUSTOM_AUTH"));
+        String hash = secretHash(server.getClientId(), server.getClientSecret(), USERNAME);
+        String missing = "Client " + server.getClientId()
+                + " is configured with secret but SECRET_HASH was not received";
+        String wrong = "Unable to verify secret hash for client " + server.getClientId();
+
+        assertRefused("NotAuthorizedException", missing, () -> begin(admin, srp, server, USERNAME, null));
+        assertRefused("NotAuthorizedException", wrong, () -> begin(admin, srp, server, USERNAME, hash + "x"));
+        assertRefused("NotAuthorizedException", wrong, () -> begin(admin, srp, server, "nobody", hash));
+        assertRefused("InvalidParameterException", "App client " + client.getClientId()
+                + " is not configured for secret but secret hash was received",
+                () -> begin(admin, srp, client, USERNAME, hash));
+        verifyNoInteractions(lambda);
+
+        assertEquals(srp ? "PASSWORD_VERIFIER" : "CUSTOM_CHALLENGE",
+                begin(admin, srp, server, USERNAME, hash).get("ChallengeName"));
+    }
+
+    @ParameterizedTest
     @CsvSource({"false,missing", "false,weak", "true,missing", "true,weak"})
     void rejectedNewPasswordCanBeCorrectedOnTheSameSession(boolean custom, String invalid) throws Exception {
         temporaryPassword = true;
@@ -383,6 +407,19 @@ class CognitoCustomSrpAuthTest {
             assertNotNull(challenge.get(member));
         }
         return started;
+    }
+
+    private Map<String, Object> begin(boolean admin, boolean srp, UserPoolClient app, String username, String hash) {
+        Map<String, String> params = new HashMap<>(Map.of("USERNAME", username));
+        if (srp) {
+            params.put("CHALLENGE_NAME", "SRP_A");
+            params.put("SRP_A", CognitoSrpTestClient.publicA());
+        }
+        if (hash != null) {
+            params.put("SECRET_HASH", hash);
+        }
+        return admin ? service.adminInitiateAuth(pool.getId(), app.getClientId(), "CUSTOM_AUTH", params, Map.of())
+                : service.initiateAuth(app.getClientId(), "CUSTOM_AUTH", params);
     }
 
     private Map<String, Object> respond(boolean admin, String clientId, String challenge,
