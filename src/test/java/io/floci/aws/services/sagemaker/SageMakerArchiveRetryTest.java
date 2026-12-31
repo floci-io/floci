@@ -33,10 +33,12 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -127,7 +129,8 @@ class SageMakerArchiveRetryTest {
                 "opt/ml/input/config/inputdataconfig.json",
                 "{\"train\":{\"ContentType\":\"application/octet-stream\",\"TrainingInputMode\":\"File\"}}"
                         .getBytes(StandardCharsets.UTF_8),
-                "opt/ml/input/data/train/nested/data.csv", payload));
+                "opt/ml/input/data/train/nested/data.csv", payload),
+                "opt/ml/model/", "opt/ml/output/");
         verify(s3).listObjects("bucket", "input/", null, Integer.MAX_VALUE);
         verify(s3).getObject("bucket", "input/nested/data.csv");
     }
@@ -260,15 +263,22 @@ class SageMakerArchiveRetryTest {
         assertEquals(1, uploads.completed.size());
     }
 
-    private void assertArchive(Map<String, byte[]> expected) throws Exception {
+    private void assertArchive(Map<String, byte[]> expected, String... expectedDirectories) throws Exception {
         Map<String, byte[]> actual = new LinkedHashMap<>();
+        Set<String> directories = new HashSet<>();
         try (TarArchiveInputStream tar = new TarArchiveInputStream(new ByteArrayInputStream(uploads.completed.getFirst()))) {
             TarArchiveEntry entry;
             while ((entry = tar.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    assertEquals(0755, entry.getMode());
+                    directories.add(entry.getName());
+                    continue;
+                }
                 assertEquals(0644, entry.getMode());
                 actual.put(entry.getName(), tar.readAllBytes());
             }
         }
+        assertEquals(Set.of(expectedDirectories), directories);
         assertEquals(expected.keySet(), actual.keySet());
         for (String name : expected.keySet()) {
             assertArrayEquals(expected.get(name), actual.get(name), name);

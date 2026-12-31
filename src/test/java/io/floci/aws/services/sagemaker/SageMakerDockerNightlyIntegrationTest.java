@@ -72,7 +72,7 @@ class SageMakerDockerNightlyIntegrationTest {
                   "AlgorithmSpecification":{
                     "TrainingImage":"%s",
                     "ContainerEntrypoint":["/bin/sh","-c"],
-                    "ContainerArguments":["mkdir -p /opt/ml/model && cp /opt/ml/input/data/train/data.txt /opt/ml/model/model.txt"]
+                    "ContainerArguments":["echo ok > /opt/ml/output/status && cp /opt/ml/input/data/train/data.txt /opt/ml/model/model.txt"]
                   },
                   "InputDataConfig":[{"ChannelName":"train","DataSource":{"S3DataSource":{"S3Uri":"s3://%s/input"}},"ContentType":"text/plain","TrainingInputMode":"File"}],
                   "OutputDataConfig":{"S3OutputPath":"s3://%s/output"},
