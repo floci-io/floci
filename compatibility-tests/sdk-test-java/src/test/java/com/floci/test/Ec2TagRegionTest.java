@@ -1,6 +1,5 @@
 package com.floci.test;
 
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -16,7 +15,6 @@ import software.amazon.awssdk.services.ec2.model.Tag;
 import software.amazon.awssdk.services.ec2.model.TagDescription;
 
 import java.util.List;
-import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -26,9 +24,7 @@ class Ec2TagRegionTest {
     @Test
     @DisplayName("DescribeTags lists only the tags of resources in the client's region")
     void describeTagsListsOnlyTheClientRegionsTags() {
-        Optional<Region> second = TestFixtures.otherRegionInPartition();
-        Assumptions.assumeTrue(second.isPresent(), () -> "no second region in partition " + TestFixtures.partition());
-        Region other = second.get();
+        Region other = PeerRegions.require();
         try (Ec2Client home = TestFixtures.ec2Client(); Ec2Client away = clientFor(other)) {
             String homeVpc = home.createVpc(CreateVpcRequest.builder().cidrBlock("10.92.0.0/16").build()).vpc().vpcId();
             String awayVpc = away.createVpc(CreateVpcRequest.builder().cidrBlock("10.93.0.0/16").build()).vpc().vpcId();
