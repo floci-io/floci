@@ -644,9 +644,9 @@ To attach an existing interface, specify its `NetworkInterfaceId` instead.
 Specify the subnet on the interface. An existing interface supplies its own
 security groups. Stack deletion and rollback detach it and preserve its address.
 The launch fails with `InvalidParameterCombination` when the instance sets
-`SecurityGroupIds` beside an existing interface, or beside the `GroupSet` of its own
-primary interface. `SecurityGroupIds` override the groups a launch template puts on
-a new interface.
+`SecurityGroupIds` beside its own `NetworkInterfaces`, where `GroupSet` takes the
+groups, or beside an existing interface from its launch template. `SecurityGroupIds`
+override the groups a launch template puts on a new interface.
 Floci reads these settings only when it launches an instance. It does not attach
 secondary interfaces or apply the `PrivateIpAddresses` list on this path.
 
@@ -1501,6 +1501,26 @@ template. A resource declared under that name in the input template takes preced
 If two APIs generate the same SAM stage logical ID and the input template declares no
 resource under that ID, using it in `DependsOn` returns `ValidationError`.
 [AWS SAM generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-api.html)
+
+## SAM HTTP API stages
+
+The `StageName` of an `AWS::Serverless::HttpApi` names the stage SAM generates, so `StageName: prod`
+serves the API under `/prod`. Without one the stage is `$default`, served at the root. As in SAM,
+`StageName` is not accepted in `Globals.HttpApi`.
+
+`!Ref MyHttpApi.Stage` returns the stage name. `DependsOn` accepts the logical ID SAM gives the stage:
+`MyHttpApiApiGatewayDefaultStage` for `$default`, `MyHttpApiProdStage` for an alphanumeric literal such
+as `Prod`, and `MyHttpApiStage` for an intrinsic. Floci resolves each to `MyHttpApiApiDefaultStage`, the
+logical ID in its processed template, whatever the stage is named.
+[AWS SAM generated resources](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-specification-generated-resources-httpapi.html)
+
+An update that changes the `StageName` of an `AWS::ApiGatewayV2::Stage`, declared or generated, creates
+the new stage and deletes the old one once the update commits. A name the API already has fails the update.
+So does a new `ApiId` under the same name.
+
+A new stage whose `StageName` resolves to `AWS::NoValue` fails, on an HTTP API as well: SAM passes an
+intrinsic on without reading it, and `AWS::ApiGatewayV2::Stage` requires the name. Use `$default` instead
+of `AWS::NoValue` in the condition.
 
 ## Explicit SAM REST API authentication
 

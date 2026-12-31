@@ -1,5 +1,6 @@
 package io.floci.aws.services.cognito;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolClientSecret;
 
@@ -34,10 +35,36 @@ final class ClientSecrets {
         return isOneOf(of(client), presented);
     }
 
-    /** Whether {@code secretHash} was made for {@code username} with a secret of {@code client}. */
-    static boolean matchesHash(UserPoolClient client, String secretHash, String username) {
+    /**
+     * Refuses a request without a secret hash where {@code client} has a secret, and one with a hash where it has none.
+     */
+    static void checkHashSent(UserPoolClient client, String secretHash) {
+        if (!has(client)) {
+            if (secretHash != null) {
+                throw new AwsException("InvalidParameterException", "App client " + client.getClientId()
+                        + " is not configured for secret but secret hash was received", 400);
+            }
+        } else if (secretHash == null || secretHash.isBlank()) {
+            throw new AwsException("NotAuthorizedException", "Client " + client.getClientId()
+                    + " is configured with secret but SECRET_HASH was not received", 400);
+        }
+    }
+
+    /**
+     * Refuses a request for {@code username} whose {@code secretHash} was not made with a secret of {@code client}. For
+     * a client without a secret it refuses any.
+     */
+    static void requireHash(UserPoolClient client, String secretHash, String username) {
+        checkHashSent(client, secretHash);
+        List<String> secrets = of(client);
+        if (secrets.isEmpty()) {
+            return;
+        }
         String message = username + client.getClientId();
-        return isOneOf(of(client).stream().map(secret -> hash(secret, message)).toList(), secretHash);
+        if (!isOneOf(secrets.stream().map(secret -> hash(secret, message)).toList(), secretHash)) {
+            throw new AwsException("NotAuthorizedException",
+                    "Unable to verify secret hash for client " + client.getClientId(), 400);
+        }
     }
 
     private static List<String> of(UserPoolClient client) {

@@ -6,10 +6,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
-import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 
@@ -17,6 +13,7 @@ import static io.floci.aws.services.cognito.CognitoHostedPageFixtures.createClie
 import static io.floci.aws.services.cognito.CognitoHostedPageFixtures.createPool;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
+import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -131,7 +128,7 @@ class CognitoRiskConfigurationIntegrationTest {
 
         assertRefused("AdminInitiateAuth", adminSignIn(poolId, plain, username, "203.0.113.9"));
         cognitoJson("AdminInitiateAuth", adminSignIn(poolId, plain, username, "198.51.100.9"));
-        String hash = secretHash(propagating.path("ClientSecret").asString(), username + propagatingId);
+        String hash = secretHash(propagatingId, propagating.path("ClientSecret").asString(), username);
         assertRefused("InitiateAuth", signIn(propagatingId, username, context, hash));
         cognitoJson("InitiateAuth",
                 signIn(propagatingId, username, context.replace("203.0.113.9", "198.51.100.9"), hash));
@@ -163,12 +160,6 @@ class CognitoRiskConfigurationIntegrationTest {
                 .path("UserPoolClient").path("EnablePropagateAdditionalUserContextData");
         assertTrue(value.isBoolean());
         return value.asBoolean();
-    }
-
-    private static String secretHash(String secret, String message) throws Exception {
-        Mac mac = Mac.getInstance("HmacSHA256");
-        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-        return Base64.getEncoder().encodeToString(mac.doFinal(message.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static void assertRefused(String action, String body) {

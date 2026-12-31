@@ -1679,7 +1679,10 @@ order) through its own S3 service and streams the rows into the backing PostgreS
   compatible with output from `UNLOAD ... MANIFEST`. Missing files marked `mandatory: true` abort the load.
   When `mandatory` is omitted, it defaults to `false`. All entries in the manifest must reside in the same S3
   bucket as the manifest file itself; cross-bucket manifest entries are rejected as an intentional deviation.
-- `IGNOREHEADER` and `HEADER` skip lines from the start of every resolved object, as AWS does for a parallel load of several files.
+- `IGNOREHEADER <n>` and `HEADER` skip headers from the start of every resolved object, as AWS does
+  for a parallel load of several files. For CSV, they count logical CSV records rather than physical
+  lines: a quoted header spanning several lines counts as one record. For non-CSV input, they
+  continue to skip physical lines.
 - `IGNOREBLANKLINES` skips empty physical records, including CRLF records. Whitespace-only fields,
   quoted empty strings and empty lines inside quoted CSV fields remain data. Without this option,
   an empty text or CSV record is a load error.
