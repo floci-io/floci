@@ -10490,8 +10490,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     /**
      * The instance's own family when a default group's family is not it, else null. Never answers
-     * for a version this cannot read or one the group's own version prefixes (postgres 9.6.x), so
-     * the check refuses nothing that was accepted before it.
+     * for a version this cannot read, bar a major-only one whose major the group's family does not
+     * share, or one the group's own version prefixes (postgres 9.6.x), so the check refuses nothing
+     * that was accepted before it.
      */
     private String expectedDefaultFamily(String engineParam, String engineVersion, String groupFamily,
                                          String enginePrefix) {
@@ -10499,7 +10500,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         try {
             expected = expectedClusterParameterGroupFamily(engineParam, engineVersion);
         } catch (AwsException unreadableVersion) {
-            // shortcut: a major-only MySQL-family version maps to <major>.0; fine for 8, upgrade if a major has several minors
+            // shortcut: a major-only MySQL-family version maps to <major>.0, though 8 has 8.0 and 8.4; upgrade when a refusal needs the catalogue's minor
             String major = engineVersion == null ? "" : engineVersion.trim();
             boolean otherMajor = major.matches("\\d+")
                     && !groupFamily.substring(enginePrefix.length()).split("\\.")[0].equals(major);

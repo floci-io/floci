@@ -815,6 +815,33 @@ class RdsQueryHandlerTest {
     }
 
     @Test
+    void describeDbInstances_defaultParameterGroupOfABareMysqlMajorIsOneThatResolves() {
+        DbInstance instance = makeInstance("mydb");
+        instance.setEngine(DatabaseEngine.MYSQL);
+        instance.setEngineIdentifier("mysql");
+        instance.setEngineVersion("8");
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+        Response response = handler.handle("DescribeDBInstances", params());
+
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<DBParameterGroupName>default.mysql8.0</DBParameterGroupName>"), body);
+    }
+
+    @Test
+    void describeDbInstances_defaultParameterGroupOfABareMariadbMajorIsOneThatResolves() {
+        DbInstance instance = makeInstance("mydb");
+        instance.setEngine(DatabaseEngine.MARIADB);
+        instance.setEngineIdentifier("mariadb");
+        instance.setEngineVersion("11");
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+        Response response = handler.handle("DescribeDBInstances", params());
+
+        assertTrue(((String) response.getEntity()).contains("<DBParameterGroupName>default.mariadb11.2</DBParameterGroupName>"));
+    }
+
+    @Test
     void describeDbInstances_defaultParameterGroupNameUsesHyphenAndMajorOnlyForAuroraPostgresql() {
         DbInstance instance = makeInstance("aurora-pg");
         instance.setEngine(DatabaseEngine.POSTGRES);

@@ -58,6 +58,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(RdsCfnProvisioner.class);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final int RESET_PARAMETERS_BATCH = 20;
 
     /**
      * The createOnlyProperties of {@code AWS::RDS::DBCluster} that nothing on the cluster on file
@@ -505,7 +506,14 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                     declared -> rdsService.modifyDbClusterParameterGroup(name, declared, null, region));
         } else {
             CfnRollback.reconcileTags(managed, desired,
-                    dropped -> rdsService.resetDbParameterGroup(name, false, dropped, region),
+                    dropped -> {
+                        // ResetDBParameterGroup takes at most 20 names; CloudFormation resets in batches of 20
+                        for (int from = 0; from < dropped.size(); from += RESET_PARAMETERS_BATCH) {
+                            rdsService.resetDbParameterGroup(name, false,
+                                    dropped.subList(from, Math.min(from + RESET_PARAMETERS_BATCH, dropped.size())),
+                                    region);
+                        }
+                    },
                     declared -> rdsService.modifyDbParameterGroup(name, declared, null, region));
         }
     }

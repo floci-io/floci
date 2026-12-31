@@ -63,6 +63,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -3873,10 +3874,11 @@ public class RdsQueryHandler {
         if (end == 0) {
             return "";
         }
-        boolean majorMinor = engine.contains("mysql") || engine.equals("mariadb")
-                || (isHyphenatedFamilyEngine(engine) && !engine.contains("oracle-"));
+        boolean mysqlFamily = engine.contains("mysql") || engine.equals("mariadb");
+        boolean majorMinor = mysqlFamily || (isHyphenatedFamilyEngine(engine) && !engine.contains("oracle-"));
         if (!majorMinor || end >= trimmed.length() || trimmed.charAt(end) != '.') {
-            return trimmed.substring(0, end);
+            // a bare major (EngineVersion=8) has no family of its own: report the catalogue's, which resolves
+            return mysqlFamily ? catalogueMajorMinor(engine, trimmed.substring(0, end)) : trimmed.substring(0, end);
         }
         int minorEnd = end + 1;
         while (minorEnd < trimmed.length() && Character.isDigit(trimmed.charAt(minorEnd))) {
@@ -3890,6 +3892,16 @@ public class RdsQueryHandler {
         return engine.contains("sqlserver-")
                 ? trimmed.substring(0, end) + "." + minor.replaceFirst("^0+(?=\\d)", "")
                 : trimmed.substring(0, minorEnd);
+    }
+
+    /** The major.minor the catalogue lists for a bare major, its default one first; the major when none. */
+    private static String catalogueMajorMinor(String engine, String major) {
+        String catalogued = engine.equals("aurora") ? "aurora-mysql" : engine;
+        return RdsEngineCatalog.VERSIONS.stream()
+                .filter(v -> v.engine().equals(catalogued) && RdsEngineCatalog.versionMatches(v.version(), major))
+                .min(Comparator.comparing(v -> !v.isDefault()))
+                .map(RdsEngineCatalog.EngineVersion::majorVersion)
+                .orElse(major);
     }
 
     private static void writeTags(XmlBuilder xml, Map<String, String> tags) {
