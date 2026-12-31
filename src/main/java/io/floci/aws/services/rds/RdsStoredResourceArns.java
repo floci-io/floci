@@ -109,8 +109,12 @@ public class RdsStoredResourceArns implements StoredResourceArns {
      * as a restore from it reads it ({@link RdsService#storedBackupInstance}) (the Engine, AllocatedStorage and Iops
      * DescribeDBInstanceAutomatedBackups reports, its DBInstanceClass: the RDS user guide's retained automated backups
      * "include your DB instance properties like allocated storage and DB instance class", and the DBName of the
-     * databases its data holds), or the DBClusterInstanceClass, AllocatedStorage and Iops DescribeDBClusters reports
-     * of the DB cluster it names. A DocumentDB instance, cluster or cluster snapshot, whose ARN is of the same
+     * databases its data holds), or the DBClusterInstanceClass, AllocatedStorage, Iops, Engine and StorageEncrypted
+     * DescribeDBClusters reports of the DB cluster it names (AWS's emulator's copy of a DB cluster keeps its fields of
+     * those names, and its DB cluster has no field of a DB instance's DBInstanceClass, DBName or MultiAZ, so a DB
+     * cluster records none of those), or the Source DescribeBlueGreenDeployments reports of the blue/green deployment
+     * it names, the database whose kind decides what a switchover or a deletion of it needs beside its own action, as
+     * the user guides list them. A DocumentDB instance, cluster or cluster snapshot, whose ARN is of the same
      * namespace, is recorded as DocumentDB describes it, first as {@link #storedTags} reads it: its engine and its
      * encryption, and an instance's class and its single Availability Zone; DocumentDB's DBCluster and
      * DBClusterSnapshot have no storage size, Provisioned IOPS or class of their own. Empty for none held.
@@ -144,6 +148,13 @@ public class RdsStoredResourceArns implements StoredResourceArns {
                 return members;
             });
         }
+        if (AwsArnUtils.isArnFor(arn, "rds", "deployment")) {
+            return rds.storedBlueGreenDeployment(arn).map(deployment -> {
+                Map<String, List<String>> members = new LinkedHashMap<>();
+                put(members, "Source", deployment.getSource());
+                return members;
+            });
+        }
         if (AwsArnUtils.isArnFor(arn, "rds", "cluster")) {
             return documentDb.storedCluster(arn).map(cluster -> documentMembers(cluster.isStorageEncrypted()))
                     .or(() -> rds.storedCluster(arn).map(cluster -> {
@@ -151,6 +162,8 @@ public class RdsStoredResourceArns implements StoredResourceArns {
                         put(members, "DBClusterInstanceClass", cluster.getDbClusterInstanceClass());
                         put(members, "AllocatedStorage", text(cluster.getAllocatedStorage()));
                         put(members, "Iops", text(cluster.getIops()));
+                        put(members, "Engine", RdsQueryHandler.clusterEngine(cluster));
+                        put(members, "StorageEncrypted", String.valueOf(cluster.isStorageEncrypted()));
                         return members;
                     }));
         }
