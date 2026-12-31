@@ -49,7 +49,7 @@ import java.util.regex.Pattern;
 public class AssumeRolePolicyEvaluator {
 
     private static final Logger LOG = Logger.getLogger(AssumeRolePolicyEvaluator.class);
-    private static final String ASSUME_ROLE_ACTION = IamAuthorizedActions.actionFor("sts", "AssumeRole");
+    static final String ASSUME_ROLE_ACTION = IamAuthorizedActions.actionFor("sts", "AssumeRole");
     private static final Pattern ACCOUNT_ROOT_ARN =
             Pattern.compile("^arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::(\\d{12}):root$");
 
@@ -260,7 +260,8 @@ public class AssumeRolePolicyEvaluator {
      */
     public boolean allowsService(String trustPolicyDocument, String servicePrincipal,
                                  String sourceArn, String sourceAccount) {
-        return allowsService(trustPolicyDocument, ServiceCaller.of(servicePrincipal, sourceArn, sourceAccount), null);
+        return allowsService(ASSUME_ROLE_ACTION, trustPolicyDocument,
+                ServiceCaller.of(servicePrincipal, sourceArn, sourceAccount), null);
     }
 
     /**
@@ -278,11 +279,20 @@ public class AssumeRolePolicyEvaluator {
      * or whose request carries keys of its own: the policy has to allow one of its principals and deny none.
      */
     public boolean allowsService(IamRole role, ServiceCaller caller) {
-        return allowsService(role.getAssumeRolePolicyDocument(), caller,
+        return allowsServiceCompanion(ASSUME_ROLE_ACTION, role, caller);
+    }
+
+    /**
+     * As {@link #allowsService(IamRole, ServiceCaller)}, for {@code action}, one a generated table gives the assume for
+     * a value it sets ({@link #allowsCompanion}): a service that sets a source identity or session tags needs the role's
+     * trust policy to allow it {@code sts:SetSourceIdentity} and {@code sts:TagSession} beside the assume.
+     */
+    public boolean allowsServiceCompanion(String action, IamRole role, ServiceCaller caller) {
+        return allowsService(action, role.getAssumeRolePolicyDocument(), caller,
                 IamConditionContextResolver.resourceTagKeys(role.getArn(), role.getTags()));
     }
 
-    private boolean allowsService(String trustPolicyDocument, ServiceCaller caller,
+    private boolean allowsService(String action, String trustPolicyDocument, ServiceCaller caller,
                                   Map<String, List<String>> roleTags) {
         if (trustPolicyDocument == null || trustPolicyDocument.isBlank()) {
             return false;
@@ -307,7 +317,8 @@ public class AssumeRolePolicyEvaluator {
                             caller.sourceAccount()), roleTags));
             context.putAll(caller.requestKeys());
             for (JsonNode statement : statementList) {
-                switch (evaluateServiceStatement(statement, principal, caller.regionalPrincipal(), context, version)) {
+                switch (evaluateServiceStatement(action, statement, principal, caller.regionalPrincipal(), context,
+                        version)) {
                     case DENY -> { return false; }
                     case ALLOW -> allow = true;
                     case NO_MATCH -> { }
@@ -339,9 +350,10 @@ public class AssumeRolePolicyEvaluator {
         };
     }
 
-    private Match evaluateServiceStatement(JsonNode stmt, String servicePrincipal, String regionalPrincipal,
-                                           Map<String, List<String>> context, String policyVersion) {
-        if (!actionApplies(stmt, ASSUME_ROLE_ACTION)
+    private Match evaluateServiceStatement(String action, JsonNode stmt, String servicePrincipal,
+                                           String regionalPrincipal, Map<String, List<String>> context,
+                                           String policyVersion) {
+        if (!actionApplies(stmt, action)
                 || !matchesServicePrincipal(stmt.get("Principal"), servicePrincipal, regionalPrincipal)) {
             return Match.NO_MATCH;
         }
