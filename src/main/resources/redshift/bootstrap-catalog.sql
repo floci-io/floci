@@ -2249,3 +2249,16 @@ GRANT EXECUTE ON FUNCTION floci_internal.super_to_bool(pg_catalog.super) TO PUBL
 GRANT EXECUTE ON FUNCTION floci_internal.super_to_date(pg_catalog.super) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.super_to_timestamp(pg_catalog.super) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.super_to_timestamptz(pg_catalog.super) TO PUBLIC;
+
+-- 26. Math functions PostgreSQL 15 does not have
+CREATE OR REPLACE FUNCTION pg_catalog.round(value double precision, digits integer)
+RETURNS double precision LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    IF value = 'NaN'::double precision
+            OR value = 'Infinity'::double precision
+            OR value = '-Infinity'::double precision THEN
+        RETURN value;
+    END IF;
+    RETURN pg_catalog.round(value::numeric, digits)::double precision;
+END
+$floci$;

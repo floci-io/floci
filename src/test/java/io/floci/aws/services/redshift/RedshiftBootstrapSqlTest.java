@@ -347,6 +347,28 @@ class RedshiftBootstrapSqlTest {
         }
     }
 
+    @Test
+    void definesTwoArgumentRoundForDoublePrecisionOnceAfterGrants() throws IOException {
+        String sql = bootstrap();
+        String signature = "pg_catalog.round(value double precision, digits integer)";
+
+        assertEquals(1, count(sql, "CREATE OR REPLACE FUNCTION " + signature));
+        int section = sql.indexOf("-- 26. Math functions PostgreSQL 15 does not have");
+        assertTrue(section > sql.lastIndexOf("REVOKE EXECUTE ON FUNCTION"));
+        assertTrue(section > sql.lastIndexOf("GRANT SELECT ON ALL TABLES IN SCHEMA pg_catalog TO PUBLIC;"));
+
+        String header = functionHeader(sql, signature);
+        assertTrue(header.contains("RETURNS double precision"));
+        assertTrue(header.contains("IMMUTABLE"));
+        assertTrue(header.contains("STRICT"));
+
+        String body = functionBody(sql, signature);
+        assertTrue(body.contains("'NaN'::double precision"));
+        assertTrue(body.contains("'Infinity'::double precision"));
+        assertTrue(body.contains("'-Infinity'::double precision"));
+        assertTrue(body.contains("pg_catalog.round(value::numeric, digits)::double precision"));
+    }
+
     private static String functionHeader(String sql, String signature) {
         int start = sql.indexOf("CREATE OR REPLACE FUNCTION " + signature);
         assertTrue(start >= 0, signature);

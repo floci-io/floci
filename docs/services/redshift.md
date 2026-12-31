@@ -567,6 +567,8 @@ These Redshift functions work as an aggregate or with an `OVER` clause, except w
 | `RATIO_TO_REPORT(expr) OVER (...)` | Window function only. Returns `DOUBLE PRECISION`, and `NULL` when the total is zero. |
 | `APPROXIMATE COUNT(DISTINCT expr)` | Aggregate only. Counts exactly, where Redshift allows a relative error of about 2%. |
 
+Two-argument `ROUND(double precision, integer)` is also defined in `pg_catalog`, returning `DOUBLE PRECISION` (preserving `NaN`, `Infinity`, and `-Infinity`), so expressions such as `ROUND(RATIO_TO_REPORT(amount) OVER (...), 2)` work without an explicit `NUMERIC` cast.
+
 ```sql
 SELECT buyerid, LISTAGG(salesid, ',') WITHIN GROUP (ORDER BY salesid) FROM sales GROUP BY buyerid;
 SELECT sellerid, qty, MEDIAN(qty) OVER (PARTITION BY sellerid), RATIO_TO_REPORT(qty) OVER () FROM sales;
