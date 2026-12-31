@@ -1,5 +1,5 @@
 {
-  "_source": {"generator": "tools/aws/regen_cfn_handler_permissions.py", "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip", "retrieved": "2026-12-30", "note": "make cfn-handler-permissions-verify checks the file against AWS."},
+  "_source": {"generator": "tools/aws/regen_cfn_handler_permissions.py", "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip", "retrieved": "2026-12-31", "note": "make cfn-handler-permissions-verify checks the file against AWS."},
   "types": {
     "AWS::ACMPCA::Certificate": {
       "handlers": {
@@ -17620,9 +17620,9 @@
     },
     "AWS::WAFv2::WebACL": {
       "handlers": {
-        "create": ["wafv2:CreateWebACL", "wafv2:GetWebACL", "wafv2:ListTagsForResource", "wafv2:TagResource", "wafv2:UntagResource", "payments:GetConnectedAccount", "iam:PassRole"],
+        "create": ["wafv2:CreateWebACL", "wafv2:GetWebACL", "wafv2:ListTagsForResource", "wafv2:TagResource", "wafv2:UntagResource", "payments:GetConnectedAccount"],
         "read": ["wafv2:GetWebACL", "wafv2:ListTagsForResource"],
-        "update": ["wafv2:UpdateWebACL", "wafv2:GetWebACL", "wafv2:ListTagsForResource", "wafv2:TagResource", "wafv2:UntagResource", "payments:GetConnectedAccount", "iam:PassRole"],
+        "update": ["wafv2:UpdateWebACL", "wafv2:GetWebACL", "wafv2:ListTagsForResource", "wafv2:TagResource", "wafv2:UntagResource", "payments:GetConnectedAccount"],
         "delete": ["wafv2:DeleteWebACL", "wafv2:GetWebACL"],
         "list": ["wafv2:listWebACLs"]
       },
