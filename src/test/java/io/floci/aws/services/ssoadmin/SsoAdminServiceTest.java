@@ -1364,6 +1364,23 @@ class SsoAdminServiceTest {
         assertEquals(Map.of(), service.storedTags("arn:aws:s3:::bucket"));
     }
 
+    /**
+     * The record IAM reads an instance's {@code PrimaryRegion} from is the instance DescribeInstance finds by its ARN;
+     * nothing for an instance not held. Reading it for a resource in the instance is the condition context resolver's,
+     * tested there.
+     */
+    @Test
+    void heldRecordOfAnInstanceIsTheInstanceDescribeInstanceFinds() {
+        String arn = service.getInstanceArn();
+        SsoInstance described = service.describeInstance(mapper.createObjectNode().put("InstanceArn", arn));
+
+        assertEquals(Optional.of(described), service.heldRecord(arn));
+        assertEquals(Map.of("PrimaryRegion", List.of(described.primaryRegion())),
+                service.recordedValues(arn, List.of("PrimaryRegion")));
+        String unknown = arn.substring(0, arn.length() - 16) + "0000000000000000";
+        assertEquals(Optional.empty(), service.heldRecord(unknown));
+    }
+
     @Test
     void listTagsForResourceReturnsPermissionSetTagsAndValidatesContext() {
         ObjectNode create = mapper.createObjectNode();

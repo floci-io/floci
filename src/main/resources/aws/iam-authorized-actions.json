@@ -4512,7 +4512,10 @@
       "CreateAIPrompt",
       "CreateAssistant",
       "CreateAssistantAssociation",
+      "CreateContent",
+      "CreateContentAssociation",
       "CreateKnowledgeBase",
+      "CreateMessageTemplate",
       "CreateQuickResponse",
       "CreateSession",
       "ListAIAgents",
@@ -4520,9 +4523,13 @@
       "ListAIPrompts",
       "ListAssistantAssociations",
       "ListAssistants",
+      "ListContentAssociations",
+      "ListContents",
       "ListKnowledgeBases",
       "ListTagsForResource",
-      "SearchSessions"
+      "SearchContent",
+      "SearchSessions",
+      "StartImportJob"
     ],
     "workdocs": [
       "AbortDocumentVersionUpload",
