@@ -1,13 +1,10 @@
 package io.floci.aws.services.redshiftdata;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import org.h2.Driver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,9 +21,7 @@ import software.amazon.awssdk.services.redshiftdata.model.ListSessionsResponse;
 import software.amazon.awssdk.services.redshiftdata.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.redshiftdata.model.SessionData;
 import software.amazon.awssdk.services.redshiftdata.model.SqlParameter;
-import software.amazon.awssdk.services.redshiftdata.model.StatusString;
 import software.amazon.awssdk.services.redshiftdata.model.ValidationException;
-import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
 import java.util.List;
@@ -53,17 +48,7 @@ class RedshiftDataSessionIntegrationTest {
 
     @BeforeEach
     void setup() throws Exception {
-        Driver.load();
-        String url = "jdbc:h2:mem:" + UUID.randomUUID();
-        when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
-        when(resolver.resolve(any(), any(), any())).thenAnswer(invocation -> {
-            JsonNode request = invocation.getArgument(0);
-            String region = invocation.getArgument(1);
-            boolean serverless = request.has("WorkgroupName");
-            String arn = AwsArnUtils.Arn.of(serverless ? "redshift-serverless" : "redshift", region,
-                    regions.getAccountId(), serverless ? "workgroup/12345678-1234-1234-1234-123456789012" : "cluster:warehouse").toString();
-            return new RedshiftDataResourceResolver.DatabaseTarget(arn, "localhost", 5439, "dev", "admin", "password");
-        });
+        RedshiftDataIntegrationFixture.configure(resolver, factory, regions);
         data = client("test", Region.US_EAST_1);
     }
 
@@ -247,8 +232,6 @@ class RedshiftDataSessionIntegrationTest {
     }
 
     private DescribeStatementResponse finished(String id) {
-        DescribeStatementResponse statement = data.describeStatement(r -> r.id(id));
-        assertEquals(StatusString.FINISHED, statement.status(), statement.error());
-        return statement;
+        return RedshiftDataIntegrationFixture.finished(data, id);
     }
 }

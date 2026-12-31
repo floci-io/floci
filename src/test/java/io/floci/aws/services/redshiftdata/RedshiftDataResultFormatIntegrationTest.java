@@ -1,36 +1,30 @@
 package io.floci.aws.services.redshiftdata;
 
-import io.floci.aws.core.common.jdbc.JdbcConnections;
-import io.floci.aws.services.redshift.spectrum.SpectrumSession;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import org.h2.Driver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.redshiftdata.RedshiftDataClient;
-import software.amazon.awssdk.services.redshiftdata.model.DescribeStatementResponse;
 import software.amazon.awssdk.services.redshiftdata.model.GetStatementResultResponse;
 import software.amazon.awssdk.services.redshiftdata.model.GetStatementResultV2Response;
 import software.amazon.awssdk.services.redshiftdata.model.ResultFormatString;
-import software.amazon.awssdk.services.redshiftdata.model.StatusString;
 import software.amazon.awssdk.services.redshiftdata.model.ValidationException;
 
 import java.net.URI;
 import java.sql.SQLException;
 import java.util.List;
-import java.util.UUID;
 
+import static io.floci.aws.services.redshiftdata.RedshiftDataIntegrationFixture.finished;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.when;
 
 @QuarkusTest
 class RedshiftDataResultFormatIntegrationTest {
@@ -47,14 +41,12 @@ class RedshiftDataResultFormatIntegrationTest {
     @InjectMock
     RedshiftDataConnectionFactory factory;
 
+    @Inject
+    RegionResolver regions;
+
     @BeforeEach
     void setUp() throws SQLException {
-        Driver.load();
-        String url = "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE";
-        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
-                "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "127.0.0.1", 5439, "dev", "admin", "x",
-                new SpectrumSession("000000000000", "000000000000:wh", "dev", List.of(), false)));
-        when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url, "sa", ""));
+        RedshiftDataIntegrationFixture.configure(resolver, factory, regions);
     }
 
     @AfterEach
@@ -68,7 +60,7 @@ class RedshiftDataResultFormatIntegrationTest {
             String id = data.executeStatement(request -> request.clusterIdentifier("wh").database("dev")
                     .dbUser("admin").sql("SELECT * FROM SYSTEM_RANGE(1, 1001) ORDER BY 1")
                     .waitTimeSeconds(30)).id();
-            assertFinished(data, id);
+            finished(data, id);
             assertThrows(ValidationException.class, () -> data.getStatementResultV2(request -> request.id(id)));
 
             GetStatementResultResponse first = data.getStatementResult(request -> request.id(id));
@@ -92,7 +84,7 @@ class RedshiftDataResultFormatIntegrationTest {
                     .dbUser("admin").resultFormat(ResultFormatString.CSV)
                     .sqls("SELECT 'a,b' AS name", "SELECT * FROM SYSTEM_RANGE(1, 1001) ORDER BY 1")
                     .waitTimeSeconds(30)).id();
-            assertFinished(data, parent);
+            finished(data, parent);
             assertEquals(2, data.describeStatement(request -> request.id(parent)).subStatements().size());
             for (String id : List.of(parent, parent + ":1", parent + ":2")) {
                 assertThrows(ValidationException.class, () -> data.getStatementResult(request -> request.id(id)));
@@ -120,8 +112,21 @@ class RedshiftDataResultFormatIntegrationTest {
         }
     }
 
-    private static void assertFinished(RedshiftDataClient data, String id) {
-        DescribeStatementResponse statement = data.describeStatement(request -> request.id(id));
-        assertEquals(StatusString.FINISHED, statement.status(), statement.error());
+    @Test
+    void executeRejectsUnsupportedResultFormat() {
+        try (RedshiftDataClient data = AwsTestClients.create(RedshiftDataClient.builder(), "test", Region.US_EAST_1, endpoint)) {
+            assertThrows(ValidationException.class, () -> data.executeStatement(request -> request.clusterIdentifier("wh")
+                    .database("dev").dbUser("admin").sql("SELECT 42").resultFormat("XML")));
+            assertEquals(0, data.listStatements(request -> request.maxResults(100)).statements().size());
+        }
+    }
+
+    @Test
+    void batchExecuteRejectsUnsupportedResultFormat() {
+        try (RedshiftDataClient data = AwsTestClients.create(RedshiftDataClient.builder(), "test", Region.US_EAST_1, endpoint)) {
+            assertThrows(ValidationException.class, () -> data.batchExecuteStatement(request -> request.clusterIdentifier("wh")
+                    .database("dev").dbUser("admin").sqls("SELECT 42").resultFormat("XML")));
+            assertEquals(0, data.listStatements(request -> request.maxResults(100)).statements().size());
+        }
     }
 }

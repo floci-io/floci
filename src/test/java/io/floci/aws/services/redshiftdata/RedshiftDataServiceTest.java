@@ -27,6 +27,7 @@ import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -58,6 +59,7 @@ class RedshiftDataServiceTest {
     private final ObjectMapper om = JacksonConfig.jsonMapper();
     private String jdbcUrl;
     private RedshiftDataService service;
+    private RedshiftDataStatementStore store;
     private SpectrumQueryPreparation preparation;
     private RedshiftDataExecutor executor;
     private RedshiftDataConnectionFactory factory;
@@ -79,8 +81,8 @@ class RedshiftDataServiceTest {
 
         preparation = mock(SpectrumQueryPreparation.class);
         executor = new RedshiftDataExecutor(2, 100, 1);
-        service = new RedshiftDataService(resolver, factory,
-                new RedshiftDataStatementStore(24, Clock.systemUTC()), om, preparation, executor, null);
+        store = new RedshiftDataStatementStore(24, Clock.systemUTC());
+        service = new RedshiftDataService(resolver, factory, store, om, preparation, executor, null);
     }
 
     @AfterEach
@@ -594,6 +596,39 @@ class RedshiftDataServiceTest {
         ObjectNode result = service.getStatementResultV2(idOf(id));
         assertEquals("CSV", result.get("ResultFormat").asString());
         assertEquals("\"a,b\"", result.get("Records").get(0).get("CSVRecords").asString());
+    }
+
+    @Test
+    void legacyUnknownFormatRemainsReadableAsJson() {
+        String id = service.executeStatement(req("SELECT 42"), REGION).path("Id").asString();
+        RedshiftDataStatementStore.StoredStatement legacy = store.get(id);
+        legacy.resultFormat = "XML";
+        store.put(legacy);
+        assertEquals(42L, service.getStatementResult(idOf(id)).path("Records").get(0).get(0).path("longValue").asLong());
+        assertEquals("ValidationException",
+                assertThrows(AwsException.class, () -> service.getStatementResultV2(idOf(id))).getErrorCode());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"XML", "", " JSON "})
+    void unknownResultFormatsAreRejectedBeforeSubmission(String format) {
+        ObjectNode single = req("SELECT 42").put("ResultFormat", format);
+        ObjectNode batch = req("SELECT 42").put("ResultFormat", format);
+        batch.putArray("Sqls").add("SELECT 42");
+        assertEquals("ValidationException",
+                assertThrows(AwsException.class, () -> service.executeStatement(single, REGION)).getErrorCode());
+        assertEquals("ValidationException",
+                assertThrows(AwsException.class, () -> service.batchExecuteStatement(batch, REGION)).getErrorCode());
+        assertTrue(service.listStatements(om.createObjectNode()).path("Statements").isEmpty());
+        verifyNoInteractions(factory);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"json", "cSv"})
+    void knownResultFormatsAreCanonicalized(String format) {
+        String id = service.executeStatement(req("SELECT 42").put("ResultFormat", format), REGION).path("Id").asString();
+        assertEquals(format.toUpperCase(Locale.ROOT),
+                service.describeStatement(idOf(id)).path("ResultFormat").asString());
     }
 
     @Test
