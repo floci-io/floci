@@ -1051,6 +1051,7 @@ Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire pro
 ### Catalog and query compatibility
 
 - [Date and time functions](#date-and-time-functions) such as `DATEADD`, [conditional expressions](#conditional-expressions) such as `NVL`, and [aggregate and window functions](#aggregate-and-window-functions) such as `LISTAGG` are rewritten as their own sections describe.
+- PartiQL navigation into a `SUPER` value, such as `doc.a[0].b`, and casts of the result are rewritten as [SUPER and VARBYTE](#super-and-varbyte) describes.
 - `QUALIFY` is rewritten into a derived table that PostgreSQL filters with `WHERE`, without adding columns to the result. It can use window functions and select-list aliases, and works in subqueries, common table expressions, `CREATE TABLE AS`, `INSERT ... SELECT`, views, and procedure and function bodies. Its limitations are:
     - `SELECT *` over `NATURAL JOIN` or `JOIN ... USING`, or over a relation whose columns the proxy cannot work out from the statement, is not rewritten, so PostgreSQL rejects the `QUALIFY`. An ordinary table is fine.
     - When a table has a column with the same name as a select-list alias, `QUALIFY` uses the column, as Redshift does. It uses the alias instead when the alias is a constant, a window function, or an aggregate, when the query has `GROUP BY` or `HAVING`, or when `FROM` uses `JOIN ... USING`.
