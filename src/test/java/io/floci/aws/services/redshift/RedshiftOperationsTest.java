@@ -17,6 +17,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Files;
@@ -1523,5 +1525,19 @@ public class RedshiftOperationsTest {
         } finally {
             service.deleteClusterParameterGroup(name);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"cluster:missing", "snapshot:missing/missing", "parametergroup:missing",
+            "subnetgroup:missing", "snapshotcopygrant:missing", "snapshotschedule:missing",
+            "eventsubscription:missing", "integration:missing", "usagelimit:missing"})
+    void tagCallsOnAMissingResourceAreResourceNotFound(String resource) {
+        String arn = "arn:aws:redshift:us-east-1:000000000000:" + resource;
+
+        assertFault(redshift("DescribeTags", "ResourceName", arn), 404, "ResourceNotFoundFault");
+        assertFault(redshift("CreateTags", "ResourceName", arn, "Tags.Tag.1.Key", "env", "Tags.Tag.1.Value", "test"),
+                404, "ResourceNotFoundFault");
+        assertFault(redshift("DeleteTags", "ResourceName", arn, "TagKeys.TagKey.1", "env"),
+                404, "ResourceNotFoundFault");
     }
 }

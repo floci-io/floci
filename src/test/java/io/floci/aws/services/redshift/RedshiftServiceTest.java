@@ -396,7 +396,7 @@ class RedshiftServiceTest {
 
     /**
      * A cluster is Regional: it is listed and found only in the Region it was created in, and every call
-     * naming it from another Region of the account answers ClusterNotFound.
+     * naming it from another Region of the account answers ClusterNotFound, or ResourceNotFoundFault for a tag call.
      */
     @Test
     void aClusterIsListedAndFoundOnlyInTheRegionItWasCreatedIn() {
@@ -426,10 +426,11 @@ class RedshiftServiceTest {
                 () -> west.createSnapshot("nightly", "analytics"),
                 () -> west.enableSnapshotCopy("analytics", "us-west-2", null, null, null),
                 () -> west.modifyClusterSnapshotSchedule("analytics", null, true),
-                () -> west.createTags("arn:aws:redshift:eu-west-1:111111111111:cluster:analytics", Map.of("k", "v")),
                 () -> west.deleteCluster("analytics"))) {
             assertEquals("ClusterNotFound", assertThrows(AwsException.class, call).getErrorCode());
         }
+        assertEquals("ResourceNotFoundFault", assertThrows(AwsException.class, () -> west.createTags(
+                "arn:aws:redshift:eu-west-1:111111111111:cluster:analytics", Map.of("k", "v"))).getErrorCode());
         verify(clusterBackend, never()).put(any(), any());
         verify(clusterBackend, never()).delete(any());
     }
