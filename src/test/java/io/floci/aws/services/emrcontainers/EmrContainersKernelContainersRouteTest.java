@@ -3,7 +3,6 @@ package io.floci.aws.services.emrcontainers;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
-import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpMethod;
@@ -19,8 +18,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 
-import java.util.concurrent.TimeUnit;
-
+import static io.floci.aws.testing.VertxFutures.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -116,10 +114,6 @@ class EmrContainersKernelContainersRouteTest {
         return await(client.request(options)
                 .compose(request -> ClientAnswers.answer(request, body, response -> response.body()
                         .map(read -> new Answer(response.statusCode(), read.toString())))));
-    }
-
-    private static <T> T await(Future<T> future) throws Exception {
-        return future.toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
     }
 
     private record Answer(int status, String body) {
