@@ -40,6 +40,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -62,7 +63,7 @@ import java.util.Set;
  * {@code KinesisStreamSpecification} is reconciled against the table's active Kinesis streaming
  * destinations the same way. An in-place update of an {@code AWS::DynamoDB::Table} or
  * {@code AWS::DynamoDB::GlobalTable} keeps the settings it replaces, including a global table's
- * replica regions, so a failed stack update can put them back.
+ * replica and witness regions, so a failed stack update can put them back.
  * {@code PointInTimeRecoverySpecification} is reconciled and restored too; a global table takes it
  * from its replica in the stack's region. A destination a {@code KinesisStreamSpecification} enables
  * has DynamoDB create the service-linked roles of the operation the generated table records the
@@ -94,6 +95,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private static final String REGIONAL = "Regional";
     private static final Set<String> TABLE_TYPES = Set.of("GlobalTableReplica", REGIONAL);
     private static final String DISASSOCIATED = "disassociated";
+    private static final String CONSISTENCY = "MultiRegionConsistency";
+    private static final String STRONG = "STRONG";
+    private static final Set<String> CONSISTENCY_MODES = Set.of("EVENTUAL", STRONG);
+    private static final String WITNESSES = "GlobalTableWitnesses";
     /** The document this resource last attached, so a reference that now resolves differently is written again. */
     static final String APPLIED_POLICY_ATTR = "__FlociDynamoDbAppliedResourcePolicy";
     private static final String DESTINATION_ACTIVE = "ACTIVE";
@@ -106,6 +111,24 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
     /** The point-in-time recovery setting a table should have. */
     private record RecoverySpec(boolean enabled, int recoveryPeriodInDays) {
+    }
+
+    /** What a global table has outside the stack's Region. */
+    private record ReplicaGroup(List<String> regions, boolean strong, String witnessRegion) {
+
+        static ReplicaGroup of(TableDefinition table) {
+            return new ReplicaGroup(List.copyOf(table.getReplicaRegions()), table.isStronglyConsistent(),
+                    table.getWitnessRegion());
+        }
+
+        boolean isEmpty() {
+            return regions.isEmpty() && witnessRegion == null;
+        }
+
+        boolean hasSameRegions(ReplicaGroup other) {
+            return Set.copyOf(regions).equals(Set.copyOf(other.regions))
+                    && Objects.equals(witnessRegion, other.witnessRegion);
+        }
     }
 
     private final DynamoDbFacade dynamoDb;
@@ -208,7 +231,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
         // GlobalTable and the replica resource carry their own throughput settings, which are not read here.
         boolean plainTable = TABLE.equals(r.getResourceType());
-        String tableType = plainTable ? null : declaredTableType(props, ctx);
+        ReplicaGroup desiredReplicas = plainTable ? null : declaredReplicaGroup(props, ctx);
+        String tableType = plainTable ? null : declaredTableType(props, desiredReplicas, ctx);
         // Likewise a global table's policy lives on each replica, so only a plain table's block is read.
         String desiredPolicy = plainTable ? declaredResourcePolicy(props, engine) : null;
         boolean policyManaged = plainTable && (desiredPolicy != null || ctx.previouslyDeclared(RESOURCE_POLICY));
@@ -442,7 +466,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // rejects. DescribeTable reports the same value, so Fn::GetAtt and the API agree.
             if (GLOBAL_TABLE.equals(r.getResourceType())) {
                 r.getAttributes().put("TableId", table.getTableId());
-                reconcileGlobalTableReplicas(r, tableName, tableType, props, ctx);
+                reconcileGlobalTableReplicas(r, tableName, tableType, desiredReplicas, props, ctx);
             }
             // Only a live stream has an ARN worth handing to Fn::GetAtt. Publishing one unconditionally
             // resolved to nothing on a streamless table; publishing the retained ARN of a stream that
@@ -780,12 +804,41 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         return declared;
     }
 
-    private static String declaredTableType(JsonNode props, ProvisionContext ctx) {
+    private static ReplicaGroup declaredReplicaGroup(JsonNode props, ProvisionContext ctx) {
+        String consistency = ctx.resolveOptionalWritten(props, CONSISTENCY);
+        if (consistency != null && !CONSISTENCY_MODES.contains(consistency)) {
+            throw CfnPropertyTypes.modelValidation("#/" + CONSISTENCY + ": " + consistency
+                    + " is not a valid enum value)");
+        }
+        boolean strong = STRONG.equals(consistency);
+        String witnessRegion = declaredWitness(props, ctx);
+        if (witnessRegion != null && !strong) {
+            throw new AwsException("InvalidRequest", "One or more parameter values were invalid: "
+                    + "MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates parameter is present.",
+                    400);
+        }
+        return new ReplicaGroup(otherReplicaRegions(props, ctx), strong, witnessRegion);
+    }
+
+    private static String declaredWitness(JsonNode props, ProvisionContext ctx) {
+        JsonNode witnesses = props != null ? ctx.engine().resolvePropertyShape(props.get(WITNESSES)) : null;
+        if (witnesses == null || witnesses.isNull()) {
+            return null;
+        }
+        CfnPropertyTypes.requireType(WITNESSES, witnesses, JsonNodeType.ARRAY);
+        if (witnesses.size() != 1) {
+            throw CfnPropertyTypes.modelValidation("#/" + WITNESSES + ": expected "
+                    + (witnesses.isEmpty() ? "minimum" : "maximum") + " item count: 1, found: " + witnesses.size() + ")");
+        }
+        return ctx.resolveOptionalWritten(ctx.engine().resolvePropertyShape(witnesses.get(0)), "Region");
+    }
+
+    private static String declaredTableType(JsonNode props, ReplicaGroup desiredReplicas, ProvisionContext ctx) {
         String tableType = ctx.resolveOptional(props, "TableType");
         if (tableType != null && !TABLE_TYPES.contains(tableType)) {
             throw CfnPropertyTypes.modelValidation("#/TableType: " + tableType + " is not a valid enum value)");
         }
-        if (REGIONAL.equals(tableType) && !otherReplicaRegions(props, ctx).isEmpty()) {
+        if (REGIONAL.equals(tableType) && !desiredReplicas.isEmpty()) {
             throw new AwsException("InvalidRequest",
                     "TableType Regional cannot be used with replicas in other Regions", 400);
         }
@@ -978,9 +1031,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     /**
      * Keeps the tags, stream setting, TTL setting, recovery setting and active Kinesis streaming
      * destinations a table or global table has before an in-place update changes them, plus the
-     * deletion protection, capacity and resource policy of a plain table or the replica regions of
-     * a global table, with the account and region that address it, so {@link #rollbackUpdate} can
-     * put them back. Warm throughput is not kept, as it cannot be lowered.
+     * deletion protection, capacity and resource policy of a plain table or the replica and witness
+     * regions of a global table, with the account and region that address it, so
+     * {@link #rollbackUpdate} can put them back. Warm throughput is not kept, as it cannot be lowered.
      */
     private static void snapshotBeforeUpdate(StackResource r, Scope scope, String tableName, boolean plainTable,
                                              TableDefinition table, Map<String, String> tags, TimeToLive ttl,
@@ -1029,6 +1082,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             for (String replicaRegion : table.getReplicaRegions()) {
                 replicas.add(replicaRegion);
             }
+            snapshot.put("stronglyConsistent", table.isStronglyConsistent());
+            snapshot.put("witnessRegion", table.getWitnessRegion());
             if (table.getGlobalTableHomeRegion() != null) {
                 snapshot.put(DISASSOCIATION_PROTECTION, table.isDisassociationProtectionEnabled());
             }
@@ -1084,7 +1139,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
     /**
      * Puts back the tags, capacity, deletion protection, stream setting, TTL setting, recovery
-     * setting, resource policy, Kinesis streaming destinations, replica regions and disassociation
+     * setting, resource policy, Kinesis streaming destinations, replica and witness regions and disassociation
      * protection an in-place {@code AWS::DynamoDB::Table} or {@code AWS::DynamoDB::GlobalTable}
      * update changed. All of them go back or none is claimed: restoring one alone would report a
      * rollback while the others stayed changed. A disassociated table cannot become a replica again,
@@ -1109,7 +1164,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         Scope scope = new Scope(JsonNodes.asText(snapshot.path("accountId")), JsonNodes.asText(snapshot.path("region")));
         String tableName = JsonNodes.asText(snapshot.path("tableName"));
         TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
-        List<String> currentReplicas = new ArrayList<>(table.getReplicaRegions());
+        ReplicaGroup currentReplicas = ReplicaGroup.of(table);
 
         Map<String, String> tags = new LinkedHashMap<>();
         snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
@@ -1185,7 +1240,9 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             for (JsonNode replicaRegion : snapshot.path("replicaRegions")) {
                 priorReplicas.add(JsonNodes.asText(replicaRegion));
             }
-            reconcileReplicaRegions(scope, tableName, currentReplicas, priorReplicas);
+            reconcileReplicaGroup(scope, tableName, currentReplicas, new ReplicaGroup(priorReplicas,
+                    JsonNodes.asBoolean(snapshot.path("stronglyConsistent"), false),
+                    snapshot.path("witnessRegion").stringValue(null)));
         }
         if (snapshot.has(DISASSOCIATION_PROTECTION)) {
             boolean priorProtection = JsonNodes.asBoolean(snapshot.path(DISASSOCIATION_PROTECTION), true);
@@ -1209,8 +1266,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * {@code TableType} Regional disassociates the table instead, which its protection can refuse. The declared
      * protection is not applied then, as the table is no replica any more.
      */
-    private void reconcileGlobalTableReplicas(StackResource r, String tableName, String tableType, JsonNode props,
-                                              ProvisionContext ctx) {
+    private void reconcileGlobalTableReplicas(StackResource r, String tableName, String tableType,
+                                              ReplicaGroup desired, JsonNode props, ProvisionContext ctx) {
         Scope scope = new Scope(ctx.accountId(), ctx.region());
         TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
         if (REGIONAL.equals(tableType) && table.getGlobalTableHomeRegion() != null) {
@@ -1218,7 +1275,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             recordDisassociation(r);
             return;
         }
-        reconcileReplicaRegions(scope, tableName, table.getReplicaRegions(), otherReplicaRegions(props, ctx));
+        reconcileReplicaGroup(scope, tableName, ReplicaGroup.of(table), desired);
         reconcileDisassociationProtection(scope, tableName, props, ctx);
     }
 
@@ -1271,6 +1328,20 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return declared;
+    }
+
+    /** A strongly consistent group is added or removed as a whole, and a global table keeps its consistency mode. */
+    private void reconcileReplicaGroup(Scope scope, String tableName, ReplicaGroup existing, ReplicaGroup desired) {
+        if (desired.isEmpty() && existing.strong()) {
+            dynamoDb.tables().removeStrongReplicas(scope, tableName);
+        } else if (desired.isEmpty() || !desired.strong() && !existing.strong()) {
+            reconcileReplicaRegions(scope, tableName, existing.regions(), desired.regions());
+        } else if (!existing.isEmpty() && existing.strong() != desired.strong()) {
+            throw new AwsException("InvalidRequest",
+                    "MultiRegionConsistency of a global table cannot be changed after its creation", 400);
+        } else if (!existing.hasSameRegions(desired)) {
+            dynamoDb.tables().addStrongReplicas(scope, tableName, desired.regions(), desired.witnessRegion());
+        }
     }
 
     private void reconcileReplicaRegions(Scope scope, String tableName, List<String> existing,

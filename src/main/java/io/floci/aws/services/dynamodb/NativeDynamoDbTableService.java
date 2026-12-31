@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Table control operations on the native DynamoDB engine: CreateTable, UpdateTable, the table a
@@ -80,7 +81,10 @@ public class NativeDynamoDbTableService {
     record TableSettings(String billingMode, Boolean deletionProtectionEnabled, String tableClass,
                          OnDemandThroughput onDemandThroughput,
                          Boolean streamEnabled, String streamViewType,
-                         Boolean sseEnabled, String sseType, String kmsMasterKeyId) {}
+                         Boolean sseEnabled, String sseType, String kmsMasterKeyId) {
+
+        static final TableSettings NONE = new TableSettings(null, null, null, null, null, null, null, null, null);
+    }
 
     record CreateTableRequest(String tableName, List<KeySchemaElement> keySchema,
                               List<AttributeDefinition> attributeDefinitions, Throughput provisionedThroughput,
@@ -462,10 +466,9 @@ public class NativeDynamoDbTableService {
         List<GsiThroughputUpdate> indexUpdates = new ArrayList<>();
         change.indexes().forEach((indexName, spec) -> indexUpdates.add(new GsiThroughputUpdate(indexName,
                 throughput(spec.capacity()), null, warm(spec.warm()))));
-        TableSettings settings = new TableSettings(null, null, null, null, null, null, null, null, null);
         return updateTable(new UpdateTableRequest(tableName, throughput(change.table().capacity()), List.of(),
                 List.of(), List.of(), indexUpdates, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
-                settings, warm(change.table().warm()), false, ConsistencyChange.NONE), region);
+                TableSettings.NONE, warm(change.table().warm()), false, ConsistencyChange.NONE), region);
     }
 
     /** The UpdateTable that turns server-side encryption on, with the checks of the API. */
@@ -480,6 +483,31 @@ public class NativeDynamoDbTableService {
     public TableDefinition setDeletionProtection(String tableName, boolean enabled, String region) {
         return updateSettings(tableName, new TableSettings(null, enabled, null, null, null, null, null, null, null),
                 region);
+    }
+
+    /** The UpdateTable that makes a regional table a strongly consistent global table, with the checks of the API. */
+    public TableDefinition addStrongReplicas(String tableName, List<String> replicaRegions, String witnessRegion,
+                                             String region) {
+        DynamoDbUpdateTableChecks.requireStrongGroup(replicaRegions, Stream.ofNullable(witnessRegion).toList(), region,
+                dynamoDbService.unknownRegionsAllowed());
+        return updateReplicas(tableName, replicaRegions, List.of(), new ConsistencyChange(true, witnessRegion, null),
+                region);
+    }
+
+    /** The UpdateTable that removes every other replica and the witness of a strongly consistent global table. */
+    public TableDefinition removeStrongReplicas(String tableName, String region) {
+        synchronized (dynamoDbService.tableControlLock(tableName, region)) {
+            TableDefinition table = dynamoDbService.describeTable(tableName, region);
+            return updateReplicas(tableName, List.of(), List.copyOf(table.getReplicaRegions()),
+                    new ConsistencyChange(false, null, table.getWitnessRegion()), region);
+        }
+    }
+
+    private TableDefinition updateReplicas(String tableName, List<String> adds, List<String> removes,
+                                           ConsistencyChange consistency, String region) {
+        return updateTable(new UpdateTableRequest(tableName, null, List.of(), List.of(), List.of(), List.of(),
+                List.of(), List.of(), adds, removes, List.of(), List.of(), TableSettings.NONE, null, false,
+                consistency), region);
     }
 
     /** An UpdateTable that carries only {@code settings}. */

@@ -795,6 +795,17 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     }
 
     @Override
+    public TableDefinition addStrongReplicas(Scope scope, String tableName, List<String> replicaRegions,
+                                             String witnessRegion) {
+        throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
+    }
+
+    @Override
+    public TableDefinition removeStrongReplicas(Scope scope, String tableName) {
+        throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
+    }
+
+    @Override
     public TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled) {
         throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
     }

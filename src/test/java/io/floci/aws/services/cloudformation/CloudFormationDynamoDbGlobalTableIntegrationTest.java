@@ -15,6 +15,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.MultiRegionConsistency;
 import software.amazon.awssdk.services.dynamodb.model.PointInTimeRecoveryDescription;
 import software.amazon.awssdk.services.dynamodb.model.ReplicaDescription;
 import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
@@ -303,8 +304,13 @@ class CloudFormationDynamoDbGlobalTableIntegrationTest {
             "Replicas": [{"Region": "us-east-1", "DisassociationProtectionEnabled": false}] | InternalFailure
             "TableType": "Regional", "Replicas": [{"Region": "us-east-1"}, {"Region": "us-west-2"}] | TableType Regional
             "TableType": "X", "Replicas": [{"Region": "us-east-1"}] | #/TableType: X is not a valid enum value
+            "MultiRegionConsistency": "X", "Replicas": [{"Region": "us-east-1"}] | #/MultiRegionConsistency: X is not a valid enum value
+            "GlobalTableWitnesses": [], "Replicas": [{"Region": "us-east-1"}] | #/GlobalTableWitnesses: expected minimum item count: 1, found: 0
+            "GlobalTableWitnesses": [{"Region": "us-east-2"}, {"Region": "us-west-2"}], "Replicas": [{"Region": "us-east-1"}] | #/GlobalTableWitnesses: expected maximum item count: 1, found: 2
+            "GlobalTableWitnesses": [{"Region": "us-east-2"}], "Replicas": [{"Region": "us-east-1"}, {"Region": "us-west-2"}] | MultiRegionConsistency must be set as STRONG
+            "MultiRegionConsistency": "STRONG", "Replicas": [{"Region": "us-east-1"}, {"Region": "us-west-2"}] | Unsupported replica count
             """)
-    void anInvalidTableTypeOrProtectionLeavesNoTable(String properties, String reason) {
+    void anInvalidGlobalTableSettingLeavesNoTable(String properties, String reason) {
         String tableName = stack.name();
         DynamoDbClient ddb = stack.client(DynamoDbClient.builder());
 
@@ -312,6 +318,69 @@ class CloudFormationDynamoDbGlobalTableIntegrationTest {
 
         assertThat(CfnStackWaits.failedResourceReason(tableName), containsString(reason));
         assertThrows(ResourceNotFoundException.class, () -> ddb.describeTable(r -> r.tableName(tableName)));
+    }
+
+    @Test
+    void stronglyConsistentGlobalTableChangesAsAWholeAndRollsBack() {
+        String tableName = stack.name();
+        String oneReplica = """
+                "Replicas": [{"Region": "us-east-1"}]
+                """;
+        String withWitness = """
+                "MultiRegionConsistency": "STRONG",
+                "GlobalTableWitnesses": [{"Region": "us-west-2"}],
+                "Replicas": [{"Region": "us-east-1"}, {"Region": "us-east-2"}]
+                """;
+        String failingResource = CfnStackWaits.failingResourceAfter("Orders");
+        DynamoDbClient ddb = stack.client(DynamoDbClient.builder());
+        stack.create(globalTableTemplate(tableName, oneReplica, ""));
+
+        stack.update(globalTableTemplate(tableName, withWitness, failingResource), "UPDATE_ROLLBACK_COMPLETE");
+        assertRegional(ddb, tableName);
+
+        stack.update(globalTableTemplate(tableName, withWitness, ""), "UPDATE_COMPLETE");
+        assertStrongWithWitness(ddb, tableName);
+
+        stack.update(globalTableTemplate(tableName, """
+                "MultiRegionConsistency": "STRONG",
+                "Replicas": [{"Region": "us-east-1"}, {"Region": "us-east-2"}, {"Region": "us-west-2"}]
+                """, ""), "UPDATE_ROLLBACK_COMPLETE");
+        assertStrongWithWitness(ddb, tableName);
+
+        stack.update(globalTableTemplate(tableName, """
+                "Replicas": [{"Region": "us-east-1"}, {"Region": "us-east-2"}]
+                """, ""), "UPDATE_ROLLBACK_COMPLETE");
+        assertStrongWithWitness(ddb, tableName);
+
+        stack.update(globalTableTemplate(tableName, oneReplica, failingResource), "UPDATE_ROLLBACK_COMPLETE");
+        assertStrongWithWitness(ddb, tableName);
+
+        stack.update(globalTableTemplate(tableName, oneReplica, ""), "UPDATE_COMPLETE");
+        assertRegional(ddb, tableName);
+    }
+
+    @Test
+    void stronglyConsistentGlobalTableTakesThreeReplicasWithoutAWitness() {
+        String tableName = stack.name();
+        DynamoDbClient ddb = stack.client(DynamoDbClient.builder());
+
+        stack.create(globalTableTemplate(tableName, """
+                "MultiRegionConsistency": "STRONG",
+                "Replicas": [{"Region": "us-east-1"}, {"Region": "us-east-2"}, {"Region": "us-west-2"}]
+                """, ""));
+
+        TableDescription table = ddb.describeTable(r -> r.tableName(tableName)).table();
+        assertEquals(MultiRegionConsistency.STRONG, table.multiRegionConsistency());
+        assertEquals(3, table.replicas().size());
+        assertFalse(table.hasGlobalTableWitnesses());
+    }
+
+    private static void assertStrongWithWitness(DynamoDbClient ddb, String tableName) {
+        TableDescription table = ddb.describeTable(r -> r.tableName(tableName)).table();
+        assertEquals(MultiRegionConsistency.STRONG, table.multiRegionConsistency());
+        assertEquals(Set.of("us-east-1", "us-east-2"),
+                table.replicas().stream().map(ReplicaDescription::regionName).collect(Collectors.toSet()));
+        assertEquals("us-west-2", table.globalTableWitnesses().getFirst().regionName());
     }
 
     private static String twoReplicas(String localProtection) {
