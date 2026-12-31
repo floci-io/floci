@@ -1912,6 +1912,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
+     * Marks the request account's role {@code roleName} as one IAM Identity Center made, as
+     * {@link #createIdentityCenterRole} marks the roles it makes now, when it has the path and name
+     * {@link IdentityCenterRoles#madeWith} gives them. For a role Identity Center made before roles carried the mark,
+     * which a provisioning record names; any other role is left as it is.
+     *
+     * @return whether the role was marked
+     */
+    public boolean markIdentityCenterRole(String roleName) {
+        IdentityCenterRoles.Reserved reserved = IdentityCenterRoles.madeWith();
+        synchronized (resourceNameLock) {
+            IamRole role = roles.get(roleName).orElse(null);
+            if (role == null || role.isIdentityCenterRole() || !roleName.startsWith(reserved.namePrefix())
+                    || role.getPath() == null || !role.getPath().startsWith(reserved.path())) {
+                return false;
+            }
+            role.setIdentityCenterRole(true);
+            roles.put(roleName, role);
+            return true;
+        }
+    }
+
+    /**
      * One dependency is named at a time, and which one comes first is part of what AWS was
      * recorded answering: a role both held by an instance profile and carrying attached policies
      * is refused for the profile. Attached policies ahead of inline ones is the order

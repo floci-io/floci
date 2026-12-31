@@ -1563,6 +1563,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_sts_oidc_claim_keys.py \
 	tools/aws/sources/iam-shared-oidc-providers.json tools/aws/fetch_iam_shared_oidc_providers.py \
 	tools/aws/test_fetch_iam_shared_oidc_providers.py \
+	tools/aws/sources/cognito-guest-session-policy.json tools/aws/fetch_cognito_guest_session_policy.py \
+	tools/aws/test_fetch_cognito_guest_session_policy.py \
 	tools/aws/sources/sts-web-identity-session-claims.json tools/aws/fetch_sts_web_identity_session_claims.py \
 	tools/aws/test_fetch_sts_web_identity_session_claims.py \
 	tools/aws/sources/secretsmanager-required-permissions.json tools/aws/fetch_secretsmanager_required_permissions.py \

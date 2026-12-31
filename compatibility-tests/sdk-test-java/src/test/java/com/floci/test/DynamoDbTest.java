@@ -1,6 +1,7 @@
 package com.floci.test;
 
 import org.junit.jupiter.api.*;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
@@ -287,7 +288,9 @@ class DynamoDbTest {
     @Test
     @Order(12)
     void updateTableReplicaLifecycle() {
-        String replicaRegion = "us-west-2";
+        String replicaRegion = TestFixtures.otherRegionInPartition().map(Region::id).orElse(null);
+        Assumptions.assumeTrue(replicaRegion != null,
+                () -> "no second region in partition " + TestFixtures.partition() + " to put a replica in");
 
         UpdateTableResponse added = ddb.updateTable(UpdateTableRequest.builder()
                 .tableName(TABLE_NAME)
@@ -503,6 +506,9 @@ class DynamoDbTest {
     @Test
     @Order(21)
     void stronglyConsistentGlobalTable() {
+        // DynamoDB serves strong consistency in a fixed set of commercial Regions only.
+        Assumptions.assumeTrue("aws".equals(TestFixtures.partition()),
+                () -> "no strongly consistent global tables in partition " + TestFixtures.partition());
         String replicaRegion = "us-east-2";
         String witnessRegion = "us-west-2";
         ddb.createTable(CreateTableRequest.builder()
