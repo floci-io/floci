@@ -192,6 +192,7 @@
       "QueryMetrics": "cloudwatch:GetMetricData"
     },
     "connect": {
+      "SearchTaskTemplates": "connect:GetTaskTemplate",
       "UpdateUserConfig": "connect:UpdateUserPhoneConfig"
     },
     "deadline": {
@@ -11845,6 +11846,94 @@
       "vstoken.actions.githubusercontent.com:sub"
     ]
   },
+  "guestSessionPolicy": {
+    "defaultRegions": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": [
+            "cloudwatch:*",
+            "logs:*",
+            "dynamodb:*",
+            "kinesis:*",
+            "mobileanalytics:*",
+            "s3:*",
+            "ses:*",
+            "sns:*",
+            "sqs:*",
+            "lambda:*",
+            "machinelearning:*",
+            "execute-api:*",
+            "iot:*",
+            "gamelift:*",
+            "cognito-identity:*",
+            "cognito-idp:*",
+            "lex:*",
+            "polly:*",
+            "comprehend:*",
+            "translate:*",
+            "transcribe:*",
+            "rekognition:*",
+            "mobiletargeting:*",
+            "firehose:*",
+            "appsync:*",
+            "personalize:*",
+            "sagemaker:InvokeEndpoint",
+            "cognito-sync:*",
+            "codewhisperer:*",
+            "textract:DetectDocumentText",
+            "textract:AnalyzeDocument",
+            "sdb:*"
+          ],
+          "Resource": [
+            "*"
+          ]
+        }
+      ]
+    },
+    "otherRegions": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": [
+            "cloudwatch:*",
+            "logs:*",
+            "dynamodb:*",
+            "kinesis:*",
+            "mobileanalytics:*",
+            "s3:*",
+            "ses:*",
+            "sns:*",
+            "sqs:*",
+            "lambda:*",
+            "machinelearning:*",
+            "execute-api:*",
+            "iot:*",
+            "gamelift:*",
+            "cognito-identity:*",
+            "cognito-idp:*",
+            "lex:*",
+            "polly:*",
+            "comprehend:*",
+            "translate:*",
+            "transcribe:*",
+            "rekognition:*",
+            "mobiletargeting:*",
+            "firehose:*",
+            "appsync:*",
+            "personalize:*",
+            "sagemaker:InvokeEndpoint"
+          ],
+          "Resource": [
+            "*"
+          ]
+        }
+      ]
+    },
+    "managedPolicy": "AmazonCognitoUnAuthedIdentitiesSessionPolicy"
+  },
   "webIdentitySession": {
     "name": {
       "claim": "https://aws.amazon.com/role_session_name",
@@ -12670,6 +12759,9 @@
     "workspaces": {
       "account": "workspaces:AllowVendedLogDeliveryForResource",
       "workspaceimage": "workspaces:AllowVendedLogDeliveryForResource"
+    },
+    "workspaces-instances": {
+      "WorkspaceInstanceId": "workspaces-instances:ModifyWorkspaceInstance"
     }
   },
   "authTokens": {

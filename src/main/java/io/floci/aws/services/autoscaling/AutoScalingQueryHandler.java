@@ -783,11 +783,7 @@ public class AutoScalingQueryHandler {
         List<String> instanceIds = indexedMembers(p, "InstanceIds");
         boolean protectedFromScaleIn = requiredBoolParam(p, "ProtectedFromScaleIn");
         service.setInstanceProtection(region, groupName, instanceIds, protectedFromScaleIn);
-        return ok(new XmlBuilder()
-                .start("SetInstanceProtectionResponse", NS)
-                .raw(AwsQueryResponse.responseMetadata())
-                .end("SetInstanceProtectionResponse")
-                .build());
+        return ok(AwsQueryResponse.envelopeEmptyResult("SetInstanceProtection", NS));
     }
 
     private Response handleSetInstanceHealth(MultivaluedMap<String, String> p, String region) {

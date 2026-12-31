@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.lambdaweb.LambdaWebClient;
 import software.amazon.awssdk.services.lambdaweb.model.AccessDeniedException;
@@ -49,7 +50,7 @@ class LambdaWebTest {
             + "\"Principal\":{\"Service\":\"lambda.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}";
     private static final String LAMBDA_READ = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
             + "\"Principal\":{\"Service\":\"lambda.amazonaws.com\"},"
-            + "\"Action\":[\"s3:GetObject\",\"s3:GetObjectVersion\"],\"Resource\":\"arn:aws:s3:::%s/*\"}]}";
+            + "\"Action\":[\"s3:GetObject\",\"s3:GetObjectVersion\"],\"Resource\":\"arn:%s:s3:::%s/*\"}]}";
     private static LambdaWebClient lambdaWeb;
     private static IamClient iam;
     private static String roleName;
@@ -73,7 +74,7 @@ class LambdaWebTest {
         // AWS takes code only from a versioned bucket that lets Lambda read it.
         s3.putBucketVersioning(r -> r.bucket(bucket)
                 .versioningConfiguration(v -> v.status(BucketVersioningStatus.ENABLED)));
-        s3.putBucketPolicy(r -> r.bucket(bucket).policy(LAMBDA_READ.formatted(bucket)));
+        s3.putBucketPolicy(r -> r.bucket(bucket).policy(LAMBDA_READ.formatted(TestFixtures.partition(), bucket)));
         codeVersion = s3.putObject(r -> r.bucket(bucket).key("app.zip"),
                 RequestBody.fromBytes(LambdaUtils.minimalZip())).versionId();
     }
@@ -156,11 +157,12 @@ class LambdaWebTest {
                 .extracting(f -> f.functionName()).contains(FUNCTION_NAME);
         assertThat(lambdaWeb.getWebAccountSettings(r -> {}).accountQuotas().maxEndpointsPerFunction()).isEqualTo(10);
 
-        String otherRegion = "eu-west-1".equals(TestFixtures.region().id()) ? "us-west-2" : "eu-west-1";
-        String foreignRegion = functionArn.replace(":" + TestFixtures.region().id() + ":", ":" + otherRegion + ":");
-        assertThatThrownBy(() -> lambdaWeb.getWebFunction(r -> r.functionName(foreignRegion)))
-                .isInstanceOf(ValidationException.class)
-                .hasMessageContaining("The operation is only allowed in the function's home region " + otherRegion + ".");
+        TestFixtures.otherRegionInPartition().map(Region::id).ifPresent(otherRegion -> {
+            String foreignRegion = functionArn.replace(":" + TestFixtures.region().id() + ":", ":" + otherRegion + ":");
+            assertThatThrownBy(() -> lambdaWeb.getWebFunction(r -> r.functionName(foreignRegion)))
+                    .isInstanceOf(ValidationException.class)
+                    .hasMessageContaining("The operation is only allowed in the function's home region " + otherRegion + ".");
+        });
         assertThatThrownBy(() -> lambdaWeb.getWebFunction(r -> r.functionName("sdk-test-no-such-web-fn")))
                 .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessageContaining("does not exist.");
@@ -245,7 +247,7 @@ class LambdaWebTest {
                 .functionName(FUNCTION_NAME)
                 .buildConfig(buildConfig())
                 .serviceConfig(ServiceConfig.builder()
-                        .executionRoleArn("arn:aws:iam::111122223333:role/" + roleName).build())))
+                        .executionRoleArn(TestFixtures.globalArn("iam", "111122223333", "role/" + roleName)).build())))
                 .isInstanceOfSatisfying(AccessDeniedException.class, e -> assertThat(e.statusCode()).isEqualTo(403))
                 .hasMessageContaining("Cross-account pass role is not allowed.");
     }

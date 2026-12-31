@@ -25,12 +25,14 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 
 @ApplicationScoped
 class RedshiftDataResourceResolver {
 
+    private static final int MAX_POSTGRES_IDENTIFIER_BYTES = 63;
     private static final Logger LOG = Logger.getLogger(RedshiftDataResourceResolver.class);
 
     private final RedshiftService redshiftService;
@@ -90,7 +92,16 @@ class RedshiftDataResourceResolver {
      * the IAM identity, that is the identity it is derived from.
      */
     DatabaseTarget resolve(JsonNode request, String region, String principal) {
-        String database = requiredText(request, "Database");
+        String database = text(request, "Database");
+        if (database == null || database.isEmpty()) {
+            throw validation("Database is required.");
+        }
+        if (database.indexOf('\0') >= 0) {
+            throw validation("Database cannot contain a null character.");
+        }
+        if (!StandardCharsets.UTF_8.newEncoder().canEncode(database)) {
+            throw validation("Database must be valid UTF-8.");
+        }
         boolean needsProxy = needsProxy(request);
         if (hasText(request, "WorkgroupName")) {
             return resolveWorkgroup(request, region, database, needsProxy, principal);
@@ -114,15 +125,20 @@ class RedshiftDataResourceResolver {
         }
         RedshiftServerlessService.WorkgroupTarget workgroup =
                 serverlessService.getWorkgroupTarget(JsonNodes.asText(request.get("WorkgroupName")), region);
+        // CreateNamespace accepts an initial dbName up to 127 characters. Preserve its
+        // exact name, but reject overlong alternate names so PostgreSQL cannot truncate
+        // them to a different database.
+        if (!database.equals(workgroup.database())
+                && database.getBytes(StandardCharsets.UTF_8).length > MAX_POSTGRES_IDENTIFIER_BYTES) {
+            throw validation("Database cannot exceed 63 UTF-8 bytes.");
+        }
         String accountId = AwsArnUtils.parse(workgroup.arn()).accountId();
         String backendKey = accountId + ":" + RedshiftServerlessRuntime.backendId(region, workgroup.workgroupName());
         SpectrumSession spectrum = new SpectrumSession(accountId,
                 backendKey, database,
                 workgroup.iamRoleArns(), false, workgroup.arn(), null);
-        if (!database.equals(workgroup.database())) {
-            throw validation("Database " + database + " does not exist in workgroup " + workgroup.workgroupName()
-                    + "; the only database is " + workgroup.database() + ".");
-        }
+        // The namespace's configured database is only its initial database. PostgreSQL
+        // validates the requested database when the connection opens.
         int proxyPort = workgroup.endpoint() != null ? workgroup.endpoint().getPort() : 0;
         boolean hasProxy = needsProxy && proxyPort > 0;
         String host = hasProxy ? "127.0.0.1" : workgroup.host();

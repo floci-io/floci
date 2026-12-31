@@ -1,5 +1,6 @@
 package io.floci.aws.services.ssoadmin;
 
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
@@ -17,6 +18,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /** IAM writes for a permission set run in the target account, not the administering account. */
@@ -102,9 +104,12 @@ public class SsoPermissionSetRoleProvisioner {
      * Center made, so the role of that name marked as Identity Center's is the one it made, or none.
      */
     private IamRole findRole(PermissionSetProvisioning provisioning) {
-        String resource = AwsArnUtils.parse(provisioning.roleArn()).resource();
-        String roleName = resource.substring(resource.lastIndexOf('/') + 1);
-        return iam.findRole(provisioning.accountId(), roleName).filter(IamRole::isIdentityCenterRole).orElse(null);
+        return roleName(provisioning).flatMap(name -> iam.findRole(provisioning.accountId(), name))
+                .filter(IamRole::isIdentityCenterRole).orElse(null);
+    }
+
+    private static Optional<String> roleName(PermissionSetProvisioning provisioning) {
+        return AwsArnShapes.roleName(AwsArnUtils.parse(provisioning.roleArn()));
     }
 
     public IamRole forPortal(PermissionSetProvisioning provisioning, String region) {
@@ -116,6 +121,29 @@ public class SsoPermissionSetRoleProvisioner {
             throw new AwsException("ResourceNotFoundException", "The provisioned IAM role no longer exists.", 404);
         }
         return role;
+    }
+
+    /**
+     * Marks the role {@code provisioning} names as Identity Center's when it was stored before roles carried the mark:
+     * the role of the record's ARN, and of its role ID when the record still holds one. A record stored then held the
+     * ID too, as the provisioner told its role by both, but a build that no longer read it wrote the record back
+     * without it whenever it saved the store, so a record without one is taken by its ARN alone. A role the account
+     * made in the provisioning's role's place, on the same path with the same name, is told apart only while the ID
+     * is there. Without the mark the portal finds no role for the assignment and a later provisioning makes another.
+     *
+     * @return whether the role was marked
+     */
+    public boolean markLegacyRole(PermissionSetProvisioning provisioning, String region) {
+        if (provisioning.roleArn() == null) {
+            return false;
+        }
+        return roleName(provisioning).map(roleName -> RequestScopes.callAs(provisioning.accountId(), region,
+                () -> iam.findRole(provisioning.accountId(), roleName)
+                        .filter(role -> provisioning.roleArn().equals(role.getArn())
+                                && (provisioning.roleId() == null || provisioning.roleId().equals(role.getRoleId())))
+                        .map(role -> iam.markIdentityCenterRole(roleName))
+                        .orElse(false)))
+                .orElse(false);
     }
 
     public void remove(PermissionSetProvisioning provisioning, String region) {

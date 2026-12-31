@@ -5,6 +5,7 @@ import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
+import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -122,6 +123,10 @@ public class RdsStoredResourceArns implements StoredResourceArns {
             });
             return members;
         }
+        if (AwsArnUtils.isArnFor(arn, "rds", "cluster-snapshot")) {
+            rds.storedClusterSnapshot(arn).ifPresent(snapshot -> putClusterSnapshotMembers(members, snapshot));
+            return members;
+        }
         if (AwsArnUtils.isArnFor(arn, "rds", "auto-backup")) {
             rds.storedBackupInstance(arn).ifPresent(instance -> {
                 put(members, "DBInstanceClass", instance.getDbInstanceClass());
@@ -143,6 +148,23 @@ public class RdsStoredResourceArns implements StoredResourceArns {
         }
         rds.storedInstance(arn).ifPresent(instance -> putInstanceMembers(members, instance));
         return members;
+    }
+
+    /**
+     * Puts in {@code members} what a DB cluster snapshot holds of a Multi-AZ DB cluster, as a DB instance restored from
+     * it takes it ({@link RdsService#restoreDbInstanceFromDbClusterSnapshot}): the class of the cluster's instances,
+     * which AWS's emulator keeps as "the class a DB instance restored from this snapshot is provisioned with when the
+     * request names none", and the Engine and AllocatedStorage DescribeDBClusterSnapshots reports. The restore takes
+     * no Provisioned IOPS from it, so on a storage type carrying them the instance's IOPS are not the snapshot's to
+     * tell: Iops is recorded with no value.
+     */
+    private static void putClusterSnapshotMembers(Map<String, List<String>> members, DbClusterSnapshot snapshot) {
+        put(members, "DBInstanceClass", snapshot.getDbClusterInstanceClass());
+        put(members, "Engine", snapshot.getEngineIdentifier());
+        if (DbInstanceSettings.carriesIops(snapshot.getStorageType())) {
+            members.put("Iops", List.of());
+        }
+        put(members, "AllocatedStorage", String.valueOf(snapshot.getAllocatedStorage()));
     }
 
     /** Puts in {@code members} what DescribeDBInstances reports of {@code instance}, by member. */

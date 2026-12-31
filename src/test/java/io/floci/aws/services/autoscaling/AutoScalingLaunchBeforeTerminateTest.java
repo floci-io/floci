@@ -188,6 +188,42 @@ class AutoScalingLaunchBeforeTerminateTest {
     }
 
     @Test
+    void aCancellationEndsWhenTheReplacementInFlightFailsToLaunch() {
+        InstanceRefresh refresh = startRefresh();
+        reconciler.reconcile(group);
+        service.cancelInstanceRefresh(REGION, GROUP, true);
+        assertEquals("Cancelling", refresh.getStatus());
+
+        instances.get("i-1").setState(InstanceState.terminated());
+        reconciler.reconcile(group);
+
+        assertEquals(List.of("i-a", "i-b"), memberIds());
+        assertEquals("Cancelled", refresh.getStatus());
+        assertEquals(2, service.startInstanceRefresh(REGION, GROUP, new InstanceRefresh()).getReplacements().size());
+    }
+
+    @Test
+    void aCancellationWaitsForTheTerminationInFlightOnceTheReplacementHasGone() {
+        group.getInstances().removeLast();
+        group.setDesiredCapacity(1);
+        InstanceRefresh refresh = startRefresh();
+        reconciler.reconcile(group);
+        finishLaunches();
+        refuseTerminations = true;
+        reconciler.reconcile(group);
+        service.cancelInstanceRefresh(REGION, GROUP, true);
+        stopped.add("i-1");
+        reconciler.reconcile(group);
+        assertEquals(List.of("i-a"), memberIds());
+        assertEquals("Cancelling", refresh.getStatus());
+
+        refuseTerminations = false;
+        reconciler.reconcile(group);
+        assertEquals("terminated", instances.get("i-a").getState().getName());
+        assertEquals("Cancelled", refresh.getStatus());
+    }
+
+    @Test
     void aRefreshStartedAfterACancellationLeavesTheInstanceBeingReplacedAlone() {
         startRefresh();
         reconciler.reconcile(group);
