@@ -191,7 +191,7 @@ public class ResourceGroupsTaggingJsonHandler {
             tag.cloudFormationResourceTypes().forEach(item.putArray("CloudFormationResourceTypes")::add);
             tag.reportingTagKeys().forEach(item.putArray("ReportingTagKeys")::add);
         }
-        putGiven(response, "NextToken", page.nextToken());
+        JsonNodes.putIfPresent(response, "NextToken", page.nextToken());
         return Response.ok(response).build();
     }
 
@@ -204,13 +204,13 @@ public class ResourceGroupsTaggingJsonHandler {
         ArrayNode list = response.putArray("SummaryList");
         for (ComplianceSummary summary : page.items()) {
             ObjectNode item = list.addObject().put("LastUpdated", summary.lastUpdated());
-            putGiven(item, "TargetId", summary.targetId());
-            putGiven(item, "TargetIdType", summary.targetIdType());
-            putGiven(item, "Region", summary.region());
-            putGiven(item, "ResourceType", summary.resourceType());
+            JsonNodes.putIfPresent(item, "TargetId", summary.targetId());
+            JsonNodes.putIfPresent(item, "TargetIdType", summary.targetIdType());
+            JsonNodes.putIfPresent(item, "Region", summary.region());
+            JsonNodes.putIfPresent(item, "ResourceType", summary.resourceType());
             item.put("NonCompliantResources", summary.nonCompliantResources());
         }
-        putGiven(response, "PaginationToken", page.nextToken());
+        JsonNodes.putIfPresent(response, "PaginationToken", page.nextToken());
         return Response.ok(response).build();
     }
 
@@ -234,12 +234,6 @@ public class ResourceGroupsTaggingJsonHandler {
     }
 
     // ─── Helpers ───────────────────────────────────────────────────────────────
-
-    private static void putGiven(ObjectNode node, String member, String value) {
-        if (value != null) {
-            node.put(member, value);
-        }
-    }
 
     private ObjectNode complianceDetails(TagCompliance compliance) {
         ObjectNode details = objectMapper.createObjectNode();

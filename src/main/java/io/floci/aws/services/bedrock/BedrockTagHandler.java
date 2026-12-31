@@ -9,7 +9,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Lets Resource Groups Tagging API writes reach a guardrail's own tags (#6235).
+ * The tags of a guardrail, an application inference profile or a batch inference job, which Bedrock's own tag
+ * operations and Resource Groups Tagging API writes (#6235) both reach here.
  *
  * <p>A separate {@link TaggingApiOnly} bean because Bedrock tags through its own
  * {@code TagResource} action: a default-qualified handler would also serve guardrails on
@@ -20,10 +21,12 @@ import java.util.Map;
 public class BedrockTagHandler implements TagHandler {
 
     private final BedrockService bedrockService;
+    private final ModelInvocationJobStore jobs;
 
     @Inject
-    public BedrockTagHandler(BedrockService bedrockService) {
+    public BedrockTagHandler(BedrockService bedrockService, ModelInvocationJobStore jobs) {
         this.bedrockService = bedrockService;
+        this.jobs = jobs;
     }
 
     @Override
@@ -33,16 +36,24 @@ public class BedrockTagHandler implements TagHandler {
 
     @Override
     public Map<String, String> listTags(String region, String arn) {
-        return bedrockService.listTags(arn, region);
+        return ModelInvocationJobStore.isJobArn(arn) ? jobs.tags(arn, region) : bedrockService.listTags(arn, region);
     }
 
     @Override
     public void tagResource(String region, String arn, Map<String, String> tags) {
-        bedrockService.tagResource(arn, tags, region);
+        if (ModelInvocationJobStore.isJobArn(arn)) {
+            jobs.tag(arn, tags, region);
+        } else {
+            bedrockService.tagResource(arn, tags, region);
+        }
     }
 
     @Override
     public void untagResource(String region, String arn, List<String> tagKeys) {
-        bedrockService.untagResource(arn, tagKeys, region);
+        if (ModelInvocationJobStore.isJobArn(arn)) {
+            jobs.untag(arn, tagKeys, region);
+        } else {
+            bedrockService.untagResource(arn, tagKeys, region);
+        }
     }
 }

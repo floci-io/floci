@@ -3,6 +3,7 @@ package io.floci.aws.services.bedrock;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.core.storage.InMemoryStorage;
@@ -92,7 +93,9 @@ class BedrockApplicationInferenceProfileServiceTest {
 
     @Test
     void iamReadsTheModelsAProfileListsFromItsRecordAsGetInferenceProfileAnswersIt() {
-        BedrockStoredResourceArns stored = new BedrockStoredResourceArns(service, new RegionResolver(REGION, ACCOUNT));
+        BedrockStoredResourceArns stored = new BedrockStoredResourceArns(service,
+                new ModelInvocationJobStore(AccountAwareStorageBackend.inMemory(ACCOUNT),
+                        new RegionResolver(REGION, ACCOUNT)), new RegionResolver(REGION, ACCOUNT));
         String profile = "arn:aws:bedrock:us-east-1:" + ACCOUNT + ":inference-profile/us.amazon.nova-micro-v1:0";
 
         assertEquals(Map.of("models.modelArn", List.of(MODEL_ARN,
