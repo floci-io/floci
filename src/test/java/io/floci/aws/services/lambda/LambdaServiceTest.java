@@ -861,6 +861,21 @@ class LambdaServiceTest {
     }
 
     @Test
+    void createImageFunctionReadsAnImageWithNoTagAsLatest() {
+        ecr = mock(EcrService.class);
+        when(ecr.describeImages(anyString(), anyList(), anyString(), anyString())).thenAnswer(inv -> {
+            ImageIdentifier id = ((List<ImageIdentifier>) inv.getArgument(1)).getFirst();
+            if (!"latest".equals(id.getImageTag())) {
+                throw new AwsException("ImageNotFoundException", "no such image", 400);
+            }
+            return new DescribeImagesResult(List.of(), List.of());
+        });
+        service = newService(ecr);
+        service.createFunction(REGION, imageRequest("img-tagless", ECR_HOST + "app"));
+        assertEquals(ECR_HOST + "app", service.getFunction(REGION, "img-tagless").getImageUri());
+    }
+
+    @Test
     void updateFunctionCodeDryRunRefusesAMissingImageToo() {
         ecrHoldingAppV1();
         service.createFunction(REGION, imageRequest("img-dry", ECR_HOST + "app:v1"));

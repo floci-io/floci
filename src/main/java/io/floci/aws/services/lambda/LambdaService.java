@@ -1158,12 +1158,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     /**
-     * Refuses an image function's source image the way AWS does: an image of another Region's registry is "not
+     * Judges an image function's source image the way AWS does: an image of another Region's registry is "not
      * valid", and one Floci's ECR holds nothing for (no repository, or no such tag or digest) "does not exist".
      * An image outside ECR, in another account's registry, built on the Docker daemon, or that Floci's ECR
-     * cannot be asked about (disabled, or no Docker) shows nothing and is let through.
+     * cannot be asked about (disabled, or no Docker) shows nothing and is let through. Returns the refusal to
+     * throw, or null; UpdateFunctionCode asks before its lock and throws it inside.
      */
-    /** The refusal to throw, or null; lets UpdateFunctionCode ask before its lock. */
     private AwsException checkSourceImage(String region, String imageUri) {
         Optional<EcrRegistryManager.EcrImage> image = EcrRegistryManager.ecrImage(imageUri);
         if (image.isEmpty()) {
