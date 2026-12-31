@@ -116,6 +116,11 @@ class Route53HostedZonesPaginationIntegrationTest {
         }
     }
 
+    @Test
+    void listHostedZonesWithANonPositiveMaxItemsIsInvalidInput() {
+        Route53PaginationTestSupport.assertNonPositiveMaxItemsIsInvalidInput("/2013-04-01/hostedzone");
+    }
+
     private String createZone(String name) {
         return Route53HostedZoneTestSupport.createZone(name, "pagination-" + name + "-" + System.nanoTime());
     }

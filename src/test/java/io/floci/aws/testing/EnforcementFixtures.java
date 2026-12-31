@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -735,6 +736,11 @@ public final class EnforcementFixtures {
         ObjectNode statement = JsonNodeFactory.instance.objectNode().put("Effect", effect);
         actions.forEach(statement.putArray("Action")::add);
         return statement.put("Resource", resource).toPrettyString();
+    }
+
+    /** {@code action} as its service's refusal writes it: SQS in lower case, SNS with its namespace in upper case. */
+    public static String written(String action) {
+        return action.startsWith("sqs:") ? action.toLowerCase(Locale.ROOT) : action.replace("sns:", "SNS:");
     }
 
     private static RequestSpecification s3(int port, String authorization) {

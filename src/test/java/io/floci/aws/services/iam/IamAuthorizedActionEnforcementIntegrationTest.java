@@ -87,7 +87,7 @@ class IamAuthorizedActionEnforcementIntegrationTest {
                 "SendMessageBatchRequestEntry.1.Id", "one",
                 "SendMessageBatchRequestEntry.1.MessageBody", "hello"))
                 .statusCode(403)
-                .body(containsString("sqs:SendMessage"));
+                .body(containsString("sqs:sendmessage"));
     }
 
     @Test
@@ -110,7 +110,7 @@ class IamAuthorizedActionEnforcementIntegrationTest {
                 .statusCode(403)
                 .body("ErrorResponse.Error.Code", equalTo("AuthorizationError"))
                 .body("ErrorResponse.Error.Type", equalTo("Sender"))
-                .body(containsString("sns:Publish"));
+                .body(containsString("SNS:Publish"));
     }
 
     @Test

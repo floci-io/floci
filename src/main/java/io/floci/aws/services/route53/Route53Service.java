@@ -48,6 +48,8 @@ import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 @ApplicationScoped
 public class Route53Service implements Resettable, RequestConditionSpelling {
 
@@ -1468,10 +1470,6 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         return normalizeRecordName(a.getName()).equals(normalizeRecordName(b.getName()))
                 && a.getType().equals(b.getType())
                 && Objects.equals(blankToNull(a.getSetIdentifier()), blankToNull(b.getSetIdentifier()));
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     /**

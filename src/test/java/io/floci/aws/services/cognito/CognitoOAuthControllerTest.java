@@ -604,7 +604,7 @@ class CognitoOAuthControllerTest {
         assertEquals(200, response.getStatus());
         assertEquals(Map.of("nonce", "request-nonce"), override.getValue().idClaimsToAddOrOverride());
         assertNull(override.getValue().accessClaimsToAddOrOverride());
-        assertNull(override.getValue().groupsToOverride());
+        assertNull(override.getValue().groupOverride());
     }
 
     /**

@@ -539,6 +539,11 @@
   "AWS::EC2::VPCGatewayAttachment": [
     "VpcId"
   ],
+  "AWS::ECR::PullTimeUpdateExclusion": [
+    "PrincipalArn"
+  ],
+  "AWS::ECR::RegistryScanningConfiguration": [],
+  "AWS::ECR::ReplicationConfiguration": [],
   "AWS::ECR::Repository": [
     "RepositoryName",
     "EncryptionConfiguration",

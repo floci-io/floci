@@ -11,6 +11,7 @@ public class AsgInstance {
 
     private String instanceId;
     private String availabilityZone;
+    private String replacedBy;
     // Pending | InService | EnteringStandby | Standby | Terminating | Terminated | Detached
     private String lifecycleState;
     private String healthStatus;     // Healthy | Unhealthy
@@ -64,4 +65,8 @@ public class AsgInstance {
 
     public Instant getInServiceSince() { return inServiceSince; }
     public void setInServiceSince(Instant v) { this.inServiceSince = v; }
+
+    /** The member launched to take this one's place, which goes once that one is in service; null for most. */
+    public String getReplacedBy() { return replacedBy; }
+    public void setReplacedBy(String replacedBy) { this.replacedBy = replacedBy; }
 }

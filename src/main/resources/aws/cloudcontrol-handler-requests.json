@@ -5,7 +5,8 @@
       "tools/aws/sources/cloudcontrol-handler-calls.json",
       "src/main/resources/aws/cfn-handler-permissions.json",
       "src/main/resources/aws/iam-request-resources.json",
-      "src/main/resources/aws/request-condition-keys.json"
+      "src/main/resources/aws/request-condition-keys.json",
+      "src/main/resources/aws/iam-tag-on-create.json"
     ],
     "note": "make cloudcontrol-handler-requests-check checks the file against its sources, and cloudcontrol-handler-requests-verify the calls against AWS."
   },
@@ -29,6 +30,32 @@
           "call": "appconfig:DeleteApplication",
           "members": {
             "ApplicationId": "ApplicationId"
+          }
+        }
+      },
+      "tagging": {
+        "tag": {
+          "call": "appconfig:TagResource",
+          "members": {},
+          "arns": {
+            "ResourceArn": {
+              "type": "application",
+              "fill": {
+                "ApplicationId": "ApplicationId"
+              }
+            }
+          }
+        },
+        "untag": {
+          "call": "appconfig:UntagResource",
+          "members": {},
+          "arns": {
+            "ResourceArn": {
+              "type": "application",
+              "fill": {
+                "ApplicationId": "ApplicationId"
+              }
+            }
           }
         }
       }
@@ -59,6 +86,34 @@
             "ConfigurationProfileId": "ConfigurationProfileId"
           }
         }
+      },
+      "tagging": {
+        "tag": {
+          "call": "appconfig:TagResource",
+          "members": {},
+          "arns": {
+            "ResourceArn": {
+              "type": "configurationprofile",
+              "fill": {
+                "ApplicationId": "ApplicationId",
+                "ConfigurationProfileId": "ConfigurationProfileId"
+              }
+            }
+          }
+        },
+        "untag": {
+          "call": "appconfig:UntagResource",
+          "members": {},
+          "arns": {
+            "ResourceArn": {
+              "type": "configurationprofile",
+              "fill": {
+                "ApplicationId": "ApplicationId",
+                "ConfigurationProfileId": "ConfigurationProfileId"
+              }
+            }
+          }
+        }
       }
     },
     "AWS::AppConfig::DeploymentStrategy": {
@@ -80,6 +135,32 @@
           "call": "appconfig:DeleteDeploymentStrategy",
           "members": {
             "DeploymentStrategyId": "Id"
+          }
+        }
+      },
+      "tagging": {
+        "tag": {
+          "call": "appconfig:TagResource",
+          "members": {},
+          "arns": {
+            "ResourceArn": {
+              "type": "deploymentstrategy",
+              "fill": {
+                "DeploymentStrategyId": "Id"
+              }
+            }
+          }
+        },
+        "untag": {
+          "call": "appconfig:UntagResource",
+          "members": {},
+          "arns": {
+            "ResourceArn": {
+              "type": "deploymentstrategy",
+              "fill": {
+                "DeploymentStrategyId": "Id"
+              }
+            }
           }
         }
       }
@@ -108,6 +189,34 @@
           "members": {
             "ApplicationId": "ApplicationId",
             "EnvironmentId": "EnvironmentId"
+          }
+        }
+      },
+      "tagging": {
+        "tag": {
+          "call": "appconfig:TagResource",
+          "members": {},
+          "arns": {
+            "ResourceArn": {
+              "type": "environment",
+              "fill": {
+                "ApplicationId": "ApplicationId",
+                "EnvironmentId": "EnvironmentId"
+              }
+            }
+          }
+        },
+        "untag": {
+          "call": "appconfig:UntagResource",
+          "members": {},
+          "arns": {
+            "ResourceArn": {
+              "type": "environment",
+              "fill": {
+                "ApplicationId": "ApplicationId",
+                "EnvironmentId": "EnvironmentId"
+              }
+            }
           }
         }
       }
@@ -164,6 +273,32 @@
             "AlarmNames[]": "AlarmName"
           }
         }
+      },
+      "tagging": {
+        "tag": {
+          "call": "cloudwatch:TagResource",
+          "members": {},
+          "arns": {
+            "ResourceARN": {
+              "type": "alarm",
+              "fill": {
+                "AlarmName": "AlarmName"
+              }
+            }
+          }
+        },
+        "untag": {
+          "call": "cloudwatch:UntagResource",
+          "members": {},
+          "arns": {
+            "ResourceARN": {
+              "type": "alarm",
+              "fill": {
+                "AlarmName": "AlarmName"
+              }
+            }
+          }
+        }
       }
     },
     "AWS::DynamoDB::Table": {
@@ -190,6 +325,32 @@
           "call": "dynamodb:DeleteTable",
           "members": {
             "TableName": "TableName"
+          }
+        }
+      },
+      "tagging": {
+        "tag": {
+          "call": "dynamodb:TagResource",
+          "members": {},
+          "arns": {
+            "ResourceArn": {
+              "type": "table",
+              "fill": {
+                "TableName": "TableName"
+              }
+            }
+          }
+        },
+        "untag": {
+          "call": "dynamodb:UntagResource",
+          "members": {},
+          "arns": {
+            "ResourceArn": {
+              "type": "table",
+              "fill": {
+                "TableName": "TableName"
+              }
+            }
           }
         }
       }
@@ -268,9 +429,39 @@
             "destinationName": "DestinationName"
           }
         }
+      },
+      "tagging": {
+        "tag": {
+          "call": "logs:TagResource",
+          "members": {},
+          "arns": {
+            "resourceArn": {
+              "type": "destination",
+              "fill": {
+                "DestinationName": "DestinationName"
+              }
+            }
+          }
+        },
+        "untag": {
+          "call": "logs:UntagResource",
+          "members": {},
+          "arns": {
+            "resourceArn": {
+              "type": "destination",
+              "fill": {
+                "DestinationName": "DestinationName"
+              }
+            }
+          }
+        }
       }
     },
     "AWS::Logs::LogGroup": {
+      "account": {
+        "client": "CloudWatchLogs",
+        "status": 400
+      },
       "identifier": [
         "LogGroupName"
       ],
@@ -284,19 +475,53 @@
             "LogGroupName"
           ]
         },
-        "read": {
-          "call": "logs:DescribeLogGroups",
-          "members": {}
-        },
         "delete": {
           "call": "logs:DeleteLogGroup",
           "members": {
             "logGroupName": "LogGroupName"
           }
+        },
+        "read": {
+          "call": "logs:DescribeLogGroups",
+          "members": {}
+        },
+        "list": {
+          "call": "logs:DescribeLogGroups",
+          "members": {}
+        }
+      },
+      "tagging": {
+        "tag": {
+          "call": "logs:TagResource",
+          "members": {},
+          "arns": {
+            "resourceArn": {
+              "type": "log-group",
+              "fill": {
+                "LogGroupName": "LogGroupName"
+              }
+            }
+          }
+        },
+        "untag": {
+          "call": "logs:UntagResource",
+          "members": {},
+          "arns": {
+            "resourceArn": {
+              "type": "log-group",
+              "fill": {
+                "LogGroupName": "LogGroupName"
+              }
+            }
+          }
         }
       }
     },
     "AWS::Logs::LogStream": {
+      "account": {
+        "client": "CloudWatchLogs",
+        "status": 400
+      },
       "identifier": [
         "LogGroupName",
         "LogStreamName"
@@ -312,17 +537,23 @@
             "LogStreamName"
           ]
         },
+        "delete": {
+          "call": "logs:DeleteLogStream",
+          "members": {
+            "logGroupName": "LogGroupName",
+            "logStreamName": "LogStreamName"
+          }
+        },
         "read": {
           "call": "logs:DescribeLogStreams",
           "members": {
             "logGroupName": "LogGroupName"
           }
         },
-        "delete": {
-          "call": "logs:DeleteLogStream",
+        "list": {
+          "call": "logs:DescribeLogStreams",
           "members": {
-            "logGroupName": "LogGroupName",
-            "logStreamName": "LogStreamName"
+            "logGroupName": "LogGroupName"
           }
         }
       }
@@ -345,6 +576,32 @@
           "call": "s3:DeleteBucket",
           "members": {
             "Bucket": "BucketName"
+          }
+        }
+      },
+      "tagging": {
+        "tag": {
+          "call": "s3:TagResource",
+          "members": {},
+          "arns": {
+            "ResourceArn": {
+              "type": "bucket",
+              "fill": {
+                "BucketName": "BucketName"
+              }
+            }
+          }
+        },
+        "untag": {
+          "call": "s3:UntagResource",
+          "members": {},
+          "arns": {
+            "ResourceArn": {
+              "type": "bucket",
+              "fill": {
+                "BucketName": "BucketName"
+              }
+            }
           }
         }
       }
@@ -375,6 +632,20 @@
             "TopicArn": "TopicArn"
           }
         }
+      },
+      "tagging": {
+        "tag": {
+          "call": "sns:TagResource",
+          "members": {
+            "ResourceArn": "TopicArn"
+          }
+        },
+        "untag": {
+          "call": "sns:UntagResource",
+          "members": {
+            "ResourceArn": "TopicArn"
+          }
+        }
       }
     },
     "AWS::SQS::Queue": {
@@ -400,6 +671,20 @@
         },
         "delete": {
           "call": "sqs:DeleteQueue",
+          "members": {
+            "QueueUrl": "QueueUrl"
+          }
+        }
+      },
+      "tagging": {
+        "tag": {
+          "call": "sqs:TagQueue",
+          "members": {
+            "QueueUrl": "QueueUrl"
+          }
+        },
+        "untag": {
+          "call": "sqs:UntagQueue",
           "members": {
             "QueueUrl": "QueueUrl"
           }
@@ -457,6 +742,32 @@
             "Name": "Name"
           }
         }
+      },
+      "tagging": {
+        "tag": {
+          "call": "scheduler:TagResource",
+          "members": {},
+          "arns": {
+            "ResourceArn": {
+              "type": "schedule-group",
+              "fill": {
+                "GroupName": "Name"
+              }
+            }
+          }
+        },
+        "untag": {
+          "call": "scheduler:UntagResource",
+          "members": {},
+          "arns": {
+            "ResourceArn": {
+              "type": "schedule-group",
+              "fill": {
+                "GroupName": "Name"
+              }
+            }
+          }
+        }
       }
     },
     "AWS::SecretsManager::Secret": {
@@ -489,6 +800,20 @@
             "SecretId": "Id"
           }
         }
+      },
+      "tagging": {
+        "tag": {
+          "call": "secretsmanager:TagResource",
+          "members": {
+            "SecretId": "Id"
+          }
+        },
+        "untag": {
+          "call": "secretsmanager:UntagResource",
+          "members": {
+            "SecretId": "Id"
+          }
+        }
       }
     },
     "AWS::StepFunctions::StateMachine": {
@@ -517,6 +842,20 @@
             "stateMachineArn": "Arn"
           }
         }
+      },
+      "tagging": {
+        "tag": {
+          "call": "states:TagResource",
+          "members": {
+            "resourceArn": "Arn"
+          }
+        },
+        "untag": {
+          "call": "states:UntagResource",
+          "members": {
+            "resourceArn": "Arn"
+          }
+        }
       }
     }
   },
@@ -531,12 +870,42 @@
     "AWS::Glue::Database update": "makes several calls: glue:UpdateDatabase, glue:GetDatabase",
     "AWS::IAM::ManagedPolicy create": "makes iam:CreatePolicy, which names its resource by PolicyName",
     "AWS::IoT::JobTemplate create": "makes several calls: iot:CreateJobTemplate, iot:DescribeJobTemplate",
+    "AWS::IoT::JobTemplate tagging": "its schema says its tags are not updated",
     "AWS::IoT::Thing create": "makes several calls: iot:CreateThing, iot:DescribeThing",
     "AWS::IoT::Thing delete": "makes several calls: iot:DeleteThing, iot:DescribeThing",
     "AWS::IoT::Thing update": "makes several calls: iot:UpdateThing, iot:DescribeThing",
     "AWS::Kinesis::Stream create": "makes several calls: kinesis:CreateStream, kinesis:IncreaseStreamRetentionPeriod, kinesis:StartStreamEncryption, kinesis:AddTagsToStream",
     "AWS::Kinesis::Stream delete": "makes kinesis:DeleteStream, which names its resource by StreamARN or StreamName",
     "AWS::Kinesis::Stream update": "makes several calls: kinesis:AddTagsToStream, kinesis:RemoveTagsFromStream, kinesis:IncreaseStreamRetentionPeriod, kinesis:DecreaseStreamRetentionPeriod",
+    "AWS::Kinesis::StreamConsumer tagging": "its schema says its tags are not updated",
+    "AWS::SSM::Parameter tagging tag": "makes ssm:AddTagsToResource, which names its resource by ResourceId",
+    "AWS::SSM::Parameter tagging untag": "makes ssm:RemoveTagsFromResource, which names its resource by ResourceId",
+    "provider cloudformation_hooks.rs HookProvider": "names its resource type by no constant",
     "provider queue_policies.rs QueuePolicyProvider": "names its resource type by no constant"
+  },
+  "refusals": {
+    "downstreamFailure": "Error occurred during operation '{operation}'.",
+    "deniedCall": "Access denied for operation '{call}'.",
+    "handlerFailure": "{type_name} Handler returned status FAILED: {detail} (HandlerErrorCode: {handler_error_code}, RequestToken: {request_token})",
+    "relayed": "{reason} (Service: {service}, Status Code: {status}, Request ID: {request_id}) (SDK Attempt Count: {attempts})",
+    "deniedCallStatus": 403,
+    "relayedAttempts": 1,
+    "createCode": "AccessDenied",
+    "failedCallCode": "GeneralServiceException",
+    "readCode": "AccessDenied",
+    "listingCode": "InvalidRequest",
+    "readError": "AccessDeniedException",
+    "readStatus": 403,
+    "listingError": "InvalidRequestException",
+    "listingStatus": 400,
+    "mintedSession": true,
+    "unassumableRole": {
+      "error": "AccessDeniedException",
+      "status": 403,
+      "message": "Unable to assume role {role_ARN}: the role is either invalid or does not grant CloudFormation permission to assume it",
+      "checks": [
+        "behavioral/cloudcontrol__cloudformation__logs/check_role_arn_trusting_another_service_principal_rejected.py"
+      ]
+    }
   }
 }

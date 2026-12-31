@@ -329,6 +329,24 @@ class RedshiftBootstrapSqlTest {
         }
     }
 
+    @Test
+    void definesMedianForEachDocumentedTypeAndGrantsTheAggregateHelpersToPublic() throws IOException {
+        String sql = bootstrap();
+
+        for (String type : List.of("smallint", "integer", "bigint", "numeric", "double precision", "date",
+                "timestamp without time zone", "timestamp with time zone")) {
+            assertEquals(1, count(sql, "CREATE OR REPLACE AGGREGATE pg_catalog.median(" + type + ")"), type);
+        }
+        assertEquals(1, count(sql, "CREATE OR REPLACE AGGREGATE floci_internal.listagg(floci_internal.listagg_item)"));
+        for (String helper : List.of("listagg(floci_internal.listagg_item)", "listagg_key(anyelement)",
+                "listagg(text)", "listagg_key(time without time zone)", "ratio_to_report(double precision)",
+                "listagg_result(floci_internal.listagg_item[])", "ratio_to_report(double precision, double precision)",
+                "ratios(double precision[])", "median_middle(anyarray)",
+                "median_exact(anyarray)", "median_float(double precision[])", "median_date(date[])")) {
+            assertEquals(1, count(sql, "GRANT EXECUTE ON FUNCTION floci_internal." + helper + " TO PUBLIC;"), helper);
+        }
+    }
+
     private static String functionHeader(String sql, String signature) {
         int start = sql.indexOf("CREATE OR REPLACE FUNCTION " + signature);
         assertTrue(start >= 0, signature);

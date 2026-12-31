@@ -26,6 +26,7 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.emptyIterable;
+import static org.hamcrest.Matchers.emptyString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasKey;
@@ -649,7 +650,7 @@ class CognitoIdentityIntegrationTest {
             .body("IdentityPoolId", equalTo(identityPoolId))
             .body("IdentityPoolName", equalTo("floci integration pool renamed"))
             .body("AllowUnauthenticatedIdentities", equalTo(false))
-            .body("AllowClassicFlow", equalTo(false))
+            .body("AllowClassicFlow", nullValue())
             .body("CognitoIdentityProviders", emptyIterable())
             .body("SupportedLoginProviders.keySet()", emptyIterable())
             .body("IdentityPoolTags.keySet()", emptyIterable());
@@ -666,8 +667,8 @@ class CognitoIdentityIntegrationTest {
     @Test
     @Order(15)
     void unimplementedOperationReturnsUnknownOperation() {
-        action("GetCredentialsForIdentity")
-            .body("{\"IdentityId\": \"us-east-1:00000000-0000-0000-0000-000000000000\"}")
+        action("NoSuchOperation")
+            .body("{}")
         .when()
             .post("/")
         .then()
@@ -744,6 +745,103 @@ class CognitoIdentityIntegrationTest {
 
     @Test
     @Order(18)
+    void developerUsersAreLookedUpMergedAndUnlinked() {
+        String poolId = action("CreateIdentityPool")
+                .body("{\"IdentityPoolName\": \"links\", \"AllowUnauthenticatedIdentities\": false, "
+                        + "\"DeveloperProviderName\": \"login.floci.test\"}")
+                .when().post("/").then().statusCode(200).extract().path("IdentityPoolId");
+        try {
+            String source = developerIdentity(poolId, "source");
+            String destination = developerIdentity(poolId, "destination");
+            String pool = "{\"IdentityPoolId\": \"" + poolId + "\"";
+            action("MergeDeveloperIdentities")
+                    .body(pool + ", \"DeveloperProviderName\": \"login.floci.test\", "
+                            + "\"SourceUserIdentifier\": \"source\", \"DestinationUserIdentifier\": \"destination\"}")
+                    .when().post("/").then().statusCode(200).body("IdentityId", equalTo(source));
+            action("LookupDeveloperIdentity")
+                    .body(pool + ", \"IdentityId\": \"" + source + "\", \"MaxResults\": 10}")
+                    .when().post("/").then().statusCode(200)
+                    .body("IdentityId", equalTo(source))
+                    .body("DeveloperUserIdentifierList", equalTo(List.of("destination", "source")))
+                    .body("$", not(hasKey("NextToken")));
+            action("LookupDeveloperIdentity").body(pool + ", \"DeveloperUserIdentifier\": \"source\"}")
+                    .when().post("/").then().statusCode(400).body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo("1 validation error detected: Value '0' at 'maxResults' failed to "
+                            + "satisfy constraint: Member must have value greater than or equal to 1"));
+            action("DescribeIdentity").body("{\"IdentityId\": \"" + destination + "\"}")
+                    .when().post("/").then().statusCode(200)
+                    .body("Logins", equalTo(List.of("DISABLED", "us-east-1")));
+            action("ListIdentities").body(pool + ", \"MaxResults\": 60, \"HideDisabled\": true}")
+                    .when().post("/").then().statusCode(200).body("Identities.IdentityId", equalTo(List.of(source)));
+
+            action("UnlinkDeveloperIdentity")
+                    .body(pool + ", \"IdentityId\": \"" + source + "\", \"DeveloperProviderName\": "
+                            + "\"login.floci.test\", \"DeveloperUserIdentifier\": \"destination\"}")
+                    .when().post("/").then().statusCode(200).body(emptyString());
+            action("LookupDeveloperIdentity")
+                    .body(pool + ", \"DeveloperUserIdentifier\": \"destination\", \"MaxResults\": 1}")
+                    .when().post("/").then().statusCode(400).body("__type", equalTo("NotAuthorizedException"))
+                    .body("message", equalTo("You do not have access to this identity"));
+        } finally {
+            action("DeleteIdentityPool").body("{\"IdentityPoolId\": \"" + poolId + "\"}")
+                    .when().post("/").then().statusCode(200);
+        }
+    }
+
+    private static String developerIdentity(String poolId, String user) {
+        return action("GetOpenIdTokenForDeveloperIdentity")
+                .body("{\"IdentityPoolId\": \"" + poolId + "\", \"Logins\": {\"login.floci.test\": \"" + user
+                        + "\"}}")
+                .when().post("/").then().statusCode(200).extract().path("IdentityId");
+    }
+
+    @Test
+    @Order(19)
+    void unlinkIdentityTakesAUserPoolLoginAndQuotesNoToken() {
+        String userPoolId = userPoolAction("CreateUserPool", "{\"PoolName\": \"unlink\"}")
+                .extract().path("UserPool.Id");
+        try {
+            String clientId = userPoolAction("CreateUserPoolClient", "{\"UserPoolId\": \"" + userPoolId
+                    + "\", \"ClientName\": \"unlink\", \"ExplicitAuthFlows\": [\"ALLOW_ADMIN_USER_PASSWORD_AUTH\", "
+                    + "\"ALLOW_REFRESH_TOKEN_AUTH\"]}").extract().path("UserPoolClient.ClientId");
+            String user = "{\"UserPoolId\": \"" + userPoolId + "\", \"Username\": \"ivy\"";
+            userPoolAction("AdminCreateUser", user + ", \"MessageAction\": \"SUPPRESS\"}");
+            userPoolAction("AdminSetUserPassword", user + ", \"Password\": \"Unlink-Pw1!\", \"Permanent\": true}");
+            String idToken = userPoolAction("AdminInitiateAuth", "{\"UserPoolId\": \"" + userPoolId
+                    + "\", \"ClientId\": \"" + clientId + "\", \"AuthFlow\": \"ADMIN_USER_PASSWORD_AUTH\", "
+                    + "\"AuthParameters\": {\"USERNAME\": \"ivy\", \"PASSWORD\": \"Unlink-Pw1!\"}}")
+                    .extract().path("AuthenticationResult.IdToken");
+            String provider = "cognito-idp.us-east-1.amazonaws.com/" + userPoolId;
+            String poolId = action("CreateIdentityPool")
+                    .body("{\"IdentityPoolName\": \"unlink\", \"AllowUnauthenticatedIdentities\": false, "
+                            + "\"CognitoIdentityProviders\": [{\"ProviderName\": \"" + provider + "\", \"ClientId\": \""
+                            + clientId + "\"}]}")
+                    .when().post("/").then().statusCode(200).extract().path("IdentityPoolId");
+            String logins = "\"Logins\": {\"" + provider + "\": \"" + idToken + "\"}";
+            try {
+                String identity = action("GetId").body("{\"IdentityPoolId\": \"" + poolId + "\", " + logins + "}")
+                        .when().post("/").then().statusCode(200).extract().path("IdentityId");
+                String unlink = "{\"IdentityId\": \"" + identity + "\", \"LoginsToRemove\": [\"" + provider + "\"], ";
+                action("UnlinkIdentity").body(unlink + "\"Logins\": {\"" + provider + "\": \"\"}}")
+                        .when().post("/").then().statusCode(400).body("__type", equalTo("ValidationException"))
+                        .body("message", equalTo("1 validation error detected: Value at 'logins' failed to satisfy "
+                                + "constraint: Map value must satisfy constraint: [Member must have length less than or "
+                                + "equal to 50000, Member must have length greater than or equal to 1]"));
+                action("UnlinkIdentity").body(unlink + logins + "}")
+                        .when().post("/").then().statusCode(200).body(emptyString());
+                action("DescribeIdentity").body("{\"IdentityId\": \"" + identity + "\"}")
+                        .when().post("/").then().statusCode(200).body("Logins", equalTo(List.of("DISABLED")));
+            } finally {
+                action("DeleteIdentityPool").body("{\"IdentityPoolId\": \"" + poolId + "\"}")
+                        .when().post("/").then().statusCode(200);
+            }
+        } finally {
+            userPoolAction("DeleteUserPool", "{\"UserPoolId\": \"" + userPoolId + "\"}");
+        }
+    }
+
+    @Test
+    @Order(20)
     void deleteIdentityPool() {
         action("DeleteIdentityPool")
             .body("{\"IdentityPoolId\": \"" + identityPoolId + "\"}")
@@ -762,7 +860,7 @@ class CognitoIdentityIntegrationTest {
     }
 
     @Test
-    @Order(19)
+    @Order(21)
     void createIdentityPoolRequiresAllowUnauthenticatedIdentities() {
         action("CreateIdentityPool")
             .body("{\"IdentityPoolName\": \"missing member\"}")
@@ -776,7 +874,7 @@ class CognitoIdentityIntegrationTest {
     }
 
     @Test
-    @Order(20)
+    @Order(22)
     void tagResourceWithCrossRegionArnWritesBackToThePoolRegion() {
         String euPoolId = action("CreateIdentityPool")
             .header("Authorization", EU_WEST_1_AUTHORIZATION)
@@ -833,7 +931,7 @@ class CognitoIdentityIntegrationTest {
     }
 
     @Test
-    @Order(21)
+    @Order(23)
     void createIdentityPoolRejectsNonBooleanAllowUnauthenticatedIdentities() {
         action("CreateIdentityPool")
             .body("{\"IdentityPoolName\": \"wrong type\", \"AllowUnauthenticatedIdentities\": \"true\"}")
@@ -846,7 +944,7 @@ class CognitoIdentityIntegrationTest {
     }
 
     @Test
-    @Order(22)
+    @Order(24)
     void getIdWithAUserPoolTokenIsRefusedOnceTheUserPoolNoLongerStandsBehindIt() {
         String userPoolId = userPoolAction("CreateUserPool", "{\"PoolName\": \"get-id-users\"}")
                 .extract().path("UserPool.Id");
@@ -908,10 +1006,19 @@ class CognitoIdentityIntegrationTest {
         String forged = live.substring(0, live.lastIndexOf('.') + 1) + "Zm9yZ2Vk";
         getId(unchecked, provider, forged).statusCode(400)
                 .body("__type", equalTo("NotAuthorizedException"))
-                .body("message", equalTo("Invalid login token. Couldn't verify signed token."));
+                .body("message", equalTo("Invalid login token. Token signature invalid."));
         getId(unchecked, provider, accessTokens.get("signed-out")).statusCode(400)
                 .body("__type", equalTo("NotAuthorizedException"))
                 .body("message", equalTo("Invalid login token. Missing a required claim: aud"));
+        String identity = identities.get("signed-out");
+        action("GetOpenIdToken").body("{\"IdentityId\": \"%s\", \"Logins\": {\"%s\": \"%s\"}}"
+                        .formatted(identity, provider, live)).when().post("/").then().statusCode(200)
+                .body("IdentityId", equalTo(identity)).body("Token", matchesPattern("[\\w-]+\\.[\\w-]+\\.[\\w-]+"));
+        action("GetOpenIdToken").body("{\"IdentityId\": \"not-a-well-formed-identity-id\"}").when().post("/").then()
+                .statusCode(400).body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("1 validation error detected: Value 'not-a-well-formed-identity-id' at "
+                        + "'identityId' failed to satisfy constraint: Member must satisfy regular expression pattern: "
+                        + "[\\w-]+:[0-9a-f-]+"));
         getId(identityPool(provider, "anotherappclient", false), provider, live).statusCode(400)
                 .body("__type", equalTo("NotAuthorizedException"))
                 .body("message", equalTo("Token is not from a supported provider of this identity pool."));

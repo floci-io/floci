@@ -272,6 +272,16 @@ class PolicyValidationServiceTest {
         assertTrue(objects.get() < 2000, () -> "Created " + objects.get() + " JSON objects for one finding page");
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1001})
+    void pageSizeRangeKeepsItsValidationError(int maxResults) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.validate(mapper.createObjectNode(), maxResults, null));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("maxResults must be between 1 and 1000.", error.getMessage());
+    }
+
     private ObjectNode validate(String policy) {
         ObjectNode request = mapper.createObjectNode().put("policyDocument", policy).put("policyType", "IDENTITY_POLICY");
         return service.validate(request, null, null);

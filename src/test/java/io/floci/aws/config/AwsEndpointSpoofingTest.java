@@ -69,11 +69,30 @@ class AwsEndpointSpoofingTest {
         assertEquals(List.of(), spoofing.certificateSans(lookup(Map.of())));
         assertEquals(List.of(), spoofing.certificateSans(lookup(Map.of("floci.dns.spoof-aws-endpoints", "false"))));
         List<String> sans = spoofing.certificateSans(lookup(Map.of("floci.dns.spoof-aws-endpoints", "TRUE")));
-        assertEquals(AwsEndpointSpoofing.certificateSans(), sans);
+        assertEquals(AwsEndpointSpoofing.certificateSans(), sans.subList(0, sans.size() - 1));
+        assertEquals("api.ecr.us-east-1.amazonaws.com", sans.getLast());
         assertEquals(List.of("*.amazonaws.com", "*.s3.amazonaws.com", "*.s3-accelerate.amazonaws.com",
                 "*.s3-accelerate.dualstack.amazonaws.com"), sans.subList(0, 4));
         assertEquals(List.of(), spoofing.endpointHosts(lookup(Map.of("floci.dns.spoof-aws-endpoints", "true"))),
                 "wildcards are certificate names, not endpoint hosts");
+    }
+
+    @Test
+    void certificateSansNameTheEcrApiHostOfTheDefaultRegion() {
+        List<String> sans = new AwsEndpointSpoofing().certificateSans(lookup(Map.of(
+                "floci.dns.spoof-aws-endpoints", "true", "floci.default-region", "cn-north-1")));
+        assertEquals(List.of("api.ecr.cn-north-1.amazonaws.com.cn"),
+                sans.stream().filter(san -> san.startsWith("api.ecr.")).toList());
+    }
+
+    @Test
+    void warnsWhenTheCertificateNamesAnotherRegionsEcrApiHost() {
+        TlsHostnameContributor.ConfigLookup unset = lookup(Map.of());
+        TlsHostnameContributor.ConfigLookup set = lookup(Map.of("floci.default-region", "eu-west-1"));
+        assertTrue(AwsEndpointSpoofing.shouldWarnRegionInvisibleToTls("eu-west-1", true, unset));
+        assertFalse(AwsEndpointSpoofing.shouldWarnRegionInvisibleToTls("eu-west-1", true, set));
+        assertFalse(AwsEndpointSpoofing.shouldWarnRegionInvisibleToTls("us-east-1", true, unset));
+        assertFalse(AwsEndpointSpoofing.shouldWarnRegionInvisibleToTls("eu-west-1", false, unset));
     }
 
     @Test

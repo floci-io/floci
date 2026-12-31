@@ -1490,7 +1490,7 @@ public class ApsService implements TagHandler, StoredResourceArns {
             deleteUnstored(url, stored, storedDefinitions);
         }
         writeRuntimeConfig();
-        LOG.infov("Handed Cortex at {0} every AMP workspace's rule groups, alert manager definition and configuration",
+        LOG.infov("Handed Cortex at {0} every AMP workspace''s rule groups, alert manager definition and configuration",
                 url);
     }
 

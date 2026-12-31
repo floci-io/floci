@@ -37,6 +37,7 @@ import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
+import io.floci.aws.services.rds.model.DbInstanceAutomatedBackup;
 import io.floci.aws.services.rds.model.DbInstanceScalingChanges;
 import io.floci.aws.services.rds.model.DbInstanceSettings;
 import io.floci.aws.services.rds.model.DbInstanceStatus;
@@ -561,9 +562,18 @@ class RdsServiceTest {
     }
 
     private static PointInTimeRestoreRequest restoreLatestBackup(String target, DbInstance source) {
-        return new PointInTimeRestoreRequest(target, null, source.getDbiResourceId(), null, null, true,
+        return restoreLatest(target, null, source.getDbiResourceId());
+    }
+
+    private static PointInTimeRestoreRequest restoreLatest(String target, String identifier, String resourceId) {
+        return restoreLatest(target, identifier, resourceId, null);
+    }
+
+    private static PointInTimeRestoreRequest restoreLatest(String target, String identifier, String resourceId,
+                                                           String engine) {
+        return new PointInTimeRestoreRequest(target, identifier, resourceId, null, null, true,
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                null, null, Map.of());
+                null, null, Map.of(), null, null, engine);
     }
 
     @Test
@@ -1070,6 +1080,9 @@ class RdsServiceTest {
                 service.findStoredArn("target-group", List.of("one", "default"), "us-east-1"));
         assertEquals(Optional.of(two.getTargetGroupArn()),
                 service.findStoredArn("target-group", List.of("two", "default"), "us-east-1"));
+        assertEquals(Optional.of(one.getTargetGroupArn()),
+                service.findStoredArn("target-group", List.of("one"), "us-east-1"));
+        assertEquals(Optional.empty(), service.findStoredArn("target-group", List.of("one", "other"), "us-east-1"));
         assertEquals(Optional.empty(), service.findStoredArn("target-group", List.of("default"), "us-east-1"));
         assertEquals(Optional.empty(), service.findStoredArn("proxy", List.of("one"), "us-west-2"));
         assertEquals(Map.of("Owner", "team-a"), service.storedTags(proxy.getDbProxyArn()));
@@ -5863,6 +5876,103 @@ class RdsServiceTest {
                 List.of(instance.getDbiResourceId().toLowerCase())).isEmpty());
     }
 
+    /**
+     * A point-in-time restore carrying a blank SourceDBInstanceIdentifier names a source by it, one matching no
+     * existing instance ("Must match the identifier of an existing DB instance"): beside a SourceDbiResourceId it names
+     * two and is refused, not restored from the instance of that resource ID, and alone it names no instance.
+     */
+    @Test
+    void aBlankSourceIdentifierOfAPointInTimeRestoreNamesASource() {
+        DbInstance source = rdsService.createDbInstance("pitr-blank", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceToPointInTime(restoreLatest("restored", " ",
+                        source.getDbiResourceId()), "us-east-1")).getErrorCode());
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceToPointInTime(restoreLatest("restored", " ", null), "us-east-1"))
+                .getErrorCode());
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceToPointInTime(restoreLatest("restored", null, null), "us-east-1"))
+                .getErrorCode());
+    }
+
+    /**
+     * A DB instance named by its resource ID is the caller's instance of the Region holding it, live or kept by the
+     * automated backup retained after its deletion, as a point-in-time restore reads its source; none for an ID no
+     * instance holds, nor for one held in another Region.
+     */
+    @Test
+    void aDbInstanceNamedByItsResourceIdIsTheOneHoldingItLiveOrRetained() {
+        DbInstance live = rdsService.createDbInstance("live-db", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        String resourceId = live.getDbiResourceId();
+        assertEquals(Optional.of(live.getDbInstanceArn()),
+                rdsService.storedInstanceArnByResourceId(resourceId, "us-east-1"));
+        assertEquals(Optional.of(live.getDbInstanceArn()),
+                rdsService.storedInstanceArnByResourceId(resourceId.toLowerCase(), "us-east-1"));
+        assertEquals(Optional.empty(), rdsService.storedInstanceArnByResourceId("db-NONE", "us-east-1"));
+        assertEquals(Optional.empty(), rdsService.storedInstanceArnByResourceId(resourceId, "us-west-2"));
+        assertEquals(Optional.empty(), rdsService.storedInstanceArnByResourceId("", "us-east-1"));
+        rdsService.deleteDbInstance("live-db", "us-east-1", false);
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("live-db")).getErrorCode());
+        assertEquals(Optional.of(live.getDbInstanceArn()),
+                rdsService.storedInstanceArnByResourceId(resourceId, "us-east-1"));
+    }
+
+    /**
+     * The record of a DB instance named by its resource ID is the live instance's own, or, once it is deleted, the
+     * automated backup retained of it, even where a live instance of its name holds its ARN now; none for an ID no
+     * instance holds.
+     */
+    @Test
+    void theRecordOfADbInstanceNamedByItsResourceIdIsOfTheOneHoldingThatId() {
+        DbInstance first = rdsService.createDbInstance("named-db", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        String resourceId = first.getDbiResourceId();
+        assertEquals(Optional.of(first.getDbInstanceArn()),
+                rdsService.storedRecordArnByResourceId(resourceId, "us-east-1"));
+        rdsService.deleteDbInstance("named-db", "us-east-1", false);
+        DbInstance second = rdsService.createDbInstance("named-db", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.large",
+                20, false, null, null, null, null, false);
+        assertEquals(first.getDbInstanceArn(), second.getDbInstanceArn());
+        String backup = rdsService.storedRecordArnByResourceId(resourceId, "us-east-1").orElseThrow();
+        assertTrue(backup.contains(":auto-backup:"), backup);
+        assertEquals("db.t3.micro", rdsService.storedBackupInstance(backup).orElseThrow().getDbInstanceClass());
+        assertEquals(Optional.of(second.getDbInstanceArn()),
+                rdsService.storedRecordArnByResourceId(second.getDbiResourceId(), "us-east-1"));
+        assertEquals(Optional.empty(), rdsService.storedRecordArnByResourceId("db-NONE", "us-east-1"));
+    }
+
+    /**
+     * The instance a backup replicated from another Region was kept of is its live source, as a restore from the
+     * replica reads it, not the copy the replica holds, which keeps the class the source had when replication began.
+     */
+    @Test
+    void theInstanceOfAReplicatedBackupIsItsLiveSource() {
+        DbInstance source = rdsService.createDbInstance("replicated-db", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        DbInstanceAutomatedBackup replica = rdsService.startDbInstanceAutomatedBackupsReplication("us-west-2",
+                source.getDbInstanceArn(), null, null);
+        // A stored replica holds its own copy of the source, as kept when replication began.
+        DbInstance copy = new DbInstance();
+        copy.setDbInstanceIdentifier(source.getDbInstanceIdentifier());
+        copy.setDbInstanceArn(source.getDbInstanceArn());
+        copy.setDbiResourceId(source.getDbiResourceId());
+        copy.setDbInstanceClass("db.t3.micro");
+        replica.setInstance(copy);
+        source.setDbInstanceClass("db.t3.large");
+        String replicaArn = replica.getDbInstanceAutomatedBackupsArn();
+        assertEquals("db.t3.large", rdsService.storedBackupInstance(replicaArn).orElseThrow().getDbInstanceClass());
+        assertEquals(Optional.of(replicaArn),
+                rdsService.storedRecordArnByResourceId(source.getDbiResourceId(), "us-west-2"));
+    }
+
     @ParameterizedTest
     @CsvSource({"aurora-postgresql,false", "aurora-postgresql,true", "aurora-mysql,false", "aurora-mysql,true"})
     void memberPasswordModificationPreservesClusterPasswordAndOtherChanges(String engine, boolean mockMode) {
@@ -8823,6 +8933,175 @@ class RdsServiceTest {
         verify(containerManager, never()).restorePostgresSnapshot(any(), any(), any());
     }
 
+    /**
+     * A snapshot restore runs the engine it names where that is compatible with the snapshot's: the snapshot's own
+     * keeps its version, and MariaDB from a MySQL snapshot, which "must use a DB snapshot that was created from an
+     * Amazon RDS DB instance running MySQL 5.6 or 5.7", takes the version RDS selects. A MySQL 8.0 snapshot as
+     * MariaDB, an Aurora engine and an engine of another family are refused before any instance is created.
+     */
+    @Test
+    void aSnapshotRestoreRunsTheCompatibleEngineItNames() {
+        rdsService.createDbInstance("mydb", "mysql", "8.0",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        when(containerManager.createMysqlSnapshot(eq(DatabaseEngine.MYSQL), any(), eq("admin"), eq("password")))
+                .thenReturn("MYSQL_DUMP");
+        rdsService.createDbSnapshot("mysnap", "mydb");
+
+        DbInstance same = rdsService.restoreDbInstanceFromDbSnapshot("same", "mysnap", null, null, false, null,
+                List.of(), Map.of(), "us-east-1", null, null, null, null, null, "MySQL");
+        assertEquals(DatabaseEngine.MYSQL, same.getEngine());
+        assertEquals("8.0", same.getEngineVersion());
+        for (String engine : List.of("mariadb", "aurora-mysql", "postgres")) {
+            AwsException refused = assertThrows(AwsException.class, () -> rdsService.restoreDbInstanceFromDbSnapshot(
+                    "refused", "mysnap", null, null, false, null, List.of(), Map.of(), "us-east-1", null, null,
+                    null, null, null, engine), engine);
+            assertEquals("InvalidParameterCombination", refused.getErrorCode(), engine);
+            assertEquals("Requested DBSnapshot and Engine are incompatible.", refused.getMessage(), engine);
+        }
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("refused")).getErrorCode());
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceFromDbSnapshot("unknown", "mysnap", null, null, false, null,
+                        List.of(), Map.of(), "us-east-1", null, null, null, null, null, "mongodb")).getErrorCode());
+
+        rdsService.createDbInstance("olddb", "mysql", "5.7",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        rdsService.createDbSnapshot("oldsnap", "olddb");
+        DbInstance maria = rdsService.restoreDbInstanceFromDbSnapshot("maria", "oldsnap", null, null, false, null,
+                List.of(), Map.of(), "us-east-1", null, null, null, null, null, "mariadb");
+        assertEquals(DatabaseEngine.MARIADB, maria.getEngine());
+        assertEquals(RdsEngineCatalog.defaultVersion("mariadb"), maria.getEngineVersion());
+        verify(containerManager).restoreMysqlSnapshot(eq(DatabaseEngine.MARIADB), any(), eq("admin"),
+                eq("password"), eq("MYSQL_DUMP"));
+    }
+
+    /**
+     * A point-in-time restore runs the engine it names under the same constraint ("Must be compatible with the engine
+     * of the source"): a PostgreSQL source restores as PostgreSQL and refuses MySQL and Aurora PostgreSQL, which the
+     * restore does not apply to.
+     */
+    @Test
+    void aPointInTimeRestoreRefusesAnEngineIncompatibleWithItsSource() {
+        rdsService.createDbInstance("pitr-engine", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        for (String engine : List.of("mysql", "aurora-postgresql")) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> rdsService.restoreDbInstanceToPointInTime(restoreLatest("pitr-refused", "pitr-engine", null,
+                            engine), "us-east-1"), engine);
+            assertEquals("InvalidParameterCombination", refused.getErrorCode(), engine);
+        }
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("pitr-refused")).getErrorCode());
+        DbInstance restored = rdsService.restoreDbInstanceToPointInTime(restoreLatest("pitr-postgres",
+                "pitr-engine", null, "postgres"), "us-east-1");
+        assertEquals(DatabaseEngine.POSTGRES, restored.getEngine());
+        assertEquals("13", restored.getEngineVersion());
+    }
+
+    /**
+     * An instance restored from a Multi-AZ DB cluster snapshot takes, as AWS's emulator restores one, the class of the
+     * cluster's instances where the request names none, the cluster's engine, storage and storage type, and no
+     * Provisioned IOPS but the request's, and Floci loads the snapshot's data into it. An Aurora DB cluster snapshot is
+     * refused ("Can't be the identifier of an Aurora DB cluster snapshot"), and so is one that does not exist.
+     */
+    @Test
+    void anInstanceRestoredFromAMultiAzClusterSnapshotTakesWhatItHoldsOfTheClustersInstances() {
+        rdsService.createDbCluster("multi-az", "postgres", "16.3",
+                "admin", "password", "dbname", false, null);
+        rdsService.setMultiAzClusterInstances("us-east-1", "multi-az", "db.m6gd.large", 100, "io1", 1000);
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("CLUSTER_DUMP");
+        DbClusterSnapshot snapshot = rdsService.createDbClusterSnapshot("multi-snap", "multi-az", Map.of());
+        assertEquals(100, snapshot.getAllocatedStorage());
+        assertEquals("io1", snapshot.getStorageType());
+
+        DbInstance restored = rdsService.restoreDbInstanceFromDbClusterSnapshot("from-cluster", "multi-snap", null,
+                null, false, null, List.of(), Map.of(), "us-east-1", null, null, null, null, null, null);
+        assertEquals(DatabaseEngine.POSTGRES, restored.getEngine());
+        assertEquals("16.3", restored.getEngineVersion());
+        assertEquals("db.m6gd.large", restored.getDbInstanceClass());
+        assertEquals(100, restored.getAllocatedStorage());
+        assertEquals("io1", restored.getStorageType());
+        assertNull(restored.getIops());
+        assertEquals("dbname", restored.getDbName());
+        verify(containerManager).restorePostgresSnapshot(any(), eq("admin"), eq("CLUSTER_DUMP"));
+
+        DbInstance named = rdsService.restoreDbInstanceFromDbClusterSnapshot("named-class", "multi-snap",
+                "db.t3.micro", null, false, null, List.of(), Map.of(), "us-east-1", null, null, null, null, 2000,
+                null);
+        assertEquals("db.t3.micro", named.getDbInstanceClass());
+        assertEquals(2000, named.getIops());
+
+        rdsService.createDbCluster("aurora-cluster", "aurora-postgresql", "16.3",
+                "admin", "password", "dbname", false, null);
+        rdsService.setMultiAzClusterInstances("us-east-1", "aurora-cluster", "db.r6g.large", 100, "io1", 1000);
+        assertNull(rdsService.getDbCluster("aurora-cluster", "us-east-1").getDbClusterInstanceClass());
+        rdsService.createDbClusterSnapshot("aurora-snap", "aurora-cluster", Map.of());
+        AwsException aurora = assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceFromDbClusterSnapshot("from-aurora", "aurora-snap", null, null,
+                        false, null, List.of(), Map.of(), "us-east-1", null, null, null, null, null, null));
+        assertEquals("InvalidParameterValue", aurora.getErrorCode());
+        assertTrue(aurora.getMessage().contains("it can't be the identifier of an Aurora DB cluster snapshot"),
+                aurora.getMessage());
+        // Another account's snapshot of the same name is not this account's.
+        String foreign = snapshot.getDbClusterSnapshotArn().replaceFirst(":[0-9]{12}:", ":999999999999:");
+        assertEquals("DBClusterSnapshotNotFoundFault", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceFromDbClusterSnapshot("from-foreign", foreign, null, null,
+                        false, null, List.of(), Map.of(), "us-east-1", null, null, null, null, null, null))
+                .getErrorCode());
+        assertEquals("DBClusterSnapshotNotFoundFault", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceFromDbClusterSnapshot("from-missing", "missing", null, null,
+                        false, null, List.of(), Map.of(), "us-east-1", null, null, null, null, null, null))
+                .getErrorCode());
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("from-aurora")).getErrorCode());
+    }
+
+    /**
+     * A Multi-AZ DB cluster's storage type is io1 where no request gives one ("Default: ... Multi-AZ DB clusters -
+     * io1"), a later request changes only what it gives, as ModifyDBCluster resizes it, and a cluster restored from its
+     * snapshot, or to a point in time, takes the class and storage of its source's instances: the IOPS too from a
+     * cluster, none from a snapshot, which keeps none. An Aurora cluster keeps none of them.
+     */
+    @Test
+    void aMultiAzClusterKeepsItsInstancesThroughAResizeAndARestore() {
+        rdsService.createDbCluster("multi-az", "postgres", "16.3",
+                "admin", "password", "dbname", false, null);
+        assertEquals("io1", rdsService.setMultiAzClusterInstances("us-east-1", "multi-az", null, null, null, null)
+                .getStorageType());
+        rdsService.setMultiAzClusterInstances("us-east-1", "multi-az", "db.m6gd.large", 100, null, 1000);
+        DbCluster resized = rdsService.setMultiAzClusterInstances("us-east-1", "multi-az", "db.m6gd.xlarge", null,
+                null, null);
+        assertEquals("db.m6gd.xlarge", resized.getDbClusterInstanceClass());
+        assertEquals(100, resized.getAllocatedStorage());
+        assertEquals("io1", resized.getStorageType());
+        assertEquals(1000, resized.getIops());
+
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("CLUSTER_DUMP");
+        rdsService.createDbClusterSnapshot("multi-snap", "multi-az", Map.of());
+        rdsService.restoreDbClusterFromSnapshot("restored", "multi-snap", "postgres",
+                null, null, null, null, null, null, null, null, false, null, "us-east-1");
+        DbCluster restored = rdsService.getDbCluster("restored", "us-east-1");
+        assertEquals("db.m6gd.xlarge", restored.getDbClusterInstanceClass());
+        assertEquals(100, restored.getAllocatedStorage());
+        assertEquals("io1", restored.getStorageType());
+        assertNull(restored.getIops());
+        rdsService.restoreDbClusterToPointInTime("then", "multi-az", null, null,
+                null, true, null, null, null, null, null, false, null, "us-east-1");
+        DbCluster then = rdsService.getDbCluster("then", "us-east-1");
+        assertEquals("db.m6gd.xlarge", then.getDbClusterInstanceClass());
+        assertEquals(1000, then.getIops());
+
+        rdsService.createDbCluster("aurora-cluster", "aurora-postgresql", "16.3",
+                "admin", "password", "dbname", false, null);
+        DbCluster aurora = rdsService.setMultiAzClusterInstances("us-east-1", "aurora-cluster", "db.r6g.large", 100,
+                "io1", 1000);
+        assertNull(aurora.getDbClusterInstanceClass());
+        assertNull(aurora.getStorageType());
+    }
+
     @Test
     void mysqlSnapshotThatCannotBeReadIsNotRecorded() {
         rdsService.createDbInstance("mydb", "mysql", "8.0",
@@ -9486,7 +9765,7 @@ class RdsServiceTest {
         assertEquals("restore", restored.getTags().get("env"));
         verify(containerManager).restorePostgresSnapshot(any(), eq("admin"), eq("CLUSTER_DUMP"));
 
-        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
                 () -> rdsService.restoreDbClusterFromSnapshot("mysql-cluster", "csnap", "aurora-mysql",
                         null, null, null, null, null, null, null, null, false, null, "us-east-1")).getErrorCode());
         assertEquals("DBClusterSnapshotNotFoundFault", assertThrows(AwsException.class,
@@ -9504,6 +9783,118 @@ class RdsServiceTest {
         copy.setStatus("copying");
         assertEquals("InvalidDBClusterSnapshotStateFault", assertThrows(AwsException.class,
                 () -> rdsService.deleteDbClusterSnapshot("csnap-copy")).getErrorCode());
+    }
+
+    /**
+     * RestoreDBClusterFromSnapshot takes a DB snapshot by its ARN ("you can use only the ARN to specify a DB
+     * snapshot"), into a cluster of the snapshot's own engine, which keeps its version, or of the Aurora engine of its
+     * product, which runs that engine's default version. The cluster takes the snapshot's credentials, database,
+     * storage and Provisioned IOPS, not the class or storage type of its one instance, and Floci loads its data. The
+     * name of a DB snapshot names no cluster snapshot, and another product's engine is refused. An encrypted
+     * snapshot's KMS key encrypts the cluster ("encrypted using the KMS key that was used to encrypt the DB snapshot").
+     */
+    @Test
+    void aClusterIsRestoredFromADbSnapshotByItsArn() {
+        KmsKey key = new KmsKey();
+        key.setArn("arn:aws:kms:us-east-1:123456789012:key/pg");
+        key.setEnabled(true);
+        key.setKeyState("Enabled");
+        doReturn(key).when(kmsService).describeKey("pg-key", "us-east-1");
+        rdsService.createDbInstance("pgdb", "postgres", "16.14", "admin", "password",
+                "dbname", "db.t3.micro", 100, false, null, null, null, null, false, false, null,
+                Map.of(), List.of(), null, null, true,
+                new DbInstanceSettings(true, "pg-key", 1, null, null, null).withStorageType("io1").withIops(1000),
+                null, null);
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("PG_DUMP");
+        String arn = rdsService.createDbSnapshot("pgsnap", "pgdb").getDbSnapshotArn();
+
+        DbCluster multiAz = rdsService.restoreDbClusterFromSnapshot("multi-az", arn, "postgres",
+                null, null, null, null, null, null, null, null, false, null, "us-east-1");
+        assertEquals("16.14", multiAz.getEngineVersion());
+        assertEquals("admin", multiAz.getMasterUsername());
+        assertEquals("dbname", multiAz.getDatabaseName());
+        DbCluster stored = rdsService.getDbCluster("multi-az", "us-east-1");
+        assertTrue(stored.isStorageEncrypted());
+        assertEquals("arn:aws:kms:us-east-1:123456789012:key/pg", stored.getKmsKeyId());
+        assertEquals(100, stored.getAllocatedStorage());
+        assertEquals(1000, stored.getIops());
+        assertNull(stored.getDbClusterInstanceClass());
+        assertNull(stored.getStorageType());
+        verify(containerManager).restorePostgresSnapshot(any(), eq("admin"), eq("PG_DUMP"));
+
+        DbCluster aurora = rdsService.restoreDbClusterFromSnapshot("aurora", arn, "aurora-postgresql",
+                null, null, null, null, null, null, null, null, false, null, "us-east-1");
+        assertEquals("aurora-postgresql", aurora.getEngineIdentifier());
+        assertEquals("16.3", aurora.getEngineVersion());
+        assertNull(rdsService.getDbCluster("aurora", "us-east-1").getAllocatedStorage());
+
+        assertEquals("DBClusterSnapshotNotFoundFault", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbClusterFromSnapshot("by-name", "pgsnap", "postgres",
+                        null, null, null, null, null, null, null, null, false, null, "us-east-1")).getErrorCode());
+        AwsException incompatible = assertThrows(AwsException.class,
+                () -> rdsService.restoreDbClusterFromSnapshot("other-product", arn, "aurora-mysql",
+                        null, null, null, null, null, null, null, null, false, null, "us-east-1"));
+        assertEquals("InvalidParameterCombination", incompatible.getErrorCode());
+        assertTrue(incompatible.getMessage().contains("isn't compatible with engine postgres"),
+                incompatible.getMessage());
+        for (String absent : List.of(arn.replace(":pgsnap", ":absent"),
+                arn.replaceFirst(":[0-9]{12}:", ":999999999999:"))) {
+            assertEquals("DBSnapshotNotFound", assertThrows(AwsException.class,
+                    () -> rdsService.restoreDbClusterFromSnapshot("absent", absent, "postgres",
+                            null, null, null, null, null, null, null, null, false, null, "us-east-1"))
+                    .getErrorCode());
+        }
+    }
+
+    /**
+     * A cluster restored as the other engine of its snapshot's product runs a version of the snapshot's major version,
+     * as the Aurora user guide migrates an RDS for PostgreSQL snapshot ("must use the same or a lower minor version as
+     * the Aurora PostgreSQL"): the engine's default where it is of that major, else its catalogued version of it. A
+     * named version of another major, and a snapshot of a major the engine has none of, are refused.
+     */
+    @Test
+    void aClusterRestoredAsAnotherEngineRunsTheSnapshotsMajorVersion() {
+        rdsService.createDbInstance("pg17", "postgres", "17.4",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        when(containerManager.createPostgresSnapshot(any(), eq("admin"))).thenReturn("PG_DUMP");
+        String arn = rdsService.createDbSnapshot("pg17snap", "pg17").getDbSnapshotArn();
+
+        assertEquals("17.4", rdsService.restoreDbClusterFromSnapshot("aurora17", arn, "aurora-postgresql",
+                null, null, null, null, null, null, null, null, false, null, "us-east-1").getEngineVersion());
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbClusterFromSnapshot("aurora16", arn, "aurora-postgresql",
+                        "16.3", null, null, null, null, null, null, null, false, null, "us-east-1"))
+                .getErrorCode());
+
+        rdsService.createDbInstance("my84", "mysql", "8.4",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        when(containerManager.createMysqlSnapshot(any(), any(), any(), any())).thenReturn("MYSQL_DUMP");
+        String mysql84 = rdsService.createDbSnapshot("my84snap", "my84").getDbSnapshotArn();
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbClusterFromSnapshot("aurora-84", mysql84, "aurora-mysql",
+                        null, null, null, null, null, null, null, null, false, null, "us-east-1"))
+                .getErrorCode());
+        assertThrows(AwsException.class, () -> rdsService.getDbCluster("aurora-84", "us-east-1"));
+    }
+
+    /** A MySQL DB snapshot restores into an Aurora MySQL cluster at its default version, its data loaded as MySQL's. */
+    @Test
+    void aMysqlDbSnapshotRestoresAsAnAuroraMysqlCluster() {
+        rdsService.createDbInstance("mydb", "mysql", "8.0",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        when(containerManager.createMysqlSnapshot(any(), any(), any(), any())).thenReturn("MYSQL_DUMP");
+        String arn = rdsService.createDbSnapshot("mysnap", "mydb").getDbSnapshotArn();
+
+        DbCluster aurora = rdsService.restoreDbClusterFromSnapshot("aurora-mysql", arn, "aurora-mysql",
+                null, null, null, null, null, null, null, null, false, null, "us-east-1");
+
+        assertEquals("8.0.mysql_aurora.3.05.2", aurora.getEngineVersion());
+        verify(containerManager).restoreMysqlSnapshot(eq(DatabaseEngine.MYSQL), any(), eq("admin"), eq("password"),
+                eq("MYSQL_DUMP"));
+        verify(containerManager, never()).restorePostgresSnapshot(any(), any(), any());
     }
 
     @Test

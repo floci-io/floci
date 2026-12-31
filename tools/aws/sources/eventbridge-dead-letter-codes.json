@@ -2,10 +2,10 @@
   "_source": {
     "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-rule-dlq.html",
     "suite": "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral",
-    "commit": "f50b34c641b6bf6672ece25e44e6ac269475d276",
+    "commit": "8105249defdbe2bc58a38aabfe5ac240df3eb4e3",
     "license": "CC0-1.0 (the suite)",
     "fetcher": "tools/aws/fetch_eventbridge_dead_letter_codes.py",
-    "retrieved": "2026-12-23",
+    "retrieved": "2026-12-29",
     "note": "`codes`: the error codes the page lists under a dead-lettered message's ERROR_CODE. `observations`: each check of the suite putting a rule's targets that compares a dead-lettered message's ERROR_CODE with one of them, or gives a target a role, with those codes and the service principals each such role's trust policy names (null where it is not read)."
   },
   "codes": [
@@ -440,7 +440,25 @@
       "targetRoles": []
     },
     {
+      "check": "behavioral/events__s3__stepfunctions/check_s3_object_created_event_dead_letters_when_the_rule_role_may_not_start_the_state_machine.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": [
+        [
+          "events.amazonaws.com"
+        ]
+      ]
+    },
+    {
       "check": "behavioral/events__sns/check_put_rule_arn_on_a_custom_bus_is_the_source_arn_the_topic_admits.py",
+      "codes": [
+        "NO_PERMISSIONS"
+      ],
+      "targetRoles": []
+    },
+    {
+      "check": "behavioral/events__sns__ssm/check_ssm_parameter_update_event_dead_letters_when_the_sns_topic_policy_omits_eventbridge.py",
       "codes": [
         "NO_PERMISSIONS"
       ],

@@ -6,20 +6,33 @@ import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.RdsMockProfile;
+import io.floci.aws.testing.VertxFutures;
 import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import io.vertx.core.Vertx;
+import io.vertx.core.http.HttpClient;
+import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.HttpClientRequest;
+import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpVersion;
+import io.vertx.core.http.RequestOptions;
 import io.vertx.core.http.WebSocket;
 import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
+import io.vertx.core.net.NetServer;
+import io.vertx.core.net.NetSocket;
+import io.vertx.core.net.SocketAddress;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSession;
@@ -37,10 +50,15 @@ import java.security.cert.CertificateFactory;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
 
+import static io.floci.aws.testing.AlbFixtures.HEALTH_CHECK_PATH;
 import static io.floci.aws.testing.AlbFixtures.awaitListenerSocket;
 import static io.floci.aws.testing.AlbFixtures.createListener;
 import static io.floci.aws.testing.AlbFixtures.createLoadBalancer;
@@ -70,6 +88,8 @@ class ElbV2AccessLogsIntegrationTest {
     private static final String ACCOUNT = "000000000000";
     private static final String AUTH =
             "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20261101/us-east-1/elasticloadbalancing/aws4_request";
+    private static final long HTTP2_CANCEL = 0x8;
+    private static final Duration CLOSE_WAIT = Duration.ofSeconds(5);
 
     @Inject
     Vertx vertx;
@@ -217,19 +237,7 @@ class ElbV2AccessLogsIntegrationTest {
         Certificate certificate = acmService.importCertificate(pair.certificatePem(), pair.privateKeyPem(),
                 null, null, Map.of(), "us-east-1");
         int httpsPort = FreePorts.anyInterfacePort();
-        String httpsListenerArn = given()
-                .formParam("Action", "CreateListener")
-                .formParam("LoadBalancerArn", loadBalancerArn)
-                .formParam("Protocol", "HTTPS")
-                .formParam("Port", httpsPort)
-                .formParam("SslPolicy", "ELBSecurityPolicy-TLS13-1-2-2021-06")
-                .formParam("Certificates.member.1.CertificateArn", certificate.getArn())
-                .formParam("DefaultActions.member.1.Type", "forward")
-                .formParam("DefaultActions.member.1.TargetGroupArn", targetGroupArn)
-                .header("Authorization", AUTH)
-                .post("/")
-                .then().statusCode(200)
-                .extract().path("CreateListenerResponse.CreateListenerResult.Listeners.member.ListenerArn");
+        String httpsListenerArn = createHttpsListener(httpsPort, certificate.getArn(), targetGroupArn);
         try {
             ElbV2TlsReadiness.await(() -> {
                 try (SSLSocket socket = ElbV2TlsReadiness.connect(
@@ -255,6 +263,152 @@ class ElbV2AccessLogsIntegrationTest {
             deleteListener(httpsListenerArn);
             acmService.deleteCertificate(certificate.getArn(), "us-east-1");
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"HTTP1", "HTTP2"})
+    void aCallTheClientCancelsBeforeItsResponseIsLoggedOnceAsA460(String protocolVersion) throws Throwable {
+        CountDownLatch reached = new CountDownLatch(1);
+        HttpServer silent = listening(vertx.createHttpServer().requestHandler(withHealthCheck(request ->
+                reached.countDown())));
+        try {
+            List<String> logged = cancelledCall("alb-logs-cancel-" + protocolVersion.toLowerCase(Locale.ROOT),
+                    "HTTP", protocolVersion, silent.actualPort(), false,
+                    () -> assertTrue(reached.await(5, TimeUnit.SECONDS)), () -> { });
+
+            assertEquals("h2", logged.get(0));
+            assertEquals("127.0.0.1:" + silent.actualPort(), logged.get(4));
+            assertTrue(logged.get(5).matches("\\d+\\.\\d{3}"), logged.toString());
+            assertEquals(List.of("-1", "-1", "460", "-"), logged.subList(6, 10));
+            assertEquals("0", logged.get(11));
+        } finally {
+            VertxFutures.await(silent.close(), CLOSE_WAIT);
+        }
+    }
+
+    @Test
+    void aCallTheClientCancelsBeforeATargetGetsItIsLoggedOnceWithoutATarget() throws Throwable {
+        List<NetSocket> connections = new CopyOnWriteArrayList<>();
+        CountDownLatch connected = new CountDownLatch(1);
+        NetServer noHandshake = vertx.createNetServer().connectHandler(socket -> {
+            connections.add(socket);
+            connected.countDown();
+        }).listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        try {
+            List<String> logged = cancelledCall("alb-logs-cancel-early", "HTTPS", "HTTP2", noHandshake.actualPort(),
+                    false, () -> assertTrue(connected.await(5, TimeUnit.SECONDS)),
+                    () -> connections.forEach(NetSocket::close));
+
+            assertEquals("-", logged.get(4));
+            assertEquals(List.of("-1", "-1", "-1", "460", "-"), logged.subList(5, 10));
+        } finally {
+            VertxFutures.await(noHandshake.close(), CLOSE_WAIT);
+        }
+    }
+
+    @Test
+    void aCallTheClientCancelsOnceItsResponseStartedIsLoggedOnceWithThatStatus() throws Throwable {
+        HttpServer streaming = listening(vertx.createHttpServer().requestHandler(withHealthCheck(request ->
+                request.response().setStatusCode(206).writeHead())));
+        try {
+            List<String> logged = cancelledCall("alb-logs-cancel-late", "HTTP", "HTTP2", streaming.actualPort(),
+                    true, () -> { }, () -> { });
+
+            assertEquals("127.0.0.1:" + streaming.actualPort(), logged.get(4));
+            assertEquals(List.of("206", "206"), logged.subList(8, 10));
+        } finally {
+            VertxFutures.await(streaming.close(), CLOSE_WAIT);
+        }
+    }
+
+    /**
+     * The one entry of an HTTP/2 request to a target on {@code targetPort} that its client cancels once
+     * {@code beforeCancel} returned and, when {@code started}, its response has started. {@code afterCancel} runs with
+     * the entry recorded, which nothing that happens later may repeat.
+     */
+    private List<String> cancelledCall(String bucket, String protocol, String protocolVersion, int targetPort,
+                                       boolean started, Executable beforeCancel, Runnable afterCancel)
+            throws Throwable {
+        String host = "access-logs-h2.elb.invalid";
+        CertificateGenerator.GeneratedCertificate pair = new CertificateGenerator().generateSelfSignedCertificate(
+                host, List.of(), KeyAlgorithm.RSA_2048);
+        Certificate certificate = acmService.importCertificate(pair.certificatePem(), pair.privateKeyPem(),
+                null, null, Map.of(), "us-east-1");
+        String group = given()
+                .formParam("Action", "CreateTargetGroup")
+                .formParam("Name", bucket)
+                .formParam("Protocol", protocol)
+                .formParam("ProtocolVersion", protocolVersion)
+                .formParam("Port", targetPort)
+                .formParam("TargetType", "ip")
+                .formParam("HealthCheckPath", HEALTH_CHECK_PATH)
+                .formParam("HealthCheckPort", backend.actualPort())
+                .formParam("HealthCheckProtocol", "HTTP")
+                .header("Authorization", AUTH)
+                .post("/")
+                .then().statusCode(200)
+                .extract().path("CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn");
+        registerTarget(group, "127.0.0.1", targetPort);
+        int httpsPort = FreePorts.anyInterfacePort();
+        String httpsListener = createHttpsListener(httpsPort, certificate.getArn(), group);
+        HttpClient client = vertx.createHttpClient(new HttpClientOptions().setSsl(true).setTrustAll(true)
+                .setVerifyHost(false).setUseAlpn(true).setProtocolVersion(HttpVersion.HTTP_2));
+        try {
+            awaitListenerSocket(httpsPort);
+            given().put("/" + bucket).then().statusCode(200);
+            enableAccessLogs(bucket, "").then().statusCode(200);
+
+            HttpClientRequest call = client.request(new RequestOptions().setHost(host).setPort(httpsPort)
+                            .setServer(SocketAddress.inetSocketAddress(httpsPort, "127.0.0.1")).setURI("/cancelled"))
+                    .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            CompletableFuture<HttpClientResponse> response = call.send().toCompletionStage().toCompletableFuture();
+            beforeCancel.execute();
+            if (started) {
+                response.get(5, TimeUnit.SECONDS);
+            }
+            call.reset(HTTP2_CANCEL);
+
+            List<List<String>> logged = await().atMost(Duration.ofSeconds(5))
+                    .until(() -> entriesOf(bucket, "/cancelled "), entries -> !entries.isEmpty());
+            afterCancel.run();
+            await().during(Duration.ofMillis(500)).atMost(Duration.ofSeconds(5))
+                    .until(() -> entriesOf(bucket, "/cancelled ").size() == 1);
+            return logged.getFirst();
+        } finally {
+            VertxFutures.await(client.close(), CLOSE_WAIT);
+            deleteListener(httpsListener);
+            deleteTargetGroup(group);
+            acmService.deleteCertificate(certificate.getArn(), "us-east-1");
+        }
+    }
+
+    private List<List<String>> entriesOf(String bucket, String path) throws IOException {
+        accessLogs.deliver();
+        List<List<String>> found = new ArrayList<>();
+        for (String key : keys(bucket, "AWSLogs/" + ACCOUNT + "/elasticloadbalancing/")) {
+            entries(bucket, key).stream().filter(fields -> fields.get(12).contains(path)).forEach(found::add);
+        }
+        return found;
+    }
+
+    private static HttpServer listening(HttpServer server) throws Exception {
+        return server.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+    }
+
+    private String createHttpsListener(int port, String certificateArn, String targetGroup) {
+        return given()
+                .formParam("Action", "CreateListener")
+                .formParam("LoadBalancerArn", loadBalancerArn)
+                .formParam("Protocol", "HTTPS")
+                .formParam("Port", port)
+                .formParam("SslPolicy", "ELBSecurityPolicy-TLS13-1-2-2021-06")
+                .formParam("Certificates.member.1.CertificateArn", certificateArn)
+                .formParam("DefaultActions.member.1.Type", "forward")
+                .formParam("DefaultActions.member.1.TargetGroupArn", targetGroup)
+                .header("Authorization", AUTH)
+                .post("/")
+                .then().statusCode(200)
+                .extract().path("CreateListenerResponse.CreateListenerResult.Listeners.member.ListenerArn");
     }
 
     @Test

@@ -149,7 +149,11 @@ BEDROCK_ANCHOR = {**BEDROCK_BEARER, "Operations": [
     {"Name": "InvokeModelWithResponseStream", "Resources": [{"Name": "foundation-model"}]},
     {"Name": "RenderPrompt", "Resources": [{"Name": kind} for kind in PROMPT_TYPES]},
     {"Name": "ApplyGuardrail", "Resources": [{"Name": "guardrail"}, {"Name": "guardrail-profile"}]},
-    {"Name": "GetGuardrail", "Resources": [{"Name": "guardrail"}]}]}
+    {"Name": "GetGuardrail", "Resources": [{"Name": "guardrail"}]},
+    # The rest of what the AWS Amplify user guide says a Bedrock integration grants an app.
+    {"Name": "GetInferenceProfile", "Resources": [{"Name": "inference-profile"}]},
+    *({"Name": name} for name in ("ListFoundationModels", "GetFoundationModel", "GetFoundationModelAvailability",
+                                  "ListInferenceProfiles"))]}
 ORGANIZATIONS_ANCHOR = {"Name": "organizations", "Operations": [], "Actions": [{"Name": "DescribeOrganization"}]}
 
 
@@ -1788,7 +1792,8 @@ CLAIM_KEYS = {
 
 def test_a_web_identity_token_s_claims_are_the_keys_the_guide_maps_them_to():
     assert r.web_identity_claims(CLAIM_KEYS) == {
-        "default": [{"key": "amr", "claim": "amr"}, {"key": "aud", "claim": "azp", "otherwise": "aud"},
+        "default": [{"key": "amr", "claim": "amr", "session": True},
+                    {"key": "aud", "claim": "azp", "otherwise": "aud", "session": True},
                     {"key": "oaud", "claim": "aud"}],
         "audience": ["azp", "aud"]}
     assert r.web_identity_claims(None) == {}
@@ -1799,6 +1804,8 @@ def test_a_web_identity_token_s_claims_are_the_keys_the_guide_maps_them_to():
     {"default": [{"key": "sub", "claim": "sub"}]},
     {"default": [{"key": "sub", "claim": "sub"}], "audience": ["aud", "aud"]},
     {"default": [{"key": "sub", "claim": "sub", "inSession": True}], "audience": ["azp", "aud"]},
+    {"default": [{"key": "sub", "claim": "sub", "session": False},
+                 {"key": "aud", "claim": "azp", "otherwise": "aud"}], "audience": ["azp", "aud"]},
     {"default": [{"key": "sub"}], "audience": ["azp", "aud"]},
     {"default": [{"key": "sub", "claim": "Sub"}], "audience": ["azp", "aud"]},
     {"default": [{"key": "sub", "claim": "sub"}, {"key": "sub", "claim": "aud"}], "audience": ["azp", "aud"]},
@@ -1817,6 +1824,47 @@ def test_the_built_document_carries_the_vendored_mapping_and_a_malformed_one_is_
     assert r.validate(document, []) == []
     assert ("webIdentityClaims is not each key with the claim it is read from, and the claims a token's audience is "
             "read from, which one key reads") in r.validate(dict(document, webIdentityClaims=broken), [])
+
+
+# --------------------------------------------------------------------------- #
+# sharedOidcProviders: the condition keys a role trusting a shared provider has to evaluate
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("broken", [{}, {"b.example": ["b.example:sub"], "a.example": ["a.example:sub"]},
+                                    {"a.example": []}, {"a.example": ["sub"]}, {"a.example": "a.example:sub"}])
+def test_each_shared_issuer_carries_the_keys_required_of_it_and_a_malformed_one_is_refused(broken):
+    source = {"providers": [{"required": {"b.example": ["b.example:sub", "b.example:ref"]}},
+                            {"required": {"a.example": ["sts:RoleSessionName"]}}]}
+    assert list(r.shared_oidc_providers(source).items()) == [
+        ("a.example", ["sts:RoleSessionName"]), ("b.example", ["b.example:sub", "b.example:ref"])]
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    assert document["sharedOidcProviders"] == r.shared_oidc_providers(r.load_shared_oidc_providers())
+    assert ("sharedOidcProviders is not each issuer, sorted, with the condition keys required of it"
+            in r.validate(dict(document, sharedOidcProviders=broken), []))
+
+
+# --------------------------------------------------------------------------- #
+# guestSessionPolicy: the session policies an identity pool limits its guests with
+# --------------------------------------------------------------------------- #
+GUEST_POLICY_SOURCE = {
+    "inlinePolicy": {"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": ["s3:*", "sdb:*"], "Resource": ["*"]}]},
+    "exceptInOtherRegions": ["sdb:*", "sumerian:View*"], "managedPolicy": "GuestPolicy"}
+
+
+@pytest.mark.parametrize("broken", [
+    None, {}, {"defaultRegions": GUEST_POLICY_SOURCE["inlinePolicy"], "managedPolicy": "GuestPolicy"},
+    {"defaultRegions": {"Statement": []}, "otherRegions": GUEST_POLICY_SOURCE["inlinePolicy"],
+     "managedPolicy": "GuestPolicy"}])
+def test_a_guests_policy_leaves_out_what_other_regions_do_and_a_malformed_one_is_refused(broken):
+    section = r.guest_session_policy(GUEST_POLICY_SOURCE)
+    assert section["defaultRegions"] == GUEST_POLICY_SOURCE["inlinePolicy"]
+    assert section["otherRegions"]["Statement"] == [{"Effect": "Allow", "Action": ["s3:*"], "Resource": ["*"]}]
+    assert section["managedPolicy"] == "GuestPolicy"
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    assert document["guestSessionPolicy"] == r.guest_session_policy(r.load_guest_session_policy())
+    assert document["guestSessionPolicy"]["managedPolicy"] in r.load_managed_policy_documents()
+    assert ("guestSessionPolicy is not the policy of each kind of Region, allowing actions, with the name of the "
+            "managed one beside it") in r.validate(dict(document, guestSessionPolicy=broken), [])
 
 
 # --------------------------------------------------------------------------- #
@@ -4310,7 +4358,8 @@ GRANT_DOCUMENTS = [
     {"Name": "sns", "Actions": [{"Name": "Publish"}, {"Name": "Subscribe"}, {"Name": "GetTopicAttributes"}],
      "Operations": []},
     {"Name": "kms", "Actions": [{"Name": "CreateGrant"}, {"Name": "Decrypt"}, {"Name": "DescribeKey"},
-                                {"Name": "GenerateDataKey"}, {"Name": "GenerateDataKeyPair"}, {"Name": "Encrypt"}],
+                                {"Name": "GenerateDataKey"}, {"Name": "GenerateDataKeyPair"}, {"Name": "Encrypt"},
+                                {"Name": "ReEncryptFrom"}, {"Name": "ReEncryptTo"}],
      "Operations": []}]
 GRANTS = {"grants": [
     {"page": "iam-page", "service": "iam", "actions": ["SNS:Publish"], "resources": ["arn:aws:sns:us-east-1:1:t"]},
@@ -4810,7 +4859,10 @@ ROLE_POLICIES = {"grants": [], "rolePolicies": [
     # A trust naming no source, or one several types' formats describe, ties its role to nothing.
     {"page": "untied-page", "service": "ses", "actions": ["s3:GetObject"], "resources": ["arn:aws:s3:::b/*"],
      "sources": []},
-    {"page": "receiving-page", "service": "ses", "actions": ["s3:DeleteObject"], "resources": ["arn:aws:s3:::b/*"],
+    {"page": "twin-page", "service": "ses", "actions": ["s3:GetObject"], "resources": ["arn:aws:s3:::b/*"],
+     "sources": ["arn:aws:ses:region:111122223333:twin/name"]},
+    # A rule's ARN fits the format of its rule set too, within which every rule's is.
+    {"page": "receiving-page", "service": "ses", "actions": ["s3:PutObject"], "resources": ["arn:aws:s3:::b/*"],
      "sources": ["arn:aws:ses:region:111122223333:receipt-rule-set/rule_set_name:receipt-rule/receipt_rule_name"]}]}
 ROLE_DOCUMENTS = [document for document in SHAPE_DOCUMENTS if document["Name"] != "ses"] + [
     {"Name": "ses", "Actions": [{"Name": "CreateReceiptRule"}], "Resources": [
@@ -4822,7 +4874,9 @@ ROLE_DOCUMENTS = [document for document in SHAPE_DOCUMENTS if document["Name"] !
          "ARNFormats": ["arn:${Partition}:ses:${Region}:${Account}:receipt-rule-set/${ReceiptRuleSetName}"]},
         {"Name": "receipt-rule", "ARNFormats": [
             "arn:${Partition}:ses:${Region}:${Account}:receipt-rule-set/${ReceiptRuleSetName}:receipt-rule/"
-            "${ReceiptRuleName}"]}]}]
+            "${ReceiptRuleName}"]},
+        *({"Name": name, "ARNFormats": ["arn:${Partition}:ses:${Region}:${Account}:twin/${Name}"]}
+          for name in ("twin", "other-twin"))]}]
 
 
 def test_what_a_role_a_service_assumes_needs_is_by_its_trusts_source_and_the_types_its_resources_fit():
@@ -4838,7 +4892,12 @@ def test_what_a_role_a_service_assumes_needs_is_by_its_trusts_source_and_the_typ
             "grants": {"s3": [
                 {"type": "bucket", "arnFormats": ["arn:${Partition}:s3:::${BucketName}"], "actions": ["s3:ListBucket"]},
                 {"type": "object", "arnFormats": ["arn:${Partition}:s3:::${BucketName}/${ObjectName}"],
-                 "actions": ["s3:PutObject"]}]}}}}
+                 "actions": ["s3:PutObject"]}]}},
+        "receipt-rule": {
+            "arnFormats": ["arn:${Partition}:ses:${Region}:${Account}:receipt-rule-set/${ReceiptRuleSetName}"
+                           ":receipt-rule/${ReceiptRuleName}"],
+            "grants": {"s3": [{"type": "object", "arnFormats": ["arn:${Partition}:s3:::${BucketName}/${ObjectName}"],
+                               "actions": ["s3:PutObject"]}]}}}}
     document = anchored()
     document["serviceRoleGrants"] = found
     assert r.validate(document, []) == []
@@ -4911,6 +4970,35 @@ def test_what_a_role_a_guide_gives_the_policy_of_needs_is_by_the_page_and_the_ty
                    [dict(found["redshift"][0], anywhere={"kinesis": ["s3:ListAllMyBuckets"]})]):
         document["guideRoleGrants"] = {"redshift": broken}
         assert any(problem.startswith("guideRoleGrants") for problem in r.validate(document, []))
+
+
+def test_a_role_a_guide_gives_the_trust_of_beside_its_policy_has_the_services_it_trusts():
+    trust = {"page": "https://docs/kinesis", "service": "connectors.x", "actions": ["sts:AssumeRole"], "resources": []}
+    grants = [trust, dict(trust, page="https://docs/other", service="other"),
+              dict(trust, service="reader", actions=["kinesis:GetRecords"])]
+    found = r.guide_role_grants(STREAMING_DOCUMENTS, dict(GUIDE_ROLES, grants=grants))
+    assert [role.get("trusts") for role in found["redshift"]] == [["connectors.x"], None]
+    document = dict(anchored(), guideRoleGrants=found)
+    assert r.validate(document, []) == []
+    document["guideRoleGrants"] = {"redshift": [dict(found["redshift"][0], trusts=["connectors.x.amazonaws.com/"])]}
+    assert any(problem.startswith("guideRoleGrants") for problem in r.validate(document, []))
+
+
+def test_what_an_integration_grants_an_app_is_by_its_service_and_a_service_without_a_reference_gives_none():
+    source = {"integrations": [
+        {"page": "topic-page", "service": "sns", "grants": [
+            {"actions": ["sns:Publish"], "on": "on the topic when it connects as admin", "user": "admin"},
+            {"actions": ["sns:Subscribe"], "on": "on all resources", "anywhere": True}]},
+        {"page": "queue-page", "service": "sqs", "grants": [{"actions": ["sqs:SendMessage"], "on": "on the queue"}]}]}
+    assert r.integration_grants(GRANT_DOCUMENTS, source) == {"sns": [
+        {"actions": ["sns:Publish"], "user": "admin"}, {"actions": ["sns:Subscribe"], "anywhere": True}]}
+    document = dict(anchored(), integrationGrants=r.integration_grants(GRANT_DOCUMENTS, source))
+    assert r.validate(document, []) == []
+    document["integrationGrants"] = {"sns": [{"actions": ["sqs:SendMessage"]}]}
+    assert any(problem.startswith("integrationGrants") for problem in r.validate(document, []))
+    source["integrations"][0]["grants"][0]["actions"] = ["sns:Publishes"]
+    with pytest.raises(ValueError, match="topic-page allows sns:Publishes"):
+        r.integration_grants(GRANT_DOCUMENTS, source)
 
 
 def test_a_guides_role_policy_naming_an_unlisted_action_or_a_file_without_them_fails_the_generation():
@@ -9314,3 +9402,71 @@ def test_a_step_the_reference_does_not_list_or_a_policy_of_another_primary_is_re
         r.cross_account_replication(documents, other_root)
     # A document of other operations of the service asks for nothing.
     assert r.cross_account_replication([SECRETS_OPERATIONS], source) == ({}, {})
+
+
+def _web_acl_source(*types: tuple[str, list[list[tuple[str, str]]]]) -> dict:
+    return {"operations": {"AssociateWebACL": [
+        {"type": name, "settings": [{"statements": [{"actions": [action], "resources": [resource]}
+                                                    for action, resource in setting]} for setting in settings]}
+        for name, settings in types]},
+        "association": {"actions": ["amplify:AssociateWebACL", "wafv2:AssociateWebACL", "wafv2:PutPermissionPolicy"]}}
+
+
+WEB_ACL_ARN = "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+GRAPHQL = ("AWS AppSync GraphQL API", [
+    [("wafv2:AssociateWebACL", WEB_ACL_ARN), ("appsync:SetWebACL", "arn:aws:appsync:*:{{account-id}}:apis/*")],
+    [("wafv2:AssociateWebACL", WEB_ACL_ARN), ("appsync:AssociateWebACL", "arn:aws:appsync:*:{{account-id}}:apis/*")]])
+PROXY = ("Elastic Load Balancing for Envoy proxy", [[("elasticloadbalancing:CreateProxyWafAssociation", "*")]])
+
+
+def _web_acl_documents() -> list[dict]:
+    def arn(service: str, resource: str) -> str:
+        return f"arn:${{Partition}}:{service}:${{Region}}:${{Account}}:{resource}"
+    return [
+        {"Name": "wafv2", "Actions": [{"Name": "AssociateWebACL"}, {"Name": "PutPermissionPolicy"}], "Resources": [
+            {"Name": "amplify-app", "ARNFormats": [arn("amplify", "apps/${AppId}")]},
+            {"Name": "appsync", "ARNFormats": [arn("appsync", "apis/${GraphQLAPIId}")]},
+            {"Name": "elb-proxy", "ARNFormats": [arn("elasticloadbalancing", "proxy/${ProxyName}")]},
+            {"Name": "webacl", "ARNFormats": [arn("wafv2", "${Scope}/webacl/${Name}/${Id}")]}]},
+        {"Name": "amplify", "Actions": [{"Name": "AssociateWebACL"}], "Resources": [
+            {"Name": "apps", "ARNFormats": [arn("amplify", "apps/${AppId}")]},
+            {"Name": "branches", "ARNFormats": [arn("amplify", "apps/${AppId}/branches/${BranchName}")]}]},
+        {"Name": "appsync", "Actions": [{"Name": "AssociateWebACL"}, {"Name": "SetWebACL"}], "Resources": [
+            {"Name": "graphqlapi", "ARNFormats": [arn("appsync", "apis/${GraphQLAPIId}")]}]},
+        {"Name": "elasticloadbalancing", "Actions": [{"Name": "CreateProxyWafAssociation"}], "Resources": []}]
+
+
+def _web_acl_companions(source: dict) -> dict:
+    return r.web_acl_companions(_web_acl_documents(), source, formatted={
+        "amplify": frozenset({"apps", "branches"}), "appsync": frozenset({"graphqlapi"})})
+
+
+def test_a_web_acl_needs_what_the_guides_say_for_the_type_of_its_resource():
+    assert _web_acl_companions(_web_acl_source(GRAPHQL, PROXY)) == {"wafv2": {"AssociateWebACL": [
+        {"action": "appsync:AssociateWebACL", "member": "ResourceArn", "on": ["ResourceArn"], "types": ["graphqlapi"],
+         "or": ["appsync:SetWebACL"], "callerPolicyWhenChained": False},
+        {"action": "elasticloadbalancing:CreateProxyWafAssociation", "member": "ResourceArn",
+         "memberTypes": ["elb-proxy"], "anyResource": True, "keys": {}, "callerPolicyWhenChained": False},
+        {"action": "amplify:AssociateWebACL", "member": "ResourceArn", "on": ["ResourceArn"], "types": ["apps"],
+         "callerPolicyWhenChained": False},
+        {"action": "wafv2:PutPermissionPolicy", "member": "ResourceArn", "memberTypes": ["amplify-app"],
+         "on": ["WebACLArn"], "types": ["webacl"], "callerPolicyWhenChained": False}]}}
+
+
+def test_an_old_setting_naming_no_action_of_the_service_leaves_none_needed():
+    name, (old, new) = GRAPHQL
+    companions = _web_acl_companions(_web_acl_source((name, [old[:1], new]), PROXY))["wafv2"]["AssociateWebACL"]
+    assert not any(companion["action"].startswith("appsync:") for companion in companions)
+
+
+@pytest.mark.parametrize("types, message", [
+    ([("AWS AppSync GraphQL API", [[("appsync:Unknown", "*")]])], "does not list"),
+    ([("AWS AppSync GraphQL API", [[("appsync:SetWebACL", "arn:aws:appsync:*:1:domains/*")]])], "not one type"),
+    ([("Something new", [[("wafv2:AssociateWebACL", WEB_ACL_ARN)]])], "no action of its service"),
+    ([("Something new", [[("appsync:SetWebACL", "arn:aws:appsync:*:1:apis/*")]])], None)])
+def test_a_web_acl_guide_that_does_not_fit_the_reference_fails(types, message):
+    if message is None:
+        assert _web_acl_companions(_web_acl_source(*types, PROXY))
+        return
+    with pytest.raises(ValueError, match=message):
+        _web_acl_companions(_web_acl_source(*types, PROXY))

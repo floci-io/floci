@@ -38,6 +38,8 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * CloudFormation provisioning for RDS: the two parameter-group types, {@code DBSubnetGroup},
  * {@code DBInstance}, {@code DBCluster}, {@code DBProxy} and {@code DBProxyTargetGroup}.
@@ -367,9 +369,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             name = ctx.generatePhysicalName(r.getLogicalId(), 60, true);
         }
-        String family = resolveOptional(props, "Family", engine);
-        String description = firstNonBlank(resolveOptional(props, "Description", engine),
-                "Managed by CloudFormation");
+        String description = CfnPropertyTypes.requireText("Description", resolveOptional(props, "Description", engine));
+        String family = CfnPropertyTypes.requireText("Family", resolveOptional(props, "Family", engine));
         Map<String, String> parameters = resolveParameters(props, ctx);
 
         // DBParameterGroupName, Family and Description are all immutable on real AWS (any change
@@ -405,9 +406,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             name = ctx.generatePhysicalName(r.getLogicalId(), 60, true);
         }
-        String family = resolveOptional(props, "Family", engine);
-        String description = firstNonBlank(resolveOptional(props, "Description", engine),
-                "Managed by CloudFormation");
+        String description = CfnPropertyTypes.requireText("Description", resolveOptional(props, "Description", engine));
+        String family = CfnPropertyTypes.requireText("Family", resolveOptional(props, "Family", engine));
         Map<String, String> parameters = resolveParameters(props, ctx);
         if (parameters == null) {
             throw CfnPropertyTypes.modelValidation("#: required key [Parameters] not found)");
@@ -1322,10 +1322,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static boolean containsRole(List<DbRoleAssociation> roles, DbRoleAssociation role) {
         return roles.stream().anyMatch(candidate -> Objects.equals(candidate.getRoleArn(), role.getRoleArn())
                 && Objects.equals(blankToNull(candidate.getFeatureName()), blankToNull(role.getFeatureName())));
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private static String associatedRolesRecord(List<DbRoleAssociation> roles) {

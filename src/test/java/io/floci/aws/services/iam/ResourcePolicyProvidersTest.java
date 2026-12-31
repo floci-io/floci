@@ -7,6 +7,7 @@ import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import java.util.List;
 import java.util.Map;
@@ -16,9 +17,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class ResourcePolicyProvidersTest {
@@ -137,6 +141,34 @@ class ResourcePolicyProvidersTest {
         assertEquals("eu-west-1", ResourcePolicyProviders.resourceRegion(providers, "s3", "arn:aws:s3:::bucket/key"));
         assertNull(ResourcePolicyProviders.resourceRegion(providers, "s3", "*"));
         verify(kms, never()).resourceRegion("kms", key);
+    }
+
+    @Test
+    void eachGrantCheckLooksUpProvidersOnceAndChecksEveryRefusalBeforeReadingGrants() {
+        ResourcePolicyProvider second = mock(ResourcePolicyProvider.class);
+        when(providers.iterator()).thenAnswer(call -> List.of(kms, second).iterator());
+        Map<String, List<String>> context = callerIn(ACCOUNT);
+        when(kms.grantees(KEY, "kms:Decrypt", context, null)).thenReturn(List.of(ROLE));
+        when(second.refuses(KEY, "kms:Decrypt", ACCOUNT)).thenReturn(false, true);
+
+        assertEquals(ResourcePolicyDecision.GRANT, ResourcePolicyProviders.withGrants(providers, evaluator,
+                ResourcePolicyDecision.NEUTRAL, SESSION, "kms:Decrypt", KEY, context, null));
+        verify(providers).iterator();
+
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, ResourcePolicyProviders.withGrants(providers, evaluator,
+                ResourcePolicyDecision.NEUTRAL, SESSION, "kms:Decrypt", KEY, context, null));
+        verify(providers, times(2)).iterator();
+
+        InOrder order = inOrder(kms, second);
+        order.verify(kms).refuses(KEY, "kms:Decrypt", ACCOUNT);
+        order.verify(second).refuses(KEY, "kms:Decrypt", ACCOUNT);
+        order.verify(kms).grantees(KEY, "kms:Decrypt", context, null);
+        order.verify(second).grantees(KEY, "kms:Decrypt", context, null);
+        order.verify(kms).decidedByGrants(KEY, "kms:Decrypt", ACCOUNT);
+        order.verify(second).decidedByGrants(KEY, "kms:Decrypt", ACCOUNT);
+        order.verify(kms).refuses(KEY, "kms:Decrypt", ACCOUNT);
+        order.verify(second).refuses(KEY, "kms:Decrypt", ACCOUNT);
+        verifyNoMoreInteractions(kms, second);
     }
 
     @Test

@@ -1,8 +1,11 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
+import io.floci.aws.services.amplify.AmplifyTestServices;
 import io.floci.aws.services.amplifygen3.Gen3AccessLogs.Visited;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -47,7 +51,9 @@ class Gen3AccessLogsTest {
             new MutableClock());
     private final AtomicInteger drawn = new AtomicInteger();
     private final S3Service s3 = mock(S3Service.class);
-    private final Gen3AccessLogs accessLogs = new Gen3AccessLogs(gen3, logs, s3, drawn::get, new MutableClock(), false);
+    private final ServiceCallAuthorizer authorizer = AmplifyTestServices.allowing();
+    private final Gen3AccessLogs accessLogs = new Gen3AccessLogs(gen3, logs, s3, authorizer, drawn::get,
+            new MutableClock(), false);
 
     @BeforeEach
     void createTheApp() {
@@ -133,6 +139,21 @@ class Gen3AccessLogsTest {
         accessLogs.purgeAccount("000000000000");
         accessLogs.deliver();
         verify(s3).putObject(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aBucketWhosePolicyDoesNotLetCloudWatchLogsWriteGetsNone() {
+        deliverToBucket("site-logs", 100);
+        when(s3.bucketPartition("site-logs")).thenReturn("aws");
+        when(authorizer.authorize(eq("delivery.logs"), eq("s3:PutObject"),
+                startsWith("arn:aws:s3:::site-logs/AWSLogs/000000000000/amplifygen3/us-east-1/2026/12/28/10/"),
+                startsWith("arn:aws:logs:us-east-1:000000000000:delivery-source:"), eq("000000000000"),
+                eq(Map.of("s3:x-amz-acl", List.of("bucket-owner-full-control"))))).thenReturn(Decision.DENY);
+        accessLogs.add("shop", "preview", REGION, VISIT);
+
+        accessLogs.deliver();
+
+        verify(s3, never()).putObject(any(), any(), any(), any(), any());
     }
 
     @Test

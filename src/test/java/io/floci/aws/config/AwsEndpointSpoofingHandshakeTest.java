@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * Hostname verification against the server certificate {@link TlsConfigSource} generates, for the EKS issuer host
+ * Hostname verification against the server certificate {@link TlsConfigSource} generates, for the EKS issuer and ECR hosts
  * {@code floci.dns.spoof-aws-endpoints} sends to Floci: a client that checks the name, as Terraform's
  * {@code tls_certificate} does, must complete the handshake only when the certificate covers it.
  */
@@ -43,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class AwsEndpointSpoofingHandshakeTest {
 
     private static final List<String> PROPERTIES = List.of("floci.tls.enabled", "floci.tls.self-signed",
-            "floci.storage.persistent-path", "floci.dns.spoof-aws-endpoints");
+            "floci.storage.persistent-path", "floci.dns.spoof-aws-endpoints", "floci.default-region");
     private static final char[] KEY_PASSWORD = "changeit".toCharArray();
 
     @TempDir
@@ -71,6 +71,18 @@ class AwsEndpointSpoofingHandshakeTest {
             assertDoesNotThrow(() -> handshake(issuerHost), issuerHost);
         }
         assertThrows(SSLHandshakeException.class, () -> handshake("oidc.eks.cn-north-1.amazonaws.com"));
+    }
+
+    @Test
+    void theEcrRegistryAndTheDefaultRegionsEcrApiPassHostnameVerification() throws Exception {
+        System.setProperty("floci.dns.spoof-aws-endpoints", "true");
+        System.setProperty("floci.default-region", "ap-southeast-1");
+        new TlsConfigSource();
+
+        for (String ecrHost : List.of("api.ecr.ap-southeast-1.amazonaws.com",
+                "111122223333.dkr.ecr.ap-southeast-1.amazonaws.com", "111122223333.dkr.ecr.eu-west-1.amazonaws.com")) {
+            assertDoesNotThrow(() -> handshake(ecrHost), ecrHost);
+        }
     }
 
     @Test

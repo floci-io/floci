@@ -1912,6 +1912,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
+     * Marks the request account's role {@code roleName} as one IAM Identity Center made, as
+     * {@link #createIdentityCenterRole} marks the roles it makes now, when it has the path and name
+     * {@link IdentityCenterRoles#madeWith} gives them. For a role Identity Center made before roles carried the mark,
+     * which a provisioning record names; any other role is left as it is.
+     *
+     * @return whether the role was marked
+     */
+    public boolean markIdentityCenterRole(String roleName) {
+        IdentityCenterRoles.Reserved reserved = IdentityCenterRoles.madeWith();
+        synchronized (resourceNameLock) {
+            IamRole role = roles.get(roleName).orElse(null);
+            if (role == null || role.isIdentityCenterRole() || !roleName.startsWith(reserved.namePrefix())
+                    || role.getPath() == null || !role.getPath().startsWith(reserved.path())) {
+                return false;
+            }
+            role.setIdentityCenterRole(true);
+            roles.put(roleName, role);
+            return true;
+        }
+    }
+
+    /**
      * One dependency is named at a time, and which one comes first is part of what AWS was
      * recorded answering: a role both held by an instance profile and carrying attached policies
      * is refused for the profile. Attached policies ahead of inline ones is the order
@@ -5909,6 +5931,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         });
     }
 
+    /** Records the keys of a web identity session's token it carries ({@link SessionCredential#getWebIdentityKeys}). */
+    public void recordWebIdentityKeys(String sessionAccessKeyId, Map<String, List<String>> keys) {
+        if (sessionAccessKeyId == null || keys == null || keys.isEmpty()) {
+            return;
+        }
+        sessions.get(sessionAccessKeyId).ifPresent(session -> {
+            session.setWebIdentityKeys(keys);
+            sessions.put(sessionAccessKeyId, session);
+        });
+    }
+
     /**
      * Records the identity provider the web identity session {@code sessionAccessKeyId} was opened
      * through ({@link SessionCredential#getWebIdentityProvider}).
@@ -7351,9 +7384,22 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /** The policy {@code arn} names, one managed by AWS or one of the account of the session's role or user. */
     private Optional<IamPolicy> managedSessionPolicy(SessionCredential session, String arn) {
+        return managedPolicyOf(session.getRoleArn(), arn);
+    }
+
+    /**
+     * Whether {@code arn} names a policy a session of the role or user {@code ownerArn} can be given as a managed
+     * session policy: one managed by AWS, or one of that role's or user's account, "The policies must exist in the
+     * same account as the role." A null {@code ownerArn} is the caller's account.
+     */
+    boolean managedSessionPolicyExists(String ownerArn, String arn) {
+        return managedPolicyOf(ownerArn, arn).isPresent();
+    }
+
+    private Optional<IamPolicy> managedPolicyOf(String ownerArn, String arn) {
         return AwsManagedPolicies.isManagedPolicyArn(arn) ? resolvePolicy(arn)
                 : AccountAwareStorageBackend.readInAccount(policies,
-                        AwsArnUtils.accountOrDefault(session.getRoleArn(), regionResolver.getAccountId()), arn);
+                        AwsArnUtils.accountOrDefault(ownerArn, regionResolver.getAccountId()), arn);
     }
 
     /** The policy of {@link FederatedUserLimits}. */
@@ -7824,11 +7870,23 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                              String userId, String userName, boolean permissionsBoundary,
                              Map<String, String> principalTags, SessionMfa sessionMfa,
                              PrincipalOrganization.OrganizationContext organization,
-                             Instant tokenIssueTime, Map<String, String> carriedKeys) {
+                             Instant tokenIssueTime, Map<String, String> carriedKeys,
+                             Map<String, List<String>> webIdentityKeys) {
 
         public CallerArns {
             principalTags = Map.copyOf(principalTags);
             carriedKeys = carriedKeys == null ? Map.of() : Map.copyOf(carriedKeys);
+            webIdentityKeys = webIdentityKeys == null ? Map.of() : Map.copyOf(webIdentityKeys);
+        }
+
+        /** A caller no web identity token vouches for. */
+        public CallerArns(String callerArn, String principalArn, String principalType,
+                          String userId, String userName, boolean permissionsBoundary,
+                          Map<String, String> principalTags, SessionMfa sessionMfa,
+                          PrincipalOrganization.OrganizationContext organization, Instant tokenIssueTime,
+                          Map<String, String> carriedKeys) {
+            this(callerArn, principalArn, principalType, userId, userName, permissionsBoundary, principalTags,
+                    sessionMfa, organization, tokenIssueTime, carriedKeys, Map.of());
         }
 
         /** A caller carrying no value a session was minted with, which every caller but a session's is. */
@@ -7874,7 +7932,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         /** Copy of this caller with what the session it signed with says about MFA. */
         public CallerArns withSessionMfa(SessionMfa mfa) {
             return new CallerArns(callerArn, principalArn, principalType, userId, userName,
-                    permissionsBoundary, principalTags, mfa, organization, tokenIssueTime, carriedKeys);
+                    permissionsBoundary, principalTags, mfa, organization, tokenIssueTime, carriedKeys,
+                    webIdentityKeys);
         }
 
         /**
@@ -7885,13 +7944,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         public CallerArns withOrganization(PrincipalOrganization.OrganizationContext context) {
             return context == null ? this : new CallerArns(callerArn, principalArn, principalType,
                     userId, userName, permissionsBoundary, principalTags, sessionMfa, context,
-                    tokenIssueTime, carriedKeys);
+                    tokenIssueTime, carriedKeys, webIdentityKeys);
         }
 
         /** The same caller, signing with temporary credentials issued at {@code issuedAt}. */
         public CallerArns withTokenIssueTime(Instant issuedAt) {
             return new CallerArns(callerArn, principalArn, principalType, userId, userName,
-                    permissionsBoundary, principalTags, sessionMfa, organization, issuedAt, carriedKeys);
+                    permissionsBoundary, principalTags, sessionMfa, organization, issuedAt, carriedKeys,
+                    webIdentityKeys);
         }
 
         /**
@@ -7900,7 +7960,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
          */
         public CallerArns withCarriedKeys(Map<String, String> keys) {
             return new CallerArns(callerArn, principalArn, principalType, userId, userName,
-                    permissionsBoundary, principalTags, sessionMfa, organization, tokenIssueTime, keys);
+                    permissionsBoundary, principalTags, sessionMfa, organization, tokenIssueTime, keys,
+                    webIdentityKeys);
+        }
+
+        /** The same caller, on a session opened by a web identity token with these keys. */
+        public CallerArns withWebIdentityKeys(Map<String, List<String>> keys) {
+            return new CallerArns(callerArn, principalArn, principalType, userId, userName,
+                    permissionsBoundary, principalTags, sessionMfa, organization, tokenIssueTime, carriedKeys, keys);
         }
 
         /**
@@ -7999,6 +8066,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 IamGlobalConditionKeys.put(context, ValueSource.TOKEN_ISSUE_TIME, List.of(tokenIssueTime.toString()));
             }
             carriedKeys.forEach((key, value) -> context.put(key, List.of(value)));
+            context.putAll(webIdentityKeys);
         }
 
         /**
@@ -8131,7 +8199,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         CallerArns.SessionMfa mfa = sessionMfa(session);
         return callerForSession(session)
                 .map(caller -> caller.withSessionMfa(mfa).withTokenIssueTime(session.getIssuedAt())
-                        .withCarriedKeys(session.getCarriedKeys()));
+                        .withCarriedKeys(session.getCarriedKeys())
+                        .withWebIdentityKeys(session.getWebIdentityKeys()));
     }
 
     /**

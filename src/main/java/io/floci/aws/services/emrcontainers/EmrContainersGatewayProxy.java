@@ -104,7 +104,7 @@ public class EmrContainersGatewayProxy {
                 ? service.gatewayPreflightRoute(endpointId) : service.gatewayRoute(endpointId, token), false)
                 .onComplete(routed -> {
                     if (routed.failed()) {
-                        LOG.warnv(routed.cause(), "A request to endpoint {0}'s gateway could not be routed",
+                        LOG.warnv(routed.cause(), "A request to endpoint {0}''s gateway could not be routed",
                                 endpointId);
                         refuse(request, 502, "Bad Gateway", "The request could not be routed.");
                     } else if (routed.result().isEmpty()) {

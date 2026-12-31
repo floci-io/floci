@@ -7,6 +7,7 @@ import io.floci.aws.services.amplify.SiteServerProxy.Call;
 import io.floci.aws.services.amplifygen3.Gen3Auth.Verified;
 import io.floci.aws.services.amplifygen3.Gen3Databases.AuthDatabase;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
+import io.floci.aws.services.ses.SesService;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.AfterEach;
@@ -48,12 +49,14 @@ class Gen3AuthTest {
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn", "b1",
-            "dev", 0, Gen3Branch.READY, null, List.of(), null);
+            "dev", 0, Gen3Branch.READY, null, List.of(), null, null, null, null);
     private final Gen3AuthSidecar sidecar = mock(Gen3AuthSidecar.class);
     private final Gen3Databases databases = mock(Gen3Databases.class);
     private final Gen3BackendHost host = mock(Gen3BackendHost.class);
+    private final Gen3AuthProviders providers = mock(Gen3AuthProviders.class);
     private final Gen3Auth auth = new Gen3Auth(sidecar, databases, mock(Gen3BranchStore.class), host,
-            new SiteServerProxy(), mapper);
+            new SiteServerProxy(), new Gen3AuthEmails(mock(SesService.class), mapper),
+            providers, mapper);
 
     private record Asked(String request, Map<String, List<String>> headers, String body) {
     }
@@ -69,6 +72,7 @@ class Gen3AuthTest {
         server.createContext("/", this::handle);
         server.start();
         when(sidecar.ensureReady()).thenReturn("http://127.0.0.1:" + server.getAddress().getPort());
+        when(sidecar.key()).thenReturn("key");
         when(host.url(any())).thenReturn(URL);
         when(databases.authDatabase(any(), any())).thenReturn(new AuthDatabase("10.0.0.2", "secret"));
     }
@@ -115,6 +119,16 @@ class Gen3AuthTest {
     }
 
     @Test
+    void eachRequestCarriesTheKeyOfTheSidecarAndNoneOfTheCaller() {
+        ask(branch, Map.of("X-Floci-Key", "guess"));
+
+        assertEquals(2, asked.size());
+        for (Asked request : asked) {
+            assertEquals(List.of("key"), request.headers().get("X-floci-key"));
+        }
+    }
+
+    @Test
     void oneThatLostItsDatabaseIsSetUpAndAskedAgain() {
         ask(branch, Map.of());
         instance = "no-database";
@@ -127,10 +141,22 @@ class Gen3AuthTest {
     @Test
     void newSettingsSetTheInstanceUpAgain() {
         ask(branch, Map.of());
-        ask(branch.withAuth("{\"appName\":\"Shop\"}"), Map.of());
+        ask(branch.withAuth("{\"appName\":\"Shop\"}", Map.of()), Map.of());
 
         assertEquals("PUT /instances/b1", requests().get(2));
         assertEquals("Shop", mapper.readTree(asked.get(2).body()).at("/options/appName").stringValue());
+
+        ask(branch.withAuth("{\"appName\":\"Shop\"}", Map.of("SECRET", "new")), Map.of());
+        assertEquals("PUT /instances/b1", requests().get(4));
+    }
+
+    @Test
+    void aUserPoolMadeAfterwardsSetsTheInstanceUpAgain() {
+        ask(branch, Map.of());
+        when(providers.haveOwnPool(any())).thenReturn(true);
+        ask(branch, Map.of());
+
+        assertEquals(2, requests().stream().filter(request -> request.startsWith("PUT")).count());
     }
 
     @Test
@@ -204,6 +230,15 @@ class Gen3AuthTest {
     }
 
     @Test
+    void aLanguageTheBackendDoesNotSupportIsRefused() {
+        Response refused = ask(branch, Map.of("X-AmplifyGen3-Locale", "xx"));
+
+        assertEquals(400, refused.getStatus());
+        assertTrue(refused.getEntity().toString().contains("UNSUPPORTED_LOCALE"));
+        verifyNoInteractions(sidecar);
+    }
+
+    @Test
     void aDatabaseThatDoesNotStartIsUnavailable() throws SQLException {
         when(databases.authDatabase(any(), any())).thenThrow(new SQLException("no Docker"));
 
@@ -213,10 +248,23 @@ class Gen3AuthTest {
         assertTrue(unavailable.getEntity().toString().contains("DATABASE_UNAVAILABLE"));
     }
 
+    @Test
+    void onlyFlociSaysThatARequestWasSigned() {
+        ask(branch, Map.of("X-Signed", "true"));
+        assertNull(header("X-signed"));
+
+        ask(branch, Map.of(), true);
+        assertEquals(List.of("true"), header("X-signed"));
+    }
+
     private Response ask(Gen3Branch asked, Map<String, String> headers) {
+        return ask(asked, headers, false);
+    }
+
+    private Response ask(Gen3Branch asked, Map<String, String> headers, boolean signed) {
         return auth.answer(asked, new Call("GET", "b1.amplify-backend.floci.test", "/auth/get-session?a=b",
                 List.copyOf(headers.entrySet()), null, -1, Duration.ofSeconds(10)), null,
-                List.of("https://shop.amplify.app")).build();
+                List.of("https://shop.amplify.app"), signed).build();
     }
 
     private List<String> header(String name) {

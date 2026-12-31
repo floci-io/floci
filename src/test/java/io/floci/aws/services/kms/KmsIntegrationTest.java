@@ -809,6 +809,23 @@ class KmsIntegrationTest {
     }
 
     @Test
+    void cancellingADeletionLeavesTheKeyDisabled() {
+        String keyId = kms("us-east-1", "CreateKey", "{}").statusCode(200).extract().path("KeyMetadata.KeyId");
+        String key = "{\"KeyId\":\"" + keyId + "\"}";
+        kms("us-east-1", "ScheduleKeyDeletion", key).statusCode(200);
+
+        kms("us-east-1", "CancelKeyDeletion", key).statusCode(200);
+        kms("us-east-1", "DescribeKey", key)
+                .statusCode(200)
+                .body("KeyMetadata.KeyState", equalTo("Disabled"))
+                .body("KeyMetadata.Enabled", equalTo(false))
+                .body("KeyMetadata", not(hasKey("DeletionDate")));
+        kms("us-east-1", "CancelKeyDeletion", key)
+                .statusCode(400)
+                .body("__type", equalTo("KMSInvalidStateException"));
+    }
+
+    @Test
     void enableKeyOnPendingDeletionKeyFails() {
         String keyId = given()
                 .header("X-Amz-Target", "TrentService.CreateKey")
@@ -1835,7 +1852,8 @@ class KmsIntegrationTest {
     }
 
     @Test
-    void retireGrantReturnsNotFoundForInvalidToken() {
+    void retireGrantReturnsInvalidGrantTokenForInvalidToken() {
+        // As AWS refuses a grant token KMS didn't give (measured).
         given()
                 .header("X-Amz-Target", "TrentService.RetireGrant")
                 .contentType(KMS_CONTENT_TYPE)
@@ -1843,7 +1861,8 @@ class KmsIntegrationTest {
                 .when().post("/")
                 .then()
                 .statusCode(400)
-                .body("__type", equalTo("NotFoundException"));
+                .body("__type", equalTo("InvalidGrantTokenException"))
+                .body("$", not(hasKey("message")));
     }
 
     @Test

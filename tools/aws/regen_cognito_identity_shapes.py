@@ -21,7 +21,13 @@ MODEL = Path("cognito-identity/2014-06-30")
 OPERATIONS = (
     "DeleteIdentities",
     "DescribeIdentity",
+    "GetCredentialsForIdentity",
+    "GetOpenIdToken",
     "ListIdentities",
+    "LookupDeveloperIdentity",
+    "MergeDeveloperIdentities",
+    "UnlinkDeveloperIdentity",
+    "UnlinkIdentity",
 )
 
 

@@ -24,15 +24,16 @@ import java.util.function.BooleanSupplier;
  * triggers, and the same read is legal. {@link io.floci.aws.services.iam.ResourceArnBuilder} and
  * {@link io.floci.aws.services.s3.S3HeaderSignatureFilter} read the entity stream from that same position.
  *
- * <p>Priority 1 puts it ahead of every other post-matching filter, so a request that {@link IamEnforcementFilter}
- * (default priority) aborts still has its body logged. It does nothing unless {@link RequestLogFilter} already opened
- * a capture for the request, which only happens while the request log is enabled.
+ * <p>Priority 1 puts it ahead of every other post-matching filter, so a request that {@link QueryNameFilter}
+ * (priority 2) or {@link IamEnforcementFilter} (default priority) aborts still has its body logged. It does nothing
+ * unless {@link RequestLogFilter} already opened a capture for the request, which only happens while the request log
+ * is enabled.
  *
  * <p>Like the rest of the request log, it never disturbs the request it observes: the stream is put back as an
  * equivalent one for the resource method to read, and any failure is logged at warn and swallowed.
  */
 @Provider
-@Priority(1)
+@Priority(1) // ahead of QueryNameFilter (2)
 public class RequestLogBodyFilter implements ContainerRequestFilter {
 
     private static final Logger LOG = Logger.getLogger(RequestLogBodyFilter.class);

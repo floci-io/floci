@@ -116,9 +116,10 @@ A revision goes ACTIVE, then INACTIVE on `DeregisterTaskDefinition` (which stamp
 `deregisteredAt`), then `DELETE_IN_PROGRESS` on `DeleteTaskDefinitions` (which stamps
 `deleteRequestedAt`). Deleting a revision that has not been deregistered is refused, as is a
 reference that names only the family: `DeleteTaskDefinitions` takes a revision, at most 10 per
-call. A deleted revision is not dropped, because AWS keeps describing it and the tasks already on
-it keep running; it just cannot start anything new, so `RunTask`, `CreateService` and
-`UpdateService` refuse it.
+call. `DeregisterTaskDefinition` takes a revision as well: a family alone, or an ARN without its
+revision, is refused with `InvalidParameterException`. A deleted revision is not dropped, because
+AWS keeps describing it and the tasks already on it keep running; it just cannot start anything
+new, so `RunTask`, `CreateService` and `UpdateService` refuse it.
 
 `ListTaskDefinitions` lists only `ACTIVE` revisions unless another `status` is asked for, orders
 them lexicographically by family and then numerically by revision (`sort: DESC` reverses it, so
@@ -164,8 +165,9 @@ still its `swappiness`. A daemon on cgroup v2 discards
 namespace the task's containers share.
 
 A container's `ulimits` reach Docker as `--ulimit name=soft:hard`, each replacing the daemon's
-default for the resource it names, with `-1` as unlimited; a resource the definition does not name
-keeps the daemon's default. An entry Docker would refuse, with a name the `Ulimit` reference does
+default for the resource it names, with `-1` as unlimited. On Fargate, the soft and hard `nofile`
+limits both default to `65535` unless the container sets its own valid `nofile` entry. All other
+omitted limits keep the daemon's defaults. An entry Docker would refuse, with a name the `Ulimit` reference does
 not list, without both limits as whole numbers of `-1` or more, or with a soft limit above its hard
 limit, is skipped with a warning in the log, so the task still starts.
 
@@ -1147,8 +1149,10 @@ when the request names none, as ECS does; an attribute on the container instance
 none on any container instance of the cluster; a service deployment or revision by its ARN, which Floci mints under
 its service as AWS does
 (`service-deployment/<cluster>/<service>/<id>`); and a task definition as the revision ECS resolves its reference to, a
-family alone being its latest revision, so `web`, `web:3` and the revision's ARN are the same resource. A service or
-task given by its ARN is checked on that ARN and, when the request's cluster is another, on the one of its name in
+family alone or an ARN without a revision naming its latest ACTIVE revision. For `RunTask` and `StartTask`,
+IAM checks, including `iam:PassRole`, and the launch use the same revision. Registering a newer revision during the
+request does not change which one runs. Deregistering the selected revision cannot redirect the launch to an older one.
+A service or task given by its ARN is checked on that ARN and, when the request's cluster is another, on the one of its name in
 that cluster too, which `UpdateService` acts on. A task definition ECS does not have is checked on any revision,
 `task-definition/*:*`. An operation whose action has no
 resource type in the Service Authorization Reference (`ListClusters`, `ListServices`, `DescribeTaskDefinition`,

@@ -46,7 +46,7 @@ class Gen3DataApiTest {
     private static final String CONFLICT = "{\"code\":\"%s\",\"message\":\"%s\",\"details\":null,\"hint\":null}";
 
     private final Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn", "b1",
-            "dev", 0, Gen3Branch.READY, null, List.of(), null);
+            "dev", 0, Gen3Branch.READY, null, List.of(), null, null, null, null);
     private final Gen3Databases databases = mock(Gen3Databases.class);
     private final Gen3DataApi dataApi = new Gen3DataApi(databases, mock(Gen3BranchStore.class), new SiteServerProxy(),
             new ObjectMapper());

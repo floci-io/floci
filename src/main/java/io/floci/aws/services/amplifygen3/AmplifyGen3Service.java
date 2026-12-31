@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -504,6 +505,21 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         return tagged.environment() == null ? tagged.app().tags() : tagged.environment().tags();
     }
 
+    /** The tags of what {@code arn} names, in the account and Region it names, empty when there is none. */
+    Map<String, String> storedTags(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return RequestScopes.callAs(parsed.accountId(), parsed.region(), () -> {
+            try {
+                return listTags(parsed.region(), arn);
+            } catch (AwsException e) {
+                if (e.getHttpStatus() != 404) {
+                    throw e;
+                }
+                return Map.of();
+            }
+        });
+    }
+
     @Override
     public void tagResource(String region, String arn, Map<String, String> tags) {
         ReservedTags.rejectReservedTagsOnUpdate(tags);
@@ -657,6 +673,13 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
             request.put("NextToken", nextToken);
         }
         return request;
+    }
+
+    /** Puts a member that the request has, so that one it lacks is reported as missing. */
+    static void putGiven(ObjectNode request, String member, String value) {
+        if (value != null) {
+            request.put(member, value);
+        }
     }
 
     static ObjectNode with(JsonNode request, String member, String value) {

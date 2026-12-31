@@ -1,23 +1,20 @@
 package io.floci.aws.services.redshift;
 
-import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
-import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.redshift.RedshiftCalls.body;
+import static io.floci.aws.services.redshift.RedshiftCalls.errorCode;
+import static io.floci.aws.services.redshift.RedshiftCalls.params;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.mock;
 
 /** The usage limit actions on the Query wire: the members a request carries and the XML an SDK reads back. */
 class RedshiftUsageLimitQueryTest {
@@ -27,10 +24,8 @@ class RedshiftUsageLimitQueryTest {
     @BeforeEach
     void setUp() {
         RedshiftUsageLimitFixture fixture = new RedshiftUsageLimitFixture();
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        handler = new RedshiftQueryHandler(fixture.redshift(), new RedshiftCredentialBroker(), config,
-                mock(RedshiftIamDbUserResolver.class), fixture.regionResolver(), null, null, null, null,
-                fixture.service());
+        handler = new RedshiftQueryHandlerBuilder().service(fixture.redshift())
+                .regionResolver(fixture.regionResolver()).usageLimits(fixture.service()).build();
     }
 
     private static MultivaluedMap<String, String> createParams(String featureType, String limitType, String amount) {
@@ -42,22 +37,8 @@ class RedshiftUsageLimitQueryTest {
         return params;
     }
 
-    private static MultivaluedMap<String, String> params(String name, String value) {
-        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
-        params.add(name, value);
-        return params;
-    }
-
-    private static String body(Response response) {
-        return String.valueOf(response.getEntity());
-    }
-
     private String create(MultivaluedMap<String, String> params) {
         return XmlParser.extractFirst(body(handler.handle("CreateUsageLimit", params)), "UsageLimitId", null);
-    }
-
-    private String errorCode(String action, MultivaluedMap<String, String> params) {
-        return assertThrows(AwsException.class, () -> handler.handle(action, params)).getErrorCode();
     }
 
     @Test
@@ -97,14 +78,14 @@ class RedshiftUsageLimitQueryTest {
             MultivaluedMap<String, String> params = createParams("spectrum", "data-scanned", "10");
             params.remove(required);
 
-            assertEquals("InvalidParameterValue", errorCode("CreateUsageLimit", params), required);
+            assertEquals("InvalidParameterValue", errorCode(handler, "CreateUsageLimit", params), required);
         }
         assertEquals("InvalidParameterValue",
-                errorCode("CreateUsageLimit", createParams("spectrum", "data-scanned", "ten")));
+                errorCode(handler, "CreateUsageLimit", createParams("spectrum", "data-scanned", "ten")));
         assertEquals("InvalidUsageLimit",
-                errorCode("CreateUsageLimit", createParams("spectrum", "time", "10")));
+                errorCode(handler, "CreateUsageLimit", createParams("spectrum", "time", "10")));
         assertEquals("InvalidUsageLimit",
-                errorCode("CreateUsageLimit", createParams("spectrum", "data-scanned", "0")));
+                errorCode(handler, "CreateUsageLimit", createParams("spectrum", "data-scanned", "0")));
     }
 
     @Test
@@ -131,7 +112,7 @@ class RedshiftUsageLimitQueryTest {
         assertEquals(List.of(spectrum), XmlParser.extractAll(
                 body(handler.handle("DescribeUsageLimits", params("TagValues.TagValue.1", "data"))),
                 "UsageLimitId"));
-        assertEquals("InvalidParameterValue", errorCode("DescribeUsageLimits", params("MaxRecords", "5")));
+        assertEquals("InvalidParameterValue", errorCode(handler, "DescribeUsageLimits", params("MaxRecords", "5")));
     }
 
     @Test
@@ -164,11 +145,11 @@ class RedshiftUsageLimitQueryTest {
                 "BreachAction", "Tags"), XmlParser.childElementNames(xml, "ModifyUsageLimitResult"));
         assertEquals("25", XmlParser.extractFirst(xml, "Amount", null));
         assertEquals("disable", XmlParser.extractFirst(xml, "BreachAction", null));
-        assertEquals("InvalidParameterValue", errorCode("ModifyUsageLimit", new MultivaluedHashMap<>()));
+        assertEquals("InvalidParameterValue", errorCode(handler, "ModifyUsageLimit", new MultivaluedHashMap<>()));
 
         assertEquals(200, handler.handle("DeleteUsageLimit", params("UsageLimitId", id)).getStatus());
-        assertEquals("UsageLimitNotFound", errorCode("DeleteUsageLimit", params("UsageLimitId", id)));
-        assertEquals("UsageLimitNotFound", errorCode("ModifyUsageLimit", modify));
-        assertEquals("InvalidParameterValue", errorCode("DeleteUsageLimit", new MultivaluedHashMap<>()));
+        assertEquals("UsageLimitNotFound", errorCode(handler, "DeleteUsageLimit", params("UsageLimitId", id)));
+        assertEquals("UsageLimitNotFound", errorCode(handler, "ModifyUsageLimit", modify));
+        assertEquals("InvalidParameterValue", errorCode(handler, "DeleteUsageLimit", new MultivaluedHashMap<>()));
     }
 }

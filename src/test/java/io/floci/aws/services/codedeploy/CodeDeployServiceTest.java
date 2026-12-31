@@ -30,6 +30,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -39,6 +40,7 @@ import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -354,6 +356,65 @@ class CodeDeployServiceTest {
     }
 
     @Test
+    void listDeploymentTargetsFiltersBeforePagingAndScopesTheToken() throws Exception {
+        List<String> names = IntStream.rangeClosed(0, 100).mapToObj(i -> "node-%03d".formatted(i)).toList();
+        names.forEach(name -> service.registerOnPremisesInstance(REGION, name, null, null));
+        service.createApplication(REGION, "targets", "Server", null);
+        service.createDeploymentGroup(REGION, "targets", "group", null, ROLE_ARN, null, null);
+        String id = service.createDeployment(REGION, "targets", "group", null, SERVER_REVISION, null);
+        assertEquals("Succeeded", awaitTerminal(id, Duration.ofSeconds(5)).getStatus());
+
+        Map<String, List<String>> filters = Map.of("TargetStatus", List.of("Failed", "Succeeded"));
+        JsonNode first = listTargets(id, filters, null);
+        assertEquals(JSON.valueToTree(names.subList(0, 100)), first.get("targetIds"));
+        assertEquals(first, listTargets(id, Map.of("TargetStatus", List.of("Succeeded", "Failed")), null));
+        assertTrue(first.hasNonNull("nextToken"));
+        String token = first.get("nextToken").stringValue();
+        assertEquals(JSON.valueToTree(Map.of("targetIds", names.subList(100, 101))),
+                listTargets(id, filters, token));
+        assertEquals(JSON.valueToTree(Map.of("targetIds", List.of())),
+                listTargets(id, Map.of("TargetStatus", List.of("Failed")), null));
+
+        assertEquals("SerializationException", listTargets(id, Map.of("TargetStatus", "Failed"), null)
+                .path("__type").stringValue());
+        String other = service.createDeployment(REGION, "targets", "group", null, SERVER_REVISION, null);
+        assertRefused("InvalidNextTokenException", "Invalid nextToken.", () -> listTargets(other, filters, token));
+        assertRefused("InvalidNextTokenException", "Invalid nextToken.",
+                () -> listTargets(id, Map.of("TargetStatus", List.of("Succeeded")), token));
+    }
+
+    @Test
+    void listDeploymentTargetsChecksTheDeploymentBeforeTheTokenAndFilters() {
+        assertRefused("DeploymentIdRequiredException", "At least one deployment ID must be specified.",
+                () -> listTargets(null, Map.of(), "broken"));
+        assertRefused("DeploymentDoesNotExistException", "The deployment missing could not be found",
+                () -> listTargets("missing", Map.of("Bad", List.of("Bad")), "broken"));
+        service.createApplication(REGION, "empty", "Server", null);
+        service.createDeploymentGroup(REGION, "empty", "group", null, ROLE_ARN, null, null);
+        String id = service.createDeployment(REGION, "empty", "group", null, SERVER_REVISION, null);
+        assertRefused("InvalidNextTokenException", "Invalid nextToken.", () -> listTargets(id, Map.of(), "broken"));
+        assertRefused("InvalidTargetFilterNameException", "The target filter name is invalid.",
+                () -> listTargets(id, Map.of("Status", List.of("Succeeded")), null));
+        assertRefused("InvalidInstanceStatusException", "The specified instance status does not exist.",
+                () -> listTargets(id, Map.of("TargetStatus", List.of("Bad")), null));
+        assertRefused("InvalidInstanceTypeException",
+                "An invalid instance type was specified for instances in a blue/green deployment. "
+                        + "Valid values include \"Blue\" for an original environment and \"Green\" for a replacement environment.",
+                () -> listTargets(id, Map.of("ServerInstanceLabel", List.of("Red")), null));
+        assertRefused("InvalidDeploymentInstanceTypeException",
+                "An instance type was specified for an in-place deployment. "
+                        + "Instance types are supported for blue/green deployments only.",
+                () -> listTargets(id, Map.of("ServerInstanceLabel", List.of("Green")), null));
+    }
+
+    private JsonNode listTargets(String id, Map<String, ?> filters, String token) throws Exception {
+        CodeDeployJsonHandler handler = new CodeDeployJsonHandler(service, JSON);
+        JsonNode request = JSON.createObjectNode().put("deploymentId", id).put("nextToken", token)
+                .set("targetFilters", JSON.valueToTree(filters));
+        return JSON.valueToTree(handler.handle("ListDeploymentTargets", request, REGION).getEntity());
+    }
+
+    @Test
     void deploymentGroupMatchesAnyOnPremisesTagFilterWithoutChangingListFiltering() {
         for (String name : List.of("team-only", "role-only", "both", "neither")) {
             service.registerOnPremisesInstance(REGION, name, null, null);
@@ -635,6 +696,49 @@ class CodeDeployServiceTest {
         assertEquals("Stopped", deployment.getStatus());
         Map<String, Object> event = lambdaTargetEvent(deploymentId, "BeforeAllowTraffic");
         assertEquals("Skipped", event.get("status"));
+    }
+
+    @Test
+    void failedDeploymentPublishesStatusOnlyAfterCompletionMetadata() {
+        AtomicReference<String> id = new AtomicReference<>();
+        AtomicBoolean observedIncompleteFailure = new AtomicBoolean();
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenAnswer(call -> {
+            String deploymentId = id.get();
+            if (deploymentId != null) {
+                Deployment deployment = service.getDeployment(REGION, deploymentId);
+                if ("Failed".equals(deployment.getStatus())
+                        && (deployment.getCompleteTime() == null || deployment.getErrorInformation() == null)) {
+                    observedIncompleteFailure.set(true);
+                }
+            }
+            return Instant.parse("2026-01-01T00:00:00Z");
+        });
+        service = newService(Duration.ofHours(1), clock);
+        createLambdaAppAndGroup("app-publish", "group-publish");
+        InvokeResult cleanInvoke = new InvokeResult(200, null, new byte[0], null, "req-publish");
+        when(lambdaService.invoke(eq(REGION), eq("beforeHook"), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenAnswer(invocation -> {
+                    byte[] payload = invocation.getArgument(2);
+                    id.set(JSON.readTree(payload).get("DeploymentId").asString());
+                    service.putLifecycleEventHookExecutionStatus("ignored", executionIdFrom(payload), "Failed");
+                    return cleanInvoke;
+                });
+
+        String deploymentId = createLambdaDeployment("app-publish", "group-publish", "beforeHook", null);
+        // Read status before error metadata to acquire the worker's terminal publication.
+        // The clock flag also lets the old, broken publication fail before metadata is visible.
+        await().atMost(Duration.ofSeconds(5)).until(() -> {
+            Deployment observed = service.getDeployment(REGION, deploymentId);
+            return observedIncompleteFailure.get()
+                    || ("Failed".equals(observed.getStatus()) && observed.getErrorInformation() != null);
+        });
+
+        assertFalse(observedIncompleteFailure.get(), "Failed status was published before its completion metadata");
+        Deployment deployment = service.getDeployment(REGION, deploymentId);
+        assertEquals("Failed", deployment.getStatus());
+        assertNotNull(deployment.getCompleteTime());
+        assertEquals("HOOK_EXECUTION_FAILURE", deployment.getErrorInformation().get("code"));
     }
 
     @Test

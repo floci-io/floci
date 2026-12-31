@@ -458,7 +458,7 @@ each scraper's collector as a Prometheus agent container (`FLOCI_SERVICES_APS_SC
 `prom/prometheus:v3.17.0` by default), so what a scraper collects can be queried from the workspace
 like any other samples. A scraper writing to CloudWatch runs an OpenTelemetry collector instead,
 AWS's ADOT build (`FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE`,
-`public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0` by default); see
+`amazon/aws-otel-collector:v0.51.0` by default); see
 [CloudWatch destination](#cloudwatch-destination). A managed Kafka or OpenSearch exporter runs
 beside the collector; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter)
 and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
@@ -516,7 +516,7 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   they end and revoked when the collector stops. Each session is one of its role's own account, so a
   scraper writes to another account's workspace or dataset as the user guide's cross-account setups
   have it: as a `targetRoleArn` of that account, while its `sourceRoleArn` is its own account's, as
-  IAM passes a role only "to a service that shares the same AWS account". A source role of another
+  IAM passes a role only "to a service in the same AWS account". A source role of another
   account, or a workspace or dataset of another account than the role the scraper writes as, fails
   the scraper with a reason saying so. Under IAM enforcement the roles are taken as
   AMP takes them, by their trust policies (see [IAM](#iam)). An update of the destination without a

@@ -108,6 +108,34 @@ class WafV2Test {
         assertThat(resp.webACL().rules().get(0).statement().ipSetReferenceStatement().arn()).isEqualTo(ipSetArn);
         aclLockToken = resp.lockToken();
         assertThat(aclLockToken).isNotBlank();
+
+        GetWebAclResponse byArn = waf.getWebACL(r -> r.arn(aclArn));
+        assertThat(byArn.webACL()).isEqualTo(resp.webACL());
+        assertThat(byArn.lockToken()).isEqualTo(aclLockToken);
+
+        assertThatThrownBy(() -> waf.getWebACL(r -> r.arn(ipSetArn)))
+                .isInstanceOfSatisfying(Wafv2Exception.class, error -> {
+                    assertThat(error.statusCode()).isEqualTo(400);
+                    assertThat(error.awsErrorDetails().errorCode()).isEqualTo("AccessDeniedException");
+                    assertThat(error.awsErrorDetails().errorMessage())
+                            .isEqualTo("Invalid ARN provided for GetWebACLRequest " + ipSetArn);
+                });
+    }
+
+    @Test
+    void getRuleGroupByArn() {
+        String name = TestFixtures.uniqueName("waf-group");
+        RuleGroupSummary group = waf.createRuleGroup(r -> r.name(name).scope(Scope.REGIONAL).capacity(10L)
+                .visibilityConfig(v -> v.sampledRequestsEnabled(false).cloudWatchMetricsEnabled(false)
+                        .metricName("group"))).summary();
+        try {
+            GetRuleGroupResponse byArn = waf.getRuleGroup(r -> r.arn(group.arn()));
+            assertThat(byArn.ruleGroup().arn()).isEqualTo(group.arn());
+            assertThat(byArn.ruleGroup().id()).isEqualTo(group.id());
+            assertThat(byArn.lockToken()).isNotBlank();
+        } finally {
+            waf.deleteRuleGroup(r -> r.name(name).scope(Scope.REGIONAL).id(group.id()).lockToken(group.lockToken()));
+        }
     }
 
     @Test

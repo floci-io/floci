@@ -258,10 +258,25 @@ class RedshiftEventsIntegrationTest {
                             .stream().map(TaggedResource::tag).toList();
                     assertEquals(2, described.size());
                     assertTrue(described.containsAll(List.of(updated, environment)));
+                    assertEquals(List.of(environment), redshift.describeTags(request -> request.resourceName(arn)
+                            .tagValues("staging", "test")).taggedResources().stream().map(TaggedResource::tag).toList());
+                    assertTrue(redshift.describeTags(request -> request.resourceName(arn)
+                            .tagKeys("team").tagValues("test")).taggedResources().isEmpty());
+                    assertTrue(redshift.describeTags(request -> request.resourceName(arn)
+                            .tagValues("")).taggedResources().isEmpty());
                     List<Tag> subscriptionTags = redshift.describeEventSubscriptions(request -> request.subscriptionName(name))
                             .eventSubscriptionsList().getFirst().tags();
                     assertEquals(2, subscriptionTags.size());
                     assertTrue(subscriptionTags.containsAll(List.of(updated, environment)));
+
+                    redshift.createTags(request -> request.resourceName(arn)
+                            .tags(Tag.builder().key("team").value("").build()));
+                    assertTrue(redshift.describeEventSubscriptions(request -> request
+                            .tagKeys("environment").tagValues("")).eventSubscriptionsList().stream()
+                            .map(EventSubscription::custSubscriptionId).noneMatch(name::equals));
+                    assertTrue(redshift.describeEventSubscriptions(request -> request
+                            .tagKeys("team").tagValues("other", "")).eventSubscriptionsList().stream()
+                            .map(EventSubscription::custSubscriptionId).anyMatch(name::equals));
 
                     redshift.deleteTags(request -> request.resourceName(arn).tagKeys("team"));
                     assertEquals(List.of(environment), redshift.describeTags(request -> request.resourceName(arn))

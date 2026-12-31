@@ -12,6 +12,7 @@ import io.floci.aws.services.redshift.RedshiftEventCatalog.EventInfo;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.model.ClusterParameterGroup;
 import io.floci.aws.services.redshift.model.ClusterSubnetGroup;
+import io.floci.aws.services.redshift.model.EndpointAccess;
 import io.floci.aws.services.redshift.model.EventSubscription;
 import io.floci.aws.services.redshift.model.Integration;
 import io.floci.aws.services.redshift.model.Parameter;
@@ -40,6 +41,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -69,6 +71,7 @@ public class RedshiftQueryHandler {
     private final RedshiftScheduledActionService scheduledActions;
     private final RedshiftTableRestoreService tableRestores;
     private final RedshiftUsageLimitService usageLimits;
+    private final RedshiftEndpointAccessService endpointAccess;
 
     @Inject
     public RedshiftQueryHandler(RedshiftService service, RedshiftCredentialBroker credentialBroker,
@@ -78,7 +81,8 @@ public class RedshiftQueryHandler {
                                 RedshiftResourcePolicies resourcePolicies,
                                 RedshiftScheduledActionService scheduledActions,
                                 RedshiftTableRestoreService tableRestores,
-                                RedshiftUsageLimitService usageLimits) {
+                                RedshiftUsageLimitService usageLimits,
+                                RedshiftEndpointAccessService endpointAccess) {
         this.service = service;
         this.credentialBroker = credentialBroker;
         this.config = config;
@@ -89,12 +93,7 @@ public class RedshiftQueryHandler {
         this.scheduledActions = scheduledActions;
         this.tableRestores = tableRestores;
         this.usageLimits = usageLimits;
-    }
-
-    RedshiftQueryHandler(RedshiftService service, RedshiftCredentialBroker credentialBroker,
-                         EmulatorConfig config, RedshiftIamDbUserResolver iamDbUserResolver,
-                         RegionResolver regionResolver) {
-        this(service, credentialBroker, config, iamDbUserResolver, regionResolver, null, null, null, null, null);
+        this.endpointAccess = endpointAccess;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params) {
@@ -122,22 +121,15 @@ public class RedshiftQueryHandler {
                 // Refused before the cluster is created, as Redshift refuses a CreateCluster naming no group.
                 service.describeClusterParameterGroups(parameterGroupName);
             }
-            Cluster cluster;
-            if (manageMasterPassword) {
-                cluster = automatedRetention == null
-                        ? service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
-                                params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn)
-                        : service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
-                                params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn, automatedRetention);
-            } else {
-                cluster = automatedRetention == null
-                        ? service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn)
-                        : service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn, automatedRetention);
-            }
+            Map<String, String> tags = parseTags(params);
+            Cluster cluster = manageMasterPassword
+                    ? service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
+                            clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
+                            params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn,
+                            automatedRetention, tags)
+                    : service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
+                            clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn,
+                            automatedRetention, tags);
             String multiAz = params.getFirst("MultiAZ");
             if (hasParameterGroup || multiAz != null) {
                 try {
@@ -547,8 +539,8 @@ public class RedshiftQueryHandler {
         case "DescribeTags" -> {
             String resourceName = params.getFirst("ResourceName");
             String resourceType = params.getFirst("ResourceType");
-            List<String> tagKeys = memberList(params, "TagKeys");
-            List<RedshiftService.TaggedResource> tagged = service.describeTags(resourceName, resourceType, tagKeys);
+            List<RedshiftService.TaggedResource> tagged = service.describeTags(resourceName, resourceType,
+                    memberList(params, "TagKeys"), memberList(params, "TagValues"));
             XmlBuilder xmlBuilder = new XmlBuilder()
                     .start("DescribeTagsResponse")
                       .start("DescribeTagsResult")
@@ -603,7 +595,7 @@ public class RedshiftQueryHandler {
                     encryptionContextMap(params),
                     tagMap(params),
                     regionResolver.resolveRegionFromAuth(authorizationHeader));
-            if (zeroEtlConsumer != null && integration.isPollingEnabled()) {
+            if (integration.isPollingEnabled()) {
                 zeroEtlConsumer.startPolling(integration);
             }
             String xml = new XmlBuilder()
@@ -667,9 +659,7 @@ public class RedshiftQueryHandler {
         }
         case "DeleteIntegration" -> {
             Integration integration = service.deleteIntegration(params.getFirst("IntegrationArn"));
-            if (zeroEtlConsumer != null) {
-                zeroEtlConsumer.stopPolling(integration.getIntegrationArn());
-            }
+            zeroEtlConsumer.stopPolling(integration.getIntegrationArn());
             String xml = new XmlBuilder()
                     .start("DeleteIntegrationResponse")
                       .start("DeleteIntegrationResult")
@@ -974,6 +964,24 @@ public class RedshiftQueryHandler {
         }
         case "DescribeUsageLimits" -> {
             return describeUsageLimitsResponse(params);
+        }
+        case "CreateEndpointAccess" -> {
+            EndpointAccess endpoint = endpointAccess.createEndpointAccess(requireParam(params, "EndpointName"),
+                    params.getFirst("ClusterIdentifier"), params.getFirst("ResourceOwner"),
+                    requireParam(params, "SubnetGroupName"), memberList(params, "VpcSecurityGroupIds"));
+            return endpointAccessResponse(action, endpoint);
+        }
+        case "ModifyEndpointAccess" -> {
+            EndpointAccess endpoint = endpointAccess.modifyEndpointAccess(requireParam(params, "EndpointName"),
+                    memberList(params, "VpcSecurityGroupIds"));
+            return endpointAccessResponse(action, endpoint);
+        }
+        case "DeleteEndpointAccess" -> {
+            EndpointAccess endpoint = endpointAccess.deleteEndpointAccess(requireParam(params, "EndpointName"));
+            return endpointAccessResponse(action, endpoint);
+        }
+        case "DescribeEndpointAccess" -> {
+            return describeEndpointAccessResponse(params);
         }
         case "CreateSnapshotSchedule" -> {
             Map<String, String> tags = parseTags(params);
@@ -1673,6 +1681,81 @@ public class RedshiftQueryHandler {
                 .build();
     }
 
+    private Response describeEndpointAccessResponse(MultivaluedMap<String, String> params) {
+        PaginatedResult<EndpointAccess> page = endpointAccess.describeEndpointAccess(
+                params.getFirst("ClusterIdentifier"), params.getFirst("ResourceOwner"),
+                params.getFirst("EndpointName"), params.getFirst("VpcId"),
+                intParam(params, "MaxRecords"), params.getFirst("Marker"));
+        XmlBuilder xml = new XmlBuilder()
+                .start("DescribeEndpointAccessResponse")
+                  .start("DescribeEndpointAccessResult")
+                    .start("EndpointAccessList");
+        for (EndpointAccess endpoint : page.items()) {
+            xml.start("member").raw(buildEndpointAccessFields(endpoint)).end("member");
+        }
+        xml.end("EndpointAccessList");
+        if (page.nextToken() != null) {
+            xml.elem("Marker", page.nextToken());
+        }
+        String body = xml
+                  .end("DescribeEndpointAccessResult")
+                  .start("ResponseMetadata")
+                    .elem("RequestId", "test-req-id")
+                  .end("ResponseMetadata")
+                .end("DescribeEndpointAccessResponse")
+                .build();
+        return Response.ok(body).type(MediaType.APPLICATION_XML).build();
+    }
+
+    // Create/Modify/DeleteEndpointAccess return the EndpointAccess members directly inside the Result.
+    private static Response endpointAccessResponse(String operation, EndpointAccess endpoint) {
+        String xml = new XmlBuilder()
+                .start(operation + "Response")
+                  .start(operation + "Result")
+                    .raw(buildEndpointAccessFields(endpoint))
+                  .end(operation + "Result")
+                  .start("ResponseMetadata")
+                    .elem("RequestId", "test-req-id")
+                  .end("ResponseMetadata")
+                .end(operation + "Response")
+                .build();
+        return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
+    }
+
+    private static String buildEndpointAccessFields(EndpointAccess endpoint) {
+        XmlBuilder xml = new XmlBuilder()
+                .elem("ClusterIdentifier", endpoint.getClusterIdentifier())
+                .elem("ResourceOwner", endpoint.getResourceOwner())
+                .elem("SubnetGroupName", endpoint.getSubnetGroupName())
+                .elem("EndpointStatus", endpoint.getEndpointStatus())
+                .elem("EndpointName", endpoint.getEndpointName())
+                .elem("EndpointCreateTime", DateTimeFormatter.ISO_INSTANT.format(endpoint.getEndpointCreateTime()));
+        if (endpoint.getPort() != null) {
+            xml.elem("Port", endpoint.getPort());
+        }
+        xml.elem("Address", endpoint.getAddress())
+                .start("VpcSecurityGroups");
+        for (String securityGroupId : endpoint.getVpcSecurityGroupIds()) {
+            xml.start("VpcSecurityGroup")
+                    .elem("VpcSecurityGroupId", securityGroupId)
+                    .elem("Status", "active")
+                    .end("VpcSecurityGroup");
+        }
+        xml.end("VpcSecurityGroups")
+                .start("VpcEndpoint")
+                .elem("VpcEndpointId", endpoint.getVpcEndpointId())
+                .elem("VpcId", endpoint.getVpcId())
+                .start("NetworkInterfaces");
+        for (EndpointAccess.NetworkInterface networkInterface : endpoint.getNetworkInterfaces()) {
+            xml.start("NetworkInterface")
+                    .elem("NetworkInterfaceId", networkInterface.networkInterfaceId())
+                    .elem("SubnetId", networkInterface.subnetId())
+                    .elem("AvailabilityZone", networkInterface.availabilityZone())
+                    .end("NetworkInterface");
+        }
+        return xml.end("NetworkInterfaces").end("VpcEndpoint").build();
+    }
+
     private static Response emptyResponse(String operation) {
         String xml = new XmlBuilder()
                 .start(operation + "Response")
@@ -2063,7 +2146,11 @@ public class RedshiftQueryHandler {
     }
 
     private static List<String> memberList(MultivaluedMap<String, String> params, String baseName) {
-        return AwsQueryLists.values(params, baseName, memberName(baseName));
+        String member = memberName(baseName);
+        // An explicitly blank TagValue is a filter for that exact value.
+        return "TagValues".equals(baseName)
+                ? AwsQueryLists.sentValues(params, baseName, member)
+                : AwsQueryLists.values(params, baseName, member);
     }
 
     /**
@@ -2114,20 +2201,13 @@ public class RedshiftQueryHandler {
 
     private static Map<String, String> parseTags(MultivaluedMap<String, String> params) {
         Map<String, String> tags = new LinkedHashMap<>();
-        readTags(params, "Tags.member", tags);
-        readTags(params, "Tags.Tag", tags);
-        return tags;
-    }
-
-    private static void readTags(MultivaluedMap<String, String> params, String prefix, Map<String, String> tags) {
-        for (int i = 1; ; i++) {
-            String key = params.getFirst(prefix + "." + i + ".Key");
-            if (key == null) {
-                break;
+        for (AwsQueryLists.IndexedMember tag : AwsQueryLists.members(params, "Tags", "Tag")) {
+            String key = params.getFirst(tag.prefix() + ".Key");
+            if (key != null) {
+                tags.put(key, Objects.requireNonNullElse(params.getFirst(tag.prefix() + ".Value"), ""));
             }
-            String value = params.getFirst(prefix + "." + i + ".Value");
-            tags.put(key, value == null ? "" : value);
         }
+        return tags;
     }
 
     private static Integer parseOptionalInteger(MultivaluedMap<String, String> params, String parameterName) {

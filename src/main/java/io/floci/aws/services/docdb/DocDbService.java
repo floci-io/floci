@@ -434,7 +434,7 @@ public class DocDbService {
             return subnetGroupZones(rdsService.getDbSubnetGroup(name, region), region);
         } catch (AwsException e) {
             LOG.debugv("Subnet group {0} of a DocDB cluster cannot be read ({1}); its zones are taken as the "
-                    + "region's", name, e.getErrorCode());
+                    + "region''s", name, e.getErrorCode());
             return Ec2Service.modelledAvailabilityZones(region);
         }
     }
@@ -1527,22 +1527,6 @@ public class DocDbService {
     private record TagTarget(String lockKey, Map<String, String> tags,
                              Consumer<Map<String, String>> save) {}
 
-    public Optional<String> findStoredSnapshotArn(String name, String region) {
-        String arn = AwsArnUtils.isArnFor(name, "rds") ? name
-                : regionResolver.buildArn("rds", region, "cluster-snapshot:" + name);
-        if (!AwsArnUtils.isArnFor(arn, "rds")) {
-            return Optional.empty();
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.region().equals(region)
-                || !parsed.partition().equals(regionResolver.partitionForRegion(region))
-                || !parsed.resource().startsWith("cluster-snapshot:")) {
-            return Optional.empty();
-        }
-        return readTagResource(snapshots, arn, parsed.resource().substring("cluster-snapshot:".length()),
-                DocDbClusterSnapshot::getDbClusterSnapshotArn).map(DocDbClusterSnapshot::getDbClusterSnapshotArn);
-    }
-
     /** Exact stored tags for IAM, without legacy-record migration or resource creation. */
     public Optional<Map<String, String>> storedResourceTags(String resourceArn) {
         if (!AwsArnUtils.isArnFor(resourceArn, "rds")) {
@@ -1563,14 +1547,24 @@ public class DocDbService {
                 DocDbInstance::getDbInstanceArn);
     }
 
+    /** The DB cluster {@code clusterArn} names, read by exact ARN without creating or migrating a record. */
+    public Optional<DocDbCluster> storedCluster(String clusterArn) {
+        return readTagResource(clusters, clusterArn, AwsArnUtils.parse(clusterArn).resourceId(),
+                DocDbCluster::getDbClusterArn);
+    }
+
+    /** The DB cluster snapshot {@code snapshotArn} names, read by exact ARN without creating or migrating a record. */
+    public Optional<DocDbClusterSnapshot> storedClusterSnapshot(String snapshotArn) {
+        return readTagResource(snapshots, snapshotArn, AwsArnUtils.parse(snapshotArn).resourceId(),
+                DocDbClusterSnapshot::getDbClusterSnapshotArn);
+    }
+
     /** Whether the stored cluster of {@code instance} is encrypted, as its instances are; false for one gone. */
     public boolean storageEncrypted(DocDbInstance instance) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(instance.getDbInstanceArn());
-        String clusterId = instance.getDbClusterIdentifier();
         String clusterArn = new AwsArnUtils.Arn(arn.partition(), arn.service(), arn.region(), arn.accountId(),
-                "cluster:" + clusterId).toString();
-        return readTagResource(clusters, clusterArn, clusterId, DocDbCluster::getDbClusterArn)
-                .map(DocDbCluster::isStorageEncrypted).orElse(false);
+                "cluster:" + instance.getDbClusterIdentifier()).toString();
+        return storedCluster(clusterArn).map(DocDbCluster::isStorageEncrypted).orElse(false);
     }
 
     private <T> Optional<T> readTagResource(StorageBackend<String, T> store, String resourceArn,

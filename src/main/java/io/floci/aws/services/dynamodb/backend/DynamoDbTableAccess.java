@@ -70,10 +70,7 @@ public interface DynamoDbTableAccess {
 
     Optional<TableDefinition> findTable(Scope scope, String tableName);
 
-    /**
-     * The direct engine delete, with no deletion-protection check. The public DeleteTable wire
-     * operation, which checks deletion protection, goes through {@link DynamoDbOperations}.
-     */
+    /** Deletes the table, or refuses as DeleteTable does while its deletion protection is on. */
     void deleteTable(Scope scope, String tableName);
 
     TableDefinition enableStream(Scope scope, String tableName, String viewType);
@@ -135,6 +132,11 @@ public interface DynamoDbTableAccess {
 
     TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                         List<String> removeRegions);
+
+    TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled);
+
+    /** Makes the table of the scope's Region a regional one that keeps its items. */
+    TableDefinition disassociateReplica(Scope scope, String tableName);
 
     List<ExplorerResource> resources(String accountId);
 }

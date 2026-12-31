@@ -189,7 +189,9 @@ public class WafV2Handler {
     }
 
     private Response handleGetWebAcl(JsonNode request) {
-        WebAcl acl = service.getWebAcl(text(request, "Scope"), text(request, "Id"), text(request, "Name"));
+        String arn = text(request, "ARN");
+        WebAcl acl = arn != null ? service.getWebAcl(arn)
+                : service.getWebAcl(text(request, "Scope"), text(request, "Id"), text(request, "Name"));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("WebACL", webAclNode(acl));
         response.put("LockToken", acl.getLockToken());
@@ -362,7 +364,12 @@ public class WafV2Handler {
     }
 
     private Response handleGetRuleGroup(JsonNode request) {
-        RuleGroup group = service.getRuleGroup(text(request, "Scope"), text(request, "Id"), text(request, "Name"));
+        String scope = text(request, "Scope");
+        String id = text(request, "Id");
+        String name = text(request, "Name");
+        String arn = text(request, "ARN");
+        RuleGroup group = arn != null && scope == null && id == null && name == null
+                ? service.getRuleGroup(arn) : service.getRuleGroup(scope, id, name);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("RuleGroup", ruleGroupNode(group));
         response.put("LockToken", group.getLockToken());

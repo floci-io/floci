@@ -954,13 +954,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private String targetRuleCursorScope(String targetArn, String suppliedBus, String effectiveBus,
                                          Integer limit, String region) {
-        StringBuilder scope = new StringBuilder();
-        for (String value : List.of(regionResolver.getAccountId(), regionResolver.partitionForRegion(region),
-                region, effectiveBus, targetArn, limit == null ? "omitted" : limit.toString(),
-                suppliedBus == null ? "" : suppliedBus)) {
-            scope.append(value.length()).append(':').append(value);
-        }
-        return "target-rules:" + Digests.sha256Hex(scope.toString());
+        String scope = Pagination.lengthPrefixedScope("", "", regionResolver.getAccountId(),
+                regionResolver.partitionForRegion(region), region, effectiveBus, targetArn,
+                limit == null ? "omitted" : limit.toString(), suppliedBus == null ? "" : suppliedBus);
+        return "target-rules:" + Digests.sha256Hex(scope);
     }
 
     public List<Target> listTargetsByRule(String ruleName, String busName, String region) {
@@ -2262,13 +2259,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private String filteredListScope(String operation, String region, String namePrefix, String eventSourceArn,
                                     Enum<?> state) {
-        String[] parts = {regionResolver.getAccountId(), region, blankToEmpty(namePrefix),
-                blankToEmpty(eventSourceArn), state == null ? "" : state.name()};
-        StringBuilder scope = new StringBuilder("events:").append(operation);
-        for (String part : parts) {
-            scope.append(':').append(part.length()).append(':').append(part);
-        }
-        return scope.toString();
+        return Pagination.lengthPrefixedScope("events:" + operation, ":", regionResolver.getAccountId(),
+                region, blankToEmpty(namePrefix), blankToEmpty(eventSourceArn), state == null ? "" : state.name());
     }
 
     private static String blankToEmpty(String value) {

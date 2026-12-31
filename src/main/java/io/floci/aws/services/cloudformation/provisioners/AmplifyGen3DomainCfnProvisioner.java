@@ -10,7 +10,6 @@ import io.floci.aws.services.amplifygen3.model.Gen3Domain.Named;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -25,7 +24,7 @@ import java.util.Set;
  * tags, and every other property makes a new domain.
  */
 @ApplicationScoped
-public class AmplifyGen3DomainCfnProvisioner implements CfnResourceProvisioner {
+public class AmplifyGen3DomainCfnProvisioner implements CfnSnapshotUndo {
 
     private static final String TYPE = "AWS::AmplifyGen3::DomainAssociation";
     private static final String SNAPSHOT = CfnRollback.AMPLIFY_GEN3_UPDATE_SNAPSHOT_ATTR;
@@ -128,38 +127,18 @@ public class AmplifyGen3DomainCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT);
-        ReplacementCleanup.clear(resource);
+    public String snapshotAttribute() {
+        return SNAPSHOT;
     }
 
-    @Override
-    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT);
-    }
-
-    /** With neither a replacement nor a snapshot the update failed before it changed anything. */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (!ReplacementCleanup.rollback(resource, this::delete)) {
-            restoreSnapshot(resource);
-        }
-        return true;
+        return undoUpdate(resource);
     }
 
-    /** The snapshot is spent only once it was written back, so that a restore that fails can be tried again. */
-    private void restoreSnapshot(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
-        if (snapshot == null) {
-            return;
-        }
-        try {
-            domains.restore(MAPPER.treeToValue(snapshot, Gen3Domain.class));
-        } catch (JacksonException e) {
-            throw new IllegalStateException("Could not read the Amplify Gen 3 domain update snapshot for "
-                    + resource.getLogicalId(), e);
-        }
-        resource.getAttributes().remove(SNAPSHOT);
+    @Override
+    public void restore(StackResource resource, JsonNode snapshot) {
+        domains.restore(MAPPER.treeToValue(snapshot, Gen3Domain.class));
     }
 
     private static Named named(String arn) {

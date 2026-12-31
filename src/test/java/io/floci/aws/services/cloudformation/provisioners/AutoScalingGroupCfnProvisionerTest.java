@@ -160,6 +160,21 @@ class AutoScalingGroupCfnProvisionerTest {
     }
 
     @Test
+    void aGroupWithoutACooldownGetsTheDefaultOfTheApi() {
+        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+                any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
+                any(), anyInt(), anyList(), anyMap(), anyMap(), any()))
+                .thenReturn(group("my-asg"));
+
+        provisioner.provision(resource(GROUP, "Asg", null),
+                mapper.createObjectNode().put("AutoScalingGroupName", "my-asg"), ctx());
+
+        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+                any(), anyInt(), anyInt(), anyInt(), eq(300), anyList(), anyList(), anyList(), anyList(),
+                any(), anyInt(), anyList(), anyMap(), anyMap(), any());
+    }
+
+    @Test
     void groupOptionalFieldsStayNullWhenTheTemplateOmitsThem() {
         // Absent must stay null, not false or zero: applyToExistingGroup overwrites only the
         // members that are set, matching what UpdateAutoScalingGroup does on the Query path.

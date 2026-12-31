@@ -133,11 +133,11 @@ public class AppConfigController {
     @GET
     @Path("/applications/{appId}/environments")
     public Response listEnvironments(@PathParam("appId") String appId,
-                                     @QueryParam("max_results") String maxResults,
                                      @QueryParam("next_token") String nextToken,
                                      @Context UriInfo uriInfo) {
         PaginatedResult<Environment> page = service.listEnvironmentsPage(appId,
-                parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo));
+                Pagination.parseQueryMaxResults(uriInfo, "max_results", "maxResults", "BadRequestException"),
+                rawNextToken(nextToken, uriInfo));
         return listResponse(page.items().stream().map(this::withoutTags).toList(), page.nextToken());
     }
 
@@ -175,11 +175,11 @@ public class AppConfigController {
     @GET
     @Path("/applications/{appId}/configurationprofiles")
     public Response listConfigurationProfiles(@PathParam("appId") String appId,
-                                              @QueryParam("max_results") String maxResults,
                                               @QueryParam("next_token") String nextToken,
                                               @Context UriInfo uriInfo) {
         PaginatedResult<ConfigurationProfile> page = service.listConfigurationProfilesPage(appId,
-                parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo));
+                Pagination.parseQueryMaxResults(uriInfo, "max_results", "maxResults", "BadRequestException"),
+                rawNextToken(nextToken, uriInfo));
         return listResponse(page.items().stream().map(this::profileSummary).toList(), page.nextToken());
     }
 
@@ -263,11 +263,11 @@ public class AppConfigController {
     @Path("/applications/{appId}/configurationprofiles/{profileId}/hostedconfigurationversions")
     public Response listHostedConfigurationVersions(@PathParam("appId") String appId,
                                                     @PathParam("profileId") String profileId,
-                                                    @QueryParam("max_results") String maxResults,
                                                     @QueryParam("next_token") String nextToken,
                                                     @Context UriInfo uriInfo) {
         PaginatedResult<HostedConfigurationVersionSummary> page = service.listHostedConfigurationVersionsPage(
-                appId, profileId, parseListMaxResults(maxResults, uriInfo),
+                appId, profileId,
+                Pagination.parseQueryMaxResults(uriInfo, "max_results", "maxResults", "BadRequestException"),
                 rawNextToken(nextToken, uriInfo), uriInfo.getQueryParameters().getFirst("version_label"));
         return listResponse(page.items(), page.nextToken());
     }
@@ -340,11 +340,11 @@ public class AppConfigController {
 
     @GET
     @Path("/deploymentstrategies")
-    public Response listDeploymentStrategies(@QueryParam("max_results") String maxResults,
-                                             @QueryParam("next_token") String nextToken,
+    public Response listDeploymentStrategies(@QueryParam("next_token") String nextToken,
                                              @Context UriInfo uriInfo) {
         PaginatedResult<DeploymentStrategy> page = service.listDeploymentStrategiesPage(
-                parseListMaxResults(maxResults, uriInfo), rawNextToken(nextToken, uriInfo));
+                Pagination.parseQueryMaxResults(uriInfo, "max_results", "maxResults", "BadRequestException"),
+                rawNextToken(nextToken, uriInfo));
         return listResponse(page.items().stream().map(this::withoutTags).toList(), page.nextToken());
     }
 
@@ -485,13 +485,5 @@ public class AppConfigController {
     private static String rawNextToken(String nextToken, UriInfo uriInfo) {
         return nextToken == null && uriInfo.getQueryParameters().containsKey("next_token")
                 ? "" : nextToken;
-    }
-
-    private static Integer parseListMaxResults(String maxResults, UriInfo uriInfo) {
-        if (uriInfo.getQueryParameters().containsKey("max_results")
-                && (maxResults == null || maxResults.isBlank())) {
-            throw new AwsException("BadRequestException", "max_results must be an integer.", 400);
-        }
-        return Pagination.parseMaxResults(maxResults, "BadRequestException");
     }
 }

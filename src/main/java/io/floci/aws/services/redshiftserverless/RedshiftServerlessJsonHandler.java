@@ -556,6 +556,9 @@ public class RedshiftServerlessJsonHandler {
             node.put("snapshotRetentionPeriod", snapshot.getRetentionPeriod());
             long elapsedDays = Duration.between(snapshot.getSnapshotCreateTime(), Instant.now()).toDays();
             node.put("snapshotRemainingDays", Math.max(0, snapshot.getRetentionPeriod() - elapsedDays));
+        } else {
+            // Storage uses null for indefinite retention; the AWS response uses -1.
+            node.put("snapshotRetentionPeriod", -1);
         }
         if (snapshot.getSnapshotCreateTime() != null) {
             node.put("snapshotCreateTime", ServerlessSupport.ISO_8601.format(snapshot.getSnapshotCreateTime()));

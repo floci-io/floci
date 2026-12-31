@@ -58,6 +58,16 @@ def test_tagging_permissions_without_a_tag_property_name_none():
     assert r.entry(schema)["tagging"] == {"permissions": ["test:TagResource"]}
 
 
+def test_tags_a_type_does_not_update_are_said_and_those_it_does_are_not():
+    fixed = {"typeName": "AWS::Test::Thing", "tagging": {"tagUpdatable": False, "permissions": ["test:TagResource"]}}
+    updated = {"typeName": "AWS::Test::Thing", "tagging": {"tagUpdatable": True, "permissions": ["test:TagResource"]}}
+
+    assert r.entry(fixed)["tagging"] == {"permissions": ["test:TagResource"], "updatable": False}
+    assert r.entry(updated)["tagging"] == {"permissions": ["test:TagResource"]}
+    with pytest.raises(ValueError):
+        r.entry({"typeName": "AWS::Test::Thing", "tagging": {"tagUpdatable": "no", "permissions": []}})
+
+
 def test_an_empty_string_among_the_permissions_is_left_out():
     schema = {"typeName": "AWS::Test::Thing", "handlers": {"delete": {"permissions": [""]}}}
 
@@ -116,6 +126,7 @@ def test_check_names_what_is_wrong(run, capsys):
         "AWS::Test::Unknown": {"handlers": {"invoke": ["test:Invoke"]}},
         "AWS::Test::Action": {"handlers": {"create": ["test:CreateThing:extra"]}},
         "AWS::Test::Tagging": {"handlers": {}, "tagging": {"property": "Tags", "permissions": []}},
+        "AWS::Test::Updatable": {"handlers": {}, "tagging": {"permissions": ["test:TagResource"], "updatable": True}},
     }}), encoding="utf-8")
 
     assert run([], "--check") == 1
@@ -126,7 +137,8 @@ def test_check_names_what_is_wrong(run, capsys):
     assert "AWS::Test::NoHandlers does not have the layout of an entry" in problems
     assert "AWS::Test::Unknown has the unknown handler 'invoke'" in problems
     assert "AWS::Test::Action's create handler does not list actions" in problems
-    assert "AWS::Test::Tagging's tagging does not have a property and a list of actions" in problems
+    assert "AWS::Test::Tagging's tagging does not have a property, a list of actions" in problems
+    assert "AWS::Test::Updatable's tagging does not have a property, a list of actions" in problems
 
 
 @pytest.mark.parametrize("flag", ["--check", "--verify"])

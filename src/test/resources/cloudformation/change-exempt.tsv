@@ -74,6 +74,9 @@ AWS::EC2::SubnetRouteTableAssociation	update not yet on the engine's changes (#6
 AWS::EC2::VPC	update not yet on the engine's changes (#6606)
 AWS::EC2::VPCEndpoint	update not yet on the engine's changes (#6606)
 AWS::EC2::VPCGatewayAttachment	update not yet on the engine's changes (#6606)
+AWS::ECR::PullTimeUpdateExclusion	the principal is its only property and its id: another one registers, the same one stays
+AWS::ECR::RegistryScanningConfiguration	wholesale request builder: the whole property object goes to the service
+AWS::ECR::ReplicationConfiguration	wholesale request builder: the whole property object goes to the service
 AWS::ECS::CapacityProvider	update not yet on the engine's changes (#6606)
 AWS::ECS::ClusterCapacityProviderAssociations	update not yet on the engine's changes (#6606)
 AWS::EFS::AccessPoint	update not yet on the engine's changes (#6606)

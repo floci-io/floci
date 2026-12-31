@@ -113,7 +113,7 @@ class AmplifyGen3ServiceTest {
         create("shop", "");
         String connector = "arn:aws:amplifygen3:us-east-1:000000000000:network-connector/vpc";
         connect.put(new Gen3NetworkConnector(REGION, "vpc", connector, List.of("subnet-1"), List.of("sg-1"), ROLE,
-                List.of(), 1, null, Map.of()));
+                List.of(), 1, null, Map.of(), null));
         String update = "{\"NetworkConfig\":{\"BuildNetworkConnectorArn\":%s}}";
         for (String kept : List.of("\"" + connector + "\"", "null")) {
             assertEquals(json("{\"BuildNetworkConnectorArn\":\"" + connector + "\"}"), service.updateEnvironment(
@@ -245,6 +245,9 @@ class AmplifyGen3ServiceTest {
         assertEquals(Map.of("stage", "green"), service.listTags(REGION, ARN));
         assertEquals(Map.of("owner", "me"), service.listTags(REGION, ARN + "/environment/preview"));
         assertEquals(Map.of(), service.listTags(REGION, ARN + "/environment/production"));
+        assertEquals(Map.of("owner", "me"), service.storedTags(ARN + "/environment/preview"));
+        assertEquals(Map.of(), service.storedTags(ARN + "/environment/other"));
+        assertEquals(Map.of(), service.storedTags(ARN.replace("arn:aws:", "arn:aws-cn:")));
     }
 
     @Test

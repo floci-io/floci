@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.redshift.model.UsageLimit;
 import io.floci.core.storage.InMemoryStorage;
@@ -10,12 +11,15 @@ import org.junit.jupiter.api.Test;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class ClusterOwnedRecordsTest {
     private static final String ACCOUNT_ID = "123456789012";
@@ -74,6 +78,63 @@ class ClusterOwnedRecordsTest {
         assertEquals(List.of("a"), storedIds());
         assertEquals("analytics", records.find("a").orElseThrow().getClusterIdentifier());
         assertTrue(records.find("absent").isEmpty());
+    }
+
+    private static UsageLimit limit(String id, String cluster, String region) {
+        UsageLimit limit = limit(id, cluster);
+        limit.setRegion(region);
+        return limit;
+    }
+
+    @Test
+    void regionalRecordsAnswerOnlyInTheirOwnRegionAndStayStoredWhenReadFromAnother() {
+        RedshiftService redshift = mock(RedshiftService.class);
+        RegionResolver regionResolver = mock(RegionResolver.class);
+        when(regionResolver.getAccountId()).thenReturn(ACCOUNT_ID);
+        when(regionResolver.getRegion()).thenReturn("us-east-1");
+        when(redshift.clusterRegion(ACCOUNT_ID, "analytics")).thenReturn(Optional.of("us-east-1"));
+        when(redshift.clusterRegion(ACCOUNT_ID, "emea")).thenReturn(Optional.of("eu-west-1"));
+        ClusterOwnedRecords<UsageLimit> regional = ClusterOwnedRecords.regional(store,
+                UsageLimit::getUsageLimitId, UsageLimit::getClusterIdentifier, UsageLimit::getRegion, redshift,
+                regionResolver);
+        regional.store(limit("a", "analytics", "us-east-1"), ClusterOwnedRecordsTest::clusterGone);
+        regional.store(limit("b", "emea", "eu-west-1"), ClusterOwnedRecordsTest::clusterGone);
+
+        assertEquals(List.of("a"), regional.live().stream().map(UsageLimit::getUsageLimitId).toList());
+        assertTrue(regional.find("a").isPresent());
+        assertTrue(regional.find("b").isEmpty());
+        assertEquals(List.of("a", "b"), storedIds());
+
+        when(regionResolver.getRegion()).thenReturn("eu-west-1");
+        assertEquals(List.of("b"), regional.live().stream().map(UsageLimit::getUsageLimitId).toList());
+        assertTrue(regional.find("a").isEmpty());
+        assertEquals(List.of("a", "b"), storedIds());
+    }
+
+    @Test
+    void aRegionalRecordIsGoneOnceItsClusterIdentifierNamesNoClusterOrOneOfAnotherRegion() {
+        RedshiftService redshift = mock(RedshiftService.class);
+        RegionResolver regionResolver = mock(RegionResolver.class);
+        when(regionResolver.getAccountId()).thenReturn(ACCOUNT_ID);
+        when(regionResolver.getRegion()).thenReturn("us-east-1");
+        when(redshift.clusterRegion(ACCOUNT_ID, "analytics")).thenReturn(Optional.of("us-east-1"));
+        when(redshift.clusterRegion(ACCOUNT_ID, "reporting")).thenReturn(Optional.of("us-east-1"));
+        ClusterOwnedRecords<UsageLimit> regional = ClusterOwnedRecords.regional(store,
+                UsageLimit::getUsageLimitId, UsageLimit::getClusterIdentifier, UsageLimit::getRegion, redshift,
+                regionResolver);
+        regional.store(limit("a", "analytics", "us-east-1"), ClusterOwnedRecordsTest::clusterGone);
+        regional.store(limit("c", "reporting", "us-east-1"), ClusterOwnedRecordsTest::clusterGone);
+
+        when(redshift.clusterRegion(ACCOUNT_ID, "analytics")).thenReturn(Optional.of("eu-west-1"));
+        when(redshift.clusterRegion(ACCOUNT_ID, "reporting")).thenReturn(Optional.empty());
+
+        assertTrue(regional.find("a").isEmpty());
+        assertEquals(List.of("c"), storedIds());
+        assertTrue(regional.live().isEmpty());
+        assertTrue(storedIds().isEmpty());
+        assertThrows(AwsException.class, () -> regional.store(limit("d", "reporting", "us-east-1"),
+                ClusterOwnedRecordsTest::clusterGone));
+        assertTrue(storedIds().isEmpty());
     }
 
     @Test

@@ -30,6 +30,8 @@
 | `StopExecution` | Stop a running execution |
 | `GetExecutionHistory` | Get the full event history of an execution |
 | `DescribeMapRun` | Get the item and execution counters of a distributed Map run |
+| `ListMapRuns` | List the Map runs an execution started, oldest first, paginated |
+| `UpdateMapRun` | Change the concurrency and the tolerated failures of a Map run in progress |
 | `SendTaskSuccess` | Report task success (for `.waitForTaskToken` tasks) |
 | `SendTaskFailure` | Report task failure |
 | `SendTaskHeartbeat` | Send a heartbeat for long-running tasks |
@@ -47,7 +49,7 @@
 definition, role, logging, tracing, encryption, and tags without replacing the state machine;
 changes to `StateMachineName` or `StateMachineType` use replacement semantics.
 
-`ListExecutions` honors `statusFilter` when listing a state machine's executions. A state machine that does not exist is refused with `StateMachineDoesNotExist`, and a value that is not a state machine ARN with `InvalidArn`, rather than answered with an empty list.
+`ListExecutions` honors `statusFilter` when listing a state machine's executions. If the request includes `redriveFilter` with an existing `STANDARD` or `EXPRESS` state machine ARN, it returns `ValidationException`. Without `redriveFilter`, an `EXPRESS` state machine ARN returns `StateMachineTypeNotSupported`. A state machine that does not exist is refused with `StateMachineDoesNotExist`, and a value that is not a state machine ARN with `InvalidArn`, rather than answered with an empty list.
 Omitting the filter returns all statuses. Invalid filter values or types return
 `ValidationException`. Map Run execution listing and `PENDING_REDRIVE` filtering are not
 supported; `PENDING_REDRIVE` returns `ValidationException` even when a `mapRunArn` is supplied.
@@ -320,9 +322,21 @@ spent, the state fails with `States.ExceedToleratedFailureThreshold` and the run
 Under IAM enforcement a `ResultWriter` export needs `s3:PutObject` on each of these files: see
 [Distributed Map S3 calls](#distributed-map-s3-calls-under-iam-enforcement).
 
-`DescribeMapRun` reports the declared values under `toleratedFailureCount` and
+`DescribeMapRun` reports the values in force under `toleratedFailureCount` and
 `toleratedFailurePercentage`. A `Map` that declares neither keeps the earlier behaviour: the first
 failed item fails the state, carrying that item's own error.
+
+## Map runs
+
+A Map run is listed and described from the moment it starts. While it is in progress it is `RUNNING`, has no
+`stopDate`, and counts its items as `pending` and `running`. It ends `SUCCEEDED` or `FAILED`, or `ABORTED` when its
+execution is stopped, times out or is cut short by a restart, or when a sibling `Parallel` branch fails.
+
+`UpdateMapRun` takes effect at once. A higher `maxConcurrency` starts more items without waiting for one to end, and a
+lower one lets the running items finish and starts no other until fewer than that many run. A tolerance the failed items
+already exceed fails the run. A run that has ended is refused with `ValidationException`.
+
+`ListMapRuns` answers in `stateMachineArn` the state machine the items run as, `<state machine>/<label>`.
 
 ## Retry policies
 
@@ -1688,6 +1702,7 @@ unsupported resource.
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_STEPFUNCTIONS_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_STEPFUNCTIONS_ALLOW_PLAINTEXT_HTTP` | `false` | Let HTTP Tasks call plain `http://` endpoints; AWS allows only HTTPS |
 | `FLOCI_SERVICES_STEPFUNCTIONS_MAX_WAIT_SECONDS` | `30` | Ceiling in seconds on a `Wait` state pause and a `Retry` backoff |
 | `SFN_MOCK_CONFIG` | unset | Path to a Step Functions Local compatible mock configuration file (alias: `FLOCI_SERVICES_STEPFUNCTIONS_MOCK_CONFIG_FILE`) |
 

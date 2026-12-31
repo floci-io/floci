@@ -4,6 +4,7 @@ import io.quarkus.arc.Arc;
 import io.quarkus.arc.ArcContainer;
 import io.quarkus.arc.ManagedContext;
 
+import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 
@@ -14,6 +15,16 @@ import java.util.function.Supplier;
 public final class RequestScopes {
 
     private RequestScopes() {}
+
+    /** The active request scope's {@code reads}: none outside one, or outside an API request if {@code apiRequest}. */
+    public static <T> Optional<T> inScope(Class<T> reads, boolean apiRequest) {
+        ArcContainer container = Arc.container();
+        if (container == null || !container.isRunning() || !container.requestContext().isActive()
+                || apiRequest && !container.instance(RequestContext.class).get().isApiRequest()) {
+            return Optional.empty();
+        }
+        return Optional.of(container.instance(reads).get());
+    }
 
     /**
      * Account-aware storage and S3 read the account from the request context, so a worker on

@@ -1,5 +1,6 @@
 package io.floci.aws.services.autoscaling;
 
+import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerLiveness;
@@ -7,6 +8,8 @@ import io.floci.aws.services.autoscaling.AutoScalingNotifications.Type;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
+import io.floci.aws.services.autoscaling.model.InstanceLaunchRequest;
+import io.floci.aws.services.autoscaling.model.InstanceLaunchResult;
 import io.floci.aws.services.autoscaling.model.InstanceRefresh;
 import io.floci.aws.services.autoscaling.model.InstanceRefreshLaunch;
 import io.floci.aws.services.autoscaling.model.InstanceRefreshReplacement;
@@ -39,19 +42,32 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.IntFunction;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 @ApplicationScoped
 public class AutoScalingReconciler {
 
     private static final Logger LOG = Logger.getLogger(AutoScalingReconciler.class);
+    /** The launch failures that leave something to retry once EC2 has capacity again. */
+    private static final Set<String> CAPACITY_ERRORS =
+            Set.of("InsufficientInstanceCapacity", "ReservationCapacityExceeded");
+
+    /** "The actual instance count is limited to 100 instances per launch", in LaunchInstances' model. */
+    private static final int MAX_INSTANCES_PER_LAUNCH = 100;
+
     private static final String SCALE_OUT_CAUSE = "An instance was started in response to a desired capacity change.";
     private static final String LAUNCH_ABANDONED = "The instance stopped before it came into service.";
 
@@ -150,13 +166,25 @@ public class AutoScalingReconciler {
             removeStaleInstances(asg);
             replaceMarkedUnhealthy(asg);
             promoteReadyInstances(asg);
+            linkReplacedInstances(asg);
+            retireReplacedInstances(asg);
             reconcileRefreshReplacements(asg);
+            InstanceRefresh refresh = asgService.activeInstanceRefresh(asg);
+            if (refresh != null && "Cancelling".equals(refresh.getStatus())) {
+                // Before the group's own scale-out, whose failure must not hold the cancellation back.
+                asgService.completeInstanceRefreshIfSettled(asg.getRegion(), asg.getAutoScalingGroupName());
+            }
 
-            long activeCapacity = activeCapacity(asg);
+            long activeCapacity = lastingCapacity(asg);
             long reservedCapacity = reservedRefreshCapacity(asg);
             int desired = asg.getDesiredCapacity();
             if (activeCapacity + reservedCapacity < desired && !asg.getSuspendedProcesses().contains("Launch")) {
-                if (!scaleOut(asg, (int) (desired - activeCapacity - reservedCapacity))) {
+                long launches = desired - activeCapacity - reservedCapacity;
+                int surplus = asgService.replacementSurplus(asg);
+                if (surplus > 0) {
+                    launches = Math.min(launches, desired + surplus - activeCapacity(asg));
+                }
+                if (launches > 0 && !scaleOut(asg, (int) launches)) {
                     return;
                 }
             } else if (activeCapacity > desired && !asg.getSuspendedProcesses().contains("Terminate")) {
@@ -174,11 +202,42 @@ public class AutoScalingReconciler {
                 || asg.getSuspendedProcesses().contains("Terminate");
     }
 
+    // A refresh being cancelled starts no launch, so there is nothing of it to pause.
+    private static boolean refreshHeld(AutoScalingGroup asg, InstanceRefresh refresh) {
+        return !"Cancelling".equals(refresh.getStatus()) && refreshPaused(asg);
+    }
+
     private boolean pausedRefreshOwns(AutoScalingGroup asg, String instanceId) {
         InstanceRefresh refresh = asgService.activeInstanceRefresh(asg);
-        return refreshPaused(asg) && refresh != null && refresh.getReplacements() != null
+        boolean terminateSuspended = asg.getSuspendedProcesses().contains("Terminate");
+        return refresh != null && (terminateSuspended || refreshHeld(asg, refresh)) && refresh.getReplacements() != null
                 && refresh.getReplacements().stream()
                 .anyMatch(replacement -> instanceId.equals(replacement.getOriginalInstanceId()));
+    }
+
+    /**
+     * The active capacity without the instances that go once what replaces them is in service: those of a refresh
+     * whose replacement is launched, and the unhealthy ones of a group that launches before it terminates.
+     */
+    private long lastingCapacity(AutoScalingGroup asg) {
+        Set<String> leaving = new HashSet<>();
+        asg.getInstances().stream()
+                .filter(instance -> isActiveLifecycleState(instance.getLifecycleState()))
+                .filter(instance -> AutoScalingService.isActiveMember(asg, instance.getReplacedBy()))
+                .forEach(instance -> leaving.add(instance.getInstanceId()));
+        InstanceRefresh refresh = asgService.activeInstanceRefresh(asg);
+        if (refresh != null && refresh.isLaunchBeforeTerminate()) {
+            refresh.getReplacements().stream()
+                    .filter(replacement -> AutoScalingService.isActiveMember(asg,
+                            replacement.getReplacementInstanceId()))
+                    .map(InstanceRefreshReplacement::getOriginalInstanceId)
+                    .filter(original -> AutoScalingService.isActiveMember(asg, original))
+                    .forEach(leaving::add);
+        }
+        if (asgService.replacementSurplus(asg) > 0) {
+            markedUnhealthy(asg).forEach(instance -> leaving.add(instance.getInstanceId()));
+        }
+        return activeCapacity(asg) - leaving.size();
     }
 
     private long reservedRefreshCapacity(AutoScalingGroup asg) {
@@ -188,6 +247,7 @@ public class AutoScalingReconciler {
         }
         return refresh.getReplacements().stream()
                 .filter(replacement -> !replacement.isComplete())
+                .filter(replacement -> !AutoScalingService.isActiveMember(asg, replacement.getOriginalInstanceId()))
                 .filter(replacement -> asg.getInstances().stream().noneMatch(instance ->
                         instance.getInstanceId().equals(replacement.getReplacementInstanceId())
                                 && isActiveLifecycleState(instance.getLifecycleState())))
@@ -196,9 +256,10 @@ public class AutoScalingReconciler {
 
     private void reconcileRefreshReplacements(AutoScalingGroup asg) {
         InstanceRefresh refresh = asgService.activeInstanceRefresh(asg);
-        if (refresh == null || refresh.getReplacements() == null || refreshPaused(asg)) {
+        if (refresh == null || refresh.getReplacements() == null || refreshHeld(asg, refresh)) {
             return;
         }
+        boolean cancelling = "Cancelling".equals(refresh.getStatus());
         Map<String, List<Instance>> acceptedLaunches = null;
         for (InstanceRefreshReplacement replacement : refresh.getReplacements()) {
             if (replacement.isComplete()) {
@@ -208,33 +269,157 @@ public class AutoScalingReconciler {
                     .filter(instance -> instance.getInstanceId().equals(replacement.getReplacementInstanceId()))
                     .findFirst().orElse(null);
             if (launchedInstance != null) {
-                if ("InService".equals(launchedInstance.getLifecycleState())) {
+                if ("InService".equals(launchedInstance.getLifecycleState())
+                        && !AutoScalingService.awaitsRetirement(asg, replacement)) {
                     replacement.setPhase("Complete");
                     asgService.saveInstanceRefresh(refresh);
                 }
                 continue;
             }
-            if (asg.getInstances().stream().anyMatch(instance ->
-                    instance.getInstanceId().equals(replacement.getOriginalInstanceId()))) {
-                continue;
-            }
-            if (acceptedLaunches == null) {
-                acceptedLaunches = refreshLaunches(asg);
-            }
-            List<Instance> existing = acceptedLaunches.getOrDefault(replacement.getLaunchClientToken(), List.of());
-            if (activeCapacity(asg) >= asg.getDesiredCapacity() && existing.isEmpty()) {
+            AsgInstance original = originalOf(asg, replacement);
+            boolean inStandby = original != null
+                    && AutoScalingService.STANDBY_STATES.contains(original.getLifecycleState());
+            if (cancelling && original != null && isActiveLifecycleState(original.getLifecycleState())) {
+                // The replacement that was in flight has left the group, so the original stays.
                 replacement.setPhase("NoLongerRequired");
                 asgService.saveInstanceRefresh(refresh);
                 continue;
             }
-            replacement.setPhase("AwaitingReplacement");
-            asgService.saveInstanceRefresh(refresh);
-            List<String> launched = launchInstances(asg, refresh, replacement, existing, acceptedLaunches);
-            if (!launched.isEmpty()) {
-                replacement.setReplacementInstanceId(launched.getFirst());
-                replacement.setPhase("Warming");
-                asgService.saveInstanceRefresh(refresh);
+            if (original != null && !inStandby && (cancelling || !hasRoomToReplace(asg, refresh, replacement))) {
+                continue;
             }
+            if (acceptedLaunches == null) {
+                acceptedLaunches = acceptedLaunches(asg);
+            }
+            List<Instance> accepted = acceptedLaunches.getOrDefault(replacement.getLaunchClientToken(), List.of());
+            List<Instance> existing = accepted.stream().filter(instance -> isLive(instance.getInstanceId())).toList();
+            // Once cancelled, what the refresh has not launched is left to the group's desired capacity.
+            if (existing.isEmpty() && (inStandby || original == null
+                    && (cancelling || lastingCapacity(asg) >= asg.getDesiredCapacity()))) {
+                replacement.setPhase("NoLongerRequired");
+                asgService.saveInstanceRefresh(refresh);
+                continue;
+            }
+            if (existing.isEmpty() && !accepted.isEmpty()) {
+                // EC2 would answer the same token with the instance that no longer runs.
+                replacement.setLaunchClientToken(UUID.randomUUID().toString());
+            }
+            launchReplacement(asg, refresh, replacement, existing, acceptedLaunches);
+        }
+    }
+
+    private static AsgInstance originalOf(AutoScalingGroup asg, InstanceRefreshReplacement replacement) {
+        return asg.getInstances().stream()
+                .filter(instance -> instance.getInstanceId().equals(replacement.getOriginalInstanceId()))
+                .findFirst().orElse(null);
+    }
+
+    private boolean isLive(String instanceId) {
+        return ec2Service.instanceContainerLiveness(instanceId) != ContainerLiveness.NOT_RUNNING;
+    }
+
+    /** Whether the replacement of an instance that stays in service meanwhile can be launched now. */
+    private boolean hasRoomToReplace(AutoScalingGroup asg, InstanceRefresh refresh,
+                                     InstanceRefreshReplacement replacement) {
+        // A refresh that started this way goes on, one instance at a time if nothing asks for it any more.
+        int surplus = Math.max(1, asgService.refreshSurplus(asg, refresh));
+        return refresh.isLaunchBeforeTerminate()
+                && AutoScalingService.isActiveMember(asg, replacement.getOriginalInstanceId())
+                && activeCapacity(asg) < asg.getDesiredCapacity() + surplus;
+    }
+
+    /** Notes on each original of the group's refresh the replacement that is in service for it. */
+    private void linkReplacedInstances(AutoScalingGroup asg) {
+        InstanceRefresh refresh = asgService.activeInstanceRefresh(asg);
+        if (refresh == null || !refresh.isLaunchBeforeTerminate() || refreshHeld(asg, refresh)) {
+            return;
+        }
+        for (InstanceRefreshReplacement replacement : refresh.getReplacements()) {
+            AsgInstance original = originalOf(asg, replacement);
+            if (original != null && isInService(asg, replacement.getReplacementInstanceId())) {
+                original.setReplacedBy(replacement.getReplacementInstanceId());
+            }
+        }
+    }
+
+    /**
+     * Has each instance leave whose replacement is in service and running. One whose replacement has gone, or that has
+     * moved to standby, stays.
+     */
+    private void retireReplacedInstances(AutoScalingGroup asg) {
+        if (asg.getSuspendedProcesses().contains("Terminate")) {
+            return;
+        }
+        boolean retired = false;
+        for (AsgInstance instance : asg.getInstances()) {
+            String successor = instance.getReplacedBy();
+            if (successor == null || "Terminating".equals(instance.getLifecycleState())) {
+                continue;
+            }
+            if (!isActiveLifecycleState(instance.getLifecycleState())
+                    || !AutoScalingService.isActiveMember(asg, successor)) {
+                instance.setReplacedBy(null);
+            } else if (isInService(asg, successor) && isLive(successor)) {
+                instance.setLifecycleState("Terminating");
+                retired = true;
+            }
+        }
+        if (retired) {
+            // Saved first, so that a stop in between still has them leave.
+            asgService.saveAutoScalingGroupIfPresent(asg);
+            removeTerminatingInstances(asg);
+        }
+    }
+
+    private static boolean isInService(AutoScalingGroup asg, String instanceId) {
+        return asg.getInstances().stream().anyMatch(instance -> instance.getInstanceId().equals(instanceId)
+                && "InService".equals(instance.getLifecycleState()));
+    }
+
+    private void launchReplacement(AutoScalingGroup asg, InstanceRefresh refresh,
+                                   InstanceRefreshReplacement replacement, List<Instance> existing,
+                                   Map<String, List<Instance>> acceptedLaunches) {
+        replacement.setPhase("AwaitingReplacement");
+        asgService.saveInstanceRefresh(refresh);
+        List<String> launched = launchInstances(asg, refresh, replacement, existing, acceptedLaunches);
+        if (!launched.isEmpty()) {
+            replacement.setReplacementInstanceId(launched.getFirst());
+            replacement.setPhase("Warming");
+            asgService.saveInstanceRefresh(refresh);
+        }
+    }
+
+    /**
+     * Takes into the group the replacements EC2 launched for its refresh that the group never recorded, as when Floci
+     * stopped in between, so that stopping the refresh accounts for them. Launches nothing.
+     */
+    void recoverRefreshLaunches(String region, String asgName) {
+        for (AutoScalingGroup asg : asgService.describeAutoScalingGroups(region, List.of(asgName))) {
+            asgService.reconcileIfPresent(asg, () -> {
+                InstanceRefresh refresh = asgService.activeInstanceRefresh(asg);
+                if (refresh == null || refresh.getReplacements() == null) {
+                    return;
+                }
+                Set<String> members = asg.getInstances().stream().map(AsgInstance::getInstanceId)
+                        .collect(Collectors.toSet());
+                List<InstanceRefreshReplacement> unrecorded = refresh.getReplacements().stream()
+                        .filter(replacement -> !replacement.isComplete())
+                        .filter(replacement -> refresh.isLaunchBeforeTerminate()
+                                || !members.contains(replacement.getOriginalInstanceId()))
+                        .filter(replacement -> replacement.getReplacementInstanceId() == null
+                                || !members.contains(replacement.getReplacementInstanceId()))
+                        .toList();
+                if (unrecorded.isEmpty()) {
+                    return;
+                }
+                Map<String, List<Instance>> acceptedLaunches = acceptedLaunches(asg);
+                for (InstanceRefreshReplacement replacement : unrecorded) {
+                    List<Instance> existing = acceptedLaunches.get(replacement.getLaunchClientToken());
+                    if (existing != null) {
+                        launchReplacement(asg, refresh, replacement, existing, acceptedLaunches);
+                    }
+                }
+            });
         }
     }
 
@@ -318,6 +503,7 @@ public class AutoScalingReconciler {
                         asgService.completeActivity(standbyActivityId, "Successful", null);
                     } else {
                         asgInst.setHealthStatus("Healthy");
+                        startCooldown(asg);
                         recordSuccess(asg, Type.LAUNCH, "Launching a new EC2 instance: " + asgInst.getInstanceId(),
                                 SCALE_OUT_CAUSE, List.of(asgInst));
                     }
@@ -381,20 +567,32 @@ public class AutoScalingReconciler {
     /**
      * The ReplaceUnhealthy process, for InService members marked with SetInstanceHealth. It is inactive while it or
      * Terminate is suspended. Scale-in protection and a suspended HealthCheck have no say in it: AWS keeps acting on
-     * custom health checks in both cases.
+     * custom health checks in both cases. A group that launches before it terminates keeps each until it has enough
+     * healthy members in service without it.
      */
     private void replaceMarkedUnhealthy(AutoScalingGroup asg) {
-        if (asg.getSuspendedProcesses().contains("ReplaceUnhealthy")
-                || asg.getSuspendedProcesses().contains("Terminate")) {
-            return;
+        List<AsgInstance> marked = markedUnhealthy(asg);
+        if (asgService.replacementSurplus(asg) > 0) {
+            long inService = asg.getInstances().stream()
+                    .filter(instance -> "InService".equals(instance.getLifecycleState())).count();
+            long spare = Math.max(0, inService - asg.getDesiredCapacity());
+            marked = marked.stream().limit(spare).toList();
         }
-        List<AsgInstance> marked = asg.getInstances().stream()
-                .filter(instance -> "InService".equals(instance.getLifecycleState()))
-                .filter(instance -> "Unhealthy".equals(instance.getHealthStatus()))
-                .toList();
         if (!marked.isEmpty()) {
             replaceUnhealthy(asg, marked, "a user health-check");
         }
+    }
+
+    /** The members the ReplaceUnhealthy process is to replace: none while it, or Terminate, is suspended. */
+    private static List<AsgInstance> markedUnhealthy(AutoScalingGroup asg) {
+        if (asg.getSuspendedProcesses().contains("ReplaceUnhealthy")
+                || asg.getSuspendedProcesses().contains("Terminate")) {
+            return List.of();
+        }
+        return asg.getInstances().stream()
+                .filter(instance -> "InService".equals(instance.getLifecycleState()))
+                .filter(instance -> "Unhealthy".equals(instance.getHealthStatus()))
+                .toList();
     }
 
     /**
@@ -421,6 +619,10 @@ public class AutoScalingReconciler {
         AutoScalingService.deregisterFromClassicLoadBalancers(elbClassicService, asg, instanceIds);
         asgService.cancelStandbyMoves(unhealthy);
         asg.getInstances().removeIf(instance -> instanceIds.contains(instance.getInstanceId()));
+        if (!stillThere.isEmpty()) {
+            asg.setPolicyCooldown(null);
+            startCooldown(asg);
+        }
         asgService.saveAutoScalingGroupIfPresent(asg);
         String now = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
         for (AsgInstance instance : unhealthy) {
@@ -533,6 +735,8 @@ public class AutoScalingReconciler {
         AutoScalingService.deregisterFromTargetGroups(elbV2Service, asg, instanceIds);
         AutoScalingService.deregisterFromClassicLoadBalancers(elbClassicService, asg, instanceIds);
         asg.getInstances().removeIf(instance -> instanceIds.contains(instance.getInstanceId()));
+        asg.setPolicyCooldown(null);
+        startCooldown(asg);
         asgService.saveAutoScalingGroupIfPresent(asg);
         recordSuccess(asg, Type.TERMINATE, "Terminating EC2 instance(s) for refresh: " + instanceIds,
                 "An instance refresh requested replacement of active instances.",
@@ -558,14 +762,9 @@ public class AutoScalingReconciler {
             List<LaunchPlacement> placements = new ArrayList<>(launchPlacements(asg));
             for (int index = 0; index < count; index++) {
                 LaunchPlacement placement = leastPopulatedPlacement(asg, placements);
-                List<Instance> launched = launchInstance(asg, launchSource, placement, null, null,
+                List<Instance> launched = launchInstance(asg, launchSource, placement, false, null, null,
                         List.of(), launchedInstanceIds, false);
-                if (placement.subnetId() != null) {
-                    placements.set(placements.indexOf(placement), new LaunchPlacement(placement.subnetId(),
-                            placement.availabilityZone(), Math.max(0,
-                                    placement.availableIpAddresses() - launched.size()),
-                            placement.requiresIpv4Address()));
-                }
+                takeAddresses(placements, placement, launched.size());
             }
         } catch (RuntimeException e) {
             launchFailure = e;
@@ -583,16 +782,186 @@ public class AutoScalingReconciler {
             }
         }
         if (launchFailure instanceof AwsException) {
-            String description = "Launching a new EC2 instance.";
-            String message = statusMessage(launchFailure, " Launching EC2 instance failed.");
-            recordFailedActivity(asg, Type.LAUNCH_ERROR, description + "  Status Reason: " + message,
-                    SCALE_OUT_CAUSE, message, description, List.of());
+            recordFailedLaunch(asg, launchFailure);
             return false;
         }
         if (launchFailure != null) {
             throw launchFailure;
         }
         return true;
+    }
+
+    private void recordFailedLaunch(AutoScalingGroup asg, RuntimeException launchFailure) {
+        String description = "Launching a new EC2 instance.";
+        String message = statusMessage(launchFailure, " Launching EC2 instance failed.");
+        recordFailedActivity(asg, Type.LAUNCH_ERROR, description + "  Status Reason: " + message,
+                SCALE_OUT_CAUSE, message, description, List.of());
+    }
+
+    /**
+     * Launches what a LaunchInstances request asks for right away, where it asks for it, and raises the group's
+     * desired capacity by what was launched. A launch EC2 refuses is reported in the result, not thrown.
+     * {@code beforeLaunching} runs once the request is accepted. A repeat with the same {@code launchTokens} takes
+     * over the instances EC2 already launched under them, as after a request that was cut short.
+     */
+    InstanceLaunchResult launchRequested(String region, InstanceLaunchRequest request, Instant requestedAt,
+                                         IntFunction<String> launchTokens, Runnable beforeLaunching) {
+        return asgService.withGroup(region, request.autoScalingGroupName(), asg -> {
+            requireLaunchableGroup(asg);
+            List<LaunchPlacement> placements = new ArrayList<>(requestedPlacements(asg, request));
+            int requested = request.requestedCapacity();
+            int count = Math.min(requested, MAX_INSTANCES_PER_LAUNCH);
+            Map<String, List<Instance>> accepted = acceptedLaunches(asg);
+            Set<String> members = asg.getInstances().stream().map(AsgInstance::getInstanceId)
+                    .collect(Collectors.toSet());
+            // What an earlier attempt added to the group is in its desired capacity already.
+            int counted = (int) IntStream.range(0, count).mapToObj(launchTokens)
+                    .flatMap(token -> accepted.getOrDefault(token, List.of()).stream())
+                    .filter(instance -> members.contains(instance.getInstanceId())).count();
+            // A group whose capacity is only filled up to its maximum could not keep what is launched above it.
+            AutoScalingService.requireDesiredCapacityWithinBounds(asg,
+                    (int) Math.min(Integer.MAX_VALUE, (long) asg.getDesiredCapacity() + requested - counted),
+                    "To launch " + requested + " instances");
+            LaunchSource launchSource = resolveLaunchSource(asg);
+            if (launchSource == null) {
+                throw new AwsException("ValidationError", "The launch template of Auto Scaling group "
+                        + asg.getAutoScalingGroupName() + " does not exist.", 400);
+            }
+            beforeLaunching.run();
+            boolean spot = buysOnlySpot(asg);
+            List<Instance> launched = new ArrayList<>();
+            List<String> launchedInstanceIds = new ArrayList<>();
+            LaunchPlacement placement = placements.getFirst();
+            RuntimeException launchFailure = null;
+            try {
+                for (int index = 0; index < count; index++) {
+                    String token = launchTokens.apply(index);
+                    List<Instance> existing = accepted.getOrDefault(token, List.of());
+                    if (existing.isEmpty() && asg.getSuspendedProcesses().contains("Launch")) {
+                        throw new AwsException("ValidationError", "The Launch process of the Auto Scaling group is "
+                                + "suspended, so no instance was added.", 400);
+                    }
+                    placement = leastPopulatedPlacement(asg, placements);
+                    launched.addAll(launchInstance(asg, launchSource, placement, spot, token, null, existing,
+                            launchedInstanceIds, false));
+                    if (existing.isEmpty()) {
+                        takeAddresses(placements, placement, 1);
+                    }
+                }
+            } catch (RuntimeException e) {
+                launchFailure = e;
+            }
+            AwsException refusal = launchFailure instanceof AwsException refused ? refused : null;
+            boolean retried = refusal != null && "retry-with-group-configuration".equals(request.retryStrategy())
+                    && CAPACITY_ERRORS.contains(refusal.getErrorCode());
+            AutoScalingService.resize(asg,
+                    asg.getDesiredCapacity() + (retried ? count : launched.size()) - counted, null);
+            try {
+                preserveScaleOutAllocations(asg, launchedInstanceIds);
+            } catch (RuntimeException persistenceFailure) {
+                if (launchFailure == null) {
+                    throw persistenceFailure;
+                }
+                launchFailure.addSuppressed(persistenceFailure);
+                throw launchFailure;
+            }
+            if (launchFailure == null) {
+                return new InstanceLaunchResult(request, requestedAt, launchedInstances(launched), List.of());
+            }
+            if (refusal == null) {
+                throw launchFailure;
+            }
+            recordFailedLaunch(asg, refusal);
+            InstanceLaunchResult.Placed failed = placed(launchSource.instanceType(), spot, placement.subnetId(),
+                    placement.availabilityZone(), zoneId(region, placement.availabilityZone()));
+            return new InstanceLaunchResult(request, requestedAt, launchedInstances(launched),
+                    List.of(new InstanceLaunchResult.Failed(failed, refusal.getErrorCode(), refusal.getMessage())));
+        });
+    }
+
+    private static void requireLaunchableGroup(AutoScalingGroup asg) {
+        if (asg.getLaunchConfigurationName() != null) {
+            throw new AwsException("ValidationError", "Auto Scaling group " + asg.getAutoScalingGroupName()
+                    + " must use a launch template in order to use this API", 400);
+        }
+        Integer onDemandPercentage = onDemandPercentage(asg);
+        if (onDemandPercentage != null && onDemandPercentage != 0 && onDemandPercentage != 100) {
+            throw new AwsException("ValidationError", "Your MixedInstancesPolicy must use a single market option in "
+                    + "order to use this API 0 your OnDemandPercentageAboveBaseCapacity must be either 0 or 100", 400);
+        }
+    }
+
+    private static boolean buysOnlySpot(AutoScalingGroup asg) {
+        Integer onDemandPercentage = onDemandPercentage(asg);
+        return onDemandPercentage != null && onDemandPercentage == 0;
+    }
+
+    private static Integer onDemandPercentage(AutoScalingGroup asg) {
+        MixedInstancesPolicy policy = asg.getMixedInstancesPolicy();
+        return policy == null || policy.getInstancesDistribution() == null ? null
+                : policy.getInstancesDistribution().getOnDemandPercentageAboveBaseCapacity();
+    }
+
+    /** The group's placements the request names, refused when it names one the group does not have, or none of several. */
+    private List<LaunchPlacement> requestedPlacements(AutoScalingGroup asg, InstanceLaunchRequest request) {
+        List<String> subnets = request.subnetIds();
+        boolean byId = !request.availabilityZoneIds().isEmpty();
+        if (byId && !request.availabilityZones().isEmpty()) {
+            throw new AwsException("ValidationError",
+                    "You cannot specify both AvailabilityZones and AvailabilityZoneIds in the same request", 400);
+        }
+        for (String subnet : subnets) {
+            if (!asg.getSubnetIds().contains(subnet)) {
+                throw new AwsException("ValidationError", "Unrecognized Subnet: " + subnet
+                        + ". The subnets on the Auto Scaling Group are: " + String.join(", ", asg.getSubnetIds()), 400);
+            }
+        }
+        UnaryOperator<String> asRequested = zone -> byId ? zoneId(asg.getRegion(), zone) : zone;
+        List<LaunchPlacement> placements = launchPlacements(asg);
+        List<String> groupZones = placements.stream().map(LaunchPlacement::availabilityZone).filter(Objects::nonNull)
+                .map(asRequested).distinct().toList();
+        List<String> zones = byId ? request.availabilityZoneIds() : request.availabilityZones();
+        for (String zone : zones) {
+            if (!groupZones.contains(zone)) {
+                throw new AwsException("ValidationError", "Unrecognized Availability Zone: " + zone
+                        + ". The zones on the Auto Scaling Group are: " + String.join(", ", groupZones), 400);
+            }
+        }
+        if (zones.isEmpty() && subnets.isEmpty() && groupZones.size() > 1) {
+            throw new AwsException("ValidationError",
+                    "You must specify 1 of either AvailabilityZones, AvailabilityZoneIds, or Subnets", 400);
+        }
+        List<LaunchPlacement> requested = placements.stream()
+                .filter(placement -> subnets.isEmpty() || subnets.contains(placement.subnetId()))
+                .filter(placement -> zones.isEmpty() || zones.contains(
+                        asRequested.apply(placement.availabilityZone())))
+                .toList();
+        if (requested.isEmpty()) {
+            throw new AwsException("ValidationError", "The availability zones of the specified subnets and the Auto "
+                    + "Scaling group do not match", 400);
+        }
+        return requested;
+    }
+
+    private static List<InstanceLaunchResult.Launched> launchedInstances(List<Instance> launched) {
+        Map<InstanceLaunchResult.Placed, List<String>> instanceIds = new LinkedHashMap<>();
+        for (Instance instance : launched) {
+            String zone = instance.getPlacement() == null ? null : instance.getPlacement().getAvailabilityZone();
+            InstanceLaunchResult.Placed placed = placed(instance.getInstanceType(), instance.isSpot(),
+                    instance.getSubnetId(), zone, zoneId(instance.getRegion(), zone));
+            instanceIds.computeIfAbsent(placed, ignored -> new ArrayList<>()).add(instance.getInstanceId());
+        }
+        return instanceIds.entrySet().stream()
+                .map(entry -> new InstanceLaunchResult.Launched(entry.getKey(), entry.getValue())).toList();
+    }
+
+    private static InstanceLaunchResult.Placed placed(String instanceType, boolean spot, String subnetId, String zone,
+                                                      String zoneId) {
+        return new InstanceLaunchResult.Placed(instanceType, spot ? "spot" : "on-demand", subnetId, zone, zoneId);
+    }
+
+    private static String zoneId(String region, String zone) {
+        return zone == null ? null : AvailabilityZoneIds.forZoneName(region, zone);
     }
 
     private void preserveScaleOutAllocations(AutoScalingGroup asg, List<String> launchedInstanceIds) {
@@ -618,7 +987,7 @@ public class AutoScalingReconciler {
         }
     }
 
-    private Map<String, List<Instance>> refreshLaunches(AutoScalingGroup asg) {
+    private Map<String, List<Instance>> acceptedLaunches(AutoScalingGroup asg) {
         return ec2Service.describeInstances(asg.getRegion(), List.of(), null).stream()
                 .flatMap(result -> result.getInstances().stream())
                 .filter(instance -> instance.getClientToken() != null)
@@ -646,7 +1015,7 @@ public class AutoScalingReconciler {
             replacement.setLaunch(metadata);
             asgService.saveInstanceRefresh(refresh);
         }
-        List<Instance> launched = launchInstance(asg, launchSource, placement, clientToken, metadata,
+        List<Instance> launched = launchInstance(asg, launchSource, placement, false, clientToken, metadata,
                 existing, launchedInstanceIds, true);
         if (!launched.isEmpty()) {
             acceptedLaunches.put(clientToken, launched);
@@ -659,13 +1028,13 @@ public class AutoScalingReconciler {
     }
 
     private Reservation launchWithGroupCapacity(AutoScalingGroup asg, LaunchSource launchSource,
-                                                 LaunchPlacement placement, String clientToken) {
+                                                 LaunchPlacement placement, boolean spot, String clientToken) {
         CapacityReservationSpecification groupSpecification = asg.getCapacityReservationSpecification();
         AutoScalingService.validateCapacityReservationSpecification(groupSpecification);
         String preference = groupSpecification == null ? null
                 : groupSpecification.getCapacityReservationPreference();
         if (preference == null || "default".equals(preference)) {
-            return launchWithCapacity(asg, launchSource, placement, clientToken,
+            return launchWithCapacity(asg, launchSource, placement, spot, clientToken,
                     launchSource.capacityReservationSpecification());
         }
         LaunchTemplateData.CapacityReservationSpecification specification =
@@ -679,15 +1048,14 @@ public class AutoScalingReconciler {
                 ? specification.getCapacityReservationTarget() == null ? "open" : "capacity-reservations-only"
                 : preference);
         try {
-            return launchWithCapacity(asg, launchSource, placement, clientToken, specification);
+            return launchWithCapacity(asg, launchSource, placement, spot, clientToken, specification);
         } catch (AwsException failure) {
-            if (!fallback || !Set.of("InsufficientInstanceCapacity", "ReservationCapacityExceeded")
-                    .contains(failure.getErrorCode())) {
+            if (!fallback || !CAPACITY_ERRORS.contains(failure.getErrorCode())) {
                 throw failure;
             }
             specification.setCapacityReservationPreference("none");
             specification.setCapacityReservationTarget(null);
-            return launchWithCapacity(asg, launchSource, placement, clientToken, specification);
+            return launchWithCapacity(asg, launchSource, placement, spot, clientToken, specification);
         }
     }
 
@@ -708,7 +1076,7 @@ public class AutoScalingReconciler {
     }
 
     private Reservation launchWithCapacity(AutoScalingGroup asg, LaunchSource launchSource,
-                                           LaunchPlacement placement, String clientToken,
+                                           LaunchPlacement placement, boolean spot, String clientToken,
                                            LaunchTemplateData.CapacityReservationSpecification capacitySpecification) {
         String launchZone = Ec2Service.isModelledAvailabilityZone(asg.getRegion(), placement.availabilityZone())
                 ? placement.availabilityZone() : null;
@@ -721,19 +1089,19 @@ public class AutoScalingReconciler {
                 launchSource.associatePublicIpAddress(), null, 0, launchZone, launchSource.metadataOptions(), null,
                 launchSource.encodedUserData() != null ? launchSource.encodedUserData()
                         : encodeLegacyUserData(launchSource.userData()),
-                false, null, null, launchSource.blockDeviceMappings(), false, null,
+                false, null, null, launchSource.blockDeviceMappings(), spot, null,
                 capacitySpecification);
     }
 
     private List<Instance> launchInstance(AutoScalingGroup asg, LaunchSource launchSource,
-                                          LaunchPlacement placement, String clientToken,
+                                          LaunchPlacement placement, boolean spot, String clientToken,
                                           InstanceRefreshLaunch metadata, List<Instance> existing,
                                           List<String> launchedInstanceIds, boolean refreshLaunch) {
         List<Instance> instances = existing;
         if (instances.isEmpty()) {
             Reservation reservation;
             try {
-                reservation = launchWithGroupCapacity(asg, launchSource, placement, clientToken);
+                reservation = launchWithGroupCapacity(asg, launchSource, placement, spot, clientToken);
             } catch (RuntimeException launchFailure) {
                 if (!refreshLaunch) {
                     throw launchFailure;
@@ -808,6 +1176,15 @@ public class AutoScalingReconciler {
         return List.of(new LaunchPlacement(null, null, 0, false));
     }
 
+    /** Counts the addresses a launch took from its subnet, so the next one is placed by what is left. */
+    private static void takeAddresses(List<LaunchPlacement> placements, LaunchPlacement placement, int count) {
+        if (placement.subnetId() != null) {
+            placements.set(placements.indexOf(placement), new LaunchPlacement(placement.subnetId(),
+                    placement.availabilityZone(), Math.max(0, placement.availableIpAddresses() - count),
+                    placement.requiresIpv4Address()));
+        }
+    }
+
     private LaunchPlacement leastPopulatedPlacement(AutoScalingGroup asg, List<LaunchPlacement> placements) {
         Map<String, Long> zoneCounts = new LinkedHashMap<>();
         for (LaunchPlacement placement : placements) {
@@ -867,6 +1244,7 @@ public class AutoScalingReconciler {
         AutoScalingService.deregisterFromClassicLoadBalancers(elbClassicService, asg, instanceIds);
 
         asg.getInstances().removeIf(i -> instanceIds.contains(i.getInstanceId()));
+        startCooldown(asg);
         asgService.saveAutoScalingGroupIfPresent(asg);
         recordSuccess(asg, Type.TERMINATE, "Terminating EC2 instance(s): " + instanceIds,
                 "An instance was terminated in response to a desired capacity change.", toTerminate);
@@ -874,6 +1252,11 @@ public class AutoScalingReconciler {
 
     private static List<AsgInstance> withIds(List<AsgInstance> instances, List<String> instanceIds) {
         return instances.stream().filter(instance -> instanceIds.contains(instance.getInstanceId())).toList();
+    }
+
+    /** A cooldown runs from the end of the last launch or termination. Called before the group is saved. */
+    private static void startCooldown(AutoScalingGroup asg) {
+        asg.setCooldownStartedAt(Instant.now());
     }
 
     private void recordSuccess(AutoScalingGroup asg, Type type, String description, String cause,

@@ -6,8 +6,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.MemoryRunDirectory;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.redshift.RedshiftAuditTarget;
@@ -23,6 +25,7 @@ import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import io.floci.aws.services.secretsmanager.ManagedSecretRotator;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.lifecycle.Resettable;
+import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.Priority;
@@ -58,9 +61,12 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 @ApplicationScoped
 public class RedshiftServerlessService implements Resettable, StoredResourceArns, ManagedSecretRotator {
     private static final Logger LOG = Logger.getLogger(RedshiftServerlessService.class);
+    private static final String DUMPS = "redshift-serverless-dumps";
 
     public static final String DEFAULT_DB_NAME = "dev";
     public static final String AWS_OWNED_KMS_KEY = "AWS_OWNED_KMS_KEY";
@@ -127,6 +133,8 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
     private final RedshiftServerlessRuntime runtime;
     private final EmulatorConfig config;
     private final RedshiftServerlessAdminSecrets adminSecrets;
+    /** Whether the snapshots' records are in memory. */
+    private final boolean inMemory;
     private final Map<String, String> rotationReservations = new ConcurrentHashMap<>();
     /** Looked up lazily: the endpoint service is built on this one. */
     @Inject
@@ -138,13 +146,22 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
     public RedshiftServerlessService(StorageFactory storageFactory, RegionResolver regionResolver,
                                      RedshiftServerlessEndpoints endpoints, RedshiftServerlessRuntime runtime,
                                      EmulatorConfig config) {
-        this(storageFactory, regionResolver, endpoints, runtime, config, null);
+        this(storageFactory, regionResolver, endpoints, runtime, config, null, false);
     }
 
     @Inject
     public RedshiftServerlessService(StorageFactory storageFactory, RegionResolver regionResolver,
                                      RedshiftServerlessEndpoints endpoints, RedshiftServerlessRuntime runtime,
-                                     EmulatorConfig config, RedshiftServerlessAdminSecrets adminSecrets) {
+                                     EmulatorConfig config, RedshiftServerlessAdminSecrets adminSecrets,
+                                     ServiceConfigAccess serviceConfigAccess) {
+        this(storageFactory, regionResolver, endpoints, runtime, config, adminSecrets,
+                StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("redshiftserverless")));
+    }
+
+    /** Package-private constructor for testing. */
+    RedshiftServerlessService(StorageFactory storageFactory, RegionResolver regionResolver,
+                              RedshiftServerlessEndpoints endpoints, RedshiftServerlessRuntime runtime,
+                              EmulatorConfig config, RedshiftServerlessAdminSecrets adminSecrets, boolean inMemory) {
         this.namespaces = storageFactory.create("redshiftserverless", "redshiftserverless-namespaces.json",
                 new TypeReference<Map<String, Namespace>>() {});
         this.workgroups = storageFactory.create("redshiftserverless", "redshiftserverless-workgroups.json",
@@ -156,6 +173,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         this.runtime = runtime;
         this.config = config;
         this.adminSecrets = adminSecrets;
+        this.inMemory = inMemory;
     }
 
     /**
@@ -645,18 +663,28 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         return workgroup.getRuntimeHost() != null && workgroup.getRuntimePort() > 0;
     }
 
-    /** Absolute, normalised {@code <persistentPath>/redshift-serverless-dumps/<accountId>/<region>} directory. */
+    /** Absolute, normalised directory for the dumps this run writes and deletes in the Region. */
     private Path dumpDir(String region) {
         return dumpDir(workgroups.accountId(), region);
     }
 
     private Path dumpDir(String accountId, String region) {
-        return Paths.get(config.storage().persistentPath())
-                .resolve("redshift-serverless-dumps")
-                .resolve(accountId)
-                .resolve(region)
-                .toAbsolutePath()
-                .normalize();
+        return dumpRoot(inMemory).resolve(accountId).resolve(region).normalize();
+    }
+
+    /**
+     * The account's directory in the Region to read {@code stored} from. In memory mode a seeded record names a dump
+     * that another run keeps in {@code <persistentPath>/redshift-serverless-dumps/<accountId>/<region>}.
+     */
+    private Path readDumpDir(String accountId, String region, String stored) {
+        Path kept = dumpRoot(false).resolve(accountId).resolve(region).normalize();
+        return MemoryRunDirectory.readFrom(dumpDir(accountId, region), kept,
+                Paths.get(stored).toAbsolutePath().normalize()::startsWith);
+    }
+
+    private Path dumpRoot(boolean inMemory) {
+        return MemoryRunDirectory.of(Paths.get(config.storage().persistentPath()), inMemory)
+                .resolve(DUMPS).toAbsolutePath().normalize();
     }
 
     private Path dumpFileOf(String snapshotName, String region) {
@@ -680,7 +708,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             return Optional.empty();
         }
         Path file = Paths.get(stored).toAbsolutePath().normalize();
-        return file.startsWith(dumpDir(accountId, region)) ? Optional.of(file) : Optional.empty();
+        return file.startsWith(readDumpDir(accountId, region, stored)) ? Optional.of(file) : Optional.empty();
     }
 
     private static void deleteDumpQuietly(Path dumpFile) {
@@ -764,7 +792,8 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         RedshiftServerlessSnapshot deleted = getSnapshot(snapshotName, region);
         requireAvailableSnapshot(deleted);
         snapshots.delete(storageKey(region, snapshotName));
-        trustedDump(deleted, region).ifPresent(RedshiftServerlessService::deleteDumpQuietly);
+        trustedDump(deleted, region).filter(dump -> dump.startsWith(dumpDir(region)))
+                .ifPresent(RedshiftServerlessService::deleteDumpQuietly);
         return deleted;
     }
 
@@ -904,7 +933,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         if (stored == null || stored.isBlank()) {
             return null;
         }
-        return SnapshotDumpCopier.copy(Paths.get(stored), dumpDir(rule.accountId(), rule.sourceRegion()),
+        return SnapshotDumpCopier.copy(Paths.get(stored), readDumpDir(rule.accountId(), rule.sourceRegion(), stored),
                 dumpDir(rule.accountId(), rule.destinationRegion()));
     }
 
@@ -937,11 +966,14 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             return;
         }
         Path dump = Paths.get(stored).toAbsolutePath().normalize();
-        Path directory = dumpDir(accountId, region);
+        Path directory = readDumpDir(accountId, region, stored);
         if (!dump.startsWith(directory) || dump.equals(directory)) {
             throw new IOException("Snapshot dump is outside its account and Region directory: " + dump);
         }
-        Files.deleteIfExists(dump);
+        // What another run keeps goes with that one's record.
+        if (directory.equals(dumpDir(accountId, region))) {
+            Files.deleteIfExists(dump);
+        }
     }
 
     private static void requireAvailableSnapshot(RedshiftServerlessSnapshot snapshot) {
@@ -1692,10 +1724,6 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                         "The namespace must have an available workgroup to rotate its admin password.", 400));
     }
 
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
-    }
-
     private RedshiftServerlessAdminSecrets requireAdminSecrets() {
         if (adminSecrets == null) {
             throw new AwsException("InternalServerException", "Secrets Manager is unavailable.", 500);
@@ -1760,9 +1788,9 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
      * dump. Every dump lives under this one directory, copies included.
      */
     private void deleteDumpTree() {
-        Path root = Paths.get(config.storage().persistentPath()).resolve("redshift-serverless-dumps")
-                .toAbsolutePath().normalize();
-        if (!Files.isDirectory(root)) {
+        Path root = MemoryRunDirectory.existing(Paths.get(config.storage().persistentPath()), inMemory)
+                .map(directory -> directory.resolve(DUMPS)).orElse(null);
+        if (root == null || !Files.isDirectory(root)) {
             return;
         }
         try (Stream<Path> paths = Files.walk(root)) {

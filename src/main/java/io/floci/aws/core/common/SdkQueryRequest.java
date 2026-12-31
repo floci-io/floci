@@ -25,7 +25,7 @@ record SdkQueryRequest(Map<String, List<String>> headers, byte[] body, String si
         JsonNode metadata = model.path("metadata");
         Form form = new Form(model.path("shapes"), "ec2".equals(metadata.path("protocol").stringValue()),
                 new ArrayList<>());
-        form.add("Action", Character.toUpperCase(action.charAt(0)) + action.substring(1));
+        form.add("Action", SdkModels.operationName(action));
         form.add("Version", metadata.path("apiVersion").stringValue());
         JsonNode operation = model.path("operations").path(action);
         if (operation.has("input")) {
@@ -34,7 +34,7 @@ record SdkQueryRequest(Map<String, List<String>> headers, byte[] body, String si
         return new SdkQueryRequest(
                 Map.of("content-type", List.of("application/x-www-form-urlencoded; charset=utf-8")),
                 String.join("&", form.parameters()).getBytes(StandardCharsets.UTF_8),
-                metadata.path("signingName").stringValue(metadata.path("endpointPrefix").stringValue()));
+                SdkModels.signingName(model));
     }
 
     private record Form(JsonNode shapes, boolean ec2, List<String> parameters) {

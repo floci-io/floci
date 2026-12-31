@@ -3,6 +3,7 @@ package io.floci.aws.services.controltower;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.StorageFactory;
@@ -72,7 +73,7 @@ public class ControlTowerControlService {
     public synchronized ListResult list(String region, JsonNode request) {
         requireObject(request);
         String targetIdentifier = optionalArn(request, "targetIdentifier");
-        int maxResults = maxResults(request);
+        int maxResults = maxResults(request, 100, 200);
         int offset = nextToken(request);
         List<EnabledControl> result = new ArrayList<>(controls.scan(key -> key.startsWith(region + "::")));
         if (targetIdentifier != null) {
@@ -203,7 +204,7 @@ public class ControlTowerControlService {
     /** The recorded operations that match the request's filter, newest first. */
     public synchronized OperationsResult listOperations(String accountId, String region, JsonNode request) {
         requireObject(request);
-        int maxResults = maxResults(request);
+        int maxResults = maxResults(request, 100, 100);
         int offset = nextToken(request);
         JsonNode filter = request.path("filter");
         if (!filter.isMissingNode() && !filter.isNull() && !filter.isObject()) {
@@ -330,11 +331,17 @@ public class ControlTowerControlService {
         return allowed == null ? requireArnValue(value, field) : value;
     }
 
-    private static int maxResults(JsonNode request) {
+    private static int maxResults(JsonNode request, int defaultSize, int maxAllowed) {
         JsonNode value = request.get("maxResults");
-        if (value == null || value.isNull()) return 100;
-        if (!value.isInt() || JsonNodes.intValue(value) < 1 || JsonNodes.intValue(value) > 100) throw validation("maxResults must be between 1 and 100.");
-        return JsonNodes.intValue(value);
+        Integer parsed = null;
+        if (value != null && !value.isNull()) {
+            if (!value.isInt()) {
+                throw validation("maxResults must be between 1 and " + maxAllowed + ".");
+            }
+            parsed = JsonNodes.intValue(value);
+        }
+        return Pagination.validatePageSize(parsed, defaultSize, maxAllowed, "ValidationException",
+                "maxResults must be between 1 and " + maxAllowed + ".");
     }
 
     private static int nextToken(JsonNode request) {

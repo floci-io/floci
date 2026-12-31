@@ -31,7 +31,7 @@ import java.util.Set;
  * <p>A missing or malformed resource is a build defect, not a runtime condition, so loading fails
  * with {@link IllegalStateException} rather than refusing every unsigned sign-in.
  */
-final class NoAuthOperations {
+public final class NoAuthOperations {
 
     static final String RESOURCE_NAME = "aws/iam-no-auth-operations.json";
 
@@ -58,7 +58,7 @@ final class NoAuthOperations {
      * follows the last dot, since a prefix may hold dots of its own
      * ({@code com.amazonaws.codeconnections.CodeConnections_20231201}) and an operation name holds none.
      */
-    static boolean target(String target) {
+    public static boolean target(String target) {
         int dot = target == null ? -1 : target.lastIndexOf('.');
         return dot > 0 && Holder.TABLE.targets().getOrDefault(target.substring(0, dot), Set.of())
                 .contains(target.substring(dot + 1));

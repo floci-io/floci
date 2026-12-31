@@ -1,6 +1,8 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.GrpcContentType;
+import io.floci.aws.core.common.GrpcMessages;
 import io.floci.aws.core.common.HttpProbes;
 import io.floci.aws.core.common.concurrent.SocketDeadline;
 import io.floci.aws.services.ec2.Ec2InstancePorts;
@@ -8,8 +10,14 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.core.lifecycle.Resettable;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.WorkerExecutor;
+import io.vertx.core.http.HttpClient;
+import io.vertx.core.http.HttpClientRequest;
+import io.vertx.core.http.HttpClientResponse;
+import io.vertx.core.http.HttpMethod;
+import io.vertx.core.http.RequestOptions;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -200,7 +208,10 @@ public class ElbV2HealthChecker implements Resettable {
             String protocol = tg.getHealthCheckProtocol();
             boolean tcpCheck = "TCP".equals(protocol);
             String path = tg.getHealthCheckPath() != null ? tg.getHealthCheckPath() : "/";
-            String matcher = tg.getMatcher() != null ? tg.getMatcher() : "200";
+            boolean http2Check = ElbV2ProtocolVersions.sendsHttp2(tg);
+            boolean grpcCheck = ElbV2ProtocolVersions.servesGrpc(tg);
+            String matcher = grpcCheck ? ElbV2Service.effectiveGrpcMatcher(tg)
+                    : tg.getMatcher() != null ? tg.getMatcher() : "200";
             int timeout = tg.getHealthCheckTimeoutSeconds() != null ? tg.getHealthCheckTimeoutSeconds() : 5;
             int healthyThreshold = tg.getHealthyThresholdCount() != null ? tg.getHealthyThresholdCount() : 5;
             int unhealthyThreshold = tg.getUnhealthyThresholdCount() != null ? tg.getUnhealthyThresholdCount() : 2;
@@ -224,8 +235,11 @@ public class ElbV2HealthChecker implements Resettable {
                     return SocketDeadline.call(timeout, () -> {
                         Ec2InstancePorts.Endpoint endpoint = ElbV2TargetResolver.resolve(ec2Service,
                                 instancePorts, tg, targetId, probePort);
-                        return tcpCheck
-                                ? connectOnce(endpoint.host(), endpoint.port(), timeout)
+                        if (tcpCheck) {
+                            return connectOnce(endpoint.host(), endpoint.port(), timeout);
+                        }
+                        return http2Check
+                                ? probeHttp2Once(endpoint.host(), endpoint.port(), path, protocol, grpcCheck)
                                 : probeOnce(endpoint.host(), endpoint.port(), path, timeout, protocol);
                     }, () -> {
                         synchronized (state) {
@@ -324,6 +338,46 @@ public class ElbV2HealthChecker implements Resettable {
     }
 
     /**
+     * The status of a GET over HTTP/2, or, for a gRPC target, the gRPC status of a call with an empty message. The
+     * caller's deadline interrupts the wait, which closes the connection.
+     */
+    private int probeHttp2Once(String host, int port, String path, String protocol, boolean grpc) throws Exception {
+        RequestOptions target = new RequestOptions()
+                .setSsl("HTTPS".equals(protocol))
+                .setHost(ElbV2TargetResolver.resolveCheckedAddress(host))
+                .setPort(port)
+                .setURI(path)
+                .setMethod(grpc ? HttpMethod.POST : HttpMethod.GET);
+        HttpClient client = vertx.createHttpClient(ElbV2Http2Targets.clientOptions());
+        try {
+            return client.request(target)
+                    .compose(request -> grpc ? callGrpc(request) : request.send().map(HttpClientResponse::statusCode))
+                    .toCompletionStage().toCompletableFuture().get();
+        } finally {
+            client.close();
+        }
+    }
+
+    private static Future<Integer> callGrpc(HttpClientRequest request) {
+        return request.putHeader("Content-Type", GrpcContentType.VALUE)
+                .putHeader("TE", "trailers")
+                .send(GrpcMessages.empty())
+                .compose(response -> response.end().map(ignored -> grpcStatus(response)));
+    }
+
+    /** The call's status, in the trailers or, when the target ended the call at once, in the headers. */
+    private static int grpcStatus(HttpClientResponse response) {
+        String status = response.getTrailer("grpc-status");
+        if (status == null) {
+            status = response.getHeader("grpc-status");
+        }
+        if (status == null) {
+            throw new IllegalStateException("The target answered HTTP " + response.statusCode() + " and no gRPC status");
+        }
+        return Integer.parseInt(status.trim());
+    }
+
+    /**
      * AWS probes {@code HealthCheckPort} when it is a number and the target's own port when it is
      * {@code traffic-port} or unset. Health state stays keyed by the traffic port either way.
      * A stored value that is not a valid port, which the API accepted before it validated the
@@ -354,21 +408,19 @@ public class ElbV2HealthChecker implements Resettable {
         }
     }
 
+    /** Whether {@code matcher}, a list of codes and ranges such as {@code 200,300-302}, holds {@code code}. */
     static boolean matchesStatusCode(int code, String matcher) {
-        String codeStr = String.valueOf(code);
-        if (matcher.contains("-")) {
-            String[] range = matcher.split("-", 2);
+        return Arrays.stream(matcher.split(",")).anyMatch(entry -> {
+            String[] range = entry.split("-", 2);
             try {
                 int low = Integer.parseInt(range[0].trim());
-                int high = Integer.parseInt(range[1].trim());
+                int high = range.length == 1 ? low : Integer.parseInt(range[1].trim());
                 return code >= low && code <= high;
             } catch (NumberFormatException e) {
+                LOG.debugv("Health check matcher {0} holds {1}, which is neither a code nor a range", matcher, entry);
                 return false;
             }
-        }
-        return Arrays.stream(matcher.split(","))
-                .map(String::trim)
-                .anyMatch(codeStr::equals);
+        });
     }
 
     private static boolean isTimeout(Throwable err) {

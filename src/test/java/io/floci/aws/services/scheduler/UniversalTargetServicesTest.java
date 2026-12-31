@@ -42,7 +42,7 @@ class UniversalTargetServicesTest {
     @ParameterizedTest
     @CsvSource({
             "sns,sns:Publish,AuthorizationError,403,SNS:Publish",
-            "sqs,sqs:SendMessage,AccessDenied,400,sqs:sendmessage",
+            "sqs,sqs:SendMessage,AccessDenied,403,sqs:sendmessage",
             "cloudwatch,cloudwatch:PutMetricData,AccessDenied,400,cloudwatch:PutMetricData",
             "cloudfront,cloudfront:CreateInvalidation,AccessDenied,403,cloudfront:CreateInvalidation",
             "lambda,lambda:Invoke,AccessDeniedException,400,lambda:Invoke"})

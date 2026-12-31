@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.services.iam.IamActionRegistry;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RequestBodyReader;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -23,6 +24,8 @@ import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import static io.floci.aws.core.common.Strings.blankToNull;
 
 /**
  * The IAM roles a request passes to a service, which the caller also needs {@code iam:PassRole} on.
@@ -153,7 +156,7 @@ import java.util.regex.Pattern;
 final class PassedRoles {
 
     private static final Logger LOG = Logger.getLogger(PassedRoles.class);
-    /** Reads within the limits the handlers' mapper has. */
+    /** Reads every body the handlers' mapper reads. */
     private static final ObjectMapper MAPPER = JacksonConfig.largePayloadMapperBuilder().build();
     /**
      * Reads a whole text as one JSON value, refusing what follows it, so YAML opening with a quoted key ({@code
@@ -264,6 +267,26 @@ final class PassedRoles {
     /** The condition key naming the service a role is passed to ({@link PassedRole#passedToService()}). */
     static String passedToServiceKey() {
         return PassedRoleMembers.passing().serviceKey();
+    }
+
+    /**
+     * The service each role a request authorized as {@code action} passes goes to, as {@code iam:PassedToService}
+     * names it: one entry per role the table reads in the operations authorized as that action, null for one whose
+     * service AWS does not name, and none when no such operation passes a role.
+     */
+    static List<String> passedToServices(String action) {
+        List<String> services = new ArrayList<>();
+        for (Map.Entry<String, List<PassedRoleMembers.Member>> operation : PassedRoleMembers.table().members()
+                .entrySet()) {
+            int colon = operation.getKey().indexOf(':');
+            if (colon > 0 && IamAuthorizedActions.actionFor(operation.getKey().substring(0, colon),
+                    operation.getKey().substring(colon + 1)).equalsIgnoreCase(action)) {
+                for (PassedRoleMembers.Member member : operation.getValue()) {
+                    services.add(member.passedTo() == null ? null : ServicePrincipals.of(member.passedTo()));
+                }
+            }
+        }
+        return services;
     }
 
     /**
@@ -1165,9 +1188,5 @@ final class PassedRoles {
             ctx.setProperty(SENT_JSON_BODY, node);
         }
         return node;
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 }

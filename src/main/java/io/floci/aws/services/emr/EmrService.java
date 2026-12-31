@@ -3736,10 +3736,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
      */
     public PaginatedResult<String> listReleaseLabels(String prefix, String application, String nextToken,
                                                      Integer maxResults) {
-        if (maxResults != null && (maxResults < 1 || maxResults > MAX_RESULTS)) {
-            throw new AwsException("InvalidRequestException",
-                    "MaxResults must be between 1 and " + MAX_RESULTS + ".", 400);
-        }
+        int limit = Pagination.validatePageSize(maxResults, MAX_RESULTS, MAX_RESULTS,
+                "InvalidRequestException", "MaxResults must be between 1 and " + MAX_RESULTS + ".");
         String appName = null;
         String appVersion = null;
         if (application != null && !application.isBlank()) {
@@ -3756,7 +3754,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 .map(EmrReleaseCatalog.Release::label)
                 .toList();
         String namespace = "ListReleaseLabels|" + Objects.toString(prefix, "") + "|" + Objects.toString(application, "");
-        return Pagination.paginate(labels, positionIn(labels), maxResults != null ? maxResults : MAX_RESULTS,
+        return Pagination.paginate(labels, positionIn(labels), limit,
                 nextToken, namespace, EmrService::invalidToken);
     }
 

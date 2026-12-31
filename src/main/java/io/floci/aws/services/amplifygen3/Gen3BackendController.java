@@ -1,5 +1,7 @@
 package io.floci.aws.services.amplifygen3;
 
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
@@ -7,6 +9,7 @@ import io.floci.aws.services.amplify.SiteServerProxy.Call;
 import io.floci.aws.services.amplifygen3.Gen3Auth.Verified;
 import io.floci.aws.services.amplifygen3.Gen3Site.Hosted;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.smallrye.common.annotation.RunOnVirtualThread;
 import io.vertx.core.http.HttpServerRequest;
@@ -38,9 +41,11 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * The backend of a branch, on a host of its own that {@link Gen3BackendFilter} routes here. It checks who asks, and
@@ -53,6 +58,11 @@ public class Gen3BackendController {
 
     private static final String REST = "/rest";
     private static final String AUTH = "/auth";
+    /** The routes that an email links to, which {@code auth-server.mjs} has too. */
+    static final String EMAIL_LINKS = "verify-email|magic-link/verify|reset-password/[^/]+|delete-user/callback";
+    private static final Pattern LINKS = Pattern.compile("/auth/(" + EMAIL_LINKS + "|opened|error)");
+    /** Where a provider sends the browser back to, some with a form. */
+    private static final Pattern CALLBACK = Pattern.compile("/auth/callback/[^/]+");
     private static final String BEARER = "Bearer ";
     /** Where a request for the sign-in names pages to go on to, which have to be of a trusted origin. */
     private static final List<String> PAGES =
@@ -61,6 +71,8 @@ public class Gen3BackendController {
     private static final int MAX_BODY = 10 * 1024 * 1024;
     /** Of a signed request, and of any to another path than that of the Data API. */
     private static final int MAX_SMALL_BODY = 1024 * 1024;
+    /** What a signed request needs on the ARN of the branch it reaches. */
+    private static final String CONNECT = IamAuthorizedActions.clientAction(AmplifyGen3Service.SERVICE, "Branch");
     private static final Logger LOG = Logger.getLogger(Gen3BackendController.class);
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
     private static final String REQUEST_ID = "x-request-id";
@@ -69,17 +81,22 @@ public class Gen3BackendController {
 
     private final Gen3DataApi dataApi;
     private final Gen3Auth auth;
+    private final Gen3BackendHost host;
     private final Gen3Site site;
+    private final IamEnforcementFilter iam;
     private final RequestContext requestContext;
     private final CurrentVertxRequest currentVertxRequest;
     private final ObjectMapper mapper;
 
     @Inject
-    public Gen3BackendController(Gen3DataApi dataApi, Gen3Auth auth, Gen3Site site, RequestContext requestContext,
+    public Gen3BackendController(Gen3DataApi dataApi, Gen3Auth auth, Gen3BackendHost host, Gen3Site site,
+                                 IamEnforcementFilter iam, RequestContext requestContext,
                                  CurrentVertxRequest currentVertxRequest, ObjectMapper mapper) {
         this.dataApi = dataApi;
         this.auth = auth;
+        this.host = host;
         this.site = site;
+        this.iam = iam;
         this.requestContext = requestContext;
         this.currentVertxRequest = currentVertxRequest;
         this.mapper = mapper;
@@ -159,14 +176,31 @@ public class Gen3BackendController {
         if (path.equals("/health")) {
             return Response.ok("ok", MediaType.TEXT_PLAIN_TYPE);
         }
-        boolean signed = isSigned(request.getHeader(HttpHeaders.AUTHORIZATION));
-        Response.ResponseBuilder refusal = signed ? refusalOfSigner(branch, caller) : refusal(branch, request);
+        String authorization = request.getHeader(HttpHeaders.AUTHORIZATION);
+        boolean signed = isSigned(authorization);
+        // An email or a provider sends a browser there, which has no key.
+        String method = request.method().name();
+        boolean link = method.equals("GET") && LINKS.matcher(path).matches()
+                || (method.equals("GET") || method.equals("POST")) && CALLBACK.matcher(path).matches();
+        // A browser that is sent to the page cannot send a header.
+        boolean page = isUnder(path, Gen3SignInPage.ROOT);
+        Response.ResponseBuilder refusal = signed && !page ? refusalOfSigner(branch, caller, authorization)
+                : link ? null : refusal(branch, page ? request.getParam("key") : request.getHeader("apikey"));
         if (refusal != null) {
             return refusal;
         }
         boolean data = isUnder(path, REST);
         if (!data && !isUnder(path, AUTH)) {
-            return Gen3DataApi.error(404, "NOT_FOUND", "The backend has nothing at " + path + ".");
+            return Gen3DataApi.notFound(path);
+        }
+        if (page) {
+            JsonNode settings = Gen3AuthSettings.of(branch.auth());
+            String url = host.url(branch);
+            Response.ResponseBuilder refused = Gen3SignInPage.refusal(settings, request, path,
+                    target -> trustsPage(branch, settings, url, target));
+            if (refused != null || !path.equals(Gen3SignInPage.RETURN)) {
+                return refused != null ? refused : Gen3SignInPage.page(settings, request, path, url);
+            }
         }
         String rest = data ? uri.substring(REST.length()) : uri;
         int limit = data && !signed ? MAX_BODY : MAX_SMALL_BODY;
@@ -177,15 +211,25 @@ public class Gen3BackendController {
                 return Gen3DataApi.error(413, "PAYLOAD_TOO_LARGE", "The body is larger than " + limit + " bytes.");
             }
             if (data) {
-                return data(branch, call, sent, request.getHeader(HttpHeaders.AUTHORIZATION), signed);
+                return data(branch, call, sent, authorization, signed);
             }
             if (path.equals(AUTH + "/methods") && call.method().equals("GET")) {
-                return Response.ok(Gen3AuthSettings.methods(Gen3AuthSettings.of(branch.auth())).toString(),
-                        MediaType.APPLICATION_JSON_TYPE);
+                return Response.ok(Gen3AuthSettings.methods(Gen3AuthSettings.of(branch.auth()), host.url(branch))
+                        .toString(), MediaType.APPLICATION_JSON_TYPE);
             }
-            return auth.answer(branch, call, sent, sitesNamed(branch, request, sent));
+            return auth.answer(branch, call, sent, sitesNamed(branch, request, sent), signed);
         } catch (IOException e) {
             throw new UncheckedIOException("The body of the request could not be read.", e);
+        }
+    }
+
+    private boolean trustsPage(Gen3Branch branch, JsonNode settings, String url, String page) {
+        try {
+            String origin = originOf(page);
+            return origin != null && (origin.equals(url) || isSite(branch, origin))
+                    || Gen3AuthSettings.trustsPage(settings, page);
+        } catch (IllegalArgumentException e) {
+            return false;
         }
     }
 
@@ -220,6 +264,7 @@ public class Gen3BackendController {
         named.add(request.getHeader(ORIGIN));
         named.add(originOf(request.getHeader("Referer")));
         JsonNode sent = json(body);
+        named.add(originOf(Gen3SignInPage.redirect(request)));
         for (String page : PAGES) {
             named.add(originOf(request.getParam(page)));
             named.add(originOf(sent.path(page).stringValue(null)));
@@ -256,13 +301,25 @@ public class Gen3BackendController {
                 && signature.credential().endsWith("/" + AmplifyGen3Service.SERVICE + "/aws4_request");
     }
 
-    private static Response.ResponseBuilder refusalOfSigner(Gen3Branch branch, String caller) {
-        return branch.accountId().equals(caller) ? null : Gen3DataApi.error(403, "FORBIDDEN",
-                "The identity that signed the request is not of the account of the backend.");
+    private Response.ResponseBuilder refusalOfSigner(Gen3Branch branch, String caller, String authorization) {
+        if (!branch.accountId().equals(caller)) {
+            return Gen3DataApi.error(403, "FORBIDDEN",
+                    "The identity that signed the request is not of the account of the backend.");
+        }
+        try {
+            // A backend has no resource-based policy, and AWS does not give the requester's address to the check.
+            return iam.signedCallerRefusalWithoutResourcePolicy(authorization, CONNECT, branch.arn(), Map.of(), null)
+                    .map(refusal -> Gen3DataApi.error(403, "FORBIDDEN", "Forbidden")).orElse(null);
+        } catch (AwsException e) {
+            if (e.getHttpStatus() >= 500) {
+                throw e;
+            }
+            LOG.debugv("A signed request to {0} was refused: {1}", branch.arn(), e.getMessage());
+            return Gen3DataApi.error(403, "FORBIDDEN", "Forbidden");
+        }
     }
 
-    private static Response.ResponseBuilder refusal(Gen3Branch branch, HttpServerRequest request) {
-        String key = request.getHeader("apikey");
+    private static Response.ResponseBuilder refusal(Gen3Branch branch, String key) {
         if (key == null) {
             return unauthorized("No apikey was sent.");
         }

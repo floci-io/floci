@@ -37,7 +37,7 @@ class Gen3MigrationsTest {
     private static final Migration SECOND = new Migration("20260102000000_second", "create table b ()");
 
     private final Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn",
-            "b1", "dev", 0, Gen3Branch.READY, null, List.of(), null);
+            "b1", "dev", 0, Gen3Branch.READY, null, List.of(), null, null, null, null);
     private final Gen3Databases databases = mock(Gen3Databases.class);
     private final Connection connection = mock(Connection.class);
     private final Statement statement = mock(Statement.class);

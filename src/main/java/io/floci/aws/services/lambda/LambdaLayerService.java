@@ -6,12 +6,15 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.storage.MemoryRunDirectory;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.services.lambda.zip.DeploymentPackage;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.storage.StorageSettings;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -89,18 +92,22 @@ public class LambdaLayerService {
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final S3Service s3Service;
+    /** Whether the layers' records are in memory. */
+    private final boolean inMemory;
 
     @Inject
     public LambdaLayerService(LambdaLayerStore layerStore,
                               ZipExtractor zipExtractor,
                               EmulatorConfig config,
                               RegionResolver regionResolver,
-                              S3Service s3Service) {
+                              S3Service s3Service,
+                              ServiceConfigAccess serviceConfigAccess) {
         this.layerStore = layerStore;
         this.zipExtractor = zipExtractor;
         this.config = config;
         this.regionResolver = regionResolver;
         this.s3Service = s3Service;
+        this.inMemory = StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("lambda"));
     }
 
     /** The caller's stored layer version a layer version ARN selects; empty for another ARN or no such version. */
@@ -351,8 +358,11 @@ public class LambdaLayerService {
         synchronized (versionLock(lv.getLayerVersionArn())) {
             // Delete the extracted code from disk
             if (lv.getCodeLocalPath() != null) {
-                Path codePath = Path.of(lv.getCodeLocalPath());
-                deleteDirectory(codePath);
+                Path codePath = Path.of(lv.getCodeLocalPath()).toAbsolutePath().normalize();
+                // In memory mode a seeded record names what another run kept.
+                if (!inMemory || codePath.startsWith(layersRoot().toAbsolutePath().normalize())) {
+                    deleteDirectory(codePath);
+                }
             }
 
             layerStore.delete(layerRegion, lv.getLayerName(), versionNumber);
@@ -559,12 +569,11 @@ public class LambdaLayerService {
     }
 
     private Path layersRoot() {
-        return Path.of(config.services().lambda().codePath()).resolve("layers");
+        return MemoryRunDirectory.of(Path.of(config.services().lambda().codePath()), inMemory).resolve("layers");
     }
 
     private Path getLayerCodePath(String accountId, String region, String layerName, long version) {
-        return Path.of(config.services().lambda().codePath())
-                .resolve("layers")
+        return layersRoot()
                 .resolve(pathSegment(accountId))
                 .resolve(pathSegment(region))
                 .resolve(pathSegment(layerName))

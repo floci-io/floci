@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.SimpleFileServer;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.PresignedUploads;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.builder.RequestSpecBuilder;
@@ -39,6 +40,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -47,10 +50,12 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -107,6 +112,7 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
             create policy "notes_select_own" on public.notes for select
               to authenticated using ((select auth.uid()) = owner_id);
             create table public.products (id int primary key, name text not null);
+            create table public.orders (buyer_id text references auth."user"(id));
             create policy "products_select" on public.products for select to anon using (id < 3);
             grant select, insert on public.products to anon;
             create function public.product_count() returns bigint language sql stable set search_path = ''
@@ -118,6 +124,9 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
 
     @Inject
     DockerClient dockerClient;
+
+    @Inject
+    MutableClock clock;
 
     private final String app = "gen3-" + UUID.randomUUID().toString().substring(0, 8);
 
@@ -248,6 +257,8 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
         String backend = gen3().when().get(branch).then().extract().path("Backend.Url");
         dataApiAnswers(backend, value);
         usersSignIn(backend, value);
+        aUserOfAPoolSignsIn(backend, value);
+        anAdminManagesUsers(backend, value, url, connection.getString("Username"));
 
         ended(deploy(Map.of("amplify.jsonc", CONFIG, "build.js", BUILD, NOTES, NOTES_SQL,
                 "migrations/20260102000000_wrong.sql", "alter table public.gone add column a int;")), "FAILED")
@@ -272,6 +283,56 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                 return true;
             }
         });
+    }
+
+    @Test
+    void productionIsRestoredIntoANewBranch() throws Exception {
+        gen3().body("{\"Backend\":{}}").when().patch("/apps/" + app).then().statusCode(200);
+        ended("production", deploy("production", Map.of("amplify.jsonc", CONFIG, "build.js", BUILD, NOTES, NOTES_SQL)),
+                "SUCCEEDED");
+        String branches = "/apps/" + app + "/environments/production/branches/";
+        try (Connection production = connect(branches + "production");
+             Statement statement = production.createStatement()) {
+            statement.execute("INSERT INTO notes (body) VALUES ('kept')");
+        }
+
+        String arn = gen3().when().get(branches + "production").then().statusCode(200).extract().path("BranchArn");
+        // The window has whole seconds, so it opens within the one after the deployment.
+        clock.advance(Duration.ofSeconds(1));
+        Number time = gen3().queryParam("branchArn", arn).when().get("/branches/restore-window").then().statusCode(200)
+                .body("LatestRestorableTime", notNullValue()).extract().path("LatestRestorableTime");
+        String restored = "production-" + time.longValue();
+        gen3().body("{\"BranchArn\":\"" + arn + "\",\"RestoreToTime\":" + time.longValue() + "}").when()
+                .post("/branches/restore").then().statusCode(200).body("BranchArn", endsWith("/branch/" + restored));
+        await("the restore").atMost(Duration.ofMinutes(3)).until(() -> gen3().when().get(branches + restored).then()
+                .statusCode(200).extract().path("Backend.Status"), equalTo("READY"));
+
+        try (Connection copy = connect(branches + restored); Statement statement = copy.createStatement()) {
+            try (ResultSet notes = statement.executeQuery("SELECT body FROM notes")) {
+                assertTrue(notes.next());
+                assertEquals("kept", notes.getString(1));
+            }
+            // The copy has the owner, the grants and what a new table gets, too.
+            statement.execute("CREATE TABLE later (id int)");
+            try (ResultSet table = statement.executeQuery("SELECT relrowsecurity, "
+                    + "has_table_privilege('authenticated', 'public.notes', 'INSERT'), "
+                    + "(SELECT count(*) FROM amplify.migrations) FROM pg_class WHERE relname = 'later'")) {
+                assertTrue(table.next());
+                assertTrue(table.getBoolean(1));
+                assertTrue(table.getBoolean(2));
+                assertEquals(1, table.getInt(3));
+            }
+        }
+        gen3().when().delete(branches + restored).then().statusCode(200);
+        gen3().when().get(branches + "production").then().statusCode(200).body("Backend.Status", equalTo("READY"));
+    }
+
+    private static Connection connect(String branch) throws SQLException {
+        JsonPath connection = gen3().when().get(branch).then().statusCode(200).extract().jsonPath()
+                .setRootPath("Backend.DatabaseConnection");
+        return JdbcConnections.open(JdbcConnections.postgresUrl(connection.getString("Host"),
+                connection.getInt("Port"), connection.getString("DatabaseName"), null),
+                connection.getString("Username"), "");
     }
 
     /** The first starts the container of the sign-in, which installs Better Auth. */
@@ -304,6 +365,130 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                 .post("/auth/sign-out").then().statusCode(200);
         given().spec(app).header("Authorization", "Bearer " + token).when().get("/rest/notes").then().statusCode(401)
                 .body("message", equalTo("invalid credential"));
+        passwordIsResetByEmail(app, URI.create(url).getAuthority());
+    }
+
+    /** As the client SDK does it for an app on another site, which finishes what the browser brings back. */
+    private void aUserOfAPoolSignsIn(String url, String key) throws Exception {
+        try (UserPoolOfAnn pool = UserPoolOfAnn.create(app, url + "/auth/callback/cognito")) {
+            gen3().body("{\"EnvironmentVariables\":[{\"Key\":\"GREETING\",\"Value\":\"world\",\"Type\":\"PLAINTEXT\"},"
+                            + "{\"Key\":\"POOL_SECRET\",\"Value\":\"" + pool.clientSecret() + "\","
+                            + "\"Type\":\"SENSITIVE\",\"Scope\":\"BACKEND\"}]}").when()
+                    .put("/apps/" + app + "/environments/preview/environment-variables").then().statusCode(200);
+            String auth = """
+                    "backend": {"auth": {
+                      "emailAndPassword": {"enabled": true}, "trustedOrigins": ["https://app.example.com"],
+                      "socialProviders": {"cognito": {"clientId": "%s", "clientSecret": "${env:POOL_SECRET}",
+                        "domain": "auth.example.com", "region": "us-east-1", "userPoolId": "%s"}},
+                      "plugins": {"passkey": {"enabled": true},
+                        "twoFactor": {"enabled": true, "otp": {"enabled": true}}},
+                      "platform": {"hostedUi": {"enabled": true}}
+                    }},
+                    """.formatted(pool.clientId(), pool.id());
+            ended(deploy(Map.of("amplify.jsonc", CONFIG.replaceFirst("\\{", "{" + Matcher.quoteReplacement(auth)),
+                    "build.js", BUILD, NOTES, NOTES_SQL)), "SUCCEEDED");
+
+            String host = URI.create(url).getAuthority();
+            RequestSpecification client = new RequestSpecBuilder().addHeader("Host", host).addHeader("apikey", key)
+                    .setContentType(ContentType.JSON).build();
+            ValidatableResponse started = given().spec(client).header("X-AmplifyGen3-Session", "")
+                    .body("{\"provider\":\"cognito\",\"amplifygen3Resume\":true,"
+                            + "\"callbackURL\":\"https://app.example.com/?amplifygen3_mode=token\"}").when()
+                    .post("/auth/sign-in/social").then().statusCode(200);
+            String state = cookieOf(started);
+
+            // As a browser opens it, with neither the key nor the cookies.
+            String landed = given().header("Host", host).urlEncodingEnabled(false).redirects().follow(false).when()
+                    .get(UserPoolOfAnn.pathOf(pool.signIn(started.extract().path("url")))).then().statusCode(302)
+                    .header("Location", startsWith("https://app.example.com/?amplifygen3_mode=token&"
+                            + "amplifygen3_resume="))
+                    .extract().header("Location");
+            ValidatableResponse resumed = given().spec(client).header("X-AmplifyGen3-Session", state)
+                    .body("{\"handle\":\"" + landed.replaceFirst(".*amplifygen3_resume=", "") + "\"}").when()
+                    .post("/auth/token-mode/resume").then().statusCode(200)
+                    .body("redirectTo", equalTo("https://app.example.com/?amplifygen3_mode=token"));
+            RequestSpecification ann = new RequestSpecBuilder().addRequestSpecification(client)
+                    .addHeader("X-AmplifyGen3-Session", cookieOf(resumed))
+                    .addHeader("Origin", "https://app.example.com").build();
+            given().spec(ann).when().get("/auth/get-session").then().statusCode(200)
+                    .body("user.email", equalTo(UserPoolOfAnn.EMAIL));
+            given().spec(ann).when().get("/auth/passkey/generate-register-options").then().statusCode(200)
+                    .body("rp.id", equalTo("app.example.com"));
+            given().spec(ann).body("{}").when().post("/auth/two-factor/send-otp").then().statusCode(200);
+            RequestSpecification page = new RequestSpecBuilder().addHeader("Host", host).addQueryParam("key", key)
+                    .addQueryParam("redirect_uri", "https://app.example.com/notes").build();
+            given().spec(page).when().get("/auth/ui/sign-in").then().statusCode(200);
+            given().spec(page).redirects().follow(false).when().get("/auth/ui/return").then().statusCode(302)
+                    .header("Location", startsWith("/auth/ui/sign-in?key="));
+        }
+    }
+
+    private void anAdminManagesUsers(String url, String key, String database, String username) throws SQLException {
+        RequestSpecification admin = new RequestSpecBuilder().addRequestSpecification(gen3())
+                .addHeader("Host", URI.create(url).getAuthority()).build();
+        String id = given().spec(admin)
+                .body("{\"email\":\"Eve@example.com\",\"password\":\"password123\",\"name\":\"Eve\"}").when()
+                .post("/auth/admin/create-user").then().statusCode(200)
+                .body("user.email", equalTo("eve@example.com")).extract().path("user.id");
+        String user = "{\"userId\":\"" + id + "\"}";
+        given().header("Host", URI.create(url).getAuthority()).header("apikey", key).contentType(ContentType.JSON)
+                .body(user).when().post("/auth/admin/remove-user").then().statusCode(401);
+        given().spec(admin).queryParam("searchValue", "EVE@").when().get("/auth/admin/list-users").then()
+                .statusCode(200).body("total", equalTo(1));
+
+        refused(admin, "create-user", "{\"email\":\"mallory\",\"name\":\"M\"}", "INVALID_EMAIL");
+        refused(admin, "create-user", "{\"email\":\"m@example.com\",\"name\":\"M\",\"password\":\"short\"}",
+                "PASSWORD_TOO_SHORT");
+        refused(admin, "update-user", "{\"userId\":\"" + id + "\",\"data\":{\"name\":\"M\",\"banned\":true}}",
+                "VALIDATION_ERROR");
+        given().spec(admin).queryParam("limit", "many").when().get("/auth/admin/list-users").then().statusCode(400)
+                .body("code", equalTo("VALIDATION_ERROR"));
+        given().spec(admin).queryParam("searchOperator", "ends_with").when().get("/auth/admin/list-users").then()
+                .statusCode(400).body("code", equalTo("VALIDATION_ERROR"));
+        given().spec(admin).queryParam("searchValue", "m@example.com").when().get("/auth/admin/list-users").then()
+                .statusCode(200).body("total", equalTo(0));
+        given().spec(admin).queryParam("id", id).when().get("/auth/admin/get-user").then().statusCode(200)
+                .body("user.name", equalTo("Eve")).body("user.banned", equalTo(false));
+
+        try (Connection open = JdbcConnections.open(database, username, "");
+             Statement statement = open.createStatement()) {
+            statement.execute("INSERT INTO orders VALUES ('" + id + "')");
+            given().spec(admin).body(user).when().post("/auth/admin/remove-user").then().statusCode(409)
+                    .body("code", equalTo("USER_HAS_DEPENDENT_ROWS")).body("message", containsString("public.orders"));
+            statement.execute("DELETE FROM orders");
+        }
+        given().spec(admin).body(user).when().post("/auth/admin/remove-user").then().statusCode(200);
+        given().spec(admin).queryParam("id", id).when().get("/auth/admin/get-user").then().statusCode(404);
+    }
+
+    private static void refused(RequestSpecification admin, String action, String body, String code) {
+        given().spec(admin).body(body).when().post("/auth/admin/" + action).then().statusCode(400)
+                .body("code", equalTo(code));
+    }
+
+    /** The cookie that a client in token mode was given and is to keep, not one that is taken from it. */
+    private static String cookieOf(ValidatableResponse response) {
+        List<String> cookies = JsonPath.from(response.extract().header("X-AmplifyGen3-Set-Session")).getList("");
+        return cookies.stream().filter(cookie -> !cookie.contains("Max-Age=0")).map(cookie -> cookie.split(";")[0])
+                .findFirst().orElseThrow();
+    }
+
+    private static void passwordIsResetByEmail(RequestSpecification app, String host) {
+        given().spec(app).body("{\"email\":\"bob@example.com\"}").when().post("/auth/request-password-reset").then()
+                .statusCode(200);
+        String text = given().when().get("/_aws/ses").then().statusCode(200).extract()
+                .path("messages.findAll { it.Subject == 'Reset your password' }.last().Body.text_part");
+        Matcher link = Pattern.compile("Reset password: http://[^/]+(/auth/reset-password/([^?]+)[^\\s]*)")
+                .matcher(text);
+        assertTrue(link.find(), text);
+
+        // As a browser opens it, without the key.
+        given().header("Host", host).urlEncodingEnabled(false).redirects().follow(false).when().get(link.group(1))
+                .then().statusCode(302).header("Location", containsString("token=" + link.group(2)));
+        given().spec(app).body("{\"token\":\"" + link.group(2) + "\",\"newPassword\":\"password456\"}").when()
+                .post("/auth/reset-password").then().statusCode(200);
+        given().spec(app).body("{\"email\":\"bob@example.com\",\"password\":\"password456\"}").when()
+                .post("/auth/sign-in/email").then().statusCode(200);
     }
 
     private static String tokenOf(RequestSpecification app, String email) {
@@ -355,6 +540,10 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
     }
 
     private String deploy(Map<String, String> files) throws Exception {
+        return deploy("preview", files);
+    }
+
+    private String deploy(String environment, Map<String, String> files) throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
             for (Map.Entry<String, String> file : files.entrySet()) {
@@ -369,15 +558,20 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                 .statusCode(200);
         String id = gen3().body("{\"SourceConfig\":{\"ManualUploadSource\":{\"SourceUploadId\":\""
                         + upload.getString("SourceUploadId") + "\",\"SourceType\":\"SOURCE_CODE\"}}}")
-                .when().post(deployments()).then().statusCode(200).extract().path("DeploymentId");
+                .when().post(deployments(environment)).then().statusCode(200).extract().path("DeploymentId");
         gen3().when().delete("/source-uploads/" + upload.getString("SourceUploadId")).then().statusCode(204);
         return id;
     }
 
     private ValidatableResponse ended(String id, String status) {
-        await("the build").atMost(Duration.ofMinutes(10)).until(() -> gen3().when().get(deployments() + "/" + id)
+        return ended("preview", id, status);
+    }
+
+    private ValidatableResponse ended(String environment, String id, String status) {
+        String deployment = deployments(environment) + "/" + id;
+        await("the build").atMost(Duration.ofMinutes(10)).until(() -> gen3().when().get(deployment)
                 .then().statusCode(200).extract().path("EndedAt") != null);
-        return gen3().when().get(deployments() + "/" + id).then().statusCode(200).body("Status", equalTo(status));
+        return gen3().when().get(deployment).then().statusCode(200).body("Status", equalTo(status));
     }
 
     private void logOf(String group, String stream, String text) {
@@ -391,7 +585,11 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
     }
 
     private String deployments() {
-        return "/apps/" + app + "/environments/preview/deployments";
+        return deployments("preview");
+    }
+
+    private String deployments(String environment) {
+        return "/apps/" + app + "/environments/" + environment + "/deployments";
     }
 
     private static RequestSpecification gen3() {

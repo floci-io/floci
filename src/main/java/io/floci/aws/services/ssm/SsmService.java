@@ -31,7 +31,6 @@ import io.floci.aws.services.ssm.model.ServiceSetting;
 import io.floci.aws.services.ssm.model.SsmAssociation;
 import io.floci.aws.services.ssm.model.SsmDocument;
 import io.floci.aws.services.ssm.session.SessionDocumentResolver;
-import io.floci.aws.services.ssm.session.SsmSessionService;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -102,6 +101,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
     private static final Set<String> PARAMETER_DATA_TYPES = Set.of("text", "aws:ec2:image", "aws:ssm:integration",
             "aws:region", "aws:account:id", "boolean", "integer", "float", "binary", "hostname", "email",
             "ipv4-address", "ipv6-address", "url", "json", "jsonc");
+    private static final Set<String> ADVANCED_TIER_DATA_TYPES = Set.of("url", "json", "jsonc");
     private static final String DEFAULT_PARAMETER_TIER_SETTING = "/ssm/parameter-store/default-parameter-tier";
     private static final Set<String> PARAMETER_TIERS = Set.of("Standard", "Advanced", "Intelligent-Tiering");
     private static final int MAX_ALLOWED_PATTERN_LENGTH = 1024;
@@ -475,6 +475,7 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
         if ("Intelligent-Tiering".equals(tier)) {
             boolean advanced = (existing != null && "Advanced".equals(tierOf(existing)))
                     || parameter.getPolicies() != null
+                    || ADVANCED_TIER_DATA_TYPES.contains(parameter.getDataType())
                     || characterCount(value) > STANDARD_TIER_MAX_VALUE_CHARS;
             tier = advanced ? "Advanced" : "Standard";
         }
@@ -2648,13 +2649,5 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                 ? Optional.of(regionResolver.buildArn("ssm", region,
                         DOCUMENT_PREFIX + SessionDocumentResolver.DEFAULT_DOCUMENT_NAME))
                 : Optional.empty();
-    }
-
-    /** The EC2 instance a session or connection request's {@code Target} names. */
-    List<String> through(String member, String value, String region) {
-        if (!"Target".equals(member) || !SsmSessionService.isEc2Target(value)) {
-            return List.of();
-        }
-        return List.of(regionResolver.buildArn("ec2", region, "instance/" + value));
     }
 }
