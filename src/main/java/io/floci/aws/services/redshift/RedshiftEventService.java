@@ -425,10 +425,19 @@ public class RedshiftEventService {
     }
 
     private EventSubscription requireSubscription(String name) {
+        return requireSubscription(name, "SubscriptionNotFound");
+    }
+
+    /** As {@link #requireSubscription(String)}, with the fault the tag calls model for a missing resource. */
+    private EventSubscription requireForTagging(String name) {
+        return requireSubscription(name, "ResourceNotFoundFault");
+    }
+
+    private EventSubscription requireSubscription(String name, String missingFault) {
         if (blankToNull(name) == null) {
             throw new AwsException("InvalidParameterValue", "SubscriptionName is required", 400);
         }
-        return subscriptions.get(key(name)).orElseThrow(() -> new AwsException("SubscriptionNotFound",
+        return subscriptions.get(key(name)).orElseThrow(() -> new AwsException(missingFault,
                 "Event subscription " + name + " not found.", 404));
     }
 
@@ -518,14 +527,19 @@ public class RedshiftEventService {
                 .contains(error.getErrorCode());
     }
 
+    /** The tags of the caller's subscription {@code name}, for DescribeTags. */
+    public Map<String, String> subscriptionTags(String name) {
+        return requireForTagging(name).getTags();
+    }
+
     public synchronized void addSubscriptionTags(String name, Map<String, String> tags) {
-        Map<String, String> updated = new LinkedHashMap<>(requireSubscription(name).getTags());
+        Map<String, String> updated = new LinkedHashMap<>(requireForTagging(name).getTags());
         updated.putAll(tags);
         replaceSubscriptionTags(name, updated);
     }
 
     public synchronized void deleteSubscriptionTags(String name, Collection<String> keys) {
-        Map<String, String> updated = new LinkedHashMap<>(requireSubscription(name).getTags());
+        Map<String, String> updated = new LinkedHashMap<>(requireForTagging(name).getTags());
         keys.forEach(updated::remove);
         replaceSubscriptionTags(name, updated);
     }

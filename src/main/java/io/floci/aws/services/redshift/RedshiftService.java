@@ -4504,6 +4504,14 @@ public class RedshiftService implements ManagedSecretRotator {
         return resource.startsWith(prefix) ? resource.substring(prefix.length()) : null;
     }
 
+    /**
+     * The fault CreateTags, DeleteTags and DescribeTags model for a missing resource of any type. None of them
+     * lists a type's own fault, such as ClusterNotFound or ClusterSubnetGroupNotFoundFault.
+     */
+    private static AwsException notFoundForTagging(String resource) {
+        return new AwsException("ResourceNotFoundFault", resource + " not found", 404);
+    }
+
     private TagHandle resolveTagHandle(String resourceName) {
         AwsArnUtils.Arn arn = requireTagArn(resourceName);
         String resource = arn.resource();
@@ -4519,12 +4527,11 @@ public class RedshiftService implements ManagedSecretRotator {
                 if (id.isBlank()) {
                     throw new AwsException("InvalidParameterValue", "Invalid resource name: " + resourceName, 400);
                 }
-                EventSubscription subscription = eventService().describeSubscriptions(id, null, null, null, null)
-                        .items().getFirst();
-                yield new TagHandle(subscription.getTags(), updated -> eventService().replaceSubscriptionTags(id, updated));
+                yield new TagHandle(eventService().subscriptionTags(id),
+                        updated -> eventService().replaceSubscriptionTags(id, updated));
             }
             case "cluster" -> {
-                Cluster cluster = requireCluster(id);
+                Cluster cluster = regionalCluster(id).orElseThrow(() -> notFoundForTagging("Cluster " + id));
                 yield new TagHandle(cluster.getTags(), updated -> {
                     cluster.setTags(updated);
                     clusters.put(id, cluster);
@@ -4543,7 +4550,7 @@ public class RedshiftService implements ManagedSecretRotator {
                     });
                 }
                 Snapshot snapshot = snapshots.get(snapshotId)
-                        .orElseThrow(() -> new AwsException("ClusterSnapshotNotFound", "Snapshot " + snapshotId + " not found", 404));
+                        .orElseThrow(() -> notFoundForTagging("Snapshot " + snapshotId));
                 yield new TagHandle(snapshot.getTags(), updated -> {
                     snapshot.setTags(updated);
                     snapshots.put(snapshotId, snapshot);
@@ -4552,7 +4559,7 @@ public class RedshiftService implements ManagedSecretRotator {
             }
             case "parametergroup" -> {
                 ClusterParameterGroup group = parameterGroups.get(regionalKey(id))
-                        .orElseThrow(() -> new AwsException("ClusterParameterGroupNotFound", "Cluster parameter group " + id + " not found", 404));
+                        .orElseThrow(() -> notFoundForTagging("Cluster parameter group " + id));
                 yield new TagHandle(group.getTags(), updated -> {
                     group.setTags(updated);
                     parameterGroups.put(regionalKey(id), group);
@@ -4561,7 +4568,7 @@ public class RedshiftService implements ManagedSecretRotator {
             }
             case "subnetgroup" -> {
                 ClusterSubnetGroup group = subnetGroups.get(regionalKey(id))
-                        .orElseThrow(() -> new AwsException("ClusterSubnetGroupNotFoundFault", "Cluster subnet group " + id + " not found", 400));
+                        .orElseThrow(() -> notFoundForTagging("Cluster subnet group " + id));
                 yield new TagHandle(group.getTags(), updated -> {
                     group.setTags(updated);
                     subnetGroups.put(regionalKey(id), group);
@@ -4569,16 +4576,8 @@ public class RedshiftService implements ManagedSecretRotator {
                 });
             }
             case "snapshotcopygrant" -> {
-                // ResourceNotFoundFault, not SnapshotCopyGrantNotFoundFault: this path is only
-                // reached from CreateTags/DeleteTags/DescribeTags, and those three list
-                // ResourceNotFoundFault (404) for a missing resource and do not list the
-                // grant-specific fault at all. The three sibling cases above are consistent
-                // for the same reason -- ClusterNotFound, ClusterSnapshotNotFound and
-                // ClusterParameterGroupNotFound are each modelled at 404. The grant fault is
-                // modelled at 400, so emitting it here would pair a code with a status the
-                // model never gives it.
                 SnapshotCopyGrant grant = snapshotCopyGrants.get(regionalKey(id))
-                        .orElseThrow(() -> new AwsException("ResourceNotFoundFault", "Snapshot copy grant " + id + " not found", 404));
+                        .orElseThrow(() -> notFoundForTagging("Snapshot copy grant " + id));
                 yield new TagHandle(grant.getTags(), updated -> {
                     grant.setTags(updated);
                     snapshotCopyGrants.put(regionalKey(id), grant);
@@ -4586,9 +4585,8 @@ public class RedshiftService implements ManagedSecretRotator {
                 });
             }
             case "snapshotschedule" -> {
-                // ResourceNotFoundFault for the same reason as snapshotcopygrant above.
                 SnapshotSchedule schedule = snapshotSchedules.get(regionalKey(id))
-                        .orElseThrow(() -> new AwsException("ResourceNotFoundFault", "Snapshot schedule " + id + " not found", 404));
+                        .orElseThrow(() -> notFoundForTagging("Snapshot schedule " + id));
                 yield new TagHandle(schedule.getTags(), updated -> {
                     schedule.setTags(updated);
                     snapshotSchedules.put(regionalKey(id), schedule);
@@ -4596,11 +4594,9 @@ public class RedshiftService implements ManagedSecretRotator {
                 });
             }
             case "integration" -> {
-                // ResourceNotFoundFault for the same reason as snapshotcopygrant above.
                 Integration integration = integrations.get(id)
                         .filter(stored -> resourceName.equals(stored.getIntegrationArn()))
-                        .orElseThrow(() -> new AwsException("ResourceNotFoundFault",
-                                "Integration " + id + " not found", 404));
+                        .orElseThrow(() -> notFoundForTagging("Integration " + id));
                 yield new TagHandle(integration.getTags(), updated -> {
                     integration.setTags(updated);
                     integrations.put(id, integration);
