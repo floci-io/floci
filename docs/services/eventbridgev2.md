@@ -439,7 +439,8 @@ not count. An Avro or Protobuf entry refused at the schema lookup or later count
 
 - A request that cannot be written, such as `s3:putObject` with an empty `Key`, is a failure inside EventBridge. AWS
   and Floci retry it without limit, whatever the `RetryPolicy`, and write no record. Floci logs a warning.
-- Known differences: the access denied message has no console link and no authorization id. The error for an
+- Known differences: the access denied message has no console link and no authorization id. The session of the
+  delivery role has a random name, where AWS starts the name with `AssumedByEventBridge.`. The error for an
   unknown member lists the known ones in the order of the API model. A role that EventBridge cannot assume leaves
   an `ACCESS_DENIED` record, where AWS leaves none. `InvocationTimeoutSeconds` is checked when the subscriber is
   created and not applied.

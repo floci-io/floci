@@ -122,7 +122,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         assertEquals("CUSTOMER_VALIDATION", record.path("errorCode").asString());
         assertEquals(UNIVERSAL_TARGET, record.path("targetArn").asString());
         assertTrue(record.path("errorMessage").asString().matches("User: arn:aws:sts::" + ACCOUNT
-                + ":assumed-role/" + scenario.roleName() + "/AssumedByEventBridge\\.[A-Za-z0-9_-]{43} is not "
+                + ":assumed-role/" + scenario.roleName() + "/[0-9a-f]{32} is not "
                 + "authorized to perform: sqs:sendmessage on resource: " + scenario.targetArn() + " because no "
                 + "identity-based policy allows the sqs:sendmessage action \\(Service: Sqs, Status Code: 403, "
                 + "Request ID: " + requestId + "\\) \\(SDK Attempt Count: 1\\)"), record.toString());
@@ -139,7 +139,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         JsonNode record = body(receive(sqs, scenario.deadUrl()).getFirst());
         assertEquals("CUSTOMER_VALIDATION", record.path("errorCode").asString());
         assertTrue(record.path("errorMessage").asString().matches("User: arn:aws:sts::" + ACCOUNT
-                + ":assumed-role/" + scenario.roleName() + "/AssumedByEventBridge\\.[A-Za-z0-9_-]{43} is not "
+                + ":assumed-role/" + scenario.roleName() + "/[0-9a-f]{32} is not "
                 + "authorized to perform: sqs:sendmessage on resource: " + scenario.targetArn() + " with an "
                 + "explicit deny in a resource-based policy \\(Service: Sqs, Status Code: 403, Request ID: "
                 + "[0-9a-f-]{36}\\) \\(SDK Attempt Count: 1\\)"), record.toString());

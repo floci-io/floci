@@ -33,7 +33,6 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -196,7 +195,6 @@ public class EventBridgeV2Delivery {
 
     private final SqsService sqsService;
     private final SdkActionCaller sdkActions;
-    private final SecureRandom random = new SecureRandom();
     private final SnsService snsService;
     private final LambdaService lambdaService;
     private final String baseUrl;
@@ -815,7 +813,7 @@ public class EventBridgeV2Delivery {
         try {
             sdkActions.call(action.service(), action.name(), request,
                     AwsArnUtils.parse(subscriber.getArn()).region(),
-                    new SdkActionCaller.Caller(roleArn, sessionName()));
+                    new SdkActionCaller.Caller(roleArn, UUID.randomUUID().toString().replace("-", "")));
             return null;
         } catch (SdkActionCaller.ServiceException e) {
             return new Failure(errorCode(e), abbreviated(e.sdkMessage()), e.requestId());
@@ -871,12 +869,6 @@ public class EventBridgeV2Delivery {
     private static String abbreviated(String message) {
         return message.length() <= MAX_UNIVERSAL_MESSAGE_LENGTH ? message
                 : message.substring(0, MAX_UNIVERSAL_MESSAGE_LENGTH - 3) + "...";
-    }
-
-    private String sessionName() {
-        byte[] session = new byte[32];
-        random.nextBytes(session);
-        return "AssumedByEventBridge." + Base64.getUrlEncoder().withoutPadding().encodeToString(session);
     }
 
     private Entry transform(SubscriberV2 subscriber, PublishedEvent event) {

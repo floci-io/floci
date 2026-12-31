@@ -484,7 +484,7 @@ class EventBridgeV2UniversalDeliveryTest {
     }
 
     @Test
-    void theCall_isMadeAsTheDeliveryRoleInASessionOfEventBridge() {
+    void theCall_isMadeAsTheDeliveryRole() {
         subscribe(send(""));
 
         put("one");
@@ -493,8 +493,7 @@ class EventBridgeV2UniversalDeliveryTest {
         ArgumentCaptor<SdkActionCaller.Caller> caller = ArgumentCaptor.forClass(SdkActionCaller.Caller.class);
         verify(sdkActions).call(eq("sqs"), eq("sendMessage"), any(), eq(REGION), caller.capture());
         assertEquals(ROLE, caller.getValue().roleArn());
-        assertTrue(caller.getValue().sessionName().matches("AssumedByEventBridge\\.[A-Za-z0-9_-]{43}"),
-                caller.getValue().sessionName());
+        assertTrue(caller.getValue().sessionName().matches("[0-9a-f]{32}"), caller.getValue().sessionName());
     }
 
     @Test
