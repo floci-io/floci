@@ -142,17 +142,14 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public boolean rollbackUpdate(StackResource resource) {
         if (PARAMETER_GROUP.equals(resource.getResourceType())) {
-            String rawSnapshot = resource.getAttributes().remove(PARAMETER_GROUP_UPDATE_SNAPSHOT_ATTR);
+            String rawSnapshot = resource.getAttributes().get(PARAMETER_GROUP_UPDATE_SNAPSHOT_ATTR);
             if (rawSnapshot != null) {
-                try {
-                    ParameterGroupSnapshot snapshot = MAPPER.readValue(rawSnapshot, ParameterGroupSnapshot.class);
-                    elastiCacheService.replaceCacheParameterGroup(snapshot.name(), snapshot.description(),
-                            snapshot.parameters(), snapshot.tags());
-                    return true;
-                } catch (Exception e) {
-                    LOG.errorv("Could not restore parameter group {0} after failed update: {1}",
-                            resource.getPhysicalId(), e.getMessage());
-                }
+                ParameterGroupSnapshot snapshot = MAPPER.readValue(rawSnapshot, ParameterGroupSnapshot.class);
+                elastiCacheService.replaceCacheParameterGroup(snapshot.name(), snapshot.description(),
+                        snapshot.parameters(), snapshot.tags());
+                // Only now: a restore that fails keeps the snapshot for ContinueUpdateRollback.
+                resource.getAttributes().remove(PARAMETER_GROUP_UPDATE_SNAPSHOT_ATTR);
+                return true;
             }
         }
         if (SUBNET_GROUP.equals(resource.getResourceType())) {
@@ -266,11 +263,14 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         String nodeType = ctx.resolveOptional(props, "CacheNodeType");
         String nodes = ctx.resolveOptional(props, "NumCacheNodes");
         String version = ctx.resolveOptional(props, "EngineVersion");
+        String parameterGroup = ctx.resolveOptional(props, "CacheParameterGroupName");
         boolean changed = (nodeType != null && !nodeType.equals(cluster.getCacheNodeType()))
                 || (nodes != null && Integer.parseInt(nodes) != cluster.getNumCacheNodes())
-                || (version != null && !version.equals(cluster.getEngineVersion()));
+                || (version != null && !version.equals(cluster.getEngineVersion()))
+                || (parameterGroup != null && !parameterGroup.equals(cluster.getCacheParameterGroupName()));
         if (changed) {
-            LOG.warnv("ElastiCache cache cluster {0}: in-place modification is not supported, changes to CacheNodeType, NumCacheNodes and EngineVersion are ignored", id);
+            LOG.warnv("ElastiCache cache cluster {0}: in-place modification is not supported, changes to CacheNodeType, "
+                    + "NumCacheNodes, EngineVersion and CacheParameterGroupName are ignored", id);
         }
     }
 
@@ -392,6 +392,10 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         if (version != null && !version.equals(group.getEngineVersion())) {
             changed.add("EngineVersion");
         }
+        String parameterGroup = ctx.resolveOptional(props, "CacheParameterGroupName");
+        if (parameterGroup != null && !parameterGroup.equals(group.getCacheParameterGroupName())) {
+            changed.add("CacheParameterGroupName");
+        }
         Integer clusters = ctx.resolveOptionalInt(props, "NumCacheClusters");
         if (clusters != null && clusters != group.getNumCacheClusters()) {
             changed.add("NumCacheClusters");
@@ -505,10 +509,15 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, String> parameters = resolveParameters(props, ctx);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        // A stack from before this type had a provisioner holds the dispatcher's stub, which names no group.
+        boolean priorIsStub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
         // The schema's CacheParameterGroupName is read-only, so the name is always a generated one.
         NamedChange change = ctx.changes(PARAMETER_GROUP, props, null, r.getLogicalId(),
-                PARAMETER_GROUP_NAME_MAX_LENGTH, true, UnaryOperator.identity());
+                PARAMETER_GROUP_NAME_MAX_LENGTH, true, UnaryOperator.identity(), priorIsStub);
         String name = change.name();
+        if (priorIsStub) {
+            r.getAttributes().remove("Arn");
+        }
         if (ctx.isUpdate() && !change.replaces()) {
             snapshotParameterGroup(r, elastiCacheService.requireParameterGroup(name));
         } else {

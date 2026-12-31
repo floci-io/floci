@@ -42,6 +42,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -932,8 +933,33 @@ class ElastiCacheCfnProvisionerTest {
         verify(cache, never()).createCacheParameterGroup(any(), any(), any(), any());
         verify(cache).replaceCacheParameterGroup("pg", "new", Map.of(), Map.of());
 
-        assertTrue(provisioner.rollbackUpdate(r));
-        verify(cache).replaceCacheParameterGroup("pg", "old", Map.of("timeout", "30"), Map.of("env", "old"));
+        when(cache.replaceCacheParameterGroup("pg", "old", Map.of("timeout", "30"), Map.of("env", "old")))
+                .thenThrow(new AwsException("InternalFailure", "not now", 500)).thenReturn(existing);
+        AwsException failed = assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(r));
+        assertEquals("not now", failed.getMessage());
+        assertTrue(provisioner.rollbackUpdate(r), "a retry still has the prior settings");
+        verify(cache, times(2)).replaceCacheParameterGroup("pg", "old", Map.of("timeout", "30"),
+                Map.of("env", "old"));
+        assertFalse(provisioner.rollbackUpdate(r));
+    }
+
+    @Test
+    void parameterGroupThatWasAStubIsCreatedOnTheNextUpdate() throws Exception {
+        String stubId = "Params-01234567";
+        StackResource r = resource("AWS::ElastiCache::ParameterGroup", "Params");
+        r.setPhysicalId(stubId);
+        r.getAttributes().put("Arn", "arn:aws:stub:::Params");
+        String template = "{\"CacheParameterGroupFamily\":\"valkey8\",\"Description\":\"d\"}";
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props(template), ctx(stubId, template));
+
+        String name = r.getPhysicalId();
+        assertTrue(name.startsWith("my-stack-params-"), name);
+        assertEquals(name, r.getAttributes().get("CacheParameterGroupName"));
+        assertFalse(r.getAttributes().containsKey("Arn"));
+        verify(cache).createCacheParameterGroup(name, "valkey8", "d", Map.of());
+        provisioner.completeUpdate(r);
+        verify(cache, never()).deleteCacheParameterGroup(any());
     }
 
     @Test
