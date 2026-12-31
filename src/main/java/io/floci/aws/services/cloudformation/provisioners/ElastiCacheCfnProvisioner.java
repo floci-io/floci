@@ -27,7 +27,6 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -507,7 +506,8 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationException",
                     "CacheParameterGroupFamily and Description are required", 400);
         }
-        Map<String, String> parameters = resolveParameters(props, ctx);
+        Map<String, String> declaredParameters = ctx.resolveStringMap(props, "Properties", PARAMETER_GROUP);
+        Map<String, String> parameters = declaredParameters == null ? Map.of() : declaredParameters;
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         // A stack from before this type had a provisioner holds the dispatcher's stub, which names no group.
         boolean priorIsStub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes());
@@ -536,22 +536,6 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         } catch (JacksonException e) {
             LOG.errorv("Could not snapshot parameter group {0} before update: {1}", group.getName(), e.getMessage());
         }
-    }
-
-    private static Map<String, String> resolveParameters(JsonNode props, ProvisionContext ctx) {
-        Map<String, String> parameters = new LinkedHashMap<>();
-        JsonNode resolved = props.hasNonNull("Properties") ? ctx.engine().resolveNode(props.get("Properties")) : null;
-        if (resolved == null || resolved.isNull()) {
-            return parameters;
-        }
-        if (!resolved.isObject()) {
-            throw new AwsException("ValidationException", "Properties must be an object of parameter names and values",
-                    400);
-        }
-        for (Map.Entry<String, JsonNode> parameter : resolved.properties()) {
-            parameters.put(parameter.getKey(), JsonNodes.asText(parameter.getValue()));
-        }
-        return parameters;
     }
 
     private void provisionSubnetGroup(StackResource r, JsonNode props, ProvisionContext ctx) {

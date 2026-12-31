@@ -253,6 +253,7 @@ notes:
   AWS::RDS::DBCluster: starts a real container
   AWS::ElastiCache::CacheCluster: 'starts a real container; modifying an existing cluster in place is not supported'
   AWS::ElastiCache::ReplicationGroup: 'starts a real container; modifying an existing group in place is not supported'
+  AWS::ElastiCache::ParameterGroup: 'a changed `CacheParameterGroupFamily` replaces the group, but a replication group or cache cluster in the stack keeps the old one, which is then left behind'
   AWS::ElastiCache::User: Tags are ignored
   AWS::ElastiCache::UserGroup: Tags are ignored
   AWS::ElastiCache::ServerlessCache: 'GetAtt uses the dotted Endpoint.* and ReaderEndpoint.* form'

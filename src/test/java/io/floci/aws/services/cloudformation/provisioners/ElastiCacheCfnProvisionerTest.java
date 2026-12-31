@@ -60,6 +60,7 @@ class ElastiCacheCfnProvisionerTest {
             return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(engine.resolveNodeOmittingNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveStringList(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             List<String> values = new ArrayList<>();
@@ -907,12 +908,24 @@ class ElastiCacheCfnProvisionerTest {
 
     @Test
     void parameterGroupWithoutItsRequiredPropertiesIsRejected() throws Exception {
-        for (String json : List.of("{\"Description\":\"d\"}", "{\"CacheParameterGroupFamily\":\"valkey8\"}",
-                "{\"CacheParameterGroupFamily\":\"valkey8\",\"Description\":\"d\",\"Properties\":\"timeout\"}")) {
+        for (String json : List.of("{\"Description\":\"d\"}", "{\"CacheParameterGroupFamily\":\"valkey8\"}")) {
             StackResource r = resource("AWS::ElastiCache::ParameterGroup", "Params");
             AwsException error = assertThrows(AwsException.class,
                     () -> provisioner.provision(r, props(json), ctx(null)));
             assertEquals("ValidationException", error.getErrorCode());
+        }
+        verify(cache, never()).createCacheParameterGroup(any(), any(), any(), any());
+    }
+
+    @Test
+    void parameterGroupPropertiesThatAreNotAMapOfStringsAreRejected() throws Exception {
+        for (String properties : List.of("\"timeout\"", "{\"timeout\":[30]}")) {
+            StackResource r = resource("AWS::ElastiCache::ParameterGroup", "Params");
+            JsonNode template = props("{\"CacheParameterGroupFamily\":\"valkey8\",\"Description\":\"d\",\"Properties\":"
+                    + properties + "}");
+            AwsException error = assertThrows(AwsException.class,
+                    () -> provisioner.provision(r, template, ctx(null)));
+            assertEquals("AWS::ElastiCache::ParameterGroup Properties must be a map of strings", error.getMessage());
         }
         verify(cache, never()).createCacheParameterGroup(any(), any(), any(), any());
     }
