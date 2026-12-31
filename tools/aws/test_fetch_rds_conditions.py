@@ -130,6 +130,7 @@ def test_each_operation_taking_a_member_from_its_source_is_given_with_the_instan
     reference = json.loads(built[f.REFERENCE])
     reference["Actions"].append({"Name": "RestoreDBInstanceFromDBSnapshot", "Resources": [{"Name": "db"}]})
     built[f.REFERENCE] = json.dumps(reference)
+    built[f.EMULATOR_CODE + "restore_db_instance_from_db_snapshot.rs"] = "iops: input.iops.or(source.iops),"
     piops, = [entry for entry in f.build(built, model)["keys"] if entry["key"] == "rds:Piops" and "sources" in entry]
     assert piops["sources"] == [{"operation": "RestoreDBInstanceFromDBSnapshot",
                                  "sentence": "the IOPS value is taken from the backup",
@@ -138,6 +139,96 @@ def test_each_operation_taking_a_member_from_its_source_is_given_with_the_instan
                                           {"member": "SourceDbiResourceId", "by": "resource ID",
                                            "thing": "source DB instance"}],
                                  "recorded": "Iops", "unset": "0"}]
+
+
+CLUSTER_RESTORE = {
+    "SnapshotIdentifier": "<p>The identifier for the DB snapshot or DB cluster snapshot to restore from.</p>",
+    "DBClusterInstanceClass": "<p>The compute and memory capacity of the each DB instance.</p>",
+    "Iops": "<p>The amount of Provisioned IOPS.</p>", "KmsKeyId": "<p>The KMS key identifier.</p>"}
+RESTORED_CLUSTER = """
+        let restored = DbCluster {
+            iops: input.iops.or(source.iops),
+            // `AllocatedStorage` is not a member of this operation: the restored cluster
+            // starts with the storage the snapshot holds.
+            allocated_storage: source.allocated_storage,
+            db_cluster_instance_class: input
+                .db_cluster_instance_class
+                .clone()
+                .or(source.db_cluster_instance_class)
+                .filter(|_| multi_az_cluster),
+            storage_encrypted: input.kms_key_id.is_some() || source.storage_encrypted,
+        };
+"""
+REPLICATED = """
+            db_instance_class: input.db_instance_class.clone().unwrap_or(source.db_instance_class.clone()),
+            multi_az: input.multi_az.unwrap_or(false),
+            iops: input.iops.or(source.iops),
+"""
+
+
+def emulated() -> tuple[dict[str, str], dict]:
+    """Pages and a model with a cluster restore and a read replica, and AWS's emulator's code of each."""
+    model = json.loads(json.dumps(MODEL))
+    replica = {**REPLICA, "MultiAZ": "<p>Whether the read replica is in a Multi-AZ deployment.</p>",
+               "Iops": "<p>The amount of Provisioned IOPS.</p>"}
+    for name, members in (("RestoreDBClusterFromSnapshot", CLUSTER_RESTORE), ("CreateDBInstanceReadReplica", replica)):
+        model["operations"][name] = {"input": {"shape": name + "Message"}}
+        model["shapes"][name + "Message"] = {"members": documented(members)}
+    built = pages()
+    reference = json.loads(built[f.REFERENCE])
+    reference["Actions"] += [
+        {"Name": "RestoreDBClusterFromSnapshot", "Resources": [],
+         "ActionConditionKeys": ["rds:DatabaseClass", "rds:Piops", "rds:StorageEncrypted", "rds:StorageSize"]},
+        {"Name": "CreateDBInstanceReadReplica", "Resources": [{"Name": "db"}]}]
+    built[f.REFERENCE] = json.dumps(reference)
+    built[f.EMULATOR_CODE + "restore_db_cluster_from_snapshot.rs"] = RESTORED_CLUSTER
+    built[f.EMULATOR_CODE + "create_db_instance_read_replica.rs"] = REPLICATED
+    return built, model
+
+
+def test_what_botocore_documents_no_default_of_is_taken_as_aws_s_emulator_builds_it(monkeypatch):
+    given, model = emulated()
+    built = f.build(given, model)
+    taken = {(entry["key"], source["operation"]): source for entry in built["keys"]
+             for source in entry.get("sources", [])}
+    snapshot = [{"member": "SnapshotIdentifier", "by": "identifier", "thing": "DB snapshot or DB cluster snapshot"}]
+    assert taken[("rds:Piops", "RestoreDBClusterFromSnapshot")] == {
+        "operation": "RestoreDBClusterFromSnapshot", "code": "iops: input.iops.or(source.iops)", "given": "Iops",
+        "from": snapshot, "recorded": "Iops", "unset": "0"}
+    # The class of the cluster's instances is the cluster's own member, its comments and line breaks left out.
+    assert taken[("rds:DatabaseClass", "RestoreDBClusterFromSnapshot")] == {
+        "operation": "RestoreDBClusterFromSnapshot",
+        "code": "db_cluster_instance_class: input.db_cluster_instance_class.clone()"
+                ".or(source.db_cluster_instance_class).filter(|_| multi_az_cluster)",
+        "given": "DBClusterInstanceClass", "from": snapshot, "recorded": "DBClusterInstanceClass"}
+    # botocore's sentence goes before the emulator's code, and a source each member names gives it.
+    assert taken[("rds:DatabaseClass", "CreateDBInstanceReadReplica")]["sentence"] == (
+        "Default: Inherits the value from the source DB instance")
+    assert [named["member"] for named in taken[("rds:Piops", "CreateDBInstanceReadReplica")]["from"]] == [
+        "SourceDBClusterIdentifier", "SourceDBInstanceIdentifier"]
+    # A key the request carries no member of is taken from the source always.
+    assert built["sourceKeys"] == [{"key": "rds:StorageSize", "row": ROWS["rds:StorageSize"], "sources": [
+        {"operation": "RestoreDBClusterFromSnapshot", "code": "allocated_storage: source.allocated_storage",
+         "given": None, "from": snapshot, "recorded": "AllocatedStorage"}]}]
+    # An expression giving more than the source's value is not read as it.
+    assert not [source for (key, _), source in taken.items() if key == "rds:StorageEncrypted"]
+    multi_az, = [entry for entry in built["keys"] if entry["key"] == "rds:MultiAz" and "default" in entry]
+    assert multi_az["defaultOperations"] == ["CreateDBInstance", "CreateDBInstanceReadReplica"]
+    assert multi_az["defaultCode"] == {"CreateDBInstanceReadReplica": "multi_az: input.multi_az.unwrap_or(false)"}
+    # The emulator's code is fetched with the pages, after them, and read as they are.
+    monkeypatch.setattr(f, "rds_model", lambda: model)
+    urls = f.page_urls(model)
+    assert urls[len(f.PAGES):] == (f.EMULATOR_CODE + "create_db_instance_read_replica.rs",
+                                   f.EMULATOR_CODE + "restore_db_cluster_from_snapshot.rs")
+    assert f.fetch_all(given.__getitem__) == tuple(given[url] for url in urls)
+    assert not f.stale(built, *(given[url] for url in urls))
+
+
+def test_an_emulator_giving_a_member_two_literals_is_refused():
+    given, model = emulated()
+    given[f.EMULATOR_CODE + "create_db_instance_read_replica.rs"] += "multi_az: input.multi_az.unwrap_or(true),\n"
+    with pytest.raises(ValueError, match="two literals: its code changed"):
+        f.build(given, model)
 
 
 def test_the_tag_keys_are_those_attached_to_a_resource():
