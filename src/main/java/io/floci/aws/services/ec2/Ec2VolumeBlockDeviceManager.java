@@ -1047,10 +1047,10 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
     }
 
     /**
-     * Removes the helper container on shutdown and on a state reset. The helper is looked up by
-     * name and never created here, so one left behind by an earlier process is collected too.
-     * Backing files stay in storage, and the next volume operation recreates the helper. The loop devices released are
-     * those of the volumes EC2 has records of ({@link #stored}).
+     * Removes the helper container on shutdown and on a state reset. The helper is looked up by name, so one left
+     * behind by an earlier process is collected too, and the next volume operation recreates it. Only a process
+     * shutdown that ends the records, see below, creates one here and deletes backing files; a reset deletes its own
+     * in {@link #clear}. The loop devices released are those of the volumes EC2 has records of ({@link #stored}).
      *
      * <p>On the process shutdown, the loop device of a volume attached to an instance still running (an EKS node
      * kept running with its cluster) stays bound: detaching a device in use only marks it to be released when it is

@@ -48,7 +48,7 @@ final class SnapshotFileHolds {
         return Set.copyOf(deletedWhileHeld);
     }
 
-    /** Forgets every read, a reset having deleted every file. */
+    /** Forgets every read: a reset ends the copies and deletes the files itself, but for the seeded ones. */
     synchronized void clear() {
         snapshotIdsByHolder.clear();
         deletedWhileHeld.clear();

@@ -232,7 +232,10 @@ public class EmulatorInfoController {
         return Response.ok(Map.of("status", "OK")).build();
     }
 
-    /** The paths to keep. A service that refuses the reset, or a failure here, leaves everything as it was. */
+    /**
+     * The paths to keep. A service that refuses the reset, or a failure here, leaves everything as it was.
+     * {@code java.nio.file.Path} is qualified in this class, since its name clashes with the JAX-RS {@code Path}.
+     */
     private Set<java.nio.file.Path> checkReset(List<Resettable> services) {
         List<Resettable> checked = new ArrayList<>();
         try {
