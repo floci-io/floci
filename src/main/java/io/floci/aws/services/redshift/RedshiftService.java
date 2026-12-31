@@ -34,6 +34,7 @@ import io.floci.aws.services.redshift.model.EventSubscription;
 import io.floci.aws.services.redshift.model.Integration;
 import io.floci.aws.services.redshift.model.Parameter;
 import io.floci.aws.services.redshift.model.RedshiftEvent;
+import io.floci.aws.services.redshift.model.ResizeStatus;
 import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.model.SnapshotCopyGrant;
 import io.floci.aws.services.redshift.model.SnapshotSchedule;
@@ -1494,6 +1495,9 @@ public class RedshiftService implements ManagedSecretRotator {
                                                Integer automatedRetention) {
         Cluster cluster = requireCluster(clusterIdentifier);
         rejectPausedCluster(cluster);
+        if (numberOfNodes != null && numberOfNodes < 1) {
+            throw new AwsException("InvalidParameterValue", "NumberOfNodes must be at least 1", 400);
+        }
         validateAutomatedRetention(nodeType == null ? cluster.getNodeType() : nodeType,
                 automatedRetention == null ? cluster.getAutomatedSnapshotRetentionPeriod() : automatedRetention);
         boolean parameterGroupChanged = clusterParameterGroupName != null && !clusterParameterGroupName.isBlank();
@@ -1515,11 +1519,12 @@ public class RedshiftService implements ManagedSecretRotator {
             updateManagedMasterSecret(cluster, masterUserPassword);
         }
 
-        // NodeType only updates metadata: it does not resize the underlying Postgres container
-        // (Redshift node-count has no equivalent here). NumberOfNodes is accepted for API-shape
-        // compatibility but is not modelled or stored anywhere: known gap, see plan Task 9.
+        // NodeType and NumberOfNodes only update metadata: they do not resize the underlying Postgres container.
         if (nodeType != null && !nodeType.isBlank()) {
             cluster.setNodeType(nodeType);
+        }
+        if (numberOfNodes != null) {
+            cluster.setNumberOfNodes(numberOfNodes);
         }
         if (parameterGroupChanged) {
             cluster.setClusterParameterGroupName(clusterParameterGroupName);
@@ -1881,6 +1886,116 @@ public class RedshiftService implements ManagedSecretRotator {
         clusters.flush();
         registerAuditLogging(clusters.accountId(), cluster);
         return cluster;
+    }
+
+    public Cluster resizeCluster(String clusterIdentifier, String clusterType, String nodeType,
+                                 Integer numberOfNodes, Boolean classic) {
+        return mutateCluster(clusterIdentifier, () -> {
+            Cluster cluster = clusterInState(clusterIdentifier, "available");
+            String normalizedClusterType = clusterType == null || clusterType.isBlank() ? null : clusterType;
+            String normalizedNodeType = nodeType == null || nodeType.isBlank() ? null : nodeType;
+
+            if (normalizedClusterType != null
+                    && !"single-node".equals(normalizedClusterType)
+                    && !"multi-node".equals(normalizedClusterType)) {
+                throw new AwsException("UnsupportedOptionFault",
+                        "Unsupported cluster type: " + normalizedClusterType, 400);
+            }
+            if (numberOfNodes != null && numberOfNodes < 1) {
+                throw new AwsException("UnsupportedOptionFault",
+                        "NumberOfNodes must be at least 1", 400);
+            }
+            if ("single-node".equals(normalizedClusterType) && numberOfNodes != null && numberOfNodes != 1) {
+                throw new AwsException("UnsupportedOptionFault",
+                        "A single-node cluster must have exactly 1 node", 400);
+            }
+            if ("multi-node".equals(normalizedClusterType) && numberOfNodes != null && numberOfNodes < 2) {
+                throw new AwsException("UnsupportedOptionFault",
+                        "A multi-node cluster must have at least 2 nodes", 400);
+            }
+            if (normalizedClusterType == null && normalizedNodeType == null && numberOfNodes == null) {
+                throw new AwsException("UnsupportedOptionFault",
+                        "At least one of ClusterType, NodeType, or NumberOfNodes must be specified", 400);
+            }
+
+            int currentNodes = cluster.getNumberOfNodes();
+            int targetNodes;
+            if ("single-node".equals(normalizedClusterType)) {
+                targetNodes = 1;
+            } else if ("multi-node".equals(normalizedClusterType)) {
+                if (numberOfNodes != null) {
+                    targetNodes = numberOfNodes;
+                } else if (currentNodes >= 2) {
+                    targetNodes = currentNodes;
+                } else {
+                    throw new AwsException("UnsupportedOptionFault",
+                            "NumberOfNodes is required when resizing to a multi-node cluster", 400);
+                }
+            } else {
+                targetNodes = numberOfNodes != null ? numberOfNodes : currentNodes;
+            }
+
+            String targetNodeType = normalizedNodeType != null ? normalizedNodeType : cluster.getNodeType();
+            String targetClusterType = targetNodes == 1 ? "single-node" : "multi-node";
+            if (Objects.equals(targetNodeType, cluster.getNodeType()) && targetNodes == currentNodes) {
+                throw new AwsException("UnsupportedOptionFault",
+                        "Requested cluster configuration matches current cluster configuration", 400);
+            }
+            validateAutomatedRetention(targetNodeType, cluster.getAutomatedSnapshotRetentionPeriod());
+
+            ResizeStatus resize = new ResizeStatus();
+            resize.setTargetNodeType(targetNodeType);
+            resize.setTargetNumberOfNodes(targetNodes);
+            resize.setTargetClusterType(targetClusterType);
+            resize.setStatus("SUCCEEDED");
+            resize.setResizeType(Boolean.TRUE.equals(classic) ? "ClassicResize" : "ElasticResize");
+            resize.setMessage("Resize completed.");
+            resize.setAllowCancelResize(false);
+            resize.setDataTransferProgressPercent(100.0);
+
+            cluster.setNodeType(targetNodeType);
+            cluster.setNumberOfNodes(targetNodes);
+            cluster.setLastResize(resize);
+            clusters.put(clusterIdentifier, cluster);
+            clusters.flush();
+            return cluster;
+        });
+    }
+
+    public ResizeStatus describeResize(String clusterIdentifier) {
+        Cluster cluster = requireCluster(clusterIdentifier);
+        ResizeStatus resize = cluster.getLastResize();
+        if (resize == null) {
+            throw new AwsException("ResizeNotFound",
+                    "Resize not found for cluster " + clusterIdentifier, 404);
+        }
+        return resize;
+    }
+
+    public ResizeStatus cancelResize(String clusterIdentifier) {
+        return mutateCluster(clusterIdentifier, () -> {
+            Cluster cluster = requireCluster(clusterIdentifier);
+            ResizeStatus resize = cluster.getLastResize();
+            if (resize == null) {
+                throw new AwsException("ResizeNotFound",
+                        "Resize not found for cluster " + clusterIdentifier, 404);
+            }
+            if (!"resizing".equals(cluster.getClusterStatus()) || !"IN_PROGRESS".equals(resize.getStatus())) {
+                throw new AwsException("InvalidClusterState",
+                        "Cluster " + clusterIdentifier + " is not currently resizing", 400);
+            }
+            if (!resize.isAllowCancelResize()) {
+                throw new AwsException("UnsupportedOperation",
+                        "Resize cannot be canceled for cluster " + clusterIdentifier, 400);
+            }
+            resize.setStatus("CANCELLED");
+            resize.setAllowCancelResize(false);
+            resize.setMessage("Resize cancelled.");
+            cluster.setClusterStatus("available");
+            clusters.put(clusterIdentifier, cluster);
+            clusters.flush();
+            return resize;
+        });
     }
 
     public Cluster pauseCluster(String clusterIdentifier) {

@@ -53,6 +53,22 @@ aws --endpoint-url http://localhost:4566 redshift pause-cluster --cluster-identi
 aws --endpoint-url http://localhost:4566 redshift resume-cluster --cluster-identifier warehouse
 ```
 
+## Resizing provisioned clusters
+
+`ResizeCluster` accepts an `available` cluster and updates its `NodeType` and
+`NumberOfNodes` metadata synchronously without replacing the underlying PostgreSQL
+container or touching its data. Omitting `Classic` or setting `Classic=false` records
+an `ElasticResize`; setting `Classic=true` records a `ClassicResize`. Invalid target
+options, missing target fields, or a target matching the current cluster configuration
+return `UnsupportedOptionFault`.
+
+`DescribeResize` returns the latest resize status (`Status`, `ResizeType`,
+`TargetNodeType`, `TargetNumberOfNodes`, `TargetClusterType`, and progress fields), or
+`ResizeNotFound` when the cluster has not been resized. `CancelResize` cancels an
+in-progress resize when allowed; after a synchronous resize completes, it returns
+`InvalidClusterState`. An unknown cluster identifier returns `ClusterNotFound` for all
+three actions.
+
 ## Events and notifications
 
 `DescribeEvents` returns the last hour by default, accepts `StartTime`, `EndTime`,
@@ -192,6 +208,9 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `DescribeLoggingStatus` | Return a cluster's stored audit-logging configuration and delivery status |
 | `EnableLogging` | Store audit-logging configuration and deliver connection, user, and user-activity audit records to CloudWatch Logs or Amazon S3 for provisioned clusters |
 | `DisableLogging` | Clear a cluster's audit-logging configuration |
+| `ResizeCluster` | Update a cluster's node type and node count metadata synchronously (elastic by default, or classic with `Classic=true`) |
+| `DescribeResize` | Return the latest resize target, type, and progress status for a cluster |
+| `CancelResize` | Cancel an in-progress resize when allowed, or return `InvalidClusterState` if no resize is running |
 | `PauseCluster` | Stop a provisioned cluster and its auth proxy while retaining the container and data |
 | `ResumeCluster` | Restart a paused cluster and restore its auth proxy on the same endpoint |
 | `RebootCluster` | Restart a cluster's container |
