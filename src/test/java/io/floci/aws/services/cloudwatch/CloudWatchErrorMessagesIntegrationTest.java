@@ -148,6 +148,18 @@ class CloudWatchErrorMessagesIntegrationTest {
         }
     }
 
+    @Test
+    void unknownMetricStreamOutputFormatUsesValidationErrorsOnEveryProtocol() throws Exception {
+        Map<String, String> input = form("Name", "test-stream", "FirehoseArn", "firehose", "RoleArn", "role",
+                "OutputFormat", "JSON");
+        ObjectNode request = JSON.createObjectNode();
+        input.forEach(request::put);
+        assertRefusal("PutMetricStream", input, request, 400, "ValidationError",
+                "com.amazon.coral.validate#ValidationException", "1 validation error detected: Value 'JSON' at "
+                        + "'outputFormat' failed to satisfy constraint: Member must satisfy enum value set: "
+                        + "[opentelemetry1.0, json, opentelemetry0.7]");
+    }
+
     private static void assertStreamRefusal(String action, Map<String, String> input, String member) throws Exception {
         String message = "1 validation error detected: Value null at '" + member
                 + "' failed to satisfy constraint: Member must not be null";
