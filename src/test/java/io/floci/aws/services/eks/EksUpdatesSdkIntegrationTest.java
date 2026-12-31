@@ -87,7 +87,7 @@ class EksUpdatesSdkIntegrationTest {
             eks.createCluster(r -> r.name(name).version("1.35").roleArn("arn:aws:iam::" + ACCOUNT + ":role/eks-role")
                     .resourcesVpcConfig(v -> v.subnetIds(subnetA, subnetB)));
             try {
-                for (String refused : List.of("1.34", "1.35", "1.37", "latest")) {
+                for (String refused : List.of("1.34", "1.35", "1.37", "latest", "1.99999999999")) {
                     assertThrows(InvalidParameterException.class,
                             () -> eks.updateClusterVersion(r -> r.name(name).version(refused)), refused);
                 }

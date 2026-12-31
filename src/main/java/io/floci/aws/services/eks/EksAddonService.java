@@ -43,6 +43,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class EksAddonService {
@@ -435,42 +436,43 @@ public class EksAddonService {
         return update;
     }
 
-    /**
-     * Ends the cluster's version update in progress, if it has one: {@code Successful} when the cluster now runs the
-     * version it asked for, {@code Failed} when the cluster kept its own.
-     */
-    public void finishVersionUpdate(Cluster cluster) {
-        String p = prefix(cluster);
-        for (StoredUpdate stored : updatesStorage.scan(k -> k.startsWith(p))) {
+    /** The Kubernetes version the cluster's version update in progress moves it to, if it has one. */
+    public Optional<String> versionUpdateInProgress(Cluster cluster) {
+        return versionUpdatesInProgress(cluster).map(stored -> stored.versionRequest().version()).findFirst();
+    }
+
+    /** Ends the cluster's version update in progress, if it has one: {@code Failed} when {@code failure} says why. */
+    public void finishVersionUpdate(Cluster cluster, String failure) {
+        List<ErrorDetail> errors = failure == null ? List.of()
+                : List.of(new ErrorDetail("Unknown", failure, List.of(cluster.getName())));
+        for (StoredUpdate stored : versionUpdatesInProgress(cluster).toList()) {
             Update update = stored.update();
-            if (stored.versionRequest() == null || !"InProgress".equals(update.status())) {
-                continue;
-            }
-            boolean applied = stored.versionRequest().version().equals(cluster.getVersion());
-            List<ErrorDetail> errors = applied ? List.of() : List.of(new ErrorDetail("Unknown",
-                    "The control plane could not be started on Kubernetes " + stored.versionRequest().version()
-                            + "; the cluster keeps version " + cluster.getVersion(), List.of(cluster.getName())));
-            updatesStorage.put(p + update.id(), new StoredUpdate(new Update(update.id(),
-                    applied ? "Successful" : "Failed", update.type(), update.params(), update.createdAt(), errors),
-                    null, null, stored.versionRequest()));
+            updatesStorage.put(prefix(cluster) + update.id(), new StoredUpdate(new Update(update.id(),
+                    failure == null ? "Successful" : "Failed", update.type(), update.params(), update.createdAt(),
+                    errors), null, null, stored.versionRequest()));
         }
+    }
+
+    private Stream<StoredUpdate> versionUpdatesInProgress(Cluster cluster) {
+        return storedUpdates(cluster).filter(stored -> stored.versionRequest() != null
+                && "InProgress".equals(stored.update().status()));
+    }
+
+    private Stream<StoredUpdate> storedUpdates(Cluster cluster) {
+        String p = prefix(cluster);
+        return updatesStorage.scan(k -> k.startsWith(p)).stream();
     }
 
     /** The update an earlier UpdateClusterVersion with this {@code clientRequestToken} made, with its request. */
     public Optional<StoredUpdate> findVersionUpdateByToken(Cluster cluster, String token) {
-        String p = prefix(cluster);
-        return updatesStorage.scan(k -> k.startsWith(p)).stream()
-                .filter(stored -> stored.versionRequest() != null
-                        && token.equals(stored.versionRequest().clientRequestToken()))
-                .findFirst();
+        return storedUpdates(cluster).filter(stored -> stored.versionRequest() != null
+                && token.equals(stored.versionRequest().clientRequestToken())).findFirst();
     }
 
     /** The update an earlier UpdateClusterConfig with this {@code clientRequestToken} made, with its request. */
     public Optional<StoredUpdate> findConfigUpdateByToken(Cluster cluster, String token) {
-        String p = prefix(cluster);
-        return updatesStorage.scan(k -> k.startsWith(p)).stream()
-                .filter(stored -> stored.request() != null && token.equals(stored.request().clientRequestToken()))
-                .findFirst();
+        return storedUpdates(cluster).filter(stored -> stored.request() != null
+                && token.equals(stored.request().clientRequestToken())).findFirst();
     }
 
     /**

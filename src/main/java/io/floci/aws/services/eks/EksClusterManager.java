@@ -151,6 +151,7 @@ import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -206,6 +207,8 @@ public class EksClusterManager
      * on its volume when the cluster is restored, which changes nothing for its callers.
      */
     static final String ACCESS_ENTRIES_WEBHOOK_LABEL = "io.floci.eks.access-entries-webhook";
+    /** {@code k3s version v1.36.0+k3s1 (hash)}, with the minor version as its group. */
+    private static final Pattern K3S_VERSION = Pattern.compile("k3s version v(\\d+\\.\\d+)\\.");
     private static final Pattern HOSTNAME = Pattern.compile(
             "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*");
 
@@ -2341,10 +2344,34 @@ public class EksClusterManager
 
     /** Pulls the image a node of Kubernetes {@code version} runs, so replacing the node does not wait for it. */
     void pullVersionImage(Cluster cluster, String version) {
+        imageProvider.ensureImageExists(containerBuilder.resolveImage(versionImage(cluster, version)));
+    }
+
+    /** Whether Kubernetes {@code version} has an image of its own: an image template without %s names one for all. */
+    boolean hasImageForVersion(Cluster cluster, String version) {
+        return !versionImage(cluster, version).equals(resolveClusterImage(cluster));
+    }
+
+    private String versionImage(Cluster cluster, String version) {
         Cluster next = cluster.copy();
         next.setVersion(version);
         next.setExplicitVersion(true);
-        imageProvider.ensureImageExists(containerBuilder.resolveImage(resolveClusterImage(next)));
+        return resolveClusterImage(next);
+    }
+
+    /**
+     * The Kubernetes minor version, such as {@code 1.36}, of the k3s in the cluster's node. It is not always the one
+     * the cluster reports: a cluster made without a version runs the default image. Empty when the node can't tell.
+     */
+    Optional<String> runningVersion(Cluster cluster) {
+        try {
+            Matcher version = K3S_VERSION.matcher(
+                    execInContainer(cluster.getContainerId(), new String[]{"k3s", "--version"}));
+            return version.find() ? Optional.of(version.group(1)) : Optional.empty();
+        } catch (Exception e) {
+            LOG.warnv(e, "Could not read the Kubernetes version EKS cluster {0} runs", cluster.getName());
+            return Optional.empty();
+        }
     }
 
     /**

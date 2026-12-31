@@ -801,75 +801,208 @@ class EksServiceTest {
     /** A version update whose node can't be replaced ends Failed once the old node is ready, on the old version. */
     @Test
     void aVersionUpdateThatKeepsTheOldNodeFailsAndKeepsTheVersion() {
-        Cluster cluster = activeCluster();
-        cluster.setArn("arn:aws:eks:us-east-1:000000000000:cluster/running-cluster");
-        cluster.setVersion("1.35");
-        cluster.setPlatformVersion("eks.1");
-        cluster.setContainerId("k3s-old");
-        EksClusterManager clusterManager = mock(EksClusterManager.class);
-        when(clusterManager.replaceNodeForVersion(any(), eq("1.36"))).thenReturn(false);
-        when(clusterManager.isReady(any())).thenReturn(true);
-        EksAddonService addons = new EksAddonService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), null, null, null);
-        EksService service = new EksService(fixedStorageFactory(clusterStoreWith(cluster)), testConfig(false),
-                new RegionResolver("us-east-1", "000000000000"), clusterManager, null,
-                new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
-                        JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
-                mock(EksPodIdentityAssociationService.class), addons);
+        Cluster cluster = versionedCluster(ClusterStatus.ACTIVE);
+        EksClusterManager nodes = nodesRunning("1.35");
+        when(nodes.isReady(any())).thenReturn(true);
+        EksAddonService addons = updatesStore();
+        EksService service = versionService(clusterStoreWith(cluster), nodes, addons);
 
-        Update started = service.updateClusterVersion("running-cluster",
-                new UpdateClusterVersionRequest("1.36", null, null));
+        Update started = service.updateClusterVersion("running-cluster", TO_1_36);
 
         assertEquals("InProgress", started.status());
         await().until(cluster::isFinalizePending);
         assertEquals(ClusterStatus.UPDATING, cluster.getStatus());
-        assertEquals("InProgress", addons.describeUpdate(cluster, started.id(), null).status());
-
-        await().untilAsserted(() -> {
-            service.pollClusterReadiness();
-            assertEquals("Failed", addons.describeUpdate(cluster, started.id(), null).status());
-        });
-        Update ended = addons.describeUpdate(cluster, started.id(), null);
+        Update ended = pollUntilEnded(service, addons, cluster, started);
+        assertEquals("Failed", ended.status());
         assertEquals(1, ended.errors().size());
         assertEquals("1.35", cluster.getVersion());
         assertEquals(ClusterStatus.ACTIVE, cluster.getStatus());
     }
 
-    /** A cluster deleted as its version update starts leaves nothing that keeps one made again under its name waiting. */
+    /** The version comes from the node, so it also holds when Floci stopped before it stored the new one. */
     @Test
-    void aClusterMadeAgainAfterADeleteDuringAVersionUpdateBecomesActive() {
-        StorageBackend<String, Cluster> deletedOnceUpdating = new InMemoryStorage<>() {
-            @Override
-            public void put(String key, Cluster value) {
-                super.put(key, value);
-                if (value.getStatus() == ClusterStatus.UPDATING) {
-                    delete(key);
-                }
-            }
-        };
-        AccountAwareStorageBackend<Cluster> clusterStore =
-                new AccountAwareStorageBackend<>(deletedOnceUpdating, null, "000000000000");
-        String key = EksService.clusterKey("us-east-1", "running-cluster");
-        clusterStore.putForAccount("000000000000", key, versionedCluster(ClusterStatus.ACTIVE));
-        EksClusterManager clusterManager = mock(EksClusterManager.class);
-        when(clusterManager.isReady(any())).thenReturn(true);
-        EksService service = new EksService(fixedStorageFactory(clusterStore), testConfig(false),
-                new RegionResolver("us-east-1", "000000000000"), clusterManager, null,
-                new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
-                        JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
-                mock(EksPodIdentityAssociationService.class), new EksAddonService(new InMemoryStorage<>(),
-                        new InMemoryStorage<>(), new InMemoryStorage<>(), null, null, null));
+    void aVersionUpdateEndsOnTheVersionTheNodeRuns() {
+        Cluster cluster = versionedCluster(ClusterStatus.ACTIVE);
+        EksClusterManager nodes = nodesRunning("1.35", "1.36");
+        when(nodes.isReady(any())).thenReturn(true);
+        EksAddonService addons = updatesStore();
+        EksService service = versionService(clusterStoreWith(cluster), nodes, addons);
 
-        service.updateClusterVersion("running-cluster", new UpdateClusterVersionRequest("1.36", null, null));
-        Cluster madeAgain = versionedCluster(ClusterStatus.CREATING);
-        clusterStore.putForAccount("000000000000", key, madeAgain);
+        Update started = service.updateClusterVersion("running-cluster", TO_1_36);
 
-        await().untilAsserted(() -> {
-            service.pollClusterReadiness();
-            assertEquals(ClusterStatus.ACTIVE, madeAgain.getStatus());
-        });
-        verify(clusterManager, never()).replaceNodeForVersion(any(), any());
+        assertEquals("Successful", pollUntilEnded(service, addons, cluster, started).status());
+        assertEquals("1.36", cluster.getVersion());
+        assertEquals(ClusterStatus.ACTIVE, cluster.getStatus());
     }
+
+    @Test
+    void aVersionUpdateWhoseImageCannotBePulledLeavesTheNodeAlone() {
+        Cluster cluster = versionedCluster(ClusterStatus.ACTIVE);
+        EksClusterManager nodes = nodesRunning("1.35");
+        doThrow(new IllegalStateException("registry down")).when(nodes).pullVersionImage(any(), any());
+        EksAddonService addons = updatesStore();
+        EksService service = versionService(clusterStoreWith(cluster), nodes, addons);
+
+        Update started = service.updateClusterVersion("running-cluster", TO_1_36);
+
+        await().until(() -> cluster.getStatus() == ClusterStatus.ACTIVE);
+        Update ended = addons.describeUpdate(cluster, started.id(), null);
+        assertEquals("Failed", ended.status());
+        assertTrue(ended.errors().getFirst().errorMessage().contains("registry down"));
+        assertEquals("1.35", cluster.getVersion());
+        verify(nodes, never()).replaceNodeForVersion(any(), any());
+    }
+
+    /** A cluster made without a version reports one its node does not run: the next one may be older than the node. */
+    @Test
+    void aClusterWhoseNodeRunsAnotherVersionIsNotUpdated() {
+        Cluster cluster = versionedCluster(ClusterStatus.ACTIVE);
+        EksAddonService addons = updatesStore();
+        EksService service = versionService(clusterStoreWith(cluster), nodesRunning("1.37"), addons);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.updateClusterVersion("running-cluster", TO_1_36));
+
+        assertEquals("InvalidRequestException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("1.37"), refused.getMessage());
+        assertEquals(ClusterStatus.ACTIVE, cluster.getStatus());
+        assertEquals(Optional.empty(), addons.versionUpdateInProgress(cluster));
+    }
+
+    @Test
+    void aVersionWithTheImageTheClusterAlreadyRunsIsRefused() {
+        EksClusterManager nodes = nodesRunning("1.35");
+        when(nodes.hasImageForVersion(any(), any())).thenReturn(false);
+        EksService service = versionService(clusterStoreWith(versionedCluster(ClusterStatus.ACTIVE)), nodes,
+                updatesStore());
+
+        assertEquals("InvalidRequestException", assertThrows(AwsException.class,
+                () -> service.updateClusterVersion("running-cluster", TO_1_36)).getErrorCode());
+    }
+
+    @Test
+    void aVersionUpdateWhoseNodeIsNotReadyInTimeFailsTheCluster() {
+        Cluster cluster = versionedCluster(ClusterStatus.ACTIVE);
+        EksClusterManager nodes = nodesRunning("1.35");
+        when(nodes.replaceNodeForVersion(any(), any())).thenReturn(true);
+        EksAddonService addons = updatesStore();
+        EksService service = versionService(clusterStoreWith(cluster), nodes, addons);
+        service.versionUpdateReadyTimeout = Duration.ZERO;
+
+        Update started = service.updateClusterVersion("running-cluster", TO_1_36);
+
+        assertEquals("Failed", pollUntilEnded(service, addons, cluster, started).status());
+        assertEquals(ClusterStatus.FAILED, cluster.getStatus());
+    }
+
+    /** The answer of the old node, probed as an update replaces it, does not make the cluster ACTIVE. */
+    @Test
+    void aProbeOfTheReplacedNodeDoesNotEndTheUpdate() {
+        Cluster cluster = versionedCluster(ClusterStatus.ACTIVE);
+        cluster.setFinalizePending(true);
+        EksClusterManager nodes = nodesRunning("1.35", "1.36");
+        when(nodes.replaceNodeForVersion(any(), any())).thenAnswer(call -> {
+            cluster.setContainerId("k3s-new");
+            return true;
+        });
+        EksAddonService addons = updatesStore();
+        EksService service = versionService(clusterStoreWith(cluster), nodes, addons);
+        AtomicReference<Update> started = new AtomicReference<>();
+        when(nodes.isReady(any())).thenAnswer(call -> {
+            started.set(service.updateClusterVersion("running-cluster", TO_1_36));
+            await().until(() -> "k3s-new".equals(cluster.getContainerId()));
+            return true;
+        });
+
+        service.pollClusterReadiness();
+
+        assertEquals("InProgress", addons.describeUpdate(cluster, started.get().id(), null).status());
+        assertEquals(ClusterStatus.UPDATING, cluster.getStatus());
+    }
+
+    /** A pull that ends after its cluster was deleted and made again touches neither the new node nor its update. */
+    @Test
+    void aVersionUpdateOfADeletedClusterLeavesTheOneMadeAgainUnderItsNameAlone() throws Exception {
+        AccountAwareStorageBackend<Cluster> clusterStore = clusterStoreWith(versionedCluster(ClusterStatus.ACTIVE));
+        EksClusterManager nodes = nodesRunning("1.35");
+        CountDownLatch firstPull = new CountDownLatch(1);
+        CountDownLatch secondPull = new CountDownLatch(1);
+        CountDownLatch pulling = new CountDownLatch(2);
+        AtomicInteger pulls = new AtomicInteger();
+        doAnswer(call -> {
+            CountDownLatch release = pulls.getAndIncrement() == 0 ? firstPull : secondPull;
+            pulling.countDown();
+            release.await(20, TimeUnit.SECONDS);
+            return null;
+        }).when(nodes).pullVersionImage(any(), any());
+        EksAddonService addons = updatesStore();
+        EksService service = versionService(clusterStore, nodes, addons);
+
+        service.updateClusterVersion("running-cluster", TO_1_36);
+        await().until(() -> pulls.get() == 1);
+        Cluster madeAgain = versionedCluster(ClusterStatus.CREATING);
+        addons.deleteClusterAddons(madeAgain);
+        clusterStore.putForAccount("000000000000", EksService.clusterKey("us-east-1", "running-cluster"), madeAgain);
+        when(nodes.isReady(any())).thenReturn(true);
+        service.pollClusterReadiness();
+        assertEquals(ClusterStatus.ACTIVE, madeAgain.getStatus());
+        Update second = service.updateClusterVersion("running-cluster", TO_1_36);
+        assertTrue(pulling.await(20, TimeUnit.SECONDS));
+
+        firstPull.countDown();
+        await().during(Duration.ofMillis(300)).until(() -> madeAgain.getStatus() == ClusterStatus.UPDATING);
+        service.pollClusterReadiness();
+        verify(nodes, never()).replaceNodeForVersion(any(), any());
+        assertEquals("InProgress", addons.describeUpdate(madeAgain, second.id(), null).status());
+
+        secondPull.countDown();
+        await().untilAsserted(() -> verify(nodes, times(1)).replaceNodeForVersion(madeAgain, "1.36"));
+    }
+
+    /** Floci stopped after the new node started and before it stored the new version: the node tells it. */
+    @Test
+    void aVersionUpdateInterruptedByARestartEndsOnTheVersionTheNodeRuns() {
+        Cluster cluster = versionedCluster(ClusterStatus.UPDATING);
+        cluster.setContainerId(null);
+        EksClusterManager nodes = nodesRunning("1.36");
+        doAnswer(call -> {
+            cluster.setContainerId("k3s-adopted");
+            return null;
+        }).when(nodes).restoreCluster(cluster);
+        when(nodes.isReady(any())).thenReturn(true);
+        EksAddonService addons = updatesStore();
+        Update interrupted = addons.startVersionUpdate(cluster, TO_1_36);
+        EksService restarted = versionService(clusterStoreWith(cluster), nodes, addons);
+        try {
+            restarted.init();
+
+            assertEquals("Successful", pollUntilEnded(restarted, addons, cluster, interrupted).status());
+            assertEquals("1.36", cluster.getVersion());
+        } finally {
+            restarted.shutdown();
+        }
+    }
+
+    @Test
+    void aVersionUpdateInterruptedByARestartThatCannotRestoreTheNodeFails() {
+        Cluster cluster = versionedCluster(ClusterStatus.UPDATING);
+        cluster.setContainerId(null);
+        EksClusterManager nodes = nodesRunning("1.35");
+        doThrow(new IllegalStateException("no such volume")).when(nodes).restoreCluster(cluster);
+        EksAddonService addons = updatesStore();
+        Update interrupted = addons.startVersionUpdate(cluster, TO_1_36);
+        EksService restarted = versionService(clusterStoreWith(cluster), nodes, addons);
+        try {
+            restarted.init();
+
+            assertEquals("Failed", addons.describeUpdate(cluster, interrupted.id(), null).status());
+            assertEquals("1.35", cluster.getVersion());
+        } finally {
+            restarted.shutdown();
+        }
+    }
+
+    private static final UpdateClusterVersionRequest TO_1_36 = new UpdateClusterVersionRequest("1.36", null, null);
 
     private static Cluster versionedCluster(ClusterStatus status) {
         Cluster cluster = new Cluster();
@@ -880,6 +1013,37 @@ class EksServiceTest {
         cluster.setPlatformVersion("eks.1");
         cluster.setContainerId("k3s-running");
         return cluster;
+    }
+
+    /** Nodes that run {@code first} until a version update asks again, then {@code later}. */
+    private static EksClusterManager nodesRunning(String first, String... later) {
+        EksClusterManager nodes = mock(EksClusterManager.class);
+        when(nodes.hasImageForVersion(any(), any())).thenReturn(true);
+        when(nodes.runningVersion(any())).thenReturn(Optional.of(first),
+                Arrays.stream(later).map(Optional::of).toArray(Optional[]::new));
+        return nodes;
+    }
+
+    private static EksAddonService updatesStore() {
+        return new EksAddonService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                null, null, null);
+    }
+
+    private EksService versionService(AccountAwareStorageBackend<Cluster> clusterStore, EksClusterManager nodes,
+                                      EksAddonService addons) {
+        return new EksService(fixedStorageFactory(clusterStore), testConfig(false),
+                new RegionResolver("us-east-1", "000000000000"), nodes, null,
+                new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
+                        JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
+                mock(EksPodIdentityAssociationService.class), addons);
+    }
+
+    private static Update pollUntilEnded(EksService service, EksAddonService addons, Cluster cluster, Update started) {
+        await().until(() -> {
+            service.pollClusterReadiness();
+            return !"InProgress".equals(addons.describeUpdate(cluster, started.id(), null).status());
+        });
+        return addons.describeUpdate(cluster, started.id(), null);
     }
 
     /** An authentication change whose node entry failed makes it on the retry the client token returns. */
