@@ -140,11 +140,15 @@ class CloudWatchErrorMessagesIntegrationTest {
         for (String member : new String[] {"Name", "FirehoseArn", "RoleArn", "OutputFormat"}) {
             Map<String, String> input = new LinkedHashMap<>(complete);
             input.remove(member);
-            assertStreamRefusal("PutMetricStream", input, Character.toLowerCase(member.charAt(0)) + member.substring(1));
+            String path = Character.toLowerCase(member.charAt(0)) + member.substring(1);
+            assertStreamRefusal("PutMetricStream", input, "1 validation error detected: Value null at '" + path
+                    + "' failed to satisfy constraint: Member must not be null");
         }
         for (String action : new String[] {"GetMetricStream", "DeleteMetricStream",
                 "StartMetricStreams", "StopMetricStreams"}) {
-            assertStreamRefusal(action, form(), action.endsWith("Streams") ? "names" : "name");
+            String path = action.endsWith("Streams") ? "names" : "name";
+            assertStreamRefusal(action, form(), "1 validation error detected: Value null at '" + path
+                    + "' failed to satisfy constraint: Member must not be null");
         }
     }
 
@@ -152,17 +156,12 @@ class CloudWatchErrorMessagesIntegrationTest {
     void unknownMetricStreamOutputFormatUsesValidationErrorsOnEveryProtocol() throws Exception {
         Map<String, String> input = form("Name", "test-stream", "FirehoseArn", "firehose", "RoleArn", "role",
                 "OutputFormat", "JSON");
-        ObjectNode request = JSON.createObjectNode();
-        input.forEach(request::put);
-        assertRefusal("PutMetricStream", input, request, 400, "ValidationError",
-                "com.amazon.coral.validate#ValidationException", "1 validation error detected: Value 'JSON' at "
-                        + "'outputFormat' failed to satisfy constraint: Member must satisfy enum value set: "
-                        + "[opentelemetry1.0, json, opentelemetry0.7]");
+        assertStreamRefusal("PutMetricStream", input, "1 validation error detected: Value 'JSON' at "
+                + "'outputFormat' failed to satisfy constraint: Member must satisfy enum value set: "
+                + "[opentelemetry1.0, json, opentelemetry0.7]");
     }
 
-    private static void assertStreamRefusal(String action, Map<String, String> input, String member) throws Exception {
-        String message = "1 validation error detected: Value null at '" + member
-                + "' failed to satisfy constraint: Member must not be null";
+    private static void assertStreamRefusal(String action, Map<String, String> input, String message) throws Exception {
         ObjectNode request = JSON.createObjectNode();
         input.forEach(request::put);
         assertRefusal(action, input, request, 400, "ValidationError",
