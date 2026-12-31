@@ -6,7 +6,6 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.regions.RegionMetadata;
 import software.amazon.awssdk.services.opensearch.OpenSearchClient;
 import software.amazon.awssdk.services.opensearch.model.ClusterConfig;
 import software.amazon.awssdk.services.opensearch.model.CreateDomainRequest;
@@ -32,7 +31,7 @@ class OpenSearchRegionScopingTest {
     @Test
     @DisplayName("A domain is invisible outside its region and the same name coexists in two regions")
     void domainIsScopedToItsRegion() {
-        Optional<Region> second = otherRegionInThePartition();
+        Optional<Region> second = TestFixtures.otherRegionInPartition();
         Assumptions.assumeTrue(second.isPresent(),
                 () -> "no second region in partition " + TestFixtures.partition());
         Region other = second.get();
@@ -107,19 +106,6 @@ class OpenSearchRegionScopingTest {
         } catch (Exception ignored) {
             // Cleanup: a never-created domain and an already-deleted one both land here.
         }
-    }
-
-    private static Optional<Region> otherRegionInThePartition() {
-        Region home = TestFixtures.region();
-        String partition = TestFixtures.partition();
-        return Region.regions().stream()
-                .filter(region -> !region.isGlobalRegion() && !region.equals(home))
-                .filter(region -> {
-                    RegionMetadata metadata = region.metadata();
-                    return metadata != null && partition.equals(metadata.partition().id());
-                })
-                .sorted((a, b) -> a.id().compareTo(b.id()))
-                .findFirst();
     }
 
     private static OpenSearchClient clientFor(Region region) {
