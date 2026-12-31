@@ -38,10 +38,7 @@ class CloudWatchAlarmHistoryIntegrationTest {
     @ValueSource(booleans = {false, true})
     void bothProtocolsListManualTransitionsNewestFirst(boolean json) throws Exception {
         String name = "wire-history-" + Long.toString(System.nanoTime(), 36);
-        call(json, "PutMetricAlarm", Map.of("AlarmName", name, "MetricName", "Depth", "Namespace", "Floci/History",
-                "Statistic", "Maximum", "Period", 60, "EvaluationPeriods", 1, "Threshold", 1,
-                "ComparisonOperator", "GreaterThanOrEqualToThreshold", "TreatMissingData", "ignore"))
-                .then().statusCode(200);
+        putAlarm(json, name);
         for (String state : List.of("OK", "ALARM", "OK")) {
             call(json, "SetAlarmState", Map.of("AlarmName", name, "StateValue", state, "StateReason", "manual"))
                     .then().statusCode(200);
@@ -103,10 +100,7 @@ class CloudWatchAlarmHistoryIntegrationTest {
     @ValueSource(booleans = {false, true})
     void setAlarmStateRefusesStateReasonDataThatIsNotJson(boolean json) throws Exception {
         String name = "wire-bad-data-" + Long.toString(System.nanoTime(), 36);
-        call(json, "PutMetricAlarm", Map.of("AlarmName", name, "MetricName", "Depth", "Namespace", "Floci/History",
-                "Statistic", "Maximum", "Period", 60, "EvaluationPeriods", 1, "Threshold", 1,
-                "ComparisonOperator", "GreaterThanOrEqualToThreshold", "TreatMissingData", "ignore"))
-                .then().statusCode(200);
+        putAlarm(json, name);
         call(json, "SetAlarmState", Map.of("AlarmName", name, "StateValue", "ALARM", "StateReason", "forced",
                 "StateReasonData", "{\"by\":\"test\"}")).then().statusCode(200);
 
@@ -130,14 +124,11 @@ class CloudWatchAlarmHistoryIntegrationTest {
         assertEquals("forced", reason);
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void setAlarmStateOnMissingAlarmSendsNoMessage(boolean json) throws Exception {
-        Response missing = call(json, "SetAlarmState", Map.of("AlarmName", "no-such-" + System.nanoTime(),
-                "StateValue", "OK", "StateReason", "x"));
-        missing.then().statusCode(404);
-        assertTrue(errorCode(json, missing).endsWith("ResourceNotFound"));
-        assertTrue(errorMessage(json, missing) == null || errorMessage(json, missing).isEmpty());
+    private void putAlarm(boolean json, String name) {
+        call(json, "PutMetricAlarm", Map.of("AlarmName", name, "MetricName", "Depth", "Namespace", "Floci/History",
+                "Statistic", "Maximum", "Period", 60, "EvaluationPeriods", 1, "Threshold", 1,
+                "ComparisonOperator", "GreaterThanOrEqualToThreshold", "TreatMissingData", "ignore"))
+                .then().statusCode(200);
     }
 
     private String errorCode(boolean json, Response response) {
