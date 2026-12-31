@@ -37,6 +37,8 @@ public class MarketplaceAgreementService implements Resettable {
     private static final Pattern PROPOSAL_ID = Pattern.compile("(at-|ap-)[A-Za-z0-9]+");
     private static final Pattern CLIENT_TOKEN = Pattern.compile("[a-zA-Z0-9-]{1,64}");
     private static final Set<String> SEARCH_SORTS = Set.of("EndTime", "StartTime", "LastUpdateTime");
+    private static final Set<String> UNACCEPTABLE_REQUEST_STATUSES =
+            Set.of("PENDING_APPROVAL", "REJECTED", "CANCELLED");
 
     private final ObjectMapper mapper;
     private final AccountAwareStorageBackend<JsonNode> agreements;
@@ -191,8 +193,13 @@ public class MarketplaceAgreementService implements Resettable {
     private ObjectNode acceptAgreementRequest(JsonNode request) {
         String requestId = text(request, "agreementRequestId", true);
         ObjectNode agreementRequest = object(agreementRequests, requestId, "Agreement request");
-        if ("ACCEPTED".equals(JsonNodes.asText(agreementRequest.path("status")))) {
+        String status = JsonNodes.asText(agreementRequest.path("status"));
+        if ("ACCEPTED".equals(status)) {
             return mapper.createObjectNode().put("agreementId", JsonNodes.asText(agreementRequest.path("agreementId")));
+        }
+        if (UNACCEPTABLE_REQUEST_STATUSES.contains(status)) {
+            throw new AwsException("ConflictException",
+                    "Agreement request " + requestId + " cannot be accepted in status " + status + ".", 409);
         }
         String source = JsonNodes.asText(agreementRequest.path("sourceAgreementIdentifier"), null);
         String intent = JsonNodes.asText(agreementRequest.path("intent"));
