@@ -226,10 +226,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 : templatePrimary.getPrivateIpAddress();
         String networkInterfaceId = templatePrimary == null ? ctx.resolveOptionalWritten(primary, "NetworkInterfaceId")
                 : templatePrimary.getNetworkInterfaceId();
-        // Only the instance's own interface conflicts by its groups: SecurityGroupIds override the template's.
+        // A new interface conflicts only when the instance declares it: SecurityGroupIds override the template's groups.
         List<String> interfaceGroups = ctx.resolveStringList(primary, "GroupSet");
         Ec2LaunchTemplateInputs.validateInstanceGroups(!securityGroupIds.isEmpty(),
-                !interfaceGroups.isEmpty() || networkInterfaceId != null && !networkInterfaceId.isBlank());
+                suppliedInterfaces || networkInterfaceId != null && !networkInterfaceId.isBlank());
         Boolean deleteOnTermination = templatePrimary == null ? ctx.resolveOptionalBoolean(primary, "DeleteOnTermination")
                 : templatePrimary.getDeleteOnTermination();
         Ec2LaunchTemplateInputs.validateInterfaceDeletion(networkInterfaceId, deleteOnTermination);

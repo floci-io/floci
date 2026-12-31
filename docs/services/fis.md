@@ -43,7 +43,7 @@ List operations accept AWS-compatible `maxResults` and `nextToken` parameters wh
 
 ## Local Experiment Semantics
 
-Experiment execution is a safe local simulation. Starting or stopping an experiment creates and updates AWS-shaped FIS control-plane state, including action state, resolved targets, timestamps, target-account snapshots, and safety-lever effects. Floci does **not** inject latency, terminate resources, interrupt networking, or otherwise mutate resources in other emulated services. The `aws:fis:inject-api-*` actions and `aws:kinesis:stream-provisioned-throughput-exception` are the exceptions, described below.
+Experiment execution is a safe local simulation. Starting or stopping an experiment creates and updates AWS-shaped FIS control-plane state, including action state, resolved targets, timestamps, target-account snapshots, and safety-lever effects. Floci does **not** inject latency, terminate resources, interrupt networking, or otherwise mutate resources in other emulated services. The `aws:fis:inject-api-*` and `aws:kinesis:stream-*` actions are the exceptions, described below.
 
 ### API error injection
 
@@ -56,15 +56,22 @@ While an `aws:fis:inject-api-internal-error`, `aws:fis:inject-api-throttle-error
 
 Setting `FLOCI_SERVICES_FIS_INJECT_API_ANY_SERVICE` to `true` lets the inject-api actions target any namespace Floci emulates, not only `ec2` and `kinesis`. The `service` can be the IAM namespace, such as `cloudwatch`, or the name the service signs under, such as `monitoring`. Those services answer with the common errors in the envelope their protocol reads: an `ErrorResponse` in the service's own XML namespace for Query and REST-XML services, S3's `Error`, JSON or CBOR.
 
-### Kinesis stream throttling
+### Kinesis stream errors
 
-While an `aws:kinesis:stream-provisioned-throughput-exception` action runs, Floci answers `GetRecords`, `GetShardIterator`, `PutRecord` and `PutRecords` calls to the target streams with `ProvisionedThroughputExceededException`, whatever credentials the caller uses. `PutRecords` fails as a whole request. `percentage`, `duration` and completion work as for the inject-api actions. Lambda event source mappings, pipes, Firehose and Redshift streaming views, which read streams inside Floci, are not impaired.
+While one of these actions runs, Floci fails the calls to its target streams, whatever credentials the caller uses:
+
+| Action | Error | Operations |
+|---|---|---|
+| `aws:kinesis:stream-provisioned-throughput-exception` | `ProvisionedThroughputExceededException` | `GetRecords`, `GetShardIterator`, `PutRecord`, `PutRecords` |
+| `aws:kinesis:stream-expired-iterator-exception` | `ExpiredIteratorException` | `GetRecords` |
+
+`PutRecords` fails as a whole request. A new shard iterator does not end the `ExpiredIteratorException` answers. `percentage`, `duration` and completion work as for the inject-api actions. Lambda event source mappings, pipes, Firehose and Redshift streaming views, which read streams inside Floci, are not impaired.
 
 A template stored before these checks existed is checked again when an experiment starts from it.
 
 Explicit resource ARNs are sampled at random according to the target selection mode and recorded as locally resolved targets. Floci does not query other emulated services to resolve tag, filter, or parameter selectors, so those selectors resolve to an empty set. The template's `emptyTargetResolutionMode` then follows AWS behavior: `fail` fails the experiment, while `skip` skips actions whose selector-based targets are empty. Targets defined by unique identifiers such as ARNs cannot be skipped and fail the experiment if their selection resolves to nothing. Selector criteria are never reported as if they were resolved resources.
 
-The action and target-resource catalogs let clients discover and validate AWS-defined action IDs and target shapes. Floci validates the Smithy-modeled string shapes, known and required parameters, target slots and resource types, plus documented selector restrictions. It does not yet enforce every action-specific parameter range, enum, or conditional rule that AWS defines only in the FIS actions user guide. The catalogs are metadata used by the local simulation, not adapters that execute the corresponding faults, the inject-api and Kinesis throttling actions aside.
+The action and target-resource catalogs let clients discover and validate AWS-defined action IDs and target shapes. Floci validates the Smithy-modeled string shapes, known and required parameters, target slots and resource types, plus documented selector restrictions. It does not yet enforce every action-specific parameter range, enum, or conditional rule that AWS defines only in the FIS actions user guide. The catalogs are metadata used by the local simulation, not adapters that execute the corresponding faults, the inject-api and Kinesis stream actions aside.
 
 Regional, account-scoped limits mirror the default AWS FIS quotas for 500 experiment templates, 5 active experiments, 20 actions per template, 10 actions that can run in parallel, 5 stop conditions, and 40 target-account configurations per template. Quota violations use the modeled `ServiceQuotaExceededException` response.
 
