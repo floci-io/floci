@@ -192,7 +192,8 @@ public class RedshiftServerlessJsonHandler {
 
     private Response handleListWorkgroups(JsonNode request, String region) {
         PaginatedResult<Workgroup> page = service.listWorkgroups(
-                region, ServerlessSupport.maxResults(request), ServerlessSupport.text(request, "nextToken"));
+                region, ServerlessSupport.text(request, "ownerAccount"),
+                ServerlessSupport.maxResults(request), ServerlessSupport.text(request, "nextToken"));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("workgroups");
         page.items().forEach(workgroup -> items.add(workgroupNode(workgroup, region)));

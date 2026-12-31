@@ -760,6 +760,11 @@ class RedshiftServerlessServiceTest {
         assertEquals(List.of("alpha-wg"), firstPage.items().stream().map(Workgroup::getWorkgroupName).toList());
         assertEquals(List.of("beta-wg"), service.listWorkgroups(REGION, 1, firstPage.nextToken()).items().stream()
                 .map(Workgroup::getWorkgroupName).toList());
+        PaginatedResult<Workgroup> foreign = service.listWorkgroups(REGION, "999999999999", 1, null);
+        assertTrue(foreign.items().isEmpty());
+        assertNull(foreign.nextToken());
+        assertEquals(List.of("alpha-wg"), service.listWorkgroups(REGION, ACCOUNT_ID, 1, null).items().stream()
+                .map(Workgroup::getWorkgroupName).toList());
     }
 
     @Test

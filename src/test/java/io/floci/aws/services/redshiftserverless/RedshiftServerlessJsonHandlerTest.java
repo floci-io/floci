@@ -364,6 +364,22 @@ class RedshiftServerlessJsonHandlerTest {
     }
 
     @Test
+    void listWorkgroupsFiltersByOwnerAccount() {
+        create("list-owner-ns");
+        body(handler.handle("CreateWorkgroup",
+                parse("{\"workgroupName\":\"list-owner-wg\",\"namespaceName\":\"list-owner-ns\"}"), REGION));
+
+        JsonNode foreign = body(handler.handle("ListWorkgroups",
+                parse("{\"ownerAccount\":\"999999999999\"}"), REGION));
+        assertEquals(0, foreign.path("workgroups").size());
+        assertFalse(foreign.has("nextToken"));
+
+        JsonNode owned = body(handler.handle("ListWorkgroups",
+                parse("{\"ownerAccount\":\"" + ACCOUNT_ID + "\"}"), REGION));
+        assertEquals("list-owner-wg", owned.path("workgroups").get(0).path("workgroupName").stringValue());
+    }
+
+    @Test
     void wrongTypedWorkgroupMembersAreRejected() {
         create("typed-ns");
         for (String member : new String[] {
