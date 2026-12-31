@@ -130,6 +130,18 @@ class CognitoErrorMessagesIntegrationTest {
                 .body("UserPoolClient.AllowedOAuthScopes", contains("notes/read"));
         cognitoAction("UpdateUserPoolClient", update).then().statusCode(200)
                 .body("UserPoolClient.AllowedOAuthScopes", contains("openid", "notes/read"));
+
+        cognitoAction("DeleteResourceServer", """
+                {
+                  "UserPoolId": "%s",
+                  "Identifier": "notes"
+                }
+                """.formatted(poolId)).then().statusCode(200);
+        JsonNode storedClient = cognitoJson("DescribeUserPoolClient", describe).path("UserPoolClient");
+        assertEquals("notes/read", storedClient.path("AllowedOAuthScopes").get(1).asString());
+        assertError(cognitoAction("UpdateUserPoolClient", update),
+                "ScopeDoesNotExistException", "Invalid scope requested: notes/read");
+        assertEquals(storedClient, cognitoJson("DescribeUserPoolClient", describe).path("UserPoolClient"));
     }
 
     @Test

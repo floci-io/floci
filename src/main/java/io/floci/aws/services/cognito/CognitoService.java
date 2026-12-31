@@ -1423,7 +1423,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (client.getSupportedIdentityProviders().isEmpty()) {
             client.setSupportedIdentityProviders(List.of("COGNITO"));
         }
-        requireDefinedClientScopes(userPoolId, client.getAllowedOAuthScopes(), List.of());
+        requireDefinedClientScopes(userPoolId, client.getAllowedOAuthScopes());
         client.setClientId(clientId);
         client.setUserPoolId(userPoolId);
         client.setGenerateSecret(generateSecret);
@@ -1659,8 +1659,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     supportedIdentityProviders, tokenValidityUnits, writeAttributes, refreshTokenRotation,
                     enableTokenRevocation, authSessionValidity,
                     enablePropagateAdditionalUserContextData);
-            requireDefinedClientScopes(userPoolId, settings.getAllowedOAuthScopes(),
-                    normalizeStringList(stored.getAllowedOAuthScopes()));
+            requireDefinedClientScopes(userPoolId, settings.getAllowedOAuthScopes());
             UserPoolClient client = copyOf(stored);
             copyUserPoolClientSettings(settings, client);
 
@@ -6693,10 +6692,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return String.join(" ", effectiveScopes);
     }
 
-    private void requireDefinedClientScopes(String userPoolId, List<String> requested, List<String> previous) {
+    private void requireDefinedClientScopes(String userPoolId, List<String> requested) {
         Set<String> definedScopes = null;
         for (String scope : requested) {
-            if (isBuiltInScope(scope) || previous.contains(scope)) {
+            if (isBuiltInScope(scope)) {
                 continue;
             }
             if (definedScopes == null) {
