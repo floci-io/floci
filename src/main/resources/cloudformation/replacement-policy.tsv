@@ -36,7 +36,7 @@ AWS::ApiGatewayV2::Deployment	unchecked:not read yet
 AWS::ApiGatewayV2::DomainName	provisioner
 AWS::ApiGatewayV2::Integration	unchecked:not read yet
 AWS::ApiGatewayV2::Route	unchecked:not read yet
-AWS::ApiGatewayV2::Stage	unchecked:not read yet
+AWS::ApiGatewayV2::Stage	engine
 AWS::ApiGatewayV2::VpcLink	provisioner
 AWS::AppConfig::Application	engine
 AWS::AppConfig::ConfigurationProfile	engine
