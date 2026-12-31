@@ -851,18 +851,39 @@ class SageMakerServiceTest {
 
         service.stopTrainingJob(mapper.readTree("{\"TrainingJobName\":\"job-stop\"}"), "us-east-1");
 
-        JsonNode described = service.describeTrainingJob(mapper.readTree("{\"TrainingJobName\":\"job-stop\"}"), "us-east-1");
-        assertEquals("Stopped", described.path("TrainingJobStatus").asString());
-        assertEquals(2, described.path("SecondaryStatusTransitions").size());
-        assertEquals("Stopped", described.path("SecondaryStatusTransitions").get(1).path("Status").asString());
-        assertTrue(described.has("TrainingEndTime"));
-        assertTrue(described.has("LastModifiedTime"));
+        JsonNode stopping = service.describeTrainingJob(mapper.readTree("{\"TrainingJobName\":\"job-stop\"}"), "us-east-1");
+        assertEquals("Stopping", stopping.path("TrainingJobStatus").asString());
+        assertEquals("Stopping", stopping.path("SecondaryStatus").asString());
+        assertEquals(2, stopping.path("SecondaryStatusTransitions").size());
+        assertEquals("Stopping", stopping.path("SecondaryStatusTransitions").get(1).path("Status").asString());
+        assertTrue(stopping.path("SecondaryStatusTransitions").get(0).has("EndTime"));
+        assertFalse(stopping.path("SecondaryStatusTransitions").get(1).has("EndTime"));
+        assertTrue(stopping.has("LastModifiedTime"));
+        assertFalse(stopping.has("TrainingEndTime"));
 
         JsonNode summary = service.listTrainingJobs(mapper.readTree("{}"), "us-east-1")
                 .path("TrainingJobSummaries").get(0);
-        assertEquals("Stopped", summary.path("TrainingJobStatus").asString());
-        assertTrue(summary.has("TrainingEndTime"));
+        assertEquals("Stopping", summary.path("TrainingJobStatus").asString());
         assertTrue(summary.has("LastModifiedTime"));
+        assertFalse(summary.has("TrainingEndTime"));
+    }
+
+    @Test
+    void legacyTrainingJobFallsBackToTrainingEndTimeForLastModified() throws Exception {
+        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
+        SageMakerService service = service(jobs);
+        TrainingJobResource legacy = trainingJob("Completed");
+        legacy.accountId = "000000000000";
+        legacy.trainingJobArn = "arn:aws:sagemaker:us-east-1:000000000000:training-job/demo-job";
+        legacy.trainingStartTime = 2000L;
+        legacy.trainingEndTime = 9000L;
+        jobs.put("us-east-1::demo-job", legacy);
+
+        JsonNode described = service.describeTrainingJob(mapper.readTree("{\"TrainingJobName\":\"demo-job\"}"), "us-east-1");
+        JsonNode summary = service.listTrainingJobs(mapper.readTree("{}"), "us-east-1")
+                .path("TrainingJobSummaries").get(0);
+        assertEquals(9.0, described.path("LastModifiedTime").asDouble());
+        assertEquals(9.0, summary.path("LastModifiedTime").asDouble());
     }
 
     private static TrainingJobResource trainingJob(String status) {

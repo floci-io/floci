@@ -97,7 +97,7 @@ public final class SageMakerEntities {
         public String containerId;
         public Map<String, String> tags = new LinkedHashMap<>();
 
-        public void recordSecondaryStatus(String status, long timestamp, String message) {
+        public synchronized void recordSecondaryStatus(String status, long timestamp, String message) {
             this.secondaryStatus = status;
             this.lastModifiedTime = timestamp;
             if (!secondaryStatusTransitions.isEmpty()) {
@@ -116,11 +116,16 @@ public final class SageMakerEntities {
             SecondaryStatusTransition transition = new SecondaryStatusTransition();
             transition.status = status;
             transition.startTime = timestamp;
-            if ("Completed".equals(status) || "Failed".equals(status) || "Stopped".equals(status)) {
+            if ("Completed".equals(status) || "Failed".equals(status)
+                    || "Stopped".equals(status) || "MaxRuntimeExceeded".equals(status)) {
                 transition.endTime = timestamp;
             }
             transition.statusMessage = message;
             secondaryStatusTransitions.add(transition);
+        }
+
+        public synchronized List<SecondaryStatusTransition> secondaryStatusTransitionsSnapshot() {
+            return new ArrayList<>(secondaryStatusTransitions);
         }
     }
 
