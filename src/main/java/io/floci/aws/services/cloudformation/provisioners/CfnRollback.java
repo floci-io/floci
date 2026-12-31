@@ -305,6 +305,12 @@ public final class CfnRollback {
     public static final String ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR = "__FlociEcrRepositoryUpdateSnapshot";
 
     /**
+     * The scanning or replication configuration an ECR registry had before an in-place update, so a
+     * failed stack update can put it back. Written and spent by {@code EcrRegistryCfnProvisioner}.
+     */
+    public static final String ECR_REGISTRY_UPDATE_SNAPSHOT_ATTR = "__FlociEcrRegistryUpdateSnapshot";
+
+    /**
      * An ECR repository's {@code EmptyOnDelete}, kept for the stack delete, which no longer has the
      * template's properties. It describes the live repository, so a revert puts the prior value back.
      */
@@ -383,7 +389,7 @@ public final class CfnRollback {
      * {@link #commitCreate} drops it when the stack create or update, or the Cloud Control create,
      * that created the resource commits, or when a stack create fails and its {@code OnFailure} does
      * not roll it back, so a later delete deletes. Written by
-     * {@code LambdaResourcePolicyCfnProvisioner}.
+     * {@code LambdaResourcePolicyCfnProvisioner} and {@code EcrRegistryCfnProvisioner}.
      */
     public static final String CREATE_UNDO_SNAPSHOT_ATTR = "__FlociCreateUndoSnapshot";
 

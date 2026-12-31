@@ -36,7 +36,7 @@ AWS::ApiGatewayV2::Deployment	unchecked:not read yet
 AWS::ApiGatewayV2::DomainName	provisioner
 AWS::ApiGatewayV2::Integration	unchecked:not read yet
 AWS::ApiGatewayV2::Route	unchecked:not read yet
-AWS::ApiGatewayV2::Stage	unchecked:not read yet
+AWS::ApiGatewayV2::Stage	engine
 AWS::ApiGatewayV2::VpcLink	provisioner
 AWS::AppConfig::Application	engine
 AWS::AppConfig::ConfigurationProfile	engine
@@ -126,6 +126,9 @@ AWS::EC2::SubnetRouteTableAssociation	engine
 AWS::EC2::VPC	engine
 AWS::EC2::VPCEndpoint	inline:Provision deletes the previous endpoint after creating its replacement.
 AWS::EC2::VPCGatewayAttachment	unchecked:not read yet
+AWS::ECR::PullTimeUpdateExclusion	engine
+AWS::ECR::RegistryScanningConfiguration	engine
+AWS::ECR::ReplicationConfiguration	engine
 AWS::ECR::Repository	provisioner
 AWS::ECS::CapacityProvider	unchecked:not read yet
 AWS::ECS::Cluster	engine

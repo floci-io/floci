@@ -189,6 +189,8 @@ final class CopyBulkLoader {
         private final int[] heldMib = new int[]{0};
         private byte[] raw = new byte[0];
         private long line;
+        private boolean headersSkipped;
+        private boolean headerError;
 
         Cursor(CopyStatementParser.S3CopyFrom spec, byte[] data, List<String> jsonColumns,
                 List<Integer> widths, List<CopyRecordTransformer.ColumnKind> kinds, List<Integer> scales) throws IOException {
@@ -199,15 +201,25 @@ final class CopyBulkLoader {
             this.scales = scales;
             source = CopySourceInputStream.open(new ByteArrayInputStream(data), spec.gzip());
             try {
-                S3CopySimulator.skipLines(source, spec.headerLines());
-            } catch (IOException | RuntimeException exception) {
+                records = new CopyRecordReader(source, spec, !spec.transforms().toleratesErrors());
+            } catch (RuntimeException exception) {
                 source.close();
                 throw exception;
             }
-            records = new CopyRecordReader(source, spec, !spec.transforms().toleratesErrors());
         }
 
         byte[] next() throws IOException {
+            if (!headersSkipped) {
+                try {
+                    records.skipHeaders(spec.headerLines());
+                    headersSkipped = true;
+                } catch (S3TransferException exception) {
+                    headerError = true;
+                    raw = records.lastRecord();
+                    line = records.recordLine();
+                    throw exception;
+                }
+            }
             while (true) {
                 releaseHeap();
                 try {
@@ -215,10 +227,10 @@ final class CopyBulkLoader {
                 } catch (S3TransferException exception) {
                     releaseHeap();
                     raw = records.lastRecord();
-                    line = records.recordLine() + spec.headerLines();
+                    line = records.recordLine();
                     throw exception;
                 }
-                line = records.recordLine() + spec.headerLines();
+                line = records.recordLine();
                 if (raw == null) {
                     raw = new byte[0];
                     return null;
@@ -234,6 +246,10 @@ final class CopyBulkLoader {
                     throw exception;
                 }
             }
+        }
+
+        boolean headerError() {
+            return headerError;
         }
 
         byte[] raw() {

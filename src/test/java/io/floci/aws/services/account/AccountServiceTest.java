@@ -10,6 +10,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.account.model.AccountInformation;
 import io.floci.aws.services.account.model.AlternateContact;
 import io.floci.aws.services.account.model.ContactInformation;
+import io.floci.aws.services.account.model.MpaConfiguration;
 import io.floci.aws.services.account.model.PhoneVerification;
 import io.floci.aws.services.account.model.PrimaryEmailUpdate;
 import io.floci.aws.services.account.model.RegionStatus;
@@ -98,6 +99,9 @@ class AccountServiceTest {
         AccountAwareStorageBackend<Boolean> regionStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
         when(storageFactory.create(eq("account"), eq("account-regions.json"), any(TypeReference.class)))
                 .thenReturn((AccountAwareStorageBackend) regionStore);
+        AccountAwareStorageBackend<MpaConfiguration> mpaStore = AccountAwareStorageBackend.inMemory(ACCOUNT_ID);
+        when(storageFactory.create(eq("account"), eq("account-mpa-configurations.json"), any(TypeReference.class)))
+                .thenReturn((AccountAwareStorageBackend) mpaStore);
         organizations = mock(OrganizationsService.class);
         sns = mock(SnsService.class);
         clock = new ManualClock(Instant.parse("2026-12-01T12:00:00Z"));
@@ -105,6 +109,7 @@ class AccountServiceTest {
         eventBridge = mock(EventBridgeService.class);
         regions = new AccountRegions(storageFactory);
         service = new AccountService(storageFactory, organizations, sns, ses, regions,
+                new MpaConfigurationService(storageFactory, organizations, clock),
                 new AccountEventPublisher(eventBridge, mapper), new RegionResolver("us-east-1", ACCOUNT_ID), clock);
     }
 
@@ -182,7 +187,8 @@ class AccountServiceTest {
         String passcode = startPrimaryEmailUpdate();
         clock.advance(Duration.ofHours(24).minusSeconds(1));
 
-        assertEquals("ACCEPTED", service.acceptPrimaryEmailUpdate(ACCOUNT_ID, primaryEmail().put("Otp", passcode)));
+        assertEquals("ACCEPTED", service.acceptPrimaryEmailUpdate(ACCOUNT_ID, primaryEmail().put("Otp", passcode))
+                .status());
     }
 
     @Test

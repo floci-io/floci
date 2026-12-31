@@ -34,6 +34,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * RDS zero-ETL integrations into Amazon Redshift: {@code CreateIntegration},
  * {@code DescribeIntegrations}, {@code ModifyIntegration} and {@code DeleteIntegration}, from an
@@ -771,10 +773,6 @@ public class RdsIntegrationService implements Resettable, RdsService.TagResource
     private static AwsException alreadyExists(String integrationName) {
         return new AwsException("IntegrationAlreadyExistsFault",
                 "An integration named " + integrationName + " already exists.", 400);
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private String effectiveRegion(String region) {

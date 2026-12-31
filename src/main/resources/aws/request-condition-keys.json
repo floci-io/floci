@@ -28269,5 +28269,144 @@
         }
       }
     }
+  },
+  "sourceMembers": {
+    "rds:CreateDBInstanceReadReplica": {
+      "rds:DatabaseClass": {
+        "member": "DBInstanceClass",
+        "sources": [
+          {
+            "type": "db",
+            "fill": {
+              "DbInstanceName": "SourceDBInstanceIdentifier"
+            }
+          }
+        ]
+      }
+    },
+    "rds:RestoreDBInstanceFromDBSnapshot": {
+      "rds:DatabaseClass": {
+        "member": "DBInstanceClass",
+        "sources": [
+          {
+            "type": "cluster-snapshot",
+            "fill": {
+              "ClusterSnapshotName": "DBClusterSnapshotIdentifier"
+            }
+          },
+          {
+            "type": "snapshot",
+            "fill": {
+              "SnapshotName": "DBSnapshotIdentifier"
+            }
+          }
+        ]
+      },
+      "rds:DatabaseEngine": {
+        "member": "Engine",
+        "sources": [
+          {
+            "type": "cluster-snapshot",
+            "fill": {
+              "ClusterSnapshotName": "DBClusterSnapshotIdentifier"
+            }
+          },
+          {
+            "type": "snapshot",
+            "fill": {
+              "SnapshotName": "DBSnapshotIdentifier"
+            }
+          }
+        ]
+      },
+      "rds:Piops": {
+        "member": "Iops",
+        "unset": "0",
+        "sources": [
+          {
+            "type": "cluster-snapshot",
+            "fill": {
+              "ClusterSnapshotName": "DBClusterSnapshotIdentifier"
+            }
+          },
+          {
+            "type": "snapshot",
+            "fill": {
+              "SnapshotName": "DBSnapshotIdentifier"
+            }
+          }
+        ]
+      }
+    },
+    "rds:RestoreDBInstanceToPointInTime": {
+      "rds:DatabaseClass": {
+        "member": "DBInstanceClass",
+        "sources": [
+          {
+            "types": [
+              "auto-backup",
+              "db",
+              "db-capacity-reservation",
+              "og",
+              "pg",
+              "subgrp"
+            ],
+            "arn": "SourceDBInstanceAutomatedBackupsArn"
+          },
+          {
+            "type": "db",
+            "fill": {
+              "DbInstanceName": "SourceDBInstanceIdentifier"
+            }
+          },
+          {
+            "fill": {},
+            "find": [
+              "SourceDbiResourceId"
+            ],
+            "type": "db",
+            "when": {
+              "SourceDBInstanceIdentifier": [
+                null
+              ]
+            }
+          }
+        ]
+      },
+      "rds:DatabaseEngine": {
+        "member": "Engine",
+        "sources": [
+          {
+            "types": [
+              "auto-backup",
+              "db",
+              "db-capacity-reservation",
+              "og",
+              "pg",
+              "subgrp"
+            ],
+            "arn": "SourceDBInstanceAutomatedBackupsArn"
+          },
+          {
+            "type": "db",
+            "fill": {
+              "DbInstanceName": "SourceDBInstanceIdentifier"
+            }
+          },
+          {
+            "fill": {},
+            "find": [
+              "SourceDbiResourceId"
+            ],
+            "type": "db",
+            "when": {
+              "SourceDBInstanceIdentifier": [
+                null
+              ]
+            }
+          }
+        ]
+      }
+    }
   }
 }

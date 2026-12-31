@@ -16,11 +16,11 @@ import software.amazon.awssdk.services.s3vectors.model.ValidationException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.testing.TagFixtures.numberedTags;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.*;
@@ -62,10 +62,7 @@ class S3VectorsTaggingIntegrationTest {
     void quotaCountsMergedKeysAndFailedUpdatesAreAtomic(boolean index) {
         try (S3VectorsClient client = client("us-east-1"); Fixture fixture = fixture(client)) {
             String arn = index ? fixture.indexArn() : fixture.bucketArn();
-            Map<String, String> tags = new LinkedHashMap<>();
-            for (int i = 0; i < 48; i++) {
-                tags.put("key" + i, "value");
-            }
+            Map<String, String> tags = numberedTags(0, 48);
             client.tagResource(request -> request.resourceArn(arn).tags(tags));
             Map<String, String> before = client.listTagsForResource(request -> request.resourceArn(arn)).tags();
             assertEquals(50, before.size());

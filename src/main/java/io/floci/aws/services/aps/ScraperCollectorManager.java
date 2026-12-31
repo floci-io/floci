@@ -926,7 +926,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             if (writerSession.isPresent() && !writerSession.get().getAccessKeyId().equals(collector.writerKeyId)) {
                 if (collector.cloudWatch) {
                     if (running.remove(collector.scraperArn, collector)) {
-                        LOG.infov("Restarting the collector of AMP scraper {0} with its role's next session",
+                        LOG.infov("Restarting the collector of AMP scraper {0} with its role''s next session",
                                 collector.scraperId);
                         discard(collector);
                     }

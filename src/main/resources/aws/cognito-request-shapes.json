@@ -4,15 +4,20 @@
     "botocore": "botocore 1.45.9 (local/aws/botocore)"
   },
   "operations": {
+    "ConfirmForgotPassword": "ConfirmForgotPasswordRequest",
+    "ConfirmSignUp": "ConfirmSignUpRequest",
     "CreateTerms": "CreateTermsRequest",
     "DeleteTerms": "DeleteTermsRequest",
     "DescribeRiskConfiguration": "DescribeRiskConfigurationRequest",
     "DescribeTerms": "DescribeTermsRequest",
     "DescribeTermsByClient": "DescribeTermsByClientRequest",
+    "ForgotPassword": "ForgotPasswordRequest",
     "GetUICustomization": "GetUICustomizationRequest",
     "ListTerms": "ListTermsRequest",
+    "ResendConfirmationCode": "ResendConfirmationCodeRequest",
     "SetRiskConfiguration": "SetRiskConfigurationRequest",
     "SetUICustomization": "SetUICustomizationRequest",
+    "SignUp": "SignUpRequest",
     "UpdateTerms": "UpdateTermsRequest"
   },
   "shapes": {
@@ -57,11 +62,42 @@
         "Actions": "AccountTakeoverActionsType"
       }
     },
+    "AnalyticsMetadataType": {
+      "type": "structure",
+      "members": {
+        "AnalyticsEndpointId": "StringType"
+      }
+    },
     "ArnType": {
       "type": "string",
       "min": 20,
       "max": 2048,
       "pattern": "arn:[\\w+=/,.@-]+:[\\w+=/,.@-]+:([\\w+=/,.@-]*)?:[0-9]+:[\\w+=/,.@-]+(:[\\w+=/,.@-]+)?(:[\\w+=/,.@-]+)?"
+    },
+    "AttributeListType": {
+      "type": "list",
+      "member": "AttributeType"
+    },
+    "AttributeNameType": {
+      "type": "string",
+      "min": 1,
+      "max": 32,
+      "pattern": "[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\t\\n\\r ]+"
+    },
+    "AttributeType": {
+      "type": "structure",
+      "required": [
+        "Name"
+      ],
+      "members": {
+        "Name": "AttributeNameType",
+        "Value": "AttributeValueType"
+      }
+    },
+    "AttributeValueType": {
+      "type": "string",
+      "max": 2048,
+      "sensitive": true
     },
     "BlockedIPRangeListType": {
       "type": "list",
@@ -78,6 +114,11 @@
       "min": 1,
       "max": 128,
       "pattern": "[\\w+]+"
+    },
+    "ClientMetadataType": {
+      "type": "map",
+      "key": "StringType",
+      "value": "StringType"
     },
     "CompromisedCredentialsActionsType": {
       "type": "structure",
@@ -104,6 +145,50 @@
         "EventFilter": "EventFiltersType",
         "Actions": "CompromisedCredentialsActionsType"
       }
+    },
+    "ConfirmForgotPasswordRequest": {
+      "type": "structure",
+      "required": [
+        "ClientId",
+        "Username",
+        "ConfirmationCode",
+        "Password"
+      ],
+      "members": {
+        "ClientId": "ClientIdType",
+        "SecretHash": "SecretHashType",
+        "Username": "UsernameType",
+        "ConfirmationCode": "ConfirmationCodeType",
+        "Password": "PasswordType",
+        "AnalyticsMetadata": "AnalyticsMetadataType",
+        "UserContextData": "UserContextDataType",
+        "ClientMetadata": "ClientMetadataType"
+      }
+    },
+    "ConfirmSignUpRequest": {
+      "type": "structure",
+      "required": [
+        "ClientId",
+        "Username",
+        "ConfirmationCode"
+      ],
+      "members": {
+        "ClientId": "ClientIdType",
+        "SecretHash": "SecretHashType",
+        "Username": "UsernameType",
+        "ConfirmationCode": "ConfirmationCodeType",
+        "ForceAliasCreation": "ForceAliasCreation",
+        "AnalyticsMetadata": "AnalyticsMetadataType",
+        "UserContextData": "UserContextDataType",
+        "ClientMetadata": "ClientMetadataType",
+        "Session": "SessionType"
+      }
+    },
+    "ConfirmationCodeType": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "[\\S]+"
     },
     "CreateTermsRequest": {
       "type": "structure",
@@ -191,6 +276,24 @@
       "type": "list",
       "member": "EventFilterType"
     },
+    "ForceAliasCreation": {
+      "type": "boolean"
+    },
+    "ForgotPasswordRequest": {
+      "type": "structure",
+      "required": [
+        "ClientId",
+        "Username"
+      ],
+      "members": {
+        "ClientId": "ClientIdType",
+        "SecretHash": "SecretHashType",
+        "UserContextData": "UserContextDataType",
+        "Username": "UsernameType",
+        "AnalyticsMetadata": "AnalyticsMetadataType",
+        "ClientMetadata": "ClientMetadataType"
+      }
+    },
     "GetUICustomizationRequest": {
       "type": "structure",
       "required": [
@@ -266,12 +369,46 @@
       "max": 128,
       "pattern": "[\\w+-]*"
     },
+    "PasswordType": {
+      "type": "string",
+      "max": 256,
+      "pattern": "[\\S]+",
+      "sensitive": true
+    },
+    "ResendConfirmationCodeRequest": {
+      "type": "structure",
+      "required": [
+        "ClientId",
+        "Username"
+      ],
+      "members": {
+        "ClientId": "ClientIdType",
+        "SecretHash": "SecretHashType",
+        "UserContextData": "UserContextDataType",
+        "Username": "UsernameType",
+        "AnalyticsMetadata": "AnalyticsMetadataType",
+        "ClientMetadata": "ClientMetadataType"
+      }
+    },
     "RiskExceptionConfigurationType": {
       "type": "structure",
       "members": {
         "BlockedIPRangeList": "BlockedIPRangeListType",
         "SkippedIPRangeList": "SkippedIPRangeListType"
       }
+    },
+    "SecretHashType": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[\\w+=/]+",
+      "sensitive": true
+    },
+    "SessionType": {
+      "type": "string",
+      "min": 20,
+      "max": 4096,
+      "sensitive": true
     },
     "SetRiskConfigurationRequest": {
       "type": "structure",
@@ -295,6 +432,24 @@
         "UserPoolId": "UserPoolIdType",
         "ClientId": "ClientIdType",
         "CSS": "CSSType"
+      }
+    },
+    "SignUpRequest": {
+      "type": "structure",
+      "required": [
+        "ClientId",
+        "Username"
+      ],
+      "members": {
+        "ClientId": "ClientIdType",
+        "SecretHash": "SecretHashType",
+        "Username": "UsernameType",
+        "Password": "PasswordType",
+        "UserAttributes": "AttributeListType",
+        "ValidationData": "AttributeListType",
+        "AnalyticsMetadata": "AnalyticsMetadataType",
+        "UserContextData": "UserContextDataType",
+        "ClientMetadata": "ClientMetadataType"
       }
     },
     "SkippedIPRangeListType": {
@@ -342,11 +497,26 @@
         "Links": "LinksType"
       }
     },
+    "UserContextDataType": {
+      "type": "structure",
+      "sensitive": true,
+      "members": {
+        "IpAddress": "StringType",
+        "EncodedData": "StringType"
+      }
+    },
     "UserPoolIdType": {
       "type": "string",
       "min": 1,
       "max": 55,
       "pattern": "[\\w-]+_[0-9a-zA-Z]+"
+    },
+    "UsernameType": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}]+",
+      "sensitive": true
     }
   }
 }

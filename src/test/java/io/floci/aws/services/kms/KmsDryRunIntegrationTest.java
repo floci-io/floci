@@ -205,6 +205,11 @@ class KmsDryRunIntegrationTest {
             "CreateGrant | {'KeyId': '{key}', 'GranteePrincipal': '" + GRANTEE + "', 'Operations': ['Bogus']}"
                     + " | ValidationException",
             "Encrypt | {'KeyId': '" + MISSING_KEY + "', 'Plaintext': '{message}'} | NotFoundException",
+            // As AWS refuses these dry runs (measured): a key or alias that doesn't exist, a grant token that isn't one.
+            "CreateGrant | {'KeyId': '" + MISSING_KEY + "', 'GranteePrincipal': '" + GRANTEE + "', 'Operations':"
+                    + " ['Decrypt']} | NotFoundException",
+            "Encrypt | {'KeyId': 'alias/floci-dry-run-none', 'Plaintext': '{message}'} | NotFoundException",
+            "RetireGrant | {'GrantToken': 'not-a-token'} | InvalidGrantTokenException",
             "Decrypt | {'CiphertextBlob': 'AAAA'} | InvalidCiphertextException",
             "GenerateDataKey | {'KeyId': '{signingKey}', 'KeySpec': 'AES_256'} | InvalidKeyUsageException",
             "Sign | {'KeyId': '{macKey}', 'Message': '{message}', 'SigningAlgorithm': 'ECDSA_SHA_256'}"

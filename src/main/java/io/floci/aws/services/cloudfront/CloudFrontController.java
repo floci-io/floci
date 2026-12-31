@@ -65,6 +65,8 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 @Path("/2020-05-31")
 public class CloudFrontController {
 
@@ -4906,10 +4908,6 @@ public class CloudFrontController {
             xml.end("Items").end("Tags");
         }
         return xml.end(root).build();
-    }
-
-    private static String blankToNull(String value) {
-        return value != null && !value.isBlank() ? value : null;
     }
 
     private static Boolean xmlBoolean(String value) {

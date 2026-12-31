@@ -852,7 +852,7 @@ public class VpcNetworkManager {
                 if (placed.isEmpty() || !hold(vpc, placed.get(), false)) {
                     // Docker's pick is one an instance has leased, its container not attached yet: it gives way.
                     disconnect(networkName, containerId);
-                    LOG.warnv("Container {0} left VPC network {1}: Docker gave it {2}, which it can't hold",
+                    LOG.warnv("Container {0} left VPC network {1}: Docker gave it {2}, which it can''t hold",
                             containerId, networkName, placed.orElse("no address"));
                     return Optional.empty();
                 }

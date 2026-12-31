@@ -85,6 +85,61 @@ def test_a_create_leaving_a_member_out_has_the_value_aws_says():
                                       "DeleteDBInstance": "true"}
 
 
+REPLICA = {
+    "DBInstanceClass": "<p>The compute and memory capacity of the read replica.</p> <p>Default: Inherits the value "
+                       "from the source DB instance.</p>",
+    "SourceDBInstanceIdentifier": "<p>The identifier of the DB instance that will act as the source for the read "
+                                  "replica.</p>",
+    "SourceDBClusterIdentifier": "<p>The identifier of the Multi-AZ DB cluster that will act as the source for the "
+                                 "read replica.</p>",
+    "DBInstanceIdentifier": "<p>The DB instance identifier of the read replica.</p>"}
+RESTORE = {
+    "Engine": "<p>The database engine to use for the new instance.</p> <p>Default: The same as source</p> "
+              "<p>Constraint: Must be compatible with the engine of the source.</p>",
+    "Iops": "<p>Specifies the amount of provisioned IOPS for the DB instance.</p> <p>If this parameter isn't "
+            "specified, the IOPS value is taken from the backup.</p>",
+    "DBSnapshotIdentifier": "<p>The identifier for the DB snapshot to restore from.</p>",
+    "SourceDbiResourceId": "<p>The resource ID of the source DB instance from which to restore.</p>"}
+
+
+def documented(members: dict[str, str]) -> dict[str, dict]:
+    return {name: {"documentation": doc} for name, doc in members.items()}
+
+
+def test_a_restore_or_a_replica_leaving_a_member_out_takes_it_from_what_it_names():
+    # The members naming what the sentence names alone, a source DB instance and not a Multi-AZ DB cluster.
+    assert f.source_default(documented(REPLICA), "DBInstanceClass") == {
+        "sentence": "Default: Inherits the value from the source DB instance",
+        "from": [{"member": "SourceDBInstanceIdentifier", "by": "identifier", "thing": "DB instance"}]}
+    # A sentence naming none of them takes it from each, the paragraph after it no part of it.
+    restore = documented(RESTORE)
+    assert f.source_default(restore, "Engine") == {"sentence": "Default: The same as source", "from": [
+        {"member": "DBSnapshotIdentifier", "by": "identifier", "thing": "DB snapshot"},
+        {"member": "SourceDbiResourceId", "by": "resource ID", "thing": "source DB instance"}]}
+    assert f.source_default(restore, "Iops")["sentence"] == "the IOPS value is taken from the backup"
+    assert f.source_default(documented(REPLICA), "DBInstanceIdentifier") is None
+    with pytest.raises(ValueError, match="naming no member it takes it from: its wording changed"):
+        f.source_default(documented({"Engine": RESTORE["Engine"]}), "Engine")
+
+
+def test_each_operation_taking_a_member_from_its_source_is_given_with_the_instances_member():
+    model = json.loads(json.dumps(MODEL))
+    model["operations"]["RestoreDBInstanceFromDBSnapshot"] = {"input": {"shape": "RestoreMessage"}}
+    model["shapes"]["RestoreMessage"] = {"members": documented(RESTORE)}
+    built = pages()
+    reference = json.loads(built[f.REFERENCE])
+    reference["Actions"].append({"Name": "RestoreDBInstanceFromDBSnapshot", "Resources": [{"Name": "db"}]})
+    built[f.REFERENCE] = json.dumps(reference)
+    piops, = [entry for entry in f.build(built, model)["keys"] if entry["key"] == "rds:Piops" and "sources" in entry]
+    assert piops["sources"] == [{"operation": "RestoreDBInstanceFromDBSnapshot",
+                                 "sentence": "the IOPS value is taken from the backup",
+                                 "from": [{"member": "DBSnapshotIdentifier", "by": "identifier",
+                                           "thing": "DB snapshot"},
+                                          {"member": "SourceDbiResourceId", "by": "resource ID",
+                                           "thing": "source DB instance"}],
+                                 "recorded": "Iops", "unset": "0"}]
+
+
 def test_the_tag_keys_are_those_attached_to_a_resource():
     built = f.build(pages(), MODEL)
     assert [(entry["prefix"], entry["resource"]) for entry in built["tagKeys"]] == [

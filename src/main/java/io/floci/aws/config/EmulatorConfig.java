@@ -1530,14 +1530,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean enabled();
 
         /**
-         * Worker threads that run CreateResource provisioning.
+         * Worker threads that run CreateResource and UpdateResource provisioning.
          * Env: FLOCI_SERVICES_CLOUDCONTROL_CREATE_WORKER_THREADS
          */
         @WithDefault("4")
         int createWorkerThreads();
 
         /**
-         * CreateResource requests that may wait for a worker; past that a new create is refused with
+         * Creates and updates that may wait for a worker; past that a new one is refused with
          * ThrottlingException. Env: FLOCI_SERVICES_CLOUDCONTROL_CREATE_QUEUE_CAPACITY
          */
         @WithDefault("64")
@@ -1972,6 +1972,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("300")
         int latestRestorableLagSeconds();
+
+        /**
+         * MiB of point-in-time recovery history each table keeps, at least 1. Past that, the oldest changes are
+         * dropped. AWS keeps every change for the whole recovery period.
+         * Env: FLOCI_SERVICES_DYNAMODB_POINT_IN_TIME_HISTORY_MB
+         */
+        @WithDefault("16")
+        int pointInTimeHistoryMb();
 
         /**
          * Open shards in each DynamoDB stream of the native engine. An item's changes always go to the shard its
@@ -5258,7 +5266,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean backendKeepAlive();
 
-        /** Default idle-pool timeout in seconds; zero disables expiry. Target Keep-Alive may override it. */
+        /**
+         * Default idle-pool timeout in seconds, for HTTP/1.x and HTTP/2 connections; zero disables expiry. An HTTP/1.x
+         * target's Keep-Alive may override it.
+         */
         @WithDefault("60")
         int backendKeepAliveTimeoutSeconds();
 

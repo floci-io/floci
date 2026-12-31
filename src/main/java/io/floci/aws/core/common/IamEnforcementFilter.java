@@ -470,7 +470,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // A request two operations' routes take alike, as one naming two of S3's sub-resources, runs as whichever its
         // handler picks, so it is refused rather than checked as one of them.
         if (!isRpcCall(ctx) && IamActionRegistry.ambiguousRoute(credentialScope, ctx)) {
-            LOG.infov("IAM enforcement DENY: akid={0} action={1}, a request two operations' routes take alike",
+            LOG.infov("IAM enforcement DENY: akid={0} action={1}, a request two operations'' routes take alike",
                     loggable(akid), action);
             ctx.abortWith(accessDeniedForRequest(action, credentialScope, ctx));
             return;
@@ -1463,8 +1463,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 // that hold the same keys are checked once, as are those taking the same resource.
                 Function<String, List<Object>> made = type -> launch.made().getOrDefault(type, List.of());
                 if (!checked.add(List.of(launch.action(), resource, launch.used().contains(resource)
-                        ? conditionContextResolver.withMade(credentialScope, action, resource, region, accountId,
-                                made, List.of(context))
+                        ? conditionContextResolver.withMade(action, resource, region, accountId, made,
+                                List.of(context))
                         : List.of(context)))) {
                     continue;
                 }
@@ -1925,20 +1925,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 }
             }
             // Each resource of its type the request makes is checked on the keys it will hold (a launch's volumes).
+            Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
             resourceContexts = made == null
-                    ? conditionContextResolver.withMadeResources(credentialScope, operationAction, resource, region,
-                            accountId, IamConditionContextResolver.formParameters(ctx), resourceContexts)
-                    : conditionContextResolver.withMade(credentialScope, operationAction, resource, region,
-                            accountId, made, resourceContexts);
+                    ? conditionContextResolver.withMadeResources(operationAction, resource, region, accountId, form,
+                            resourceContexts)
+                    : conditionContextResolver.withMade(operationAction, resource, region, accountId, made,
+                            resourceContexts);
             for (Map<String, List<String>> targetContext : resourceContexts) {
                 // A key the Service Reference lists on other resource types alone is in none of this one's checks.
                 Map<String, List<String>> taggedContext = IamConditionContextResolver.withoutKeysOfOtherTypes(
                         targetContext, action, resource);
-                if ("ec2".equals(credentialScope) && !target && AwsArnUtils.isArn(resource)) {
-                    taggedContext = conditionContextResolver.withEc2ResourceContext(credentialScope, operationAction,
-                            resource, region, accountId, IamConditionContextResolver.formParameters(ctx),
-                            taggedContext);
-                }
+                taggedContext = conditionContextResolver.withMadeResourceKeys(operationAction, resource, region,
+                        accountId, form, taggedContext);
                 if (RequestResources.takesParameters(operationAction) && AwsArnUtils.isArn(resource)) {
                     taggedContext = conditionContextResolver.withInheritedKeys(operationAction, resource, ctx, region,
                             accountId, taggedContext);
@@ -2467,25 +2465,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * policies' refusal returned rather than thrown, for a handler that answers a refused entry in that entry and goes
      * on with the others: a Resource Groups Tagging API write checks the tagging permission of the service owning each
      * resource it names so, with the tags it writes as {@code aws:RequestTag/<key>} and {@code aws:TagKeys}. The
-     * resource's keys are read as a request naming it directly reads them: an EC2 resource's own keys
-     * ({@link IamConditionContextResolver#withEc2EntryContext}, a network interface's {@code ec2:Vpc}), then its
-     * tags as {@code aws:ResourceTag/<key>}, of which the policies have to allow the action with each set the resource
-     * may have, the owning service's and those the Resource Groups Tagging API's store keeps
-     * ({@link IamConditionContextResolver#withTaggingApiResourceContext}). The caller is the one this filter authorized
-     * the request for, looked up by the credential {@code authorizationHeader} names and never verified a second time.
+     * resource's keys are read as a request naming it directly reads them: its record's (a network interface's
+     * {@code ec2:Vpc}) and its tags as {@code aws:ResourceTag/<key>}, of which the policies have to allow the action
+     * with each set the resource may have, the owning service's and those the Resource Groups Tagging API's store
+     * keeps ({@link IamConditionContextResolver#withTaggingApiResourceContext}). The caller is the one this filter
+     * authorized the request for, looked up by the credential {@code authorizationHeader} names and never verified a
+     * second time.
      * An account's root key is decided as its account's root: its identity allows every action, and the resource's own
      * policy and the service control policies still refuse it by an explicit Deny. Empty when the policies allow the
      * action or nothing is checked ({@link #checksCaller}). A key that can no longer be used is thrown.
      */
     public Optional<CallerRefusal> entryRefusal(String authorizationHeader, String action, String resource,
                                                 Map<String, List<String>> requestConditions) {
-        // An EC2 resource's own keys first, as a CreateTags or DeleteTags request naming it reads them (a network
-        // interface's ec2:Vpc), then its tags.
         String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
-        Map<String, List<String>> ec2Keys = conditionContextResolver.withEc2EntryContext(action, resource, region,
-                requestContext.getAccountId(), requestConditions == null ? Map.of() : requestConditions);
-        for (Map<String, List<String>> conditions : conditionContextResolver.withTaggingApiResourceContext(ec2Keys,
-                action, resource, region, requestContext.getAccountId())) {
+        for (Map<String, List<String>> conditions : conditionContextResolver.withTaggingApiResourceContext(
+                requestConditions == null ? Map.of() : requestConditions, action, resource, region,
+                requestContext.getAccountId())) {
             Optional<CallerRefusal> refused = additionalResourceRefusal(authorizationHeader, action, resource, null,
                     null, null, conditions, requestConnection(), null);
             if (refused.isPresent()) {

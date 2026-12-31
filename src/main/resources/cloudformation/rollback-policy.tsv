@@ -126,6 +126,9 @@ AWS::EC2::SubnetRouteTableAssociation	own
 AWS::EC2::VPC	own
 AWS::EC2::VPCEndpoint	none:no property is updated in place
 AWS::EC2::VPCGatewayAttachment	none:no property is updated in place
+AWS::ECR::PullTimeUpdateExclusion	none:no property is updated in place
+AWS::ECR::RegistryScanningConfiguration	own
+AWS::ECR::ReplicationConfiguration	own
 AWS::ECR::Repository	own
 AWS::ECS::CapacityProvider	unchecked:replaying the previous properties is not checked yet
 AWS::ECS::Cluster	own

@@ -239,6 +239,16 @@ public final class RecordingDynamoDbBackend implements DynamoDbItemAccess, Dynam
     }
 
     @Override
+    public TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled) {
+        return record("setDisassociationProtection", scope);
+    }
+
+    @Override
+    public TableDefinition disassociateReplica(Scope scope, String tableName) {
+        return record("disassociateReplica", scope);
+    }
+
+    @Override
     public List<ExplorerResource> resources(String accountId) {
         invocations.add(new Invocation("resources", accountId, null));
         return List.of(RESOURCE);

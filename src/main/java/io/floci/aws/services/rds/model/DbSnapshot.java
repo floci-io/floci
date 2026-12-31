@@ -32,6 +32,7 @@ public class DbSnapshot {
     private String dbiResourceId;
     private String dbName;
     private String dbInstanceClass;
+    private Integer iops;
     private String optionGroupName;
     private Boolean storageEncrypted;
     private String kmsKeyId;
@@ -135,6 +136,10 @@ public class DbSnapshot {
     
     public String getDbInstanceClass() { return dbInstanceClass; }
     public void setDbInstanceClass(String dbInstanceClass) { this.dbInstanceClass = dbInstanceClass; }
+
+    /** The Provisioned IOPS of the DB instance when the snapshot was taken; null for an instance without them. */
+    public Integer getIops() { return iops; }
+    public void setIops(Integer iops) { this.iops = iops; }
 
     public String getOptionGroupName() { return optionGroupName; }
     public void setOptionGroupName(String optionGroupName) { this.optionGroupName = optionGroupName; }

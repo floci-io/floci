@@ -5,7 +5,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.services.cognito.model.CognitoGroup;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
@@ -18,11 +17,8 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -36,7 +32,6 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
@@ -538,11 +533,11 @@ final class CognitoAuthFlowHandler {
             return handleSelectChallenge(pool, client, session, responses, clientMetadata);
         }
         if ("PASSWORD".equals(challengeName)) {
-            rejectSimulatedUser(consumeUserAuthSession(pool, client, session, "PASSWORD"));
+            answerUserAuthSession(pool, client, session, "PASSWORD", responses);
             return authenticateWithPassword(pool, client, responses, clientMetadata, false);
         }
         if ("PASSWORD_SRP".equals(challengeName)) {
-            rejectSimulatedUser(consumeUserAuthSession(pool, client, session, "PASSWORD_SRP"));
+            answerUserAuthSession(pool, client, session, "PASSWORD_SRP", responses);
             return handleUserSrpAuth(pool, client, responses, clientMetadata, false);
         }
         if ("SMS_MFA".equals(challengeName)) {
@@ -557,7 +552,7 @@ final class CognitoAuthFlowHandler {
             return handleSelectMfaType(pool, client, session, responses, clientMetadata, false);
         }
         if ("EMAIL_OTP".equals(challengeName) || "SMS_OTP".equals(challengeName)) {
-            rejectSimulatedUser(consumeUserAuthSession(pool, client, session, challengeName));
+            answerUserAuthSession(pool, client, session, challengeName, responses);
             return handleOtpChallengeResponse(pool, client, challengeName, responses, clientMetadata);
         }
         if ("WEB_AUTHN".equals(challengeName)) {
@@ -839,6 +834,7 @@ final class CognitoAuthFlowHandler {
                                                     Map<String, String> params, Map<String, String> clientMetadata) {
         String refreshToken = params.get("REFRESH_TOKEN");
         if (refreshToken == null) throw new AwsException("InvalidParameterException", "REFRESH_TOKEN is required", 400);
+        ClientSecrets.checkHashSent(client, params.get("SECRET_HASH"));
         String[] parts = service.parseRefreshToken(refreshToken);
         if (parts == null) {
             throw new AwsException("NotAuthorizedException", CognitoErrors.INVALID_REFRESH_TOKEN, 400);
@@ -851,9 +847,11 @@ final class CognitoAuthFlowHandler {
             throw new AwsException("NotAuthorizedException", CognitoErrors.INVALID_REFRESH_TOKEN, 400);
         }
         CognitoService.requireRefreshTokenOfClient(client, parts);
+        String username = parts[1];
+        // The request names no user, so the hash is over a name from the user's tokens.
+        validateSecretHash(client, params, service.refreshHashName(pool, username));
         List<String> scopes = CognitoService.refreshTokenScopes(parts);
         CognitoService.requireScopesStillAllowed(client, scopes);
-        String username = parts[1];
         long iat;
         try {
             iat = parts.length > 3 && !parts[3].isEmpty() ? Long.parseLong(parts[3]) : 0L;
@@ -933,26 +931,7 @@ final class CognitoAuthFlowHandler {
     }
 
     private void validateSecretHash(UserPoolClient client, Map<String, String> params, String username) {
-        String secret = client.getClientSecret();
-        if (secret == null || secret.isBlank()) return;
-        String provided = params.get("SECRET_HASH");
-        if (provided == null || provided.isBlank()) {
-            throw new AwsException("InvalidParameterException",
-                    "Client " + client.getClientId() + " has a secret; SECRET_HASH is required", 400);
-        }
-        String expected;
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] sig = mac.doFinal((username + client.getClientId()).getBytes(StandardCharsets.UTF_8));
-            expected = Base64.getEncoder().encodeToString(sig);
-        } catch (Exception e) {
-            throw new AwsException("InternalErrorException", "SECRET_HASH computation failed", 500);
-        }
-        if (!MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
-                provided.getBytes(StandardCharsets.UTF_8))) {
-            throw new AwsException("NotAuthorizedException", "SECRET_HASH does not match", 400);
-        }
+        ClientSecrets.requireHash(client, params.get("SECRET_HASH"), username);
     }
 
     private String resolveToCanonicalUsername(UserPool pool, String username) {
@@ -1321,13 +1300,12 @@ final class CognitoAuthFlowHandler {
     private Map<String, Object> handleSelectChallenge(UserPool pool, UserPoolClient client, String session,
                                                         Map<String, String> responses,
                                                         Map<String, String> clientMetadata) {
-        rejectSimulatedUser(consumeUserAuthSession(pool, client, session, "SELECT_CHALLENGE"));
+        answerUserAuthSession(pool, client, session, "SELECT_CHALLENGE", responses);
         String username = responses.get("USERNAME");
         String answer = responses.get("ANSWER");
         if (username == null || answer == null) {
             throw new AwsException("InvalidParameterException", "USERNAME and ANSWER are required", 400);
         }
-        validateSecretHash(client, responses, username);
         CognitoUser user = service.adminGetUser(pool.getId(), username);
         List<String> available = signInChallenges(pool, user);
         return startUserAuthChallenge(pool, client, user, answer, available, false, responses, clientMetadata);
@@ -1417,14 +1395,12 @@ final class CognitoAuthFlowHandler {
     private Map<String, Object> handleWebAuthnChallengeResponse(UserPool pool, UserPoolClient client, String session,
                                                                 Map<String, String> responses,
                                                                 Map<String, String> clientMetadata) {
-        UserAuthSession state = consumeUserAuthSession(pool, client, session, "WEB_AUTHN");
-        rejectSimulatedUser(state);
+        UserAuthSession state = answerUserAuthSession(pool, client, session, "WEB_AUTHN", responses);
         String username = responses.get("USERNAME");
         String credential = responses.get("CREDENTIAL");
         if (username == null || credential == null) {
             throw new AwsException("InvalidParameterException", "USERNAME and CREDENTIAL are required", 400);
         }
-        validateSecretHash(client, responses, username);
         CognitoUser user = service.adminGetUser(pool.getId(), username);
         if (!user.getUsername().equals(state.username())) {
             throw new AwsException("NotAuthorizedException", "Session does not match user", 400);
@@ -1465,7 +1441,6 @@ final class CognitoAuthFlowHandler {
         if (username == null || code == null) {
             throw new AwsException("InvalidParameterException", "USERNAME and " + codeParam + " are required", 400);
         }
-        validateSecretHash(client, responses, username);
         CognitoUser user = service.adminGetUser(pool.getId(), username);
         requirePasswordlessEligible(user);
         String destination = service.consumeSignInOtp(pool.getId(), user.getUsername(),
@@ -1557,8 +1532,8 @@ final class CognitoAuthFlowHandler {
     }
 
     /**
-     * As {@link #consumeUserAuthSession}, but leaves the session in place, for a caller that removes it only
-     * once its answer is right.
+     * As {@link #consumeUserAuthSession}, but leaves the session in place, for a caller that takes it only
+     * once the answer's hash or the answer itself is right.
      */
     private UserAuthSession findUserAuthSession(UserPool pool, UserPoolClient client, String session,
                                                 String expectedChallenge) {
@@ -1586,10 +1561,22 @@ final class CognitoAuthFlowHandler {
         return state;
     }
 
-    private void rejectSimulatedUser(UserAuthSession session) {
-        if (!session.userExists()) {
+    /**
+     * Takes the session {@code responses} answer, once they prove the client's secret: an answer refused for its
+     * {@code SECRET_HASH} leaves the session for another one, whether its user exists or not.
+     */
+    private UserAuthSession answerUserAuthSession(UserPool pool, UserPoolClient client, String session,
+                                                  String challengeName, Map<String, String> responses) {
+        findUserAuthSession(pool, client, session, challengeName);
+        String username = responses.get("USERNAME");
+        if (username != null) {
+            validateSecretHash(client, responses, username);
+        }
+        UserAuthSession state = consumeUserAuthSession(pool, client, session, challengeName);
+        if (!state.userExists()) {
             throw CognitoErrors.incorrectCredentials();
         }
+        return state;
     }
 
     /**
@@ -1784,6 +1771,7 @@ final class CognitoAuthFlowHandler {
                                                   Map<String, String> clientMetadata) {
         String username = authParameters.get("USERNAME");
         if (username == null) throw new AwsException("InvalidParameterException", "USERNAME is required", 400);
+        validateSecretHash(client, authParameters, username);
 
         CognitoUser user = service.adminGetUser(pool.getId(), username);
         firePreAuthentication(pool, client, user, null, clientMetadata, false);
@@ -1797,7 +1785,6 @@ final class CognitoAuthFlowHandler {
         state.clientMetadata = clientMetadata == null ? Map.of() : clientMetadata;
         boolean srpAuth = "SRP_A".equals(authParameters.get("CHALLENGE_NAME"));
         if (srpAuth) {
-            validateSecretHash(client, authParameters, username);
             validateSrpPublicValue(authParameters.get("SRP_A"));
             requireSignInEligible(user);
             if (user.getSrpVerifier() == null) {
@@ -2506,17 +2493,10 @@ final class CognitoAuthFlowHandler {
         Map<String, Object> claimsToAddOrOverride = asStringObjectMap(details.get("claimsToAddOrOverride"));
         List<String> claimsToSuppress = asStringList(details.get("claimsToSuppress"));
 
-        List<String> groupsToOverride = null;
-        List<String> iamRolesToOverride = null;
-        String preferredRole = null;
-        if (details.get("groupOverrideDetails") instanceof Map<?, ?> g) {
-            groupsToOverride = asStringList(g.get("groupsToOverride"));
-            iamRolesToOverride = asStringList(g.get("iamRolesToOverride"));
-            if (g.get("preferredRole") instanceof String pr) preferredRole = pr;
-        }
+        CognitoService.GroupClaims groups = groupOverride(details);
 
         if (claimsToAddOrOverride == null && claimsToSuppress == null
-                && groupsToOverride == null && iamRolesToOverride == null && preferredRole == null) {
+                && groups == null) {
             return null;
         }
         // V1 applies the same claims map to both id and access tokens.
@@ -2524,7 +2504,7 @@ final class CognitoAuthFlowHandler {
                 claimsToAddOrOverride, claimsToSuppress,
                 claimsToAddOrOverride, claimsToSuppress,
                 null, null,
-                groupsToOverride, iamRolesToOverride, preferredRole);
+                groups);
     }
 
     private static CognitoService.ClaimsOverride parseV2Override(Map<?, ?> details) {
@@ -2546,24 +2526,39 @@ final class CognitoAuthFlowHandler {
             scopesToSuppress = asStringList(at.get("scopesToSuppress"));
         }
 
-        List<String> groupsToOverride = null;
-        List<String> iamRolesToOverride = null;
-        String preferredRole = null;
-        if (details.get("groupOverrideDetails") instanceof Map<?, ?> g) {
-            groupsToOverride = asStringList(g.get("groupsToOverride"));
-            iamRolesToOverride = asStringList(g.get("iamRolesToOverride"));
-            if (g.get("preferredRole") instanceof String pr) preferredRole = pr;
-        }
+        CognitoService.GroupClaims groups = groupOverride(details);
 
         if (idAdd == null && idSuppress == null && accessAdd == null && accessSuppress == null
                 && scopesToAdd == null && scopesToSuppress == null
-                && groupsToOverride == null && iamRolesToOverride == null && preferredRole == null) {
+                && groups == null) {
             return null;
         }
         return new CognitoService.ClaimsOverride(
                 idAdd, idSuppress, accessAdd, accessSuppress,
                 scopesToAdd, scopesToSuppress,
-                groupsToOverride, iamRolesToOverride, preferredRole);
+                groups);
+    }
+
+    /**
+     * The group configuration a trigger answers with, which replaces the user's whole one: what it leaves out is in
+     * neither token. Null where it answers with none, which keeps the user's.
+     */
+    private static CognitoService.GroupClaims groupOverride(Map<?, ?> details) {
+        if (!(details.get("groupOverrideDetails") instanceof Map<?, ?> override)) {
+            return null;
+        }
+        Object preferredRole = override.get("preferredRole");
+        Object groupNames = override.get("groupsToOverride");
+        Object roleArns = override.get("iamRolesToOverride");
+        if ((preferredRole != null && !(preferredRole instanceof String))
+                || (groupNames != null && !(groupNames instanceof List))
+                || (roleArns != null && !(roleArns instanceof List))) {
+            throw new AwsException("InvalidLambdaResponseException", "Unrecognizable lambda output", 400);
+        }
+        List<String> groups = asStringList(groupNames);
+        List<String> roles = asStringList(roleArns);
+        return new CognitoService.GroupClaims(groups == null ? List.of() : groups, roles == null ? List.of() : roles,
+                (String) preferredRole);
     }
 
     private static Map<String, Object> asStringObjectMap(Object o) {
@@ -2585,34 +2580,12 @@ final class CognitoAuthFlowHandler {
      * IAM roles of those groups, and the preferred role Cognito would put in the token.
      */
     private Map<String, Object> buildGroupConfiguration(UserPool pool, CognitoUser user) {
-        List<String> names = user.getGroupNames() == null ? List.of() : new ArrayList<>(user.getGroupNames());
-        // One read of the pool's groups; a membership whose group is gone carries no role.
-        List<CognitoGroup> groups = names.isEmpty() ? List.of() : service.listGroups(pool.getId()).stream()
-                .filter(group -> names.contains(group.getGroupName())).toList();
+        CognitoService.GroupClaims groups = service.groupClaims(pool, user);
         Map<String, Object> cfg = new HashMap<>();
-        cfg.put("groupsToOverride", names);
-        cfg.put("iamRolesToOverride", groups.stream().map(CognitoGroup::getRoleArn)
-                .filter(role -> role != null && !role.isBlank()).distinct().toList());
-        cfg.put("preferredRole", preferredRole(groups));
+        cfg.put("groupsToOverride", groups.groups());
+        cfg.put("iamRolesToOverride", groups.roles());
+        cfg.put("preferredRole", groups.preferredRole());
         return cfg;
-    }
-
-    /**
-     * The role of the group with the lowest Precedence among the groups that have a role; a group
-     * without a Precedence ranks after every group with one. When the groups tied at that rank
-     * name different roles, AWS sets no preferred role.
-     */
-    static String preferredRole(List<CognitoGroup> groups) {
-        List<CognitoGroup> withRole = groups.stream()
-                .filter(group -> group.getRoleArn() != null && !group.getRoleArn().isBlank()).toList();
-        if (withRole.isEmpty()) {
-            return null;
-        }
-        Integer best = withRole.stream().map(CognitoGroup::getPrecedence).filter(Objects::nonNull)
-                .min(Integer::compare).orElse(null);
-        List<String> roles = withRole.stream().filter(group -> Objects.equals(group.getPrecedence(), best))
-                .map(CognitoGroup::getRoleArn).distinct().toList();
-        return roles.size() == 1 ? roles.get(0) : null;
     }
 
     private CognitoUser tryUserMigration(UserPool pool, UserPoolClient client, String username, String password,

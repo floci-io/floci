@@ -272,9 +272,9 @@ podAnnotations: {}
 podLabels: {}
 # -- PriorityClass of the pod.
 priorityClassName: ""
-# -- Node selector.
+# -- Node selector of Floci, the `helm test` pods and the uninstall cleanup hook.
 nodeSelector: {}
-# -- Tolerations.
+# -- Tolerations of Floci, the `helm test` pods and the uninstall cleanup hook.
 tolerations: []
 # -- Affinity rules.
 affinity: {}

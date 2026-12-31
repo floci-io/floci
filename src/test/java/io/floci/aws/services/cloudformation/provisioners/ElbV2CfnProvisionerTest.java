@@ -293,9 +293,29 @@ class ElbV2CfnProvisionerTest {
 
         assertEquals(TG_ARN, tgResource.getPhysicalId());
         assertEquals(Set.of("TargetGroupArn", "TargetGroupName", "TargetGroupFullName", "LoadBalancerArns",
-                DECLARED_TARGETS), tgResource.getAttributes().keySet());
+                DECLARED_TARGETS, ElbV2CfnProvisioner.TAG_KEYS_ATTR), tgResource.getAttributes().keySet());
         assertEquals("targetgroup/web-tg/73e2d6bc24d8a067", tgResource.getAttributes().get("TargetGroupFullName"));
-        assertEquals(LB_ARN, tgResource.getAttributes().get("LoadBalancerArns"));
+        assertEquals(mapper.valueToTree(List.of(LB_ARN)), loadBalancerArns(tgResource));
+    }
+
+    @Test
+    void targetGroupLoadBalancerArnsResolveToAList() {
+        TargetGroup tg = targetGroup("web-tg");
+        when(elb.createTargetGroup(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(tg);
+        ObjectNode props = mapper.createObjectNode().put("Name", "web-tg");
+
+        provisioner.provision(tgResource, props, ctx());
+        assertEquals(mapper.createArrayNode(), loadBalancerArns(tgResource));
+
+        tg.setLoadBalancerArns(List.of(LB_ARN, LB_ARN + "-2"));
+        provisioner.provision(tgResource, props, ctx());
+        assertEquals(mapper.valueToTree(List.of(LB_ARN, LB_ARN + "-2")), loadBalancerArns(tgResource));
+    }
+
+    private JsonNode loadBalancerArns(StackResource group) {
+        return provisioner.attributeValue(group.getResourceType(), "LoadBalancerArns",
+                group.getAttributes().get("LoadBalancerArns"));
     }
 
     @Test
@@ -806,17 +826,19 @@ class ElbV2CfnProvisionerTest {
     }
 
     @Test
-    void aCreateThatFindsTheNameTakenLeavesThatLoadBalancerOnItsSubnets() {
+    void aCreateThatFindsTheNameTakenLeavesThatLoadBalancerOnItsSubnetsAndTags() {
         when(elb.createLoadBalancer(eq(REGION), eq("web"), isNull(), isNull(), isNull(), anyList(), anyList(), any()))
                 .thenThrow(new AwsException("DuplicateLoadBalancerName", "exists", 400));
         when(elb.describeLoadBalancers(REGION, null, List.of("web"), null, null))
                 .thenReturn(List.of(loadBalancerOn("web", "subnet-1", "subnet-2")));
         ObjectNode props = mapper.createObjectNode().put("Name", "web");
         props.putArray("Subnets").add("subnet-3").add("subnet-4");
+        props.putArray("Tags").addObject().put("Key", "team").put("Value", "a");
 
         provisioner.provision(resource("AWS::ElasticLoadBalancingV2::LoadBalancer", "Alb"), props, ctx());
 
         verify(elb, never()).setSubnets(anyString(), anyString(), anyList());
+        verify(elb, never()).addTags(anyList(), any());
     }
 
     @Test
@@ -1391,6 +1413,23 @@ class ElbV2CfnProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(restored));
         verifyHealthRestored(2);
         assertFalse(restored.getAttributes().containsKey(HEALTH_SNAPSHOT));
+    }
+
+    @Test
+    void failedAttributeUndoStillRestoresTheTagsAndRetainsTheAttributeRetry() {
+        tgResource.setPhysicalId(TG_ARN);
+        tgResource.getAttributes().put(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR,
+                "{\"stickiness.enabled\":\"false\"}");
+        tgResource.getAttributes().put(ElbV2CfnProvisioner.TAGS_UPDATE_SNAPSHOT_ATTR,
+                "{\"touched\":[\"team\"],\"tags\":{\"team\":\"a\"},\"tagKeys\":null}");
+        doThrow(internalFailure()).when(elb).modifyTargetGroupAttributes(REGION, TG_ARN,
+                Map.of("stickiness.enabled", "false"));
+
+        assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(tgResource));
+
+        verify(elb).addTags(List.of(TG_ARN), Map.of("team", "a"));
+        assertFalse(tgResource.getAttributes().containsKey(ElbV2CfnProvisioner.TAGS_UPDATE_SNAPSHOT_ATTR));
+        assertTrue(tgResource.getAttributes().containsKey(ElbV2CfnProvisioner.ATTRIBUTES_UPDATE_SNAPSHOT_ATTR));
     }
 
     @Test

@@ -4,6 +4,7 @@ import io.floci.aws.testing.GzipFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.arc.ClientProxy;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -21,6 +22,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.stream.Collectors;
 
@@ -213,12 +215,13 @@ class DynamoDbBulkOperationIntegrationTest {
         List<String> errors = gzippedLines(root + "-0/output/errors/output-00000.json.gz");
         assertEquals(3, errors.size());
         assertTrue(errors.get(0).contains("\"itemIndex\":0") && errors.get(0).contains("\"newImage\""), errors.get(0));
-        assertTrue(errors.get(1).contains("\"itemIndex\":2") && !errors.get(1).contains("newImage"), errors.get(1));
+        assertTrue(errors.get(1).contains("Invalid JSON") && !errors.get(1).contains("newImage"), errors.get(1));
+        assertFalse(errors.get(1).contains("itemIndex"), errors.get(1));
         assertTrue(errors.get(2).contains("errors/b.json") && errors.get(2).contains("Unknown"), errors.get(2));
 
         List<String> manifest = lines(getObject(root + "/manifest-files.json"));
         assertTrue(manifest.get(0).contains("\"fileProcessingStatus\":\"PARTIALLY_PROCESSED\""), manifest.get(0));
-        // The malformed third line is reported at its index but is not in the processed range.
+        // The malformed third line is not in the processed range.
         assertTrue(manifest.get(0).contains("\"processedRanges\":[[0,1]]"), manifest.get(0));
         assertTrue(manifest.get(2).contains("\"fileProcessingStatus\":\"FULLY_PROCESSED\""), manifest.get(2));
     }
@@ -488,6 +491,62 @@ class DynamoDbBulkOperationIntegrationTest {
     }
 
     @Test
+    void aRecordPutItemCannotReadStopsItsObject() throws IOException {
+        createTable("BulkUnreadable");
+        List<String> members = List.of(
+                "\"Item\":{\"pk\":{\"S\":\"a\"},\"b\":{\"S\":5}}",
+                "\"Item\":{\"pk\":{\"S\":\"a\"},\"b\":{\"BOOL\":\"x\"}}",
+                "\"Item\":{\"pk\":{\"S\":\"a\"},\"b\":{\"B\":\"*\"}}",
+                "\"Item\":{\"pk\":{\"S\":\"a\"},\"b\":\"text\"}",
+                "\"Item\":{\"pk\":{\"S\":\"a\"}},\"ExpressionAttributeValues\":{\":v\":{\"SS\":\"x\"}}");
+        for (int i = 0; i < members.size(); i++) {
+            putObject("unreadable/" + i + ".json", """
+                    {"Item":{"pk":{"S":"before-%d"}}}
+                    {%s}
+                    {"Item":{"pk":{"S":"after-%d"}}}
+                    """.formatted(i, members.get(i), i));
+        }
+
+        String arn = start(startRequest("BulkUnreadable", "unreadable/", "NONE", "[\"ERROR\"]", "unreadable-out"));
+        assertEquals("COMPLETED_WITH_ERRORS", pollUntilDone(arn));
+        ddb("Scan", "{\"TableName\": \"BulkUnreadable\"}")
+            .body("Items.pk.S", containsInAnyOrder("before-0", "before-1", "before-2", "before-3", "before-4"));
+
+        String root = "unreadable-out/AWSDynamoDB/BulkOperation/" + ACCOUNT + ":" + operationId(arn);
+        List<String> errors = gzippedLines(root + "-0/output/errors/output-00000.json.gz");
+        assertEquals(members.size(), errors.size());
+        for (int i = 0; i < members.size(); i++) {
+            String refusal = ddb("PutItem", "{\"TableName\":\"BulkUnreadable\"," + members.get(i) + "}")
+                    .statusCode(400).body("__type", endsWith("SerializationException")).extract().path("message");
+            JsonPath error = JsonPath.from(errors.get(i));
+            assertEquals(List.of("Invalid record: " + refusal), error.getList("errorMessages"));
+            assertEquals(Set.of("inputSourceArn"), error.getMap("itemLocation").keySet());
+        }
+        for (String line : lines(getObject(root + "/manifest-files.json"))) {
+            assertTrue(line.contains("\"PARTIALLY_PROCESSED\",\"processedRanges\":[[0,0]]"), line);
+        }
+    }
+
+    @Test
+    void anObjectNotReadToItsEndFailsTheOperationAfterTheOthers() {
+        createTable("BulkUnread");
+        putObject("unread/a.json", "not json\n" + "{\"Item\":{\"pk\":{\"S\":\"unread\"}}}\n".repeat(1000));
+        putObject("unread/b.json", "{\"Item\":{\"pk\":{\"S\":\"other\"}}}\n");
+
+        String arn = start(startRequest("BulkUnread", "unread/", "NONE", "[\"ERROR\"]", "unread-out"));
+        assertEquals("FAILED", pollUntilDone(arn));
+        describe(arn).then()
+            .body("BulkOperationDescription.FailureCode", equalTo("ValidationException"))
+            .body("BulkOperationDescription.FailedItemCount", equalTo(1));
+        ddb("Scan", "{\"TableName\": \"BulkUnread\"}").body("Items.pk.S", contains("other"));
+
+        List<String> manifest = lines(getObject("unread-out/AWSDynamoDB/BulkOperation/" + ACCOUNT + ":"
+                + operationId(arn) + "/manifest-files.json"));
+        assertTrue(manifest.get(0).contains("\"PARTIALLY_PROCESSED\",\"processedRanges\":[]"), manifest.get(0));
+        assertTrue(manifest.get(1).contains("\"FULLY_PROCESSED\""), manifest.get(1));
+    }
+
+    @Test
     void aTableDeletedAndCreatedAgainIsNotWritten() {
         holdWorkers();
         createTable("BulkRecreated");
@@ -564,7 +623,7 @@ class DynamoDbBulkOperationIntegrationTest {
 
         String arn = start(startRequest("BulkSseC", "ssec/", "NONE", "[\"ERROR\"]", "ssec-out")
                 .replaceFirst(INPUT_BUCKET, bucket));
-        assertEquals("COMPLETED_WITH_ERRORS", pollUntilDone(arn));
+        assertEquals("FAILED", pollUntilDone(arn));
         ddb("GetItem", "{\"TableName\": \"BulkSseC\", \"Key\": {\"pk\": {\"S\": \"secret\"}}}")
             .statusCode(200).body("$", not(hasKey("Item")));
         String root = "ssec-out/AWSDynamoDB/BulkOperation/" + ACCOUNT + ":" + operationId(arn);
@@ -595,7 +654,7 @@ class DynamoDbBulkOperationIntegrationTest {
         assertTrue(manifest.contains("\"processedRanges\":[[0,2]]"), manifest);
         List<String> errors = gzippedLines(root + "-0/output/errors/output-00000.json.gz");
         assertEquals(1, errors.size());
-        assertTrue(errors.get(0).contains("\"itemIndex\":3") && errors.get(0).contains("UTF-8"), errors.get(0));
+        assertTrue(!errors.get(0).contains("itemIndex") && errors.get(0).contains("UTF-8"), errors.get(0));
     }
 
     private DynamoDbBulkOperationService unwrapped() {

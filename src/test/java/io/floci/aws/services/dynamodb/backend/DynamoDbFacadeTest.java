@@ -188,6 +188,7 @@ class DynamoDbFacadeTest {
             return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(engine.resolvePropertyShape(any())).thenAnswer(invocation -> invocation.getArgument(0));
         return new ProvisionContext(engine, region, accountId, "stack");
     }
 

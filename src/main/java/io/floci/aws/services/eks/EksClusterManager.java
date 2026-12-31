@@ -347,6 +347,12 @@ public class EksClusterManager
      * executed in it. A restart during the poller's finalize has a new number, so finalizing the earlier one keeps it.
      */
     private final Map<String, Long> restartedNodes = new ConcurrentHashMap<>();
+    /**
+     * k3s containers that hand their pods Floci's embedded DNS, decided as each is started (with the resolver file
+     * naming it) or adopted (started with it, and its node still resolving through the server's address), as the
+     * pod identity webhook's URL is: a container keeps what it was created with.
+     */
+    private final Set<String> podsResolvingThroughFloci = ConcurrentHashMap.newKeySet();
     private final AtomicLong nodeRestartNumbers = new AtomicLong();
     /**
      * Takes a node container's exit that Floci didn't cause. {@link EksService} handles it under the cluster's
@@ -1570,6 +1576,9 @@ public class EksClusterManager
                         RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, archiveRetryBackoffMillis);
             }
             info = lifecycleManager.startCreated(containerId, spec);
+            if (podResolvConf != null) {
+                podsResolvingThroughFloci.add(containerId);
+            }
         } catch (Exception e) {
             abandonGuestSetup(containerId, "its container could not be started");
             forgetContainerStart(containerId);
@@ -1743,6 +1752,13 @@ public class EksClusterManager
             acquireClusterVpcLease(cluster, resolveClusterAccountId(cluster), clusterRegion(cluster), false);
         }
         recordClusterNodeInstance(cluster, info.containerId());
+        // Before the webhook is registered, which the API server may call at once.
+        // Decided again at every adoption, a rolled-back replacement's included.
+        if (survivingPodsResolveThroughFloci(info.containerId())) {
+            podsResolvingThroughFloci.add(info.containerId());
+        } else {
+            podsResolvingThroughFloci.remove(info.containerId());
+        }
         // The manifest written at creation names the address and certificate Floci had then.
         registerPodIdentityWebhook(info.containerId(), cluster,
                 () -> survivingNodeResolvesThroughFloci(info.containerId()));
@@ -1826,6 +1842,8 @@ public class EksClusterManager
             }
             return false;
         }
+        // The replaced container is not the cluster's any more.
+        podsResolvingThroughFloci.remove(oldId);
         try {
             lifecycleManager.removeIfExistsStrict(backupName, true);
         } catch (RuntimeException cleanup) {
@@ -2133,6 +2151,7 @@ public class EksClusterManager
         // From the stop on, none of the routes programmed in it are known to be there, even if the delete fails.
         forgetContainerStart(containerId);
         lifecycleManager.stopAndRemoveStrict(containerId, logStream, 5, true);
+        podsResolvingThroughFloci.remove(containerId);
         releaseClusterVpcLease(cluster, resourceName);
         unregisterMetadataEndpoint(cluster);
         // Again once the node isn't the cluster's running one: a driver start that minted meanwhile is undone.
@@ -2997,6 +3016,20 @@ public class EksClusterManager
      */
     public boolean privateEndpointResolves() {
         return nodeDnsServerIp().isPresent();
+    }
+
+    /**
+     * Whether the cluster's pods resolve names through Floci's embedded DNS: its k3s container hands them the
+     * resolver file naming it ({@link #podResolvConf}), as decided when the container was started or adopted. A pod
+     * admission asks, so nothing is read here. A container not adopted yet after a restart, or one adopted while the
+     * server was not up, answers no, as the webhook's URL then names the Docker host.
+     */
+    public boolean podsResolveThroughFloci(Cluster cluster) {
+        String containerId = cluster == null ? null : cluster.getContainerId();
+        if (containerId == null) {
+            return false;
+        }
+        return podsResolvingThroughFloci.contains(containerId);
     }
 
     /**
@@ -4493,6 +4526,27 @@ public class EksClusterManager
         return resolves.orElse(false);
     }
 
+    /**
+     * Whether an adopted node's pods resolve through Floci's DNS server: k3s was started handing them the resolver
+     * file, which names the server's address the node was created with, and the node still resolves through it.
+     * A container that can't be read counts as not.
+     */
+    private boolean survivingPodsResolveThroughFloci(String containerId) {
+        if (!nodeResolvesThroughFloci(containerId).orElse(false)) {
+            return false;
+        }
+        try {
+            InspectContainerResponse inspect =
+                    lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec();
+            String[] cmd = inspect.getConfig() == null ? null : inspect.getConfig().getCmd();
+            return cmd != null && Arrays.asList(cmd).contains("--resolv-conf=" + POD_RESOLV_CONF_PATH);
+        } catch (Exception e) {
+            LOG.warnv("Could not read the command of k3s container {0}, so its pods are not given Floci''s hostname "
+                    + "as their endpoint: {1}", containerId, e.getMessage());
+            return false;
+        }
+    }
+
     /** Whether the node resolves through Floci's embedded DNS server; empty when its resolvers can't be read. */
     private Optional<Boolean> nodeResolvesThroughFloci(String containerId) {
         Optional<String> dnsServerIp = nodeDnsServerIp();
@@ -4796,7 +4850,7 @@ public class EksClusterManager
         forgetContainerStart(containerId);
         ContainerLiveness liveness = lifecycleManager.probeContainer(containerId);
         if (liveness == ContainerLiveness.UNKNOWN) {
-            LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}), and Docker can't say whether "
+            LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}), and Docker can''t say whether "
                     + "it runs again; it isn''t started", containerId, cluster.getName(), String.valueOf(exitCode));
             return;
         }
@@ -6095,7 +6149,8 @@ public class EksClusterManager
                     result.summary());
         } else {
             LOG.infov(refuses ? "EKS cluster {0}''s node runs no user pods: other nodes run them, or none do"
-                    : "EKS cluster {0}''s node runs user pods, standing in for nodes Floci doesn't run", cluster.getName());
+                    : "EKS cluster {0}''s node runs user pods, standing in for nodes Floci doesn''t run",
+                    cluster.getName());
         }
     }
 

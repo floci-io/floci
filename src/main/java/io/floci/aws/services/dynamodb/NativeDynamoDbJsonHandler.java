@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.ConsistencyChange;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.CreateTableRequest;
@@ -210,10 +211,8 @@ public class NativeDynamoDbJsonHandler {
             case "ListGlobalTables" -> handleListGlobalTables(request, region);
             case "DescribeGlobalTableSettings" -> handleDescribeGlobalTableSettings(request, region);
             case "UpdateGlobalTableSettings" -> handleUpdateGlobalTableSettings(request, region);
-            case "DescribeTableReplicaAutoScaling" ->
-                    Response.ok(replicaAutoScaling.describe(request, region)).build();
-            case "UpdateTableReplicaAutoScaling" ->
-                    Response.ok(replicaAutoScaling.update(request, region)).build();
+            case "DescribeTableReplicaAutoScaling" -> handleDescribeTableReplicaAutoScaling(request, region);
+            case "UpdateTableReplicaAutoScaling" -> handleUpdateTableReplicaAutoScaling(request, region);
             case "DescribeExport" -> handleDescribeExport(request, region);
             case "ListExports" -> handleListExports(request, region);
             case "ImportTable" -> handleImportTable(request, region);
@@ -522,6 +521,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleDeleteTable(JsonNode request, String region) {
+        requireMember(request, "TableName", "tableName");
         String tableName = JsonNodes.asText(request.path("TableName"));
         TableDefinition table = dynamoDbService.describeTable(tableName, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -617,8 +617,19 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleListGlobalTables(JsonNode request, String region) {
         String regionFilter = JsonNodes.asText(request.path("RegionName"), null);
+        Integer limit = limitInIntRange(request);
+        String exclusiveStart = JsonNodes.asText(request.path("ExclusiveStartGlobalTableName"), null);
+        List<String> violations = new ArrayList<>();
+        addLimitError(limit, violations);
+        if (exclusiveStart != null) {
+            addStartNameViolations(violations, "exclusiveStartGlobalTableName", exclusiveStart);
+        }
+        throwValidationErrors(violations);
+
+        PaginatedResult<TableDefinition> page =
+                dynamoDbService.listGlobalTables(regionFilter, limit, exclusiveStart, region);
         ArrayNode list = objectMapper.createArrayNode();
-        for (TableDefinition table : dynamoDbService.listGlobalTables(regionFilter, region)) {
+        for (TableDefinition table : page.items()) {
             ObjectNode entry = objectMapper.createObjectNode();
             entry.put("GlobalTableName", table.getTableName());
             entry.set("ReplicationGroup", replicaNodes(table, objectMapper.createArrayNode(), false));
@@ -626,6 +637,9 @@ public class NativeDynamoDbJsonHandler {
         }
         ObjectNode root = objectMapper.createObjectNode();
         root.set("GlobalTables", list);
+        if (page.nextToken() != null) {
+            root.put("LastEvaluatedGlobalTableName", page.nextToken());
+        }
         return Response.ok(root).build();
     }
 
@@ -675,6 +689,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleDescribeTable(JsonNode request, String region) {
+        requireMember(request, "TableName", "tableName");
         String tableName = JsonNodes.asText(request.path("TableName"));
         ObjectNode response = objectMapper.createObjectNode();
         // The windows' timers change the table under this lock, so the answer never mixes both sides of one.
@@ -697,13 +712,7 @@ public class NativeDynamoDbJsonHandler {
                     DynamoDbService.MAX_TABLE_NAMES_PER_PAGE));
         }
         if (exclusiveStart != null) {
-            addIfPresent(violations,
-                    SmithyValidationErrors.lengthOutOfRange("exclusiveStartTableName", exclusiveStart,
-                            DynamoDbTableNames.MIN_NAME_LENGTH, DynamoDbTableNames.MAX_NAME_LENGTH));
-            if (!DynamoDbTableNames.hasOnlyNameChars(exclusiveStart)) {
-                violations.add(SmithyValidationErrors.pattern("exclusiveStartTableName", exclusiveStart,
-                        "[a-zA-Z0-9_.-]+"));
-            }
+            addStartNameViolations(violations, "exclusiveStartTableName", exclusiveStart);
         }
         throwValidationErrors(violations);
 
@@ -717,6 +726,14 @@ public class NativeDynamoDbJsonHandler {
             response.put("LastEvaluatedTableName", result.lastEvaluatedTableName());
         }
         return Response.ok(response).build();
+    }
+
+    private static void addStartNameViolations(List<String> violations, String path, String name) {
+        addIfPresent(violations, SmithyValidationErrors.lengthOutOfRange(path, name,
+                DynamoDbTableNames.MIN_NAME_LENGTH, DynamoDbTableNames.MAX_NAME_LENGTH));
+        if (!DynamoDbTableNames.hasOnlyNameChars(name)) {
+            violations.add(SmithyValidationErrors.pattern(path, name, "[a-zA-Z0-9_.-]+"));
+        }
     }
 
     private static final Set<String> VALID_RETURN_CONSUMED_CAPACITY = Set.of("INDEXES", "TOTAL", "NONE");
@@ -3320,6 +3337,16 @@ public class NativeDynamoDbJsonHandler {
         return overrides;
     }
 
+    private Response handleDescribeTableReplicaAutoScaling(JsonNode request, String region) {
+        requireTableNameParameter(request, "TableName");
+        return Response.ok(replicaAutoScaling.describe(request, region)).build();
+    }
+
+    private Response handleUpdateTableReplicaAutoScaling(JsonNode request, String region) {
+        requireTableNameParameter(request, "TableName");
+        return Response.ok(replicaAutoScaling.update(request, region)).build();
+    }
+
     /** AWS names the member 'TableName' in this message even when the request calls it something else. */
     private static String requireTableNameParameter(JsonNode request, String member) {
         JsonNode node = request.path(member);
@@ -4169,33 +4196,25 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleEnableKinesisStreamingDestination(JsonNode request, String region) {
-        String tableName = JsonNodes.asText(request.path("TableName"));
-        String streamArn = JsonNodes.asText(request.path("StreamArn"));
-        JsonNode precisionNode = request.path("EnableKinesisStreamingConfiguration")
-                .path("ApproximateCreationDateTimePrecision");
-        String precision = precisionNode.isMissingNode() || precisionNode.isNull()
-                ? KinesisStreamingDestination.PRECISION_MILLISECOND : JsonNodes.asText(precisionNode);
-        validateKinesisPrecision(precision,
-                "enableKinesisStreamingConfiguration.approximateCreationDateTimePrecision");
+        KinesisDestinationInput input = kinesisDestinationInput(request, "EnableKinesisStreamingConfiguration");
+        String precision = input.precision() == null
+                ? KinesisStreamingDestination.PRECISION_MILLISECOND : input.precision();
 
-        return Response.ok(kinesisDestinationResponse(
-                tableService.enableKinesisStreamingDestination(tableName, streamArn, precision, region))).build();
+        return Response.ok(kinesisDestinationResponse(tableService.enableKinesisStreamingDestination(
+                input.tableName(), input.streamArn(), precision, region))).build();
     }
 
     private Response handleDisableKinesisStreamingDestination(JsonNode request, String region) {
-        String tableName = JsonNodes.asText(request.path("TableName"));
-        String streamArn = JsonNodes.asText(request.path("StreamArn"));
+        KinesisDestinationInput input = kinesisDestinationInput(request, "EnableKinesisStreamingConfiguration");
 
-        return Response.ok(kinesisDestinationResponse(
-                tableService.disableKinesisStreamingDestination(tableName, streamArn, region))).build();
+        return Response.ok(kinesisDestinationResponse(tableService.disableKinesisStreamingDestination(
+                input.tableName(), input.streamArn(), region))).build();
     }
 
     private Response handleUpdateKinesisStreamingDestination(JsonNode request, String region) {
-        String tableName = kinesisUpdateString(request, "TableName", "tableName", 1);
-        String streamArn = kinesisUpdateString(request, "StreamArn", "streamArn", 37);
-        String precision = kinesisUpdatePrecision(request);
+        KinesisDestinationInput input = kinesisDestinationInput(request, "UpdateKinesisStreamingConfiguration");
         KinesisDestination result = tableService.updateKinesisStreamingDestination(
-                tableName, streamArn, precision, region);
+                input.tableName(), input.streamArn(), input.precision(), region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("TableName", result.tableName());
         response.put("StreamArn", result.streamArn());
@@ -4205,34 +4224,22 @@ public class NativeDynamoDbJsonHandler {
         return Response.ok(response).build();
     }
 
-    private static String kinesisUpdatePrecision(JsonNode request) {
-        JsonNode precisionNode = request.path("UpdateKinesisStreamingConfiguration")
-                .path("ApproximateCreationDateTimePrecision");
-        String precision = precisionNode.isMissingNode() || precisionNode.isNull() ? null : JsonNodes.asText(precisionNode);
-        validateKinesisPrecision(precision,
-                "updateKinesisStreamingConfiguration.approximateCreationDateTimePrecision");
-        return precision;
-    }
+    private static final List<String> KINESIS_PRECISIONS = List.of(
+            KinesisStreamingDestination.PRECISION_MILLISECOND, KinesisStreamingDestination.PRECISION_MICROSECOND);
 
-    private static void validateKinesisPrecision(String precision, String member) {
-        if (precision != null && !KinesisStreamingDestination.PRECISION_MILLISECOND.equals(precision)
-                && !KinesisStreamingDestination.PRECISION_MICROSECOND.equals(precision)) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(precision, member,
-                    List.of(KinesisStreamingDestination.PRECISION_MILLISECOND,
-                            KinesisStreamingDestination.PRECISION_MICROSECOND)));
-        }
-    }
+    private record KinesisDestinationInput(String tableName, String streamArn, String precision) {}
 
-    private static String kinesisUpdateString(JsonNode request, String member, String path, int minimumLength) {
-        JsonNode value = request.path(member);
-        if (value.isMissingNode() || value.isNull()) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(path));
-        }
-        String violation = SmithyValidationErrors.lengthOutOfRange(path, JsonNodes.asText(value), minimumLength, 1024);
-        if (violation != null) {
-            throw SmithyValidationErrors.validationException(violation);
-        }
-        return JsonNodes.asText(value);
+    private static KinesisDestinationInput kinesisDestinationInput(JsonNode request, String configuration) {
+        String tableName = requireTableNameParameter(request, "TableName");
+        String streamArn = textOrNull(request, "StreamArn");
+        String precisionMember = "ApproximateCreationDateTimePrecision";
+        List<String> violations = new ArrayList<>();
+        addIfPresent(violations, streamArn == null ? SmithyValidationErrors.notNull("streamArn")
+                : SmithyValidationErrors.lengthOutOfRange("streamArn", streamArn, 37, 1024));
+        addIfPresent(violations, DynamoDbLegacyWriteEntries.enumError(request.path(configuration), precisionMember,
+                decapitalize(configuration) + "." + decapitalize(precisionMember), KINESIS_PRECISIONS));
+        throwValidationErrors(violations);
+        return new KinesisDestinationInput(tableName, streamArn, textOrNull(request.path(configuration), precisionMember));
     }
 
     /**
@@ -4251,7 +4258,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleDescribeKinesisStreamingDestination(JsonNode request, String region) {
-        String tableName = JsonNodes.asText(request.path("TableName"));
+        String tableName = requireTableNameParameter(request, "TableName");
         TableDefinition table = dynamoDbService.describeTable(tableName, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -5177,7 +5184,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // DynamoDB drops the fraction of Limit and holds it to the int range.
-    private static Integer partiQLLimit(JsonNode request) {
+    private static Integer limitInIntRange(JsonNode request) {
         JsonNode limit = request.get("Limit");
         return limit == null || limit.isNull() ? null : (int) JsonNodes.doubleValue(limit);
     }
@@ -5233,7 +5240,7 @@ public class NativeDynamoDbJsonHandler {
         List<String> validationErrors = new ArrayList<>();
         addPartiQLReturnValuesError(request, "returnValuesOnConditionCheckFailure", validationErrors);
         addLengthError(request, "NextToken", "nextToken", MAX_NEXT_TOKEN_LENGTH, validationErrors);
-        Integer limit = partiQLLimit(request);
+        Integer limit = limitInIntRange(request);
         addLimitError(limit, validationErrors);
         addStatementError(request, "statement", validationErrors);
         addReturnConsumedCapacityError(request, validationErrors);

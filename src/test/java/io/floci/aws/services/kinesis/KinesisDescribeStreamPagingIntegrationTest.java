@@ -1,6 +1,7 @@
 package io.floci.aws.services.kinesis;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.KinesisTestStreams;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,7 +15,7 @@ import software.amazon.awssdk.services.kinesis.model.Shard;
 import java.util.ArrayList;
 import java.util.List;
 
-import static io.floci.aws.services.kinesis.KinesisTestStreams.shardId;
+import static io.floci.aws.testing.KinesisTestStreams.shardId;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;

@@ -4,7 +4,7 @@
       "https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html",
       "https://docs.aws.amazon.com/ses/latest/dg/getting-started-transactional.html",
       "https://github.com/aws-samples/data-perimeter-policy-examples/blob/d37e551079736995e05252988f2e143504afc793/service_specific_guidance/sesv2-specific-guidance.md",
-      "https://github.com/radkawar/stackd/blob/9dc356f5e5cc49d2d334178a09c1398dd1c62617/testdata/aws/ses/classic-iam-version-values.json",
+      "https://github.com/ministackorg/ministack/issues/2963",
       "https://docs.aws.amazon.com/ses/latest/dg/managing-configuration-sets.html",
       "https://docs.aws.amazon.com/ses/latest/dg/eb-rules-actions.html",
       "https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/sesv2/send-email-raw-message-header-resolution.json",
@@ -12,9 +12,9 @@
       "https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_<operation>.html"
     ],
     "fetcher": "tools/aws/fetch_ses_address_conditions.py",
-    "botocore": "botocore 1.45.5 (installed package)",
-    "retrieved": "2026-12-24",
-    "note": "Every row of the SES developer guide's table of the condition keys restricting a send; for each row of an address AWS's emulator reads, each API it names, in each SDK client having it, where the emulator does not read it: the members of the request the API reference gives as that address, with what it says of each, read in the form the emulator reads the key in; the transactional email page's sentence naming a key a condition of its policy, with the member its send gives the value in, and the data perimeter examples' naming the member a key restricts, each copied as it stands; the identity a published measurement on AWS refuses a v2 SendEmail naming no identity ARN on; and each member the transactional page's send leaves out, so SES uses the sending identity's default, which it checks permission for, with the type its policy lists that by; and the configuration sets page's and Mail Manager's sentences saying that default applies to every message sent from the identity, the latter with the actions whose policy has to include it; and, from a capture on AWS in AWS's evaluation suite, each header line of a v2 SendEmail's raw message standing in for a member a key is read from that the request leaves out, with the steps saying so, each key read from the lines AWS's emulator reads it from in a raw message."
+    "botocore": "botocore 1.45.9 (local/aws/botocore)",
+    "retrieved": "2026-12-30",
+    "note": "Every row of the SES developer guide's table of the condition keys restricting a send; for each row of an address AWS's emulator reads, each API it names, in each SDK client having it, where the emulator does not read it: the members of the request the API reference gives as that address, with what it says of each, read in the form the emulator reads the key in; the transactional email page's sentence naming a key a condition of its policy, with the member its send gives the value in, and the data perimeter examples' naming the member a key restricts, each copied as it stands; the access page's sentences saying a policy on the email-sending actions restricts the identities a user sends from, and the type of resource a published measurement on AWS refuses each v2 SendEmail naming no identity ARN on; and each member the transactional page's send leaves out, so SES uses the sending identity's default, which it checks permission for, with the type its policy lists that by; and the configuration sets page's and Mail Manager's sentences saying that default applies to every message sent from the identity, the latter with the actions whose policy has to include it; and, from a capture on AWS in AWS's evaluation suite, each header line of a v2 SendEmail's raw message standing in for a member a key is read from that the request leaves out, with the steps saying so, each key read from the lines AWS's emulator reads it from in a raw message."
   },
   "rows": [
     {
@@ -192,12 +192,22 @@
       "sentence": "SendEmail allows you to specify an email address as the value for the `Destination` request parameter."
     }
   ],
+  "sending": {
+    "actions": [
+      "ses:SendEmail",
+      "ses:SendRawEmail"
+    ],
+    "sentences": [
+      "If the Action element only permits access to email-sending APIs (that is, ses:SendEmail and/or ses:SendRawEmail ):",
+      "To restrict the identities that a user is allowed to send from, set Resource to the ARNs of the identities that you are permitting the user to use."
+    ]
+  },
   "identity": {
     "type": "identity",
     "key": "ses:FromAddress"
   },
   "measured": {
-    "page": "https://github.com/radkawar/stackd/blob/9dc356f5e5cc49d2d334178a09c1398dd1c62617/testdata/aws/ses/classic-iam-version-values.json",
+    "page": "https://github.com/ministackorg/ministack/issues/2963",
     "operation": "SendEmail",
     "client": "sesv2",
     "member": "FromEmailAddress",
@@ -205,24 +215,40 @@
     "type": "identity",
     "calls": [
       {
-        "label": "iam-2010-12-01-v2-simple",
+        "policy": "FromAddress",
+        "label": "From other@",
         "type": "identity",
-        "refusal": "User 'arn:aws:sts::000000000000:assumed-role/stackd-ses-classic-d86bec2a5115/classic-2010-12-01' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:us-east-1:000000000000:identity/{FromEmailAddress}'"
+        "refusal": "User 'arn:aws:iam::111122223333:user/capture-sender1-553425' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:eu-north-1:111122223333:identity/other@capture-553425.example.com'"
       },
       {
-        "label": "iam-2019-09-27-v2-simple",
+        "policy": "Deny unless FromAddress",
+        "label": "From other@",
         "type": "identity",
-        "refusal": "User 'arn:aws:sts::000000000000:assumed-role/stackd-ses-classic-d86bec2a5115/classic-2019-09-27' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:us-east-1:000000000000:identity/{FromEmailAddress}'"
+        "refusal": "User 'arn:aws:iam::111122223333:user/capture-sender2-553425' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:eu-north-1:111122223333:identity/other@capture-553425.example.com'"
       },
       {
-        "label": "iam-1-v2-simple",
+        "policy": "Recipients",
+        "label": "To the simulator and another address",
         "type": "identity",
-        "refusal": "User 'arn:aws:sts::000000000000:assumed-role/stackd-ses-classic-d86bec2a5115/classic-1' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:us-east-1:000000000000:identity/{FromEmailAddress}'"
+        "refusal": "User 'arn:aws:iam::111122223333:user/capture-sender3-553425' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:eu-north-1:111122223333:identity/someone@capture-553425.example.com'"
       },
       {
-        "label": "iam-version-absent-v2-simple",
+        "policy": "FromDisplayName",
+        "label": "From noreply@ (no display name)",
         "type": "identity",
-        "refusal": "User 'arn:aws:sts::000000000000:assumed-role/stackd-ses-classic-d86bec2a5115/classic-version-absent' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:us-east-1:000000000000:identity/{FromEmailAddress}'"
+        "refusal": "User 'arn:aws:iam::111122223333:user/capture-sender4-553425' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:eu-north-1:111122223333:identity/noreply@capture-553425.example.com'"
+      },
+      {
+        "policy": "FromDisplayName",
+        "label": "From Other <noreply@>",
+        "type": "identity",
+        "refusal": "User 'arn:aws:iam::111122223333:user/capture-sender4-553425' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:eu-north-1:111122223333:identity/noreply@capture-553425.example.com'"
+      },
+      {
+        "policy": "FeedbackAddress",
+        "label": "without it",
+        "type": "identity",
+        "refusal": "User 'arn:aws:iam::111122223333:user/capture-sender5-553425' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:eu-north-1:111122223333:identity/noreply@capture-553425.example.com'"
       }
     ]
   },

@@ -2,7 +2,6 @@ package io.floci.aws.services.opensearch;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.OpenSearchPackage;
@@ -38,7 +37,6 @@ public class OpenSearchPackageService {
 
     private static final Logger LOG = Logger.getLogger(OpenSearchPackageService.class);
 
-    private static final int MAX_PAGE = 100;
     private static final int MAX_CUSTOM_PLUGINS = 25;
     private static final int MAX_DOMAIN_PLUGINS = 20;
     private static final String NOT_FOUND = "Package not found.";
@@ -414,11 +412,8 @@ public class OpenSearchPackageService {
 
     private <T> PaginatedResult<T> page(List<T> all, Function<T, String> cursorOf, Integer maxResults,
                                         String nextToken, String list, String region) {
-        if (maxResults != null && maxResults < 0) {
-            throw invalid("MaxResults must not be negative.");
-        }
-        return Pagination.paginate(all, cursorOf, maxResults == null || maxResults == 0 ? MAX_PAGE : maxResults,
-                nextToken, "opensearch:" + list + ":" + regionResolver.getAccountId() + ":" + region,
+        return OpenSearchPaging.page(all, cursorOf, maxResults, nextToken,
+                list + ":" + regionResolver.getAccountId() + ":" + region,
                 token -> invalid("Pagination token provided is invalid"));
     }
 

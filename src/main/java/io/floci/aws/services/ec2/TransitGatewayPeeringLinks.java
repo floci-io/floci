@@ -128,7 +128,7 @@ final class TransitGatewayPeeringLinks {
         try {
             Network network = dockerClient.inspectNetworkCmd().withNetworkId(name).exec();
             if (!ours(network)) {
-                LOG.warnv("Left network {0} in place for deleted transit gateway peering attachment {1}: it isn't "
+                LOG.warnv("Left network {0} in place for deleted transit gateway peering attachment {1}: it isn''t "
                         + "its link", name, attachmentId);
                 return;
             }

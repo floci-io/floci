@@ -27,6 +27,10 @@ public class AutoScalingGroup {
     private int maxSize;
     private int desiredCapacity;
     private int defaultCooldown = 300;
+    // When a scaling policy last changed the capacity, or an instance was last launched or terminated.
+    private volatile Instant cooldownStartedAt;
+    // The cooldown of the policy whose execution last resized the group. Null after any other activity.
+    private volatile Integer policyCooldown;
     private List<String> availabilityZones = new ArrayList<>();
     private List<String> subnetIds = new ArrayList<>();
     private List<String> loadBalancerNames = new ArrayList<>();
@@ -98,6 +102,12 @@ public class AutoScalingGroup {
 
     public int getDesiredCapacity() { return desiredCapacity; }
     public void setDesiredCapacity(int v) { this.desiredCapacity = v; }
+
+    public Instant getCooldownStartedAt() { return cooldownStartedAt; }
+    public void setCooldownStartedAt(Instant v) { this.cooldownStartedAt = v; }
+
+    public Integer getPolicyCooldown() { return policyCooldown; }
+    public void setPolicyCooldown(Integer v) { this.policyCooldown = v; }
 
     public int getDefaultCooldown() { return defaultCooldown; }
     public void setDefaultCooldown(int v) { this.defaultCooldown = v; }

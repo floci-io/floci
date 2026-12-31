@@ -15,6 +15,7 @@ import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.WebSocketUpgrades;
 import io.floci.aws.core.common.tls.ReloadingKeyManager;
+import io.floci.aws.core.common.tls.SelectiveHttp2EngineOptions;
 import io.floci.aws.services.ec2.Ec2InstancePorts;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.elbv2.PathPatternRegexValues.Compiled;
@@ -43,6 +44,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.PoolOptions;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.net.JdkSSLEngineOptions;
@@ -104,6 +106,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntConsumer;
 import java.util.function.IntPredicate;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -114,9 +117,12 @@ public class ElbV2DataPlane implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(ElbV2DataPlane.class);
 
-    private static final List<String> HOP_BY_HOP_HEADERS = List.of(
-            "connection", "keep-alive", "transfer-encoding", "upgrade", "te", "trailers", "proxy-authorization", "proxy-authenticate"
+    static final List<String> HOP_BY_HOP_HEADERS = List.of(
+            "connection", "keep-alive", "transfer-encoding", "upgrade", "http2-settings", "te", "trailers",
+            "proxy-authorization", "proxy-authenticate"
     );
+    static final String HTTP2_ENABLED_ATTRIBUTE = "routing.http2.enabled";
+    private static final int MAX_CONCURRENT_STREAMS = 128;
     private static final String PRESERVE_HOST_HEADER_ATTRIBUTE = "routing.http.preserve_host_header.enabled";
     static final String LAMBDA_MULTI_VALUE_HEADERS_ATTRIBUTE = "lambda.multi_value_headers.enabled";
     /*
@@ -298,6 +304,7 @@ public class ElbV2DataPlane implements Resettable {
     private final ProxyPeerAddresses peerAddresses;
 
     private HttpClient proxyClient;
+    private ElbV2Http2Targets http2Targets;
     private NetClient tcpClient;
     private NetClient tlsTargetClient;
 
@@ -347,6 +354,7 @@ public class ElbV2DataPlane implements Resettable {
                 .setKeepAlive(true)
                 .setKeepAliveTimeout(keepAliveTimeoutSeconds)
                 .setMaxHeaderSize(MAX_RESPONSE_HEADER_SIZE), new PoolOptions().setHttp1MaxSize(100));
+        http2Targets = new ElbV2Http2Targets(vertx, keepAliveTimeoutSeconds);
         NetClientOptions tcpOptions = new NetClientOptions().setConnectTimeout(5000)
                 .setTcpKeepAlive(true);
         tcpClient = vertx.createNetClient(tcpOptions);
@@ -380,6 +388,9 @@ public class ElbV2DataPlane implements Resettable {
         servers.clear();
         tcpServers.clear();
         List.copyOf(dedicatedSockets.keySet()).forEach(this::closeDedicatedSocket);
+        if (http2Targets != null) {
+            http2Targets.close();
+        }
         if (tcpClient != null) {
             tcpClient.close();
         }
@@ -686,14 +697,16 @@ public class ElbV2DataPlane implements Resettable {
             int port = awaitListening(server.listen().map(NetServer::actualPort), server::close);
             return new DedicatedSocket(port, binding.secure(), true, server::close, keyManager, binding.certificates());
         }
-        HttpServerOptions options = new HttpServerOptions()
-                .setHost("0.0.0.0")
-                .setPort(0)
-                .setMaxHeaderSize(MAX_REQUEST_HEADER_SIZE)
-                .setMaxInitialLineLength(MAX_REQUEST_LINE_LENGTH);
+        HttpServerOptions options = httpListenerOptions("0.0.0.0", 0);
         ReloadingKeyManager keyManager = configureDedicatedTls(options, binding);
+        if (secure) {
+            offerHttp2(options, serverName -> http2Enabled(routedListener(listenerArn, false, true)));
+        }
         HttpServer server = vertx.createHttpServer(options);
         server.requestHandler(req -> {
+            if (refusesVersion(req)) {
+                return;
+            }
             RoutedListener listener = routedListener(listenerArn, false, secure);
             if (listener == null) {
                 req.response().setStatusCode(502).end("No listener");
@@ -703,6 +716,46 @@ public class ElbV2DataPlane implements Resettable {
         });
         int port = awaitListening(server.listen().map(HttpServer::actualPort), server::close);
         return new DedicatedSocket(port, binding.secure(), false, server::close, keyManager, binding.certificates());
+    }
+
+    /**
+     * An HTTP listener's socket speaks HTTP/1.x only: "You can use HTTP/2 only with HTTPS listeners", so neither an
+     * upgrade to HTTP/2 nor its connection preface is taken.
+     */
+    private static HttpServerOptions httpListenerOptions(String host, int port) {
+        return new HttpServerOptions()
+                .setHost(host)
+                .setPort(port)
+                .setHttp2ClearTextEnabled(false)
+                .setMaxHeaderSize(MAX_REQUEST_HEADER_SIZE)
+                .setMaxInitialLineLength(MAX_REQUEST_LINE_LENGTH);
+    }
+
+    /** Has a TLS listener's socket negotiate HTTP/2 besides HTTP/1.1 for the server names {@code allowed} takes. */
+    private static void offerHttp2(HttpServerOptions options, Predicate<String> allowed) {
+        options.setUseAlpn(true)
+                .setSslEngineOptions(new SelectiveHttp2EngineOptions(allowed));
+        options.getInitialSettings()
+                .setMaxConcurrentStreams(MAX_CONCURRENT_STREAMS)
+                .setMaxHeaderListSize(MAX_REQUEST_HEADER_SIZE);
+    }
+
+    /** Whether clients can connect to the listener's load balancer using HTTP/2, as they can by default. */
+    private boolean http2Enabled(RoutedListener listener) {
+        return listener == null || !"false".equalsIgnoreCase(
+                loadBalancerAttribute(listener.arn(), listener.region(), HTTP2_ENABLED_ATTRIBUTE));
+    }
+
+    /**
+     * Answers a request of an HTTP version an HTTP/1.x connection cannot carry, such as HTTP/2's connection preface,
+     * which Vert.x hands over with no version.
+     */
+    private static boolean refusesVersion(HttpServerRequest req) {
+        if (req.version() != null) {
+            return false;
+        }
+        req.response().setStatusCode(505).putHeader("Connection", "close").end("HTTP version not supported");
+        return true;
     }
 
     private static int awaitListening(Future<Integer> listening, Supplier<Future<Void>> close) {
@@ -926,16 +979,12 @@ public class ElbV2DataPlane implements Resettable {
             return;
         }
         boolean secure = portIsSecure(port);
-        HttpServerOptions options = new HttpServerOptions()
-                .setHost(behindProxy ? "127.0.0.1" : "0.0.0.0")
-                .setPort(behindProxy ? 0 : port)
-                .setMaxHeaderSize(MAX_REQUEST_HEADER_SIZE)
-                .setMaxInitialLineLength(MAX_REQUEST_LINE_LENGTH);
+        HttpServerOptions options = httpListenerOptions(behindProxy ? "127.0.0.1" : "0.0.0.0", behindProxy ? 0 : port);
         if (secure) {
             state.tlsKeyManager = new ReloadingKeyManager(new ElbV2TlsKeyManager(vertx, tlsKeyCertOptions(port)));
             options.setSsl(true)
-                    .setSslEngineOptions(new JdkSSLEngineOptions())
                     .setKeyCertOptions(KeyCertOptions.wrap(state.tlsKeyManager));
+            offerHttp2(options, serverName -> http2Enabled(resolveListener(state.routing, serverName, true)));
         }
         HttpServer server = vertx.createHttpServer(options);
         long generation = ++state.generation;
@@ -1413,6 +1462,9 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     private void handleRequest(HttpServerRequest req, int port, boolean behindProxy) {
+        if (refusesVersion(req)) {
+            return;
+        }
         PortState state = portStates.get(port);
         RoutingView routing = state == null ? null : state.routing;
         RoutedListener listener = null;
@@ -1426,6 +1478,10 @@ public class ElbV2DataPlane implements Resettable {
                 }
             } else {
                 listener = resolveListener(routing, RequestHost.of(req), true);
+                if (misdirected(req, listener)) {
+                    req.response().setStatusCode(421).end("Misdirected request");
+                    return;
+                }
             }
         }
         if (listener == null) {
@@ -1435,8 +1491,21 @@ public class ElbV2DataPlane implements Resettable {
         routeRequest(req, listener, client);
     }
 
+    /**
+     * Whether an HTTP/2 request is for a listener whose load balancer does not take HTTP/2. On AWS each load balancer
+     * has its own addresses, so its own connections too. On a port several listeners share here, a connection that
+     * negotiated HTTP/2 for the server name of one can carry a request whose authority names another. A 421 lets the
+     * client send it over another connection (RFC 9110 section 15.5.20), which negotiates HTTP/1.1.
+     */
+    private boolean misdirected(HttpServerRequest req, RoutedListener listener) {
+        return req.version() == HttpVersion.HTTP_2 && !http2Enabled(listener);
+    }
+
     private void routeRequest(HttpServerRequest req, RoutedListener listener, SocketAddress client) {
         ElbV2AccessLogEntry accessLog = accessLogEntry(req, listener, client);
+        if (req.version() == HttpVersion.HTTP_2) {
+            convertHttp2Headers(req.headers());
+        }
         for (CompiledRule compiled : listener.chain()) {
             if (compiled.matches(req)) {
                 accessLog.matched(compiled.rule.isDefault(), compiled.rule.getPriority());
@@ -1445,6 +1514,18 @@ public class ElbV2DataPlane implements Resettable {
             }
         }
         req.response().setStatusCode(502).end("No matching rule");
+    }
+
+    /**
+     * An HTTP/2 client may split its cookies over several headers, which one header must hold for anything but HTTP/2
+     * (RFC 9113 section 8.2.3). Its {@code Expect: 100-continue} is neither answered nor forwarded.
+     */
+    private static void convertHttp2Headers(MultiMap headers) {
+        List<String> cookies = headers.getAll("Cookie");
+        if (cookies.size() > 1) {
+            headers.set("Cookie", String.join("; ", cookies));
+        }
+        headers.remove("Expect");
     }
 
     /**
@@ -1478,6 +1559,9 @@ public class ElbV2DataPlane implements Resettable {
                 accessLog.finish();
             }
         });
+        if (req.version() == HttpVersion.HTTP_2) {
+            req.response().closeHandler(ignored -> accessLog.clientCancelled());
+        }
         return accessLog;
     }
 
@@ -1619,6 +1703,10 @@ public class ElbV2DataPlane implements Resettable {
             return;
         }
 
+        if (!ElbV2ProtocolVersions.accepts(tg, req)) {
+            req.response().setStatusCode(ElbV2ProtocolVersions.INCOMPATIBLE_PROTOCOL).end("Incompatible protocol");
+            return;
+        }
         List<TargetDescription> candidates = targetCandidates(tgArn, tg);
         if (candidates == null) {
             req.response().setStatusCode(503).end("No targets available");
@@ -1642,7 +1730,8 @@ public class ElbV2DataPlane implements Resettable {
                     idleTimeoutMillis(listenerArn, region), cookies, accessLog);
             return;
         }
-        proxyRequest(req, host, targetPort, secure, hostHeader, forwarded, cookies, accessLog);
+        proxyRequest(req, host, targetPort, secure, ElbV2ProtocolVersions.sendsHttp2(tg), hostHeader, forwarded, cookies,
+                accessLog);
     }
 
     private String loadBalancerAttribute(String listenerArn, String region, String key) {
@@ -1948,20 +2037,21 @@ public class ElbV2DataPlane implements Resettable {
         return tuples.get(tuples.size() - 1).getTargetGroupArn();
     }
 
-    private void proxyRequest(HttpServerRequest req, String host, int port, boolean secure, String hostHeader,
-                              ElbV2ForwardedHeaders forwarded, List<String> cookies, ElbV2AccessLogEntry accessLog) {
+    private void proxyRequest(HttpServerRequest req, String host, int port, boolean secure, boolean http2,
+                              String hostHeader, ElbV2ForwardedHeaders forwarded, List<String> cookies,
+                              ElbV2AccessLogEntry accessLog) {
         req.pause();
         if (ElbV2TargetResolver.isIpLiteral(host)) {
             try {
-                proxyRequestTo(req, ElbV2TargetResolver.resolveCheckedAddress(host), host, port,
-                        secure, hostHeader, forwarded, cookies, accessLog);
+                proxyRequestTo(req, ElbV2TargetResolver.resolveCheckedAddress(host), port,
+                        secure, http2, hostHeader, forwarded, cookies, accessLog);
             } catch (IOException e) {
                 rejectTarget(req, host, e);
             }
             return;
         }
         vertx.<String>executeBlocking(() -> ElbV2TargetResolver.resolveCheckedAddress(host))
-                .onSuccess(address -> proxyRequestTo(req, address, host, port, secure, hostHeader, forwarded, cookies,
+                .onSuccess(address -> proxyRequestTo(req, address, port, secure, http2, hostHeader, forwarded, cookies,
                         accessLog))
                 .onFailure(err -> rejectTarget(req, host, err));
     }
@@ -1972,7 +2062,7 @@ public class ElbV2DataPlane implements Resettable {
         req.response().setStatusCode(503).end("Service unavailable");
     }
 
-    private void proxyRequestTo(HttpServerRequest req, String address, String host, int port, boolean secure,
+    private void proxyRequestTo(HttpServerRequest req, String address, int port, boolean secure, boolean http2,
                                 String hostHeader, ElbV2ForwardedHeaders forwarded, List<String> cookies,
                                 ElbV2AccessLogEntry accessLog) {
         RequestOptions opts = new RequestOptions()
@@ -1981,27 +2071,26 @@ public class ElbV2DataPlane implements Resettable {
                 .setPort(port)
                 .setURI(req.uri())
                 .setMethod(req.method());
+        if (http2) {
+            http2Targets.forward(req, opts, hostHeader != null ? hostHeader : RequestHost.of(req), forwarded, cookies,
+                    accessLog, error -> backendConnectionFailed(req, error));
+            return;
+        }
         proxyClient.request(opts)
                 .onSuccess(clientReq -> {
-                    req.headers().forEach(entry -> {
-                        if (!HOP_BY_HOP_HEADERS.contains(entry.getKey().toLowerCase())) {
-                            clientReq.headers().add(entry.getKey(), entry.getValue());
-                        }
-                    });
-                    forwarded.applyTo(req.headers(), clientReq.headers());
+                    copyRequestHeaders(req, clientReq.headers(), forwarded);
+                    clientReq.putHeader(ElbV2TraceHeader.NAME, req.getHeader(ElbV2TraceHeader.NAME));
                     if (hostHeader != null) {
                         clientReq.putHeader("Host", hostHeader);
                     }
                     if (!config.services().elbv2().backendKeepAlive()) {
                         clientReq.putHeader("Connection", "close");
                     }
-                    AtomicBoolean responseStarted = new AtomicBoolean();
                     AtomicBoolean requestFailed = new AtomicBoolean();
                     clientReq.response().onSuccess(resp -> {
                         if (requestFailed.get()) {
                             return;
                         }
-                        responseStarted.set(true);
                         accessLog.targetResponded(resp.statusCode());
                         req.response().setStatusCode(resp.statusCode());
                         copyTargetResponseHeaders(resp.headers(), req.response());
@@ -2010,35 +2099,28 @@ public class ElbV2DataPlane implements Resettable {
                             req.response().setChunked(true);
                         }
                         resp.pipeTo(req.response());
-                        resp.exceptionHandler(error -> {
-                            if (req.response().headWritten()) {
-                                // The response never ends, so its entry is recorded as the connection is cut.
-                                accessLog.finish();
-                                req.connection().close();
-                            } else {
-                                accessLog.targetFailed(null);
-                                req.response().setStatusCode(502).end("Body error");
-                            }
-                        });
+                        resp.exceptionHandler(error -> targetFailed(req, accessLog, "Body error"));
                     }).onFailure(error -> {
                         vertx.runOnContext(ignored -> {
-                            if (requestFailed.compareAndSet(false, true)) {
-                                if (responseStarted.get() || req.response().headWritten()) {
-                                    accessLog.finish();
-                                    req.connection().close();
-                                } else {
-                                    accessLog.targetFailed(null);
-                                    req.response().setStatusCode(502).end("Bad gateway");
-                                }
+                            if (requestFailed.compareAndSet(false, true) && !clientReset(req)) {
+                                targetFailed(req, accessLog, "Bad gateway");
                             }
                         });
                     });
 
                     accessLog.dispatched(false);
-                    clientReq.send(req);
+                    if (req.version() == HttpVersion.HTTP_2) {
+                        ElbV2Http2Targets.sendFromHttp2(req, clientReq);
+                    } else {
+                        clientReq.send(req);
+                    }
                     req.resume();
                 })
                 .onFailure(err -> backendConnectionFailed(req, err));
+    }
+
+    private static boolean clientReset(HttpServerRequest req) {
+        return req.version() == HttpVersion.HTTP_2 && req.response().closed();
     }
 
     private void backendConnectionFailed(HttpServerRequest req, Throwable error) {
@@ -2053,7 +2135,40 @@ public class ElbV2DataPlane implements Resettable {
         req.response().setStatusCode(502).end("Bad gateway");
     }
 
-    private static void copyTargetResponseHeaders(MultiMap headers, HttpServerResponse response) {
+    /** Copies what a target gets of the client's headers, whatever HTTP version either of them speaks. */
+    static void copyRequestHeaders(HttpServerRequest req, MultiMap target, ElbV2ForwardedHeaders forwarded) {
+        for (Map.Entry<String, String> header : req.headers()) {
+            if (!HOP_BY_HOP_HEADERS.contains(header.getKey().toLowerCase(Locale.ROOT))) {
+                target.add(header.getKey(), header.getValue());
+            }
+        }
+        forwarded.applyTo(req.headers(), target);
+    }
+
+    /**
+     * Ends the response to a request whose target failed: with a 502 and {@code body} or, once it has started, by
+     * cutting it. A response that is cut never ends, so its access log entry is recorded then.
+     */
+    static void targetFailed(HttpServerRequest req, ElbV2AccessLogEntry accessLog, String body) {
+        if (req.response().headWritten()) {
+            accessLog.finish();
+            cut(req);
+        } else {
+            accessLog.targetFailed(null);
+            req.response().setStatusCode(502).end(body);
+        }
+    }
+
+    /** Ends a response that cannot be completed: its stream over HTTP/2, which others share the connection with. */
+    private static void cut(HttpServerRequest req) {
+        if (req.version() == HttpVersion.HTTP_2) {
+            req.response().reset(ElbV2Http2Targets.INTERNAL_ERROR);
+        } else {
+            req.connection().close();
+        }
+    }
+
+    static void copyTargetResponseHeaders(MultiMap headers, HttpServerResponse response) {
         for (String name : headers.names()) {
             if (!HOP_BY_HOP_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
                 response.putHeader(name, headers.getAll(name));
@@ -2101,12 +2216,7 @@ public class ElbV2DataPlane implements Resettable {
                 .setMethod(req.method());
         proxyClient.request(opts)
                 .onSuccess(clientReq -> {
-                    req.headers().forEach(entry -> {
-                        if (!HOP_BY_HOP_HEADERS.contains(entry.getKey().toLowerCase())) {
-                            clientReq.headers().add(entry.getKey(), entry.getValue());
-                        }
-                    });
-                    forwarded.applyTo(req.headers(), clientReq.headers());
+                    copyRequestHeaders(req, clientReq.headers(), forwarded);
                     clientReq.putHeader("Connection", "Upgrade");
                     clientReq.putHeader("Upgrade", req.getHeader("Upgrade"));
                     if (hostHeader != null) {

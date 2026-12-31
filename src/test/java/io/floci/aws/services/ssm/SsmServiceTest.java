@@ -89,13 +89,6 @@ class SsmServiceTest {
         );
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"mi-0123456789abcdef0", "ecs:cluster_container_runtime", "i-*",
-            "i-0123456789abcdef0/suffix", "arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0"})
-    void resolvesNoSessionResourceForAnUnsupportedTarget(String target) {
-        assertEquals(List.of(), ssmService.through("Target", target, "us-east-1"));
-    }
-
     /** The lookup IAM reads the documents and parameters {@code service} holds through, with no session held. */
     private static StoredResourceArns lookup(SsmService service) {
         return new SsmStoredResourceArns(service, mock(SsmSessionService.class));

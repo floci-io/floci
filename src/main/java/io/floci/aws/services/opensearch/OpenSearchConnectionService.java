@@ -2,7 +2,6 @@ package io.floci.aws.services.opensearch;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
-import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.opensearch.model.CrossClusterConnection;
@@ -33,7 +32,6 @@ public class OpenSearchConnectionService {
     private static final int MAX_CONNECTIONS = 20;
     /** "it's still visible with a Deleted status for a period of 15 days" (Developer Guide). */
     private static final Duration DELETED_VISIBLE = Duration.ofDays(15);
-    private static final int MAX_PAGE = 100;
     /** The text AWS was captured giving a connection once it is accepted. */
     private static final String NO_MESSAGE = "None";
     private static final Map<String, Function<CrossClusterConnection, String>> FILTERS = Map.of(
@@ -181,12 +179,8 @@ public class OpenSearchConnectionService {
             }
             matching = matching.and(connection -> filter.values().contains(member.apply(connection)));
         }
-        if (maxResults != null && maxResults < 0) {
-            throw invalid("MaxResults must not be negative.");
-        }
-        int size = maxResults == null || maxResults == 0 ? MAX_PAGE : maxResults;
-        return Pagination.paginate(store.all().stream().filter(matching).toList(), CrossClusterConnection::id, size,
-                nextToken, "opensearch:" + side + ":" + regionResolver.getAccountId() + ":" + region,
+        return OpenSearchPaging.page(store.all().stream().filter(matching).toList(), CrossClusterConnection::id,
+                maxResults, nextToken, side + ":" + regionResolver.getAccountId() + ":" + region,
                 token -> new AwsException("InvalidPaginationTokenException",
                         "Pagination token provided is invalid", 400));
     }

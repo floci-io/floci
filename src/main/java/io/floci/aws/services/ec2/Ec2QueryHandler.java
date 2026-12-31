@@ -9,6 +9,7 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.Ec2ErrorResponses;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.PlannedResources;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.XmlBuilder;
@@ -482,6 +483,7 @@ public class Ec2QueryHandler {
                 case "DeleteLaunchTemplateVersions" -> handleDeleteLaunchTemplateVersions(params, region);
                 // Network Interfaces
                 case "DescribeNetworkInterfaces" -> handleDescribeNetworkInterfaces(params, region);
+                case "DescribeNetworkInterfaceAttribute" -> handleDescribeNetworkInterfaceAttribute(params, region);
                 case "CreateNetworkInterface" -> handleCreateNetworkInterface(params, region);
                 case "DeleteNetworkInterface" -> handleDeleteNetworkInterface(params, region);
                 case "AttachNetworkInterface" -> handleAttachNetworkInterface(params, region);
@@ -1032,17 +1034,14 @@ public class Ec2QueryHandler {
         // the instance's primary interface (network_interface { network_interface_id = ... }).
         String networkInterfaceId = p.getFirst("NetworkInterface.1.NetworkInterfaceId");
         int networkInterfaceDeviceIndex = parseIntParam(p, "NetworkInterface.1.DeviceIndex", 0);
+        String interfaceDescription = networkInterfaceDeviceIndex == 0 ? p.getFirst("NetworkInterface.1.Description") : null;
         Boolean explicitDeleteOnTermination = parseOptionalBoolean(p.getFirst("NetworkInterface.1.DeleteOnTermination"), "NetworkInterface.1.DeleteOnTermination");
         String clientToken = p.getFirst("ClientToken");
         // With a primary interface spec the groups travel on it: Terraform's aws_instance sends that
         // shape whenever private_ip or associate_public_ip_address is set. A spec with another device
         // index is a secondary interface, whose groups are not the instance's.
-        if (networkInterfaceDeviceIndex == 0 && !getList(p, "SecurityGroupId").isEmpty()
-                && !getList(p, "NetworkInterface.1.SecurityGroupId").isEmpty()) {
-            throw new AwsException("InvalidParameterCombination",
-                    "Network interfaces and an instance-level security groups may not be specified on "
-                            + "the same request", 400);
-        }
+        Ec2LaunchTemplateInputs.validateInstanceGroups(!getList(p, "SecurityGroupId").isEmpty(),
+                Ec2LaunchTemplateInputs.suppliesInterfaces(p));
         List<String> sgIds = Ec2LaunchTemplateInputs.requestSecurityGroupIds(p);
 
         // UserData is base64-encoded in the wire format
@@ -1080,14 +1079,8 @@ public class Ec2QueryHandler {
                 : Ec2LaunchTemplateInputs.taken(launchTemplateData, p);
         boolean anyInterfaces = suppliedInterfaces
                 || launchTemplateData != null && !launchTemplateData.getNetworkInterfaces().isEmpty();
-        if (p.getFirst("SubnetId") != null && anyInterfaces) {
-            throw new AwsException("InvalidParameterCombination",
-                    "Network interfaces and an instance-level subnet ID may not be specified on the same request", 400);
-        }
-        if (p.getFirst("PrivateIpAddress") != null && anyInterfaces) {
-            throw new AwsException("InvalidParameterCombination",
-                    "Network interfaces and an instance-level private IP address may not be specified on the same request", 400);
-        }
+        Ec2LaunchTemplateInputs.validateInstancePlacement(p.getFirst("SubnetId"), p.getFirst("PrivateIpAddress"),
+                anyInterfaces);
         if (launchTemplateData != null) {
             if (marketType == null && launchTemplateData.getInstanceMarketOptions() != null) {
                 marketType = launchTemplateData.getInstanceMarketOptions().getMarketType();
@@ -1097,6 +1090,7 @@ public class Ec2QueryHandler {
             // or PrivateIpAddress, the template's primary interface places the launch.
             LaunchTemplateData.NetworkInterface templatePrimary = taken.primaryNetworkInterface();
             if (templatePrimary != null) {
+                interfaceDescription = templatePrimary.getDescription();
                 subnetId = templatePrimary.getSubnetId();
                 privateIpAddress = templatePrimary.getPrivateIpAddress();
                 if (associatePublicIp == null) {
@@ -1151,40 +1145,28 @@ public class Ec2QueryHandler {
             }
         }
 
-        // AWS only allows DeleteOnTermination=true for a newly created interface.
-        if (Boolean.TRUE.equals(explicitDeleteOnTermination) && networkInterfaceId != null && !networkInterfaceId.isBlank()) {
-            throw new AwsException("InvalidParameterCombination",
-                    "You can specify true for DeleteOnTermination only when creating a new network interface.", 400);
-        }
+        Ec2LaunchTemplateInputs.validateInterfaceDeletion(networkInterfaceId, explicitDeleteOnTermination);
 
         String shutdownBehavior = p.getFirst("InstanceInitiatedShutdownBehavior");
         if (shutdownBehavior == null && launchTemplateData != null) {
             shutdownBehavior = launchTemplateData.getInstanceInitiatedShutdownBehavior();
         }
+        // The request's EbsOptimized wins over a launch template's. CloudFormation, Auto Scaling and Fleet launches
+        // pass none, and read false.
         Reservation res = service.runInstances(region, imageId, instanceType, minCount, maxCount,
                 keyName, sgIds, subnetId, clientToken, instanceTags, userData, iamInstanceProfileArn,
                 associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex,
                 p.getFirst("Placement.AvailabilityZone"), metadataOptions,
                 creditSpecificationCpuCredits, userDataEncoded, dryRun(p),
                 p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
-                "spot".equals(marketType), privateIpAddress, capacitySpecification, shutdownBehavior);
+                "spot".equals(marketType), privateIpAddress, capacitySpecification, shutdownBehavior,
+                interfaceDescription, Ec2LaunchTemplateInputs.ebsOptimized(p, taken));
 
         // Apply an explicit NetworkInterface.1.DeleteOnTermination to the launched instance.
         if (explicitDeleteOnTermination != null) {
             for (Instance inst : res.getInstances()) {
                 service.setNetworkInterfaceDeleteOnTermination(region, inst.getInstanceId(),
                         explicitDeleteOnTermination);
-            }
-        }
-
-        // The request's EbsOptimized wins over a launch template's. Applied after the launch, on this
-        // API path only: CloudFormation, Auto Scaling and Fleet launches still read false. Passing it
-        // into Ec2Service.runInstances would cover all of them.
-        Boolean ebsOptimized = Ec2LaunchTemplateInputs.ebsOptimized(p, taken);
-        if (ebsOptimized != null) {
-            for (Instance inst : res.getInstances()) {
-                service.modifyInstanceAttribute(region, inst.getInstanceId(), "ebsOptimized", ebsOptimized.toString());
-                inst.setEbsOptimized(ebsOptimized);
             }
         }
 
@@ -1331,6 +1313,9 @@ public class Ec2QueryHandler {
             Ec2Service.validateMetadataOptions(launch.metadataOptions());
             Ec2Service.requireValidLaunchDevices(launch.blockDeviceMappings());
         }
+        if (PlannedResources.capturing()) {
+            tellFleetLaunches(region, launches, targetCapacity, capacityType, p.getFirst("ClientToken"));
+        }
         checkDryRun(p);
 
         List<FleetLaunchResult> results = new ArrayList<>(targetCapacity);
@@ -1338,25 +1323,8 @@ public class Ec2QueryHandler {
         try {
             for (int i = 0; i < targetCapacity; i++) {
                 FleetLaunch launch = Ec2LaunchTemplateInputs.fleetLaunchAt(launches, i);
-                Reservation reservation = service.runInstances(
-                        region,
-                        launch.imageId(),
-                        launch.instanceType(),
-                        1,
-                        1,
-                        launch.keyName(),
-                        launch.securityGroupIds(),
-                        launch.subnetId(),
-                        p.getFirst("ClientToken"),
-                        launch.instanceTags(),
-                        launch.userData(),
-                        launch.iamInstanceProfileArn(),
-                        launch.associatePublicIpAddress(),
-                        null,
-                        0,
-                        launch.availabilityZone(), launch.metadataOptions(), null, launch.encodedUserData(), false,
-                        null, null, launch.blockDeviceMappings(), "spot".equals(capacityType), null,
-                        launch.capacityReservationSpecification());
+                Reservation reservation = runFleetLaunch(region, launch, capacityType, p.getFirst("ClientToken"),
+                        false);
                 Instance instance = reservation.getInstances().get(0);
                 launched.add(reservation);
                 results.add(new FleetLaunchResult(instance, launch));
@@ -1443,6 +1411,41 @@ public class Ec2QueryHandler {
         return xmlResponse(xml.build());
     }
 
+    /**
+     * Launches one instance of a fleet's launch, as a dry run where {@code dryRun}: not EBS-optimized, which a fleet's
+     * launch never is.
+     */
+    private Reservation runFleetLaunch(String region, FleetLaunch launch, String capacityType, String clientToken,
+                                       boolean dryRun) {
+        return service.runInstances(region, launch.imageId(), launch.instanceType(), 1, 1, launch.keyName(),
+                launch.securityGroupIds(), launch.subnetId(), clientToken, launch.instanceTags(), launch.userData(),
+                launch.iamInstanceProfileArn(), launch.associatePublicIpAddress(), null, 0,
+                launch.availabilityZone(), launch.metadataOptions(), null, launch.encodedUserData(), dryRun, null,
+                null, launch.blockDeviceMappings(), "spot".equals(capacityType), null,
+                launch.capacityReservationSpecification());
+    }
+
+    /**
+     * Tells the authorization CreateFleet is served for as a dry run each launch it makes from a launch template
+     * ({@link PlannedResources#launch}): the config naming the template, what the launch takes from it
+     * ({@link Ec2LaunchTemplateInputs#fleetTaken}), and, for each launch its target capacity reaches in turn
+     * ({@link Ec2LaunchTemplateInputs#fleetLaunchAt}), what the launch's own dry run says it makes and uses
+     * ({@link Ec2Service#runInstances}). Past one round the launches only repeat, so one round says what they make.
+     * The volumes of the devices its override maps are the fleet's own: the override's mappings define them.
+     */
+    private void tellFleetLaunches(String region, List<FleetLaunch> launches, int targetCapacity,
+                                   String capacityType, String clientToken) {
+        int reached = Math.min(targetCapacity, launches.size());
+        for (int i = 0; i < launches.size(); i++) {
+            FleetLaunch launch = launches.get(i);
+            PlannedResources.launch(launch.config(), launch.taken(), made -> made instanceof Volume volume
+                    && volume.getAttachments().stream().anyMatch(attachment -> launch.definedMappings().stream()
+                            .anyMatch(mapping -> Ec2Service.isSameDevice(mapping.getDeviceName(),
+                                    attachment.getDevice()))),
+                    i < reached ? () -> runFleetLaunch(region, launch, capacityType, clientToken, true) : null);
+        }
+    }
+
     private List<FleetLaunch> parseFleetLaunches(MultivaluedMap<String, String> p, String region) {
         List<FleetLaunch> launches = new ArrayList<>();
         List<Tag> fleetInstanceTags = parseTagsForResource(p, "instance");
@@ -1489,7 +1492,8 @@ public class Ec2QueryHandler {
                 new ArrayList<>(tags),
                 override.blockDeviceMappings().isEmpty() ? template.getBlockDeviceMappings()
                         : Ec2LaunchTemplateInputs.launchMappings(template, override.blockDeviceMappings()),
-                taken.getCapacityReservationSpecification());
+                taken.getCapacityReservationSpecification(),
+                config, taken, override.blockDeviceMappings());
     }
 
     /**
@@ -1518,7 +1522,9 @@ public class Ec2QueryHandler {
                                LaunchTemplateData.MetadataOptions metadataOptions,
                                List<String> securityGroupIds, List<Tag> instanceTags,
                                List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings,
-                               LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification) {}
+                               LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification,
+                               Ec2LaunchTemplateInputs.FleetConfig config, LaunchTemplateData taken,
+                               List<LaunchTemplateData.BlockDeviceMapping> definedMappings) {}
 
     private record FleetLaunchKey(String launchTemplateId, String launchTemplateName, String launchTemplateVersion,
                                   String instanceType, String imageId, String subnetId, String availabilityZone) {
@@ -1736,6 +1742,7 @@ public class Ec2QueryHandler {
 
     private Response handleStopInstances(MultivaluedMap<String, String> p, String region) {
         List<String> ids = getList(p, "InstanceId");
+        Ec2Service.requireWellFormedInstanceIds(ids);
         List<Map<String, String>> changes = service.stopInstances(region, ids, dryRun(p));
         return xmlResponse(buildInstanceStateChangeXml("StopInstancesResponse", changes));
     }
@@ -1953,7 +1960,13 @@ public class Ec2QueryHandler {
             throw new AwsException("InvalidParameterCombination", "You can specify only one attribute at a time.",
                     400);
         }
+        // A dry run naming an instance is answered before the instance is looked up, as AWS answers one naming an
+        // instance that doesn't exist, or changing the type of a running one (measured). One naming no instance, or
+        // changing block device mappings, still runs the checks first (not measured).
         boolean dryRun = dryRun(p);
+        if (dryRun && instanceId != null && !instanceId.isBlank() && blockDeviceMappings.isEmpty()) {
+            throw Ec2Service.dryRunOperation();
+        }
         if (dryRun || !blockDeviceMappings.isEmpty()) {
             service.checkInstanceAttributeChange(region, instanceId, userDataEncoded != null, attrName, groupIds);
             if (!blockDeviceMappings.isEmpty()) {
@@ -4308,8 +4321,8 @@ public class Ec2QueryHandler {
         List<IpPermission> perms = parseIpPermissions(p, "IpPermissions");
         List<String> ruleIds = getList(p, "SecurityGroupRuleId");
         boolean dryRun = dryRun(p);
-        // A dry run naming rule ids is answered once they are checked: the permissions' revoke refuses only a
-        // group that doesn't exist, which the ids' check refuses first.
+        // A dry run is answered once the group exists, before its rules are matched, as AWS answers one revoking a
+        // rule the group doesn't have (measured).
         if (!ruleIds.isEmpty()) {
             service.revokeSecurityGroupRulesByIds(region, groupId, ruleIds, false, dryRun);
         }
@@ -4324,7 +4337,8 @@ public class Ec2QueryHandler {
         List<IpPermission> perms = parseIpPermissions(p, "IpPermissions");
         List<String> ruleIds = getList(p, "SecurityGroupRuleId");
         boolean dryRun = dryRun(p);
-        // As for RevokeSecurityGroupIngress, a dry run naming rule ids is answered once they are checked.
+        // A dry run is answered before the group is looked up, as AWS answers one naming a group that doesn't exist
+        // (measured).
         if (!ruleIds.isEmpty()) {
             service.revokeSecurityGroupRulesByIds(region, groupId, ruleIds, true, dryRun);
         }
@@ -6125,6 +6139,26 @@ public class Ec2QueryHandler {
         return xmlResponse(xml.build());
     }
 
+    private Response handleDescribeNetworkInterfaceAttribute(MultivaluedMap<String, String> p, String region) {
+        String id = requireNetworkInterfaceId(p);
+        String attribute = requiredParam(p, "Attribute");
+        checkDryRun(p);
+        NetworkInterface ni = service.networkInterfaceForAttribute(region, id);
+        XmlBuilder xml = startResponse("DescribeNetworkInterfaceAttribute").elem("networkInterfaceId", id);
+        switch (attribute) {
+            case "attachment" -> appendNetworkInterfaceAttachment(xml, ni.getAttachment());
+            case "description" -> xml.start("description").elem("value", ni.getDescription()).end("description");
+            case "groupSet" -> appendGroupSet(xml, ni.getGroups());
+            case "sourceDestCheck" -> xml.start("sourceDestCheck")
+                    .elem("value", String.valueOf(ni.isSourceDestCheck())).end("sourceDestCheck");
+            case "associatePublicIpAddress" -> xml.elem("associatePublicIpAddress",
+                    String.valueOf(service.interfaceLaunchAssignsPublicIp(region, ni.getAttachment())));
+            default -> throw new AwsException("InvalidParameterValue",
+                    "Invalid network interface attribute: " + attribute, 400);
+        }
+        return endResponse(xml, "DescribeNetworkInterfaceAttribute");
+    }
+
     /** Shared field emission for a {@code networkInterface} item, used by Describe and Create. */
     private String networkInterfaceXml(NetworkInterface ni) {
         XmlBuilder xml = new XmlBuilder()
@@ -6144,31 +6178,14 @@ public class Ec2QueryHandler {
                 .elem("macAddress", ni.getMacAddress())
                 .elem("privateIpAddress", ni.getPrivateIpAddress())
                 .elem("privateDnsName", ni.getPrivateDnsName())
-                .elem("sourceDestCheck", String.valueOf(ni.isSourceDestCheck()))
-                .start("groupSet");
-        for (GroupIdentifier gi : ni.getGroups()) {
-            xml.start("item")
-                    .elem("groupId", gi.getGroupId())
-                    .elem("groupName", gi.getGroupName())
-                    .end("item");
-        }
-        xml.end("groupSet");
+                .elem("sourceDestCheck", String.valueOf(ni.isSourceDestCheck()));
+        appendGroupSet(xml, ni.getGroups());
         xml.raw(tagSetXml(ni.getTagSet()));
         ni.getPrivateIpAddresses().stream()
                 .filter(ip -> ip.isPrimary() && ip.getAssociation() != null)
                 .findFirst()
                 .ifPresent(ip -> xml.raw(networkInterfaceAssociationXml(ip.getAssociation())));
-        if (ni.getAttachment() != null) {
-            xml.start("attachment")
-                    .elem("attachmentId", ni.getAttachment().getAttachmentId())
-                    .elem("deviceIndex", String.valueOf(ni.getAttachment().getDeviceIndex()))
-                    .elem("status", ni.getAttachment().getStatus())
-                    .elem("attachTime", ni.getAttachment().getAttachTime())
-                    .elem("deleteOnTermination", String.valueOf(ni.getAttachment().isDeleteOnTermination()))
-                    .elem("instanceId", ni.getAttachment().getInstanceId())
-                    .elem("instanceOwnerId", ni.getAttachment().getInstanceOwnerId())
-                    .end("attachment");
-        }
+        appendNetworkInterfaceAttachment(xml, ni.getAttachment());
         if (!ni.getPrivateIpAddresses().isEmpty()) {
             xml.start("privateIpAddressesSet");
             for (NetworkInterfacePrivateIpAddress ip : ni.getPrivateIpAddresses()) {
@@ -6213,6 +6230,28 @@ public class Ec2QueryHandler {
             xml.start("item").elem("ipv4Prefix", prefix).end("item");
         }
         return xml.end("ipv4PrefixSet").build();
+    }
+
+    private static void appendGroupSet(XmlBuilder xml, List<GroupIdentifier> groups) {
+        xml.start("groupSet");
+        for (GroupIdentifier group : groups) {
+            xml.start("item").elem("groupId", group.getGroupId()).elem("groupName", group.getGroupName()).end("item");
+        }
+        xml.end("groupSet");
+    }
+
+    private static void appendNetworkInterfaceAttachment(XmlBuilder xml, NetworkInterfaceAttachment attachment) {
+        if (attachment != null) {
+            xml.start("attachment")
+                    .elem("attachmentId", attachment.getAttachmentId())
+                    .elem("deviceIndex", String.valueOf(attachment.getDeviceIndex()))
+                    .elem("status", attachment.getStatus())
+                    .elem("attachTime", attachment.getAttachTime())
+                    .elem("deleteOnTermination", String.valueOf(attachment.isDeleteOnTermination()))
+                    .elem("instanceId", attachment.getInstanceId())
+                    .elem("instanceOwnerId", attachment.getInstanceOwnerId())
+                    .end("attachment");
+        }
     }
 
     private static String networkInterfaceAssociationXml(NetworkInterfaceAssociation association) {
@@ -6524,7 +6563,7 @@ public class Ec2QueryHandler {
             xml.start("attachment")
                     .elem("attachmentId", eni.getAttachmentId())
                     .elem("deviceIndex", String.valueOf(eni.getDeviceIndex()))
-                    .elem("status", "attached");
+                    .elem("status", InstanceNetworkInterface.ATTACHMENT_STATUS);
             if (eni.getAttachTime() != null) {
                 xml.elem("attachTime", eni.getAttachTime());
             }
@@ -7707,7 +7746,6 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCreateVolume(MultivaluedMap<String, String> p, String region) {
-        // Read as its authorization reads them (Ec2StoredResourceArns#made), so IAM checks the volume made here.
         Ec2CreateVolumeInputs inputs = Ec2CreateVolumeInputs.from(p);
         String volumeType = inputs.volumeType();
         int size = inputs.size();
@@ -7716,7 +7754,11 @@ public class Ec2QueryHandler {
         String snapshotId = inputs.snapshotId();
 
         requireVolumeSize(inputs.sizeParameter(), size, snapshotId, volumeType, iops, throughput);
+        Ec2Service.requireVolumeZone(region, inputs.availabilityZone());
         List<Tag> volumeTags = parseTagsForResource(p, "volume");
+        // An authorization serving it as a dry run is told the volume once its parameters are checked, before its
+        // snapshot's state is, which refuses it after its check.
+        service.tellCreatedVolume(region, inputs);
         if (dryRun(p) && snapshotId != null && !snapshotId.isBlank()) {
             // A dry run naming a snapshot the Region does not hold, or making a volume outside its type's size range,
             // keeps the real call's error (measured); the real call checks them once a ClientToken retry is ruled out.

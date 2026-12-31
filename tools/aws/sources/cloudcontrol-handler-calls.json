@@ -11,9 +11,9 @@
     ],
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
     "suite": "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral",
-    "commit": "f50b34c641b6bf6672ece25e44e6ac269475d276",
+    "commit": "8105249defdbe2bc58a38aabfe5ac240df3eb4e3",
     "fetcher": "tools/aws/fetch_cloudcontrol_handler_calls.py",
-    "retrieved": "2026-12-29",
+    "retrieved": "2026-12-30",
     "note": "The calls each resource handler of AWS's emulator makes, by operation, in its order, with the SDK client it relays a refusal of and the account it gives of a withheld call; and the properties a request may set, those it must and the primary identifier of each type's schema. 'unread' are the providers whose resource type is no constant. 'refusals' is how the emulator words a refused handler call, each sentence's places named as the emulator names them, and the code, error and status each path reports one under; 'unassumableRole' is the refusal of a role AWS's evaluation suite records, with its checks."
   },
   "types": {
@@ -801,6 +801,7 @@
     }
   },
   "unread": [
+    "cloudformation_hooks.rs HookProvider",
     "queue_policies.rs QueuePolicyProvider"
   ],
   "refusals": {

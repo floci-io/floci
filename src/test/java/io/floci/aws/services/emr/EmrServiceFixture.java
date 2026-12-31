@@ -118,8 +118,8 @@ final class EmrServiceFixture {
         RuntimeException metadataFailure;
         // Each relay started: its cluster and image; each instance given an address, by id; each address released.
         final List<List<String>> relays = new ArrayList<>();
-        final List<Instance> given = new ArrayList<>();
-        final List<String> released = new ArrayList<>();
+        final List<Instance> given = new CopyOnWriteArrayList<>();
+        final List<String> released = new CopyOnWriteArrayList<>();
         // Where each port of a primary node's web interfaces is reached, once the node is ready.
         final Map<Integer, ContainerLifecycleManager.EndpointInfo> webInterfaces = new HashMap<>();
         // The clusters whose history is kept; where each port of a kept history's container is reached, once it
@@ -152,7 +152,7 @@ final class EmrServiceFixture {
         }
 
         @Override
-        public String metadataAddress(String clusterId, Instance instance) {
+        public synchronized String metadataAddress(String clusterId, Instance instance) {
             given.add(instance);
             return "169.254.0." + given.size();
         }

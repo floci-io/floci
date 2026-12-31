@@ -79,6 +79,7 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.S3ObjectUpdatedEvent;
 import io.floci.aws.services.s3.model.TopicNotification;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
+import io.floci.aws.services.s3.model.WebsiteRoutingRule;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.core.lifecycle.Resettable;
@@ -4343,6 +4344,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         snapshot.put("transitionDefaultMinimumObjectSize", bucket.getTransitionDefaultMinimumObjectSize());
         snapshot.put("ownershipControlsConfiguration", bucket.getOwnershipControlsConfiguration());
         snapshot.put("loggingConfiguration", bucket.getLoggingConfiguration());
+        snapshot.set("websiteConfiguration", objectMapper.valueToTree(bucket.getWebsiteConfiguration()));
         snapshot.set("tags", objectMapper.valueToTree(bucket.getTags()));
         snapshot.set("notificationConfiguration", objectMapper.valueToTree(bucket.getNotificationConfiguration()));
         snapshot.put("objectLockEnabled", bucket.isObjectLockEnabled());
@@ -4363,6 +4365,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     public void restoreBucketConfiguration(String bucketName, String rawSnapshot) {
         JsonNode snapshot;
         NotificationConfiguration notifications;
+        WebsiteConfiguration website;
         Map<String, String> tags;
         try {
             snapshot = objectMapper.readTree(rawSnapshot);
@@ -4373,6 +4376,8 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
             JsonNode notificationNode = snapshot.get("notificationConfiguration");
             notifications = notificationNode.isNull() ? null
                     : objectMapper.treeToValue(notificationNode, NotificationConfiguration.class);
+            website = snapshot.hasNonNull("websiteConfiguration")
+                    ? objectMapper.treeToValue(snapshot.get("websiteConfiguration"), WebsiteConfiguration.class) : null;
             tags = objectMapper.convertValue(snapshot.get("tags"), new TypeReference<Map<String, String>>() {});
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not read bucket configuration snapshot for " + bucketName, e);
@@ -4399,6 +4404,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         bucket.setOwnershipControlsConfiguration(ownership);
         if (snapshot.has("loggingConfiguration")) {
             bucket.setLoggingConfiguration(snapshotText(snapshot, "loggingConfiguration"));
+        }
+        if (snapshot.has("websiteConfiguration")) {
+            bucket.setWebsiteConfiguration(website);
         }
         bucket.setTags(tags);
         bucket.setNotificationConfiguration(notifications);
@@ -5408,6 +5416,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 ? (AccountAwareStorageBackend<Bucket>) aware : null;
     }
 
+    /** The configuration a PutBucketWebsite body holds, checked as S3 checks it. */
+    public static WebsiteConfiguration parseWebsiteConfiguration(String xml) {
+        return S3WebsiteConfigurationXml.parse(xml);
+    }
+
     public void putBucketWebsite(String bucketName, WebsiteConfiguration config) {
         Bucket bucket = bucketStore.get(bucketName)
                 .orElseThrow(() -> noSuchBucket());
@@ -5469,6 +5482,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
         /** The object carries {@code x-amz-website-redirect-location}: answer 301 with {@code location}. */
         record RedirectToObjectLocation(String location) implements WebsiteResolution {}
+
+        /**
+         * One of the bucket's {@code RoutingRules} applies. The caller builds the target from the raw request path.
+         */
+        record RedirectByRule(WebsiteRoutingRule rule) implements WebsiteResolution {}
     }
 
     /**
@@ -5478,6 +5496,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
      * the routing layer strips the trailing slash from the object key, so only the caller can see
      * the slash that distinguishes {@code /docs/} (serve {@code docs/index.html}) from
      * {@code /docs} (redirect to {@code /docs/}). The site root is always a directory request.
+     * <p>
+     * A routing rule that names no error code applies before the object is looked up, so it redirects a key that
+     * exists or that the caller may not read, and wins over the object's own redirect location.
      * <p>
      * Returns {@link WebsiteResolution.NotAWebsite} when the request should be served by the
      * normal object path — an exact object hit, or a bucket with no website configuration. The
@@ -5507,6 +5528,11 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
         boolean directory = key.isEmpty() || directoryRequest;
         String prefix = key.endsWith("/") ? key.substring(0, key.length() - 1) : key;
+        String requestedKey = directory && !prefix.isEmpty() ? prefix + "/" : key;
+        WebsiteRoutingRule rule = S3WebsiteRouting.beforeLookup(cfg.getRoutingRules(), requestedKey);
+        if (rule != null) {
+            return new WebsiteResolution.RedirectByRule(rule);
+        }
 
         if (directory) {
             String indexKey = prefix.isEmpty() ? index : prefix + "/" + index;
@@ -5523,7 +5549,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                 if (!isWebsiteErrorDocumentTrigger(e)) {
                     throw e;
                 }
-                return resolveErrorDocument(bucket, cfg, authorization, e.getHttpStatus());
+                return resolveFailure(bucket, cfg, requestedKey, authorization, e.getHttpStatus());
             }
         }
         String objectRedirect = websiteRedirectLocationOf(bucket, prefix, authorization);
@@ -5558,15 +5584,16 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
 
     /**
      * Resolve the error response for a website request that already failed, so a website endpoint
-     * answers with the bucket's error document rather than S3's REST XML.
+     * answers with the routing rule for that error or the bucket's error document rather than S3's REST XML.
      * <p>
      * Returns {@link WebsiteResolution.NotAWebsite} when the bucket has no website configuration.
      * Any other failure propagates, so the caller renders the real error instead of hiding it
      * behind an error document.
      */
-    public WebsiteResolution resolveWebsiteError(String bucket, RequestAuthorization authorization, int status) {
+    public WebsiteResolution resolveWebsiteError(String bucket, String key, RequestAuthorization authorization,
+                                                 int status) {
         try {
-            return resolveErrorDocument(bucket, getBucketWebsite(bucket), authorization, status);
+            return resolveFailure(bucket, getBucketWebsite(bucket), key, authorization, status);
         } catch (AwsException e) {
             if (!"NoSuchWebsiteConfiguration".equals(e.getErrorCode())) {
                 throw e;
@@ -5575,9 +5602,13 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
     }
 
-    private WebsiteResolution resolveErrorDocument(String bucket, WebsiteConfiguration cfg,
-                                                   RequestAuthorization authorization, int status) {
+    private WebsiteResolution resolveFailure(String bucket, WebsiteConfiguration cfg, String key,
+                                             RequestAuthorization authorization, int status) {
         int responseStatus = status == 403 ? 403 : 404;
+        WebsiteRoutingRule rule = S3WebsiteRouting.afterError(cfg.getRoutingRules(), key, responseStatus);
+        if (rule != null) {
+            return new WebsiteResolution.RedirectByRule(rule);
+        }
         if (cfg.getErrorDocument() == null) {
             return new WebsiteResolution.DefaultError(responseStatus);
         }
@@ -6869,21 +6900,16 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                         "The specified copy range is invalid for the source object size", 400);
             }
             if (last >= sourceSize) {
-                throw new AwsException("InvalidArgument",
-                        "Range specified is not valid for source object of size: " + sourceSize, 400,
-                        argument(header));
+                throw S3ArgumentRefusals.invalidArgument(
+                        "Range specified is not valid for source object of size: " + sourceSize, HEADER, header);
             }
             return new CopySourceRange(first, last);
         }
 
         private static AwsException malformed(String header) {
-            return new AwsException("InvalidArgument", "The x-amz-copy-source-range value must be of the form"
+            return S3ArgumentRefusals.invalidArgument("The x-amz-copy-source-range value must be of the form"
                     + " bytes=first-last where first and last are the zero-based offsets of the first and last"
-                    + " bytes to copy", 400, argument(header));
-        }
-
-        private static Map<String, Object> argument(String header) {
-            return Map.of("ArgumentName", HEADER, "ArgumentValue", header);
+                    + " bytes to copy", HEADER, header);
         }
     }
 
@@ -7616,10 +7642,7 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     private static AwsException invalidNotificationArn(String arn, String argumentName) {
-        Map<String, Object> details = new LinkedHashMap<>();
-        details.put("ArgumentName", argumentName);
-        details.put("ArgumentValue", arn);
-        return new AwsException("InvalidArgument", "The ARN could not be parsed", 400, details);
+        return S3ArgumentRefusals.invalidArgument("The ARN could not be parsed", argumentName, arn);
     }
 
     private boolean notificationDestinationExists(NotificationDestination destination) {
@@ -8688,10 +8711,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
         String keyId = key.text();
         if (!isKmsEncryption(value)) {
-            throw new AwsException("InvalidArgument",
+            throw S3ArgumentRefusals.invalidArgument(
                     "a KMSMasterKeyID is not applicable if the default sse algorithm is not aws:kms"
-                            + " or aws:kms:dsse", 400,
-                    Map.of("ArgumentName", "ApplyServerSideEncryptionByDefault"));
+                            + " or aws:kms:dsse", "ApplyServerSideEncryptionByDefault", null);
         }
         if (hasControlCharacter(keyId)) {
             throw new AwsException("InvalidArgument",
@@ -9663,9 +9685,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     private static AwsException malformedEncryptionContext(String header) {
-        return new AwsException("InvalidArgument", "The header '" + ENCRYPTION_CONTEXT_HEADER + "' shall be"
-                + " Base64-encoded UTF-8 string holding JSON which represents a string-string map", 400,
-                Map.of("ArgumentName", ENCRYPTION_CONTEXT_HEADER, "ArgumentValue", header));
+        return S3ArgumentRefusals.invalidArgument("The header '" + ENCRYPTION_CONTEXT_HEADER + "' shall be"
+                + " Base64-encoded UTF-8 string holding JSON which represents a string-string map",
+                ENCRYPTION_CONTEXT_HEADER, header);
     }
 
     /**
