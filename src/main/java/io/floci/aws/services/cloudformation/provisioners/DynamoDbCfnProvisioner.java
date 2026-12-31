@@ -121,10 +121,6 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     table.getWitnessRegion());
         }
 
-        boolean isEmpty() {
-            return regions.isEmpty() && witnessRegion == null;
-        }
-
         boolean hasSameRegions(ReplicaGroup other) {
             return Set.copyOf(regions).equals(Set.copyOf(other.regions))
                     && Objects.equals(witnessRegion, other.witnessRegion);
@@ -813,11 +809,15 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         boolean strong = STRONG.equals(consistency);
         String witnessRegion = declaredWitness(props, ctx);
         if (witnessRegion != null && !strong) {
-            throw new AwsException("InvalidRequest", "One or more parameter values were invalid: "
-                    + "MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates parameter is present.",
-                    400);
+            throw new AwsException("InvalidRequest",
+                    "Witnesses are not supported for global tables with MultiRegionConsistency set to EVENTUAL", 400);
         }
-        return new ReplicaGroup(otherReplicaRegions(props, ctx), strong, witnessRegion);
+        List<String> regions = otherReplicaRegions(props, ctx);
+        if (consistency != null && regions.isEmpty()) {
+            throw new AwsException("InvalidRequest", "You cannot specify the MultiRegionConsistency property for a "
+                    + "GlobalTable resource with only one region", 400);
+        }
+        return new ReplicaGroup(regions, strong, witnessRegion);
     }
 
     private static String declaredWitness(JsonNode props, ProvisionContext ctx) {
@@ -838,7 +838,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         if (tableType != null && !TABLE_TYPES.contains(tableType)) {
             throw CfnPropertyTypes.modelValidation("#/TableType: " + tableType + " is not a valid enum value)");
         }
-        if (REGIONAL.equals(tableType) && !desiredReplicas.isEmpty()) {
+        if (REGIONAL.equals(tableType) && !desiredReplicas.regions().isEmpty()) {
             throw new AwsException("InvalidRequest",
                     "TableType Regional cannot be used with replicas in other Regions", 400);
         }
@@ -1332,11 +1332,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
     /** A strongly consistent group is added or removed as a whole, and a global table keeps its consistency mode. */
     private void reconcileReplicaGroup(Scope scope, String tableName, ReplicaGroup existing, ReplicaGroup desired) {
-        if (desired.isEmpty() && existing.strong()) {
-            dynamoDb.tables().removeStrongReplicas(scope, tableName);
-        } else if (desired.isEmpty() || !desired.strong() && !existing.strong()) {
+        if (!existing.strong() && !desired.strong()) {
             reconcileReplicaRegions(scope, tableName, existing.regions(), desired.regions());
-        } else if (!existing.isEmpty() && existing.strong() != desired.strong()) {
+        } else if (desired.regions().isEmpty()) {
+            dynamoDb.tables().removeStrongReplicas(scope, tableName);
+        } else if (!existing.regions().isEmpty() && existing.strong() != desired.strong()) {
             throw new AwsException("InvalidRequest",
                     "MultiRegionConsistency of a global table cannot be changed after its creation", 400);
         } else if (!existing.hasSameRegions(desired)) {

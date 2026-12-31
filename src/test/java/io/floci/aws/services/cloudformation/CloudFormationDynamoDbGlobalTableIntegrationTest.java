@@ -307,7 +307,8 @@ class CloudFormationDynamoDbGlobalTableIntegrationTest {
             "MultiRegionConsistency": "X", "Replicas": [{"Region": "us-east-1"}] | #/MultiRegionConsistency: X is not a valid enum value
             "GlobalTableWitnesses": [], "Replicas": [{"Region": "us-east-1"}] | #/GlobalTableWitnesses: expected minimum item count: 1, found: 0
             "GlobalTableWitnesses": [{"Region": "us-east-2"}, {"Region": "us-west-2"}], "Replicas": [{"Region": "us-east-1"}] | #/GlobalTableWitnesses: expected maximum item count: 1, found: 2
-            "GlobalTableWitnesses": [{"Region": "us-east-2"}], "Replicas": [{"Region": "us-east-1"}, {"Region": "us-west-2"}] | MultiRegionConsistency must be set as STRONG
+            "GlobalTableWitnesses": [{"Region": "us-east-2"}], "Replicas": [{"Region": "us-east-1"}] | Witnesses are not supported for global tables with MultiRegionConsistency set to EVENTUAL
+            "MultiRegionConsistency": "EVENTUAL", "Replicas": [{"Region": "us-east-1"}] | You cannot specify the MultiRegionConsistency property for a GlobalTable resource with only one region
             "MultiRegionConsistency": "STRONG", "Replicas": [{"Region": "us-east-1"}, {"Region": "us-west-2"}] | Unsupported replica count
             """)
     void anInvalidGlobalTableSettingLeavesNoTable(String properties, String reason) {
