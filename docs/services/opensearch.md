@@ -164,11 +164,13 @@ The `2015-01-01` API used by `aws es` and Terraform's `aws_elasticsearch_domain`
 | `DescribeDomainChangeProgress` / `DescribeDomainAutoTunes` | `GET /2015-01-01/es/domain/{name}/progress`, `GET /2015-01-01/es/domain/{name}/autoTunes` |
 | `CancelDomainConfigChange` | `POST /2015-01-01/es/domain/{name}/config/cancel` |
 | `StartElasticsearchServiceSoftwareUpdate` / `CancelElasticsearchServiceSoftwareUpdate` | `POST /2015-01-01/es/serviceSoftwareUpdate/start`, `POST /2015-01-01/es/serviceSoftwareUpdate/cancel` |
+| `UpdateClone` | `POST /2015-01-01/es/domain/{name}/clone` |
+| `DeleteElasticsearchServiceRole` | `DELETE /2015-01-01/es/role` |
 | `DescribeReservedElasticsearchInstanceOfferings` | `GET /2015-01-01/es/reservedInstanceOfferings` |
 | `PurchaseReservedElasticsearchInstanceOffering` | `POST /2015-01-01/es/purchaseReservedInstanceOffering` |
 | `DescribeReservedElasticsearchInstances` | `GET /2015-01-01/es/reservedInstances` |
 
-The change progress, auto-tune, upgrade history and status, cancel and software update operations answer as their [2021 stubs](#stubs-sdk-compatible-no-op-responses) do. VPC endpoints have no `EgressEnabled` here, and only accounts can be authorized to create them.
+The change progress, auto-tune, upgrade history and status, cancel and software update operations answer as their [2021 stubs](#stubs-sdk-compatible-no-op-responses) do. An upgrade finishes at once, so a domain never has a cloned cluster: `UpdateClone` validates its request, then answers `ResourceNotFoundException`. `DeleteElasticsearchServiceRole` answers `ValidationException` while a domain of the account uses a VPC, and `200` otherwise. VPC endpoints have no `EgressEnabled` here, and only accounts can be authorized to create them.
 
 #### Reserved Instances
 
@@ -403,4 +405,4 @@ os_client.delete_domain(DomainName="my-search")
 - `AccessPolicies`, `VPCOptions`, `AdvancedSecurityOptions`, `EncryptionAtRestOptions`, `NodeToNodeEncryptionOptions`, and `DomainEndpointOptions` round-trip on `CreateDomain` / `UpdateDomainConfig` / `DescribeDomain` / `DescribeDomainConfig`, but are not enforced by the running container. Floci serves the domain over plain HTTP with the security plugin disabled, unless [fine-grained access control](#fine-grained-access-control-opt-in) is opted in, and `AccessPolicies` is stored verbatim without being evaluated. Round-tripping is enough for SDK clients (Terraform, CDK, Pulumi) to detect drift correctly.
 - Master passwords for `AdvancedSecurityOptions.MasterUserOptions` are accepted but never echoed back, matching AWS behavior.
 - Applications and data sources are not supported and return `UnsupportedOperationException`.
-- The legacy `2015-01-01` API serves no `UpdateClone` or `DeleteElasticsearchServiceRole`. Reserved Instances are served by the legacy API only: the `2021-01-01` API has no `DescribeReservedInstanceOfferings`, `PurchaseReservedInstanceOffering` or `DescribeReservedInstances` yet.
+- `DeleteElasticsearchServiceRole` leaves the service-linked role in IAM. Reserved Instances are served by the legacy API only: the `2021-01-01` API has no `DescribeReservedInstanceOfferings`, `PurchaseReservedInstanceOffering` or `DescribeReservedInstances` yet.

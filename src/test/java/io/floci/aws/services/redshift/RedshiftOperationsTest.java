@@ -1329,7 +1329,7 @@ public class RedshiftOperationsTest {
                 "ScheduleIdentifier", "sched-1",
                 "ScheduleDescription", "twice a day",
                 "ScheduleDefinitions.ScheduleDefinition.1", "rate(12 hours)",
-                "Tags.Tag.1.Key", "env", "Tags.Tag.1.Value", "test");
+                "Tags.Tag.1.Key", "env", "Tags.Tag.1.Value", " ");
         assertEquals(200, created.statusCode(), created.asString());
         assertEquals("sched-1", XmlPath.from(created.asString())
                 .getString("CreateSnapshotScheduleResponse.CreateSnapshotScheduleResult.ScheduleIdentifier"));
@@ -1401,6 +1401,12 @@ public class RedshiftOperationsTest {
         assertEquals(List.of("env", "team"), tags.getList("TaggedResource.Tag.Key"));
         assertEquals("snapshotschedule", tags.getString("TaggedResource[0].ResourceType"));
         assertEquals(List.of("sched-1"), describeSchedules("TagValues.TagValue.1", "data")
+                .getList("SnapshotSchedule.ScheduleIdentifier"));
+        assertEquals(0, describeSchedules("TagValues.TagValue.1", "").getList("SnapshotSchedule").size());
+        assertEquals(0, describeSchedules("TagKeys.TagKey.1", "team", "TagValues.TagValue.1", " ")
+                .getList("SnapshotSchedule").size());
+        assertEquals(List.of("sched-1"), describeSchedules("TagKeys.TagKey.1", "env",
+                "TagValues.TagValue.1", "other", "TagValues.TagValue.2", " ")
                 .getList("SnapshotSchedule.ScheduleIdentifier"));
 
         assertEquals(200, redshift("ModifyClusterSnapshotSchedule", "ClusterIdentifier", "cluster-sched",

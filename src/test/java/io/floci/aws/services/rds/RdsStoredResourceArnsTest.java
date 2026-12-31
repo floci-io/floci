@@ -1,9 +1,13 @@
 package io.floci.aws.services.rds;
 
 import io.floci.aws.services.docdb.DocDbService;
+import io.floci.aws.services.docdb.model.DocDbCluster;
+import io.floci.aws.services.docdb.model.DocDbClusterSnapshot;
 import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
+import io.floci.aws.services.rds.model.BlueGreenDeployment;
 import io.floci.aws.services.rds.model.DatabaseEngine;
+import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbClusterSnapshot;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.rds.model.DbSnapshot;
@@ -14,6 +18,8 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -47,13 +53,44 @@ class RdsStoredResourceArnsTest {
         when(docdb.storedInstance(arn)).thenReturn(Optional.empty());
         when(rds.storedInstance(arn)).thenReturn(Optional.empty());
         assertEquals(Map.of(), lookup.recordedValues(arn, members));
+        assertFalse(lookup.held(arn));
+    }
+
+    /**
+     * A DocumentDB cluster or cluster snapshot, of the same ARN namespace, is held as DocumentDB describes it: its
+     * engine and its encryption, and no storage size, Provisioned IOPS or class, which DocumentDB's DBCluster and
+     * DBClusterSnapshot do not have, so a restore of it takes a key's unset value.
+     */
+    @Test
+    void aDocumentDbClusterOrClusterSnapshotIsHeldWithNoStorageOfItsOwn() {
+        String cluster = "arn:aws:rds:us-east-1:000000000000:cluster:documents";
+        String snapshot = "arn:aws:rds:us-east-1:000000000000:cluster-snapshot:documents-nightly";
+        RdsService rds = mock(RdsService.class);
+        DocDbService docdb = mock(DocDbService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, docdb, mock(RdsExportTaskService.class));
+        DocDbCluster held = new DocDbCluster();
+        held.setStorageEncrypted(true);
+        when(docdb.storedCluster(cluster)).thenReturn(Optional.of(held));
+        when(docdb.storedClusterSnapshot(snapshot)).thenReturn(Optional.of(new DocDbClusterSnapshot()));
+        List<String> members = List.of("DBClusterInstanceClass", "AllocatedStorage", "Iops", "Engine",
+                "StorageEncrypted");
+        assertEquals(Map.of("Engine", List.of("docdb"), "StorageEncrypted", List.of("true")),
+                lookup.recordedValues(cluster, members));
+        assertEquals(Map.of("Engine", List.of("docdb"), "StorageEncrypted", List.of("false")),
+                lookup.recordedValues(snapshot, members));
+        List<String> storage = List.of("DBClusterInstanceClass", "AllocatedStorage", "Iops");
+        assertEquals(Map.of(), lookup.recordedValues(cluster, storage));
+        assertTrue(lookup.held(cluster));
+        assertTrue(lookup.held(snapshot));
+        when(docdb.storedCluster(cluster)).thenReturn(Optional.empty());
+        assertFalse(lookup.held(cluster));
     }
 
     /**
      * A DB snapshot is recorded as what it holds of the instance it was taken from, under the instance's members: its
-     * class, engine and Provisioned IOPS, what a restore leaving them out takes ("Default: The same DBInstanceClass as
-     * the original DB instance.", "Default: The same as source"). One kept before Floci kept a snapshot's IOPS, on a
-     * storage type carrying them, records Iops with no value, what it held not being known.
+     * class, engine, Provisioned IOPS and database name, what a restore leaving them out takes ("Default: The same
+     * DBInstanceClass as the original DB instance.", "Default: The same as source"). One holding no IOPS records no
+     * Iops.
      */
     @Test
     void aSnapshotIsRecordedAsWhatItHoldsOfTheInstanceItWasTakenFrom() {
@@ -64,23 +101,24 @@ class RdsStoredResourceArnsTest {
         DbSnapshot snapshot = new DbSnapshot();
         snapshot.setDbInstanceClass("db.t3.micro");
         snapshot.setEngine(DatabaseEngine.POSTGRES);
+        snapshot.setDbName("orders");
         when(rds.storedSnapshot(arn)).thenReturn(Optional.of(snapshot));
-        List<String> members = List.of("DBInstanceClass", "Engine", "Iops");
-        assertEquals(Map.of("DBInstanceClass", List.of("db.t3.micro"), "Engine", List.of("postgres")),
-                lookup.recordedValues(arn, members));
+        List<String> members = List.of("DBInstanceClass", "Engine", "Iops", "DBName");
+        assertEquals(Map.of("DBInstanceClass", List.of("db.t3.micro"), "Engine", List.of("postgres"),
+                "DBName", List.of("orders")), lookup.recordedValues(arn, members));
         snapshot.setStorageType("io1");
         snapshot.setIops(2000);
         assertEquals(List.of("2000"), lookup.recordedValues(arn, members).get("Iops"));
         snapshot.setIops(null);
-        assertEquals(List.of(), lookup.recordedValues(arn, members).get("Iops"));
+        assertFalse(lookup.recordedValues(arn, members).containsKey("Iops"));
         when(rds.storedSnapshot(arn)).thenReturn(Optional.empty());
         assertEquals(Map.of(), lookup.recordedValues(arn, members));
     }
 
     /**
-     * A Multi-AZ DB cluster snapshot records what an instance restored from it takes: the class of the cluster's
-     * instances, its engine and storage. The restore takes no Provisioned IOPS from it, so on a storage type carrying
-     * them Iops is recorded with no value, and on another it is not recorded.
+     * A Multi-AZ DB cluster snapshot records what an instance or a cluster restored from it takes: the class of the
+     * cluster's instances, as the instance's and the cluster's member, its engine and storage. It keeps no Provisioned
+     * IOPS, so Iops is not recorded, on any storage type.
      */
     @Test
     void aMultiAzClusterSnapshotIsRecordedAsWhatARestoredInstanceTakesOfIt() {
@@ -94,11 +132,13 @@ class RdsStoredResourceArnsTest {
         snapshot.setAllocatedStorage(100);
         snapshot.setStorageType("gp2");
         when(rds.storedClusterSnapshot(arn)).thenReturn(Optional.of(snapshot));
-        List<String> members = List.of("DBInstanceClass", "Engine", "Iops", "AllocatedStorage");
-        assertEquals(Map.of("DBInstanceClass", List.of("db.m6gd.large"), "Engine", List.of("postgres"),
-                "AllocatedStorage", List.of("100")), lookup.recordedValues(arn, members));
+        List<String> members = List.of("DBInstanceClass", "DBClusterInstanceClass", "Engine", "Iops",
+                "AllocatedStorage");
+        assertEquals(Map.of("DBInstanceClass", List.of("db.m6gd.large"), "DBClusterInstanceClass",
+                List.of("db.m6gd.large"), "Engine", List.of("postgres"), "AllocatedStorage", List.of("100")),
+                lookup.recordedValues(arn, members));
         snapshot.setStorageType("io1");
-        assertEquals(List.of(), lookup.recordedValues(arn, members).get("Iops"));
+        assertFalse(lookup.recordedValues(arn, members).containsKey("Iops"));
         when(rds.storedClusterSnapshot(arn)).thenReturn(Optional.empty());
         assertEquals(Map.of(), lookup.recordedValues(arn, members));
     }
@@ -166,8 +206,62 @@ class RdsStoredResourceArnsTest {
     }
 
     /**
+     * A DB cluster is recorded as DescribeDBClusters reports what a point-in-time restore or a read replica of it
+     * takes: the class of its instances, its storage and its Provisioned IOPS, none of them for an Aurora cluster
+     * holding none; and what a blue/green deployment's copy of it keeps of a DB instance's members, its engine and its
+     * encryption, and no instance class, database name or Multi-AZ setting, which AWS's emulator's DB cluster has no
+     * field of.
+     */
+    @Test
+    void aClusterIsRecordedAsWhatARestoreOrAReplicaOfItTakes() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:cluster:multi";
+        RdsService rds = mock(RdsService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
+                mock(RdsExportTaskService.class));
+        DbCluster cluster = new DbCluster();
+        cluster.setDbClusterInstanceClass("db.m6gd.large");
+        cluster.setAllocatedStorage(200);
+        cluster.setIops(3000);
+        when(rds.storedCluster(arn)).thenReturn(Optional.of(cluster));
+        List<String> members = List.of("DBClusterInstanceClass", "AllocatedStorage", "Iops");
+        assertEquals(Map.of("DBClusterInstanceClass", List.of("db.m6gd.large"), "AllocatedStorage", List.of("200"),
+                "Iops", List.of("3000")), lookup.recordedValues(arn, members));
+        cluster.setEngineIdentifier("aurora-postgresql");
+        cluster.setStorageEncrypted(true);
+        cluster.setDatabaseName("orders");
+        cluster.setMultiAz(true);
+        List<String> copied = List.of("DBInstanceClass", "Engine", "DBName", "MultiAZ", "StorageEncrypted");
+        assertEquals(Map.of("Engine", List.of("aurora-postgresql"), "StorageEncrypted", List.of("true")),
+                lookup.recordedValues(arn, copied));
+        when(rds.storedCluster(arn)).thenReturn(Optional.of(new DbCluster()));
+        assertEquals(Map.of(), lookup.recordedValues(arn, members));
+        when(rds.storedCluster(arn)).thenReturn(Optional.empty());
+        assertEquals(Map.of(), lookup.recordedValues(arn, members));
+    }
+
+    /**
+     * A blue/green deployment is recorded as the Source DescribeBlueGreenDeployments reports, the database a switchover
+     * or a deletion of it acts on beside the deployment.
+     */
+    @Test
+    void aBlueGreenDeploymentIsRecordedAsTheDatabaseItWasMadeFrom() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:deployment:bgd-1";
+        RdsService rds = mock(RdsService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
+                mock(RdsExportTaskService.class));
+        BlueGreenDeployment deployment = new BlueGreenDeployment();
+        deployment.setSource("arn:aws:rds:us-east-1:000000000000:db:blue");
+        when(rds.storedBlueGreenDeployment(arn)).thenReturn(Optional.of(deployment));
+        assertEquals(Map.of("Source", List.of("arn:aws:rds:us-east-1:000000000000:db:blue")),
+                lookup.recordedValues(arn, List.of("Source")));
+        when(rds.storedBlueGreenDeployment(arn)).thenReturn(Optional.empty());
+        assertEquals(Map.of(), lookup.recordedValues(arn, List.of("Source")));
+    }
+
+    /**
      * An automated backup is recorded as what it holds of the instance it was kept of: its class, which a retained
-     * one includes "like allocated storage and DB instance class", and its engine.
+     * one includes "like allocated storage and DB instance class", its engine, its Provisioned IOPS and the name of
+     * the database its data holds.
      */
     @Test
     void anAutomatedBackupIsRecordedAsWhatItHoldsOfTheInstanceItWasKeptOf() {
@@ -178,10 +272,13 @@ class RdsStoredResourceArnsTest {
         DbInstance instance = new DbInstance();
         instance.setDbInstanceClass("db.r5.large");
         instance.setEngine(DatabaseEngine.MYSQL);
+        instance.setStorageType("io1");
+        instance.setIops(4000);
+        instance.setDbName("ledger");
         when(rds.storedBackupInstance(arn)).thenReturn(Optional.of(instance));
-        List<String> members = List.of("DBInstanceClass", "Engine");
-        assertEquals(Map.of("DBInstanceClass", List.of("db.r5.large"), "Engine", List.of("mysql")),
-                lookup.recordedValues(arn, members));
+        List<String> members = List.of("DBInstanceClass", "Engine", "Iops", "DBName");
+        assertEquals(Map.of("DBInstanceClass", List.of("db.r5.large"), "Engine", List.of("mysql"),
+                "Iops", List.of("4000"), "DBName", List.of("ledger")), lookup.recordedValues(arn, members));
         when(rds.storedBackupInstance(arn)).thenReturn(Optional.empty());
         assertEquals(Map.of(), lookup.recordedValues(arn, members));
     }

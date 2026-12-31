@@ -210,6 +210,41 @@ class CloudFormationEc2NetworkingIntegrationTest {
         assertFalse(ec2("DescribeNatGateways").contains(vpcId), "no gateway, failed or not, is left behind");
     }
 
+    /** One regional gateway for the VPC: its route table can be referenced, and the stack deletes all of it. */
+    @Test
+    void aRegionalNatGatewayIsCreatedWithItsRouteTableAndDeletedWithTheStack() {
+        String stack = "ec2-regional-nat-it";
+        cloudFormation(stack, "CreateStack", """
+        {"Resources": {
+          "Vpc": {"Type": "AWS::EC2::VPC", "Properties": {"CidrBlock": "10.43.0.0/16"}},
+          "Igw": {"Type": "AWS::EC2::InternetGateway"},
+          "Attachment": {"Type": "AWS::EC2::VPCGatewayAttachment",
+                         "Properties": {"VpcId": {"Ref": "Vpc"}, "InternetGatewayId": {"Ref": "Igw"}}},
+          "Subnet": {"Type": "AWS::EC2::Subnet",
+                     "Properties": {"VpcId": {"Ref": "Vpc"}, "CidrBlock": "10.43.0.0/24"}},
+          "Nat": {"Type": "AWS::EC2::NatGateway", "DependsOn": ["Attachment", "Subnet"],
+                  "Properties": {"AvailabilityMode": "regional", "VpcId": {"Ref": "Vpc"}}},
+          "Return": {"Type": "AWS::EC2::Route",
+                     "Properties": {"RouteTableId": {"Fn::GetAtt": ["Nat", "RouteTableId"]},
+                                    "DestinationCidrBlock": "10.0.0.0/8", "GatewayId": {"Ref": "Igw"}}}},
+         "Outputs": {"NatId": {"Value": {"Ref": "Nat"}},
+                     "TableId": {"Value": {"Fn::GetAtt": ["Nat", "RouteTableId"]}},
+                     "Zones": {"Value": {"Fn::GetAtt": ["Nat", "AutoProvisionZones"]}},
+                     "Ips": {"Value": {"Fn::GetAtt": ["Nat", "AutoScalingIps"]}}}}
+        """);
+        Map<String, String> out = XmlParser.extractPairs(describeStacks(stack, "CREATE_COMPLETE"),
+                "member", "OutputKey", "OutputValue");
+        assertEquals("enabled", out.get("Zones"));
+        assertEquals("enabled", out.get("Ips"));
+        assertTrue(natXml(out.get("NatId")).contains("<routeTableId>" + out.get("TableId") + "</routeTableId>"));
+        assertTrue(ec2("DescribeRouteTables", Map.of("RouteTableId.1", out.get("TableId"))).contains("10.0.0.0/8"));
+
+        cloudFormation(stack, "DeleteStack", null);
+        CfnStackWaits.awaitStackDeleted(stack);
+        assertFalse(ec2("DescribeNatGateways").contains(out.get("NatId")));
+        assertFalse(ec2("DescribeRouteTables").contains(out.get("TableId")));
+    }
+
     /**
      * A NAT gateway in its own subnet with three Elastic IPs to choose from. {@code natProps} are
      * the gateway's properties after SubnetId; {@code failing} adds a resource that cannot be

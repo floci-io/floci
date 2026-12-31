@@ -138,7 +138,7 @@
  "shapes": {
   "AccountEnforcedGuardrailInferenceInputConfiguration": {"type": "structure", "members": {"guardrailIdentifier": {"shape": "string", "sdkName": "GuardrailIdentifier"}, "guardrailVersion": {"shape": "string", "sdkName": "GuardrailVersion"}, "selectiveContentGuarding": {"shape": "SelectiveContentGuarding", "sdkName": "SelectiveContentGuarding"}, "modelEnforcement": {"shape": "ModelEnforcement", "sdkName": "ModelEnforcement"}}},
   "AdditionalModelRequestFields": {"type": "map", "value": "AdditionalModelRequestFieldsValue"},
-  "AdditionalModelRequestFieldsValue": {"type": "structure", "members": {}},
+  "AdditionalModelRequestFieldsValue": {"type": "structure", "members": {}, "document": true},
   "AdvancedPromptOptimizationInputConfig": {"type": "structure", "members": {"s3Uri": {"shape": "string", "sdkName": "S3Uri"}}},
   "AdvancedPromptOptimizationJobIdentifiers": {"type": "list", "member": "string"},
   "AdvancedPromptOptimizationOutputConfig": {"type": "structure", "members": {"s3Uri": {"shape": "string", "sdkName": "S3Uri"}}},
@@ -267,7 +267,7 @@
   "FieldForReranking": {"type": "structure", "members": {"fieldName": {"shape": "string", "sdkName": "FieldName"}}},
   "FieldsForReranking": {"type": "list", "member": "FieldForReranking"},
   "FilterAttribute": {"type": "structure", "members": {"key": {"shape": "string", "sdkName": "Key"}, "value": {"shape": "FilterValue", "sdkName": "Value"}}},
-  "FilterValue": {"type": "structure", "members": {}},
+  "FilterValue": {"type": "structure", "members": {}, "document": true},
   "GenerationConfiguration": {"type": "structure", "members": {"promptTemplate": {"shape": "PromptTemplate", "sdkName": "PromptTemplate"}, "guardrailConfiguration": {"shape": "GuardrailConfiguration", "sdkName": "GuardrailConfiguration"}, "kbInferenceConfig": {"shape": "KbInferenceConfig", "sdkName": "KbInferenceConfig"}, "additionalModelRequestFields": {"shape": "AdditionalModelRequestFields", "sdkName": "AdditionalModelRequestFields"}}},
   "GetAccountDataRetentionRequest": {"type": "structure", "members": {}},
   "GetAccountDataRetentionStorageRequest": {"type": "structure", "members": {"modelProvider": {"shape": "string", "location": "uri", "locationName": "modelProvider", "sdkName": "ModelProvider"}}},

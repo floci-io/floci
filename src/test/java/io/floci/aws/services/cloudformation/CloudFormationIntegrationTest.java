@@ -8968,7 +8968,7 @@ class CloudFormationIntegrationTest {
                   "Type": "AWS::Serverless::Function",
                   "Properties": {
                     "PackageType": "Image",
-                    "ImageUri": "000000000000.dkr.ecr.us-east-1.localhost:4566/my-repo:latest"
+                    "ImageUri": "123456789012.dkr.ecr.us-east-1.localhost:4566/my-repo:latest"
                   }
                 }
               }
@@ -9006,7 +9006,7 @@ class CloudFormationIntegrationTest {
             .then()
             .statusCode(200)
             .body("Configuration.PackageType", equalTo("Image"))
-            .body("Code.ImageUri", equalTo("000000000000.dkr.ecr.us-east-1.localhost:4566/my-repo:latest"));
+            .body("Code.ImageUri", equalTo("123456789012.dkr.ecr.us-east-1.localhost:4566/my-repo:latest"));
     }
 
     @Test
@@ -9023,7 +9023,7 @@ class CloudFormationIntegrationTest {
                   "Type": "AWS::Serverless::Function",
                   "Properties": {
                     "PackageType": "Image",
-                    "ImageUri": "000000000000.dkr.ecr.us-east-1.localhost:4566/my-repo:latest",
+                    "ImageUri": "123456789012.dkr.ecr.us-east-1.localhost:4566/my-repo:latest",
                     "ImageConfig": {
                       "EntryPoint": ["/bootstrap"],
                       "Command": ["handler.main"],

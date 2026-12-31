@@ -98,7 +98,8 @@ class RedshiftScheduledActionTest {
                 .schedule("at(2099-01-01T00:00:00)")
                 .targetAction(t -> t.pauseCluster(p -> p.clusterIdentifier(CLUSTER))));
         try {
-            assertThat(other.describeScheduledActions(r -> r.scheduledActionName(name)).scheduledActions()).isEmpty();
+            assertThatThrownBy(() -> other.describeScheduledActions(r -> r.scheduledActionName(name)))
+                    .isInstanceOf(ScheduledActionNotFoundException.class);
             assertThatThrownBy(() -> other.deleteScheduledAction(r -> r.scheduledActionName(name)))
                     .isInstanceOf(ScheduledActionNotFoundException.class);
         } finally {

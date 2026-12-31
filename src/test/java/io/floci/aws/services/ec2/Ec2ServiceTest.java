@@ -70,6 +70,7 @@ import io.floci.aws.services.ec2.model.VpcEndpointSubnetConfiguration;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.ParkingStore;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -2870,6 +2871,41 @@ class Ec2ServiceTest {
         assertEquals(allocated, service.describeAddresses(region, List.of(elastic.getAllocationId()), Map.of())
                 .getFirst().getPublicIp());
         assertEquals(allocated, instance.getPublicIpAddress());
+    }
+
+    @Test
+    void anAutomaticRegionalNatGatewayNeedsAnAddressPerZoneToBeCreatedAndExpandsWhenItCan() {
+        Ec2Service service = mockModeService();
+        String region = "us-east-1";
+        String vpcId = service.createVpc(region, "10.241.0.0/16", false).getVpcId();
+        service.attachInternetGateway(region, service.createInternetGateway(region).getInternetGatewayId(), vpcId);
+        service.createSubnet(region, vpcId, "10.241.1.0/24", region + "a");
+        service.createSubnet(region, vpcId, "10.241.2.0/24", region + "b");
+        List<Address> allocated = new ArrayList<>();
+        for (int i = 0; i < 253; i++) {
+            allocated.add(service.allocateAddress(region));
+        }
+        int tables = service.describeRouteTables(region, List.of(), Map.of()).size();
+
+        AwsException full = assertThrows(AwsException.class,
+                () -> service.createRegionalNatGateway(region, vpcId, List.of(), List.of(), null, false));
+        assertEquals("AddressLimitExceeded", full.getErrorCode());
+        assertEquals(253, service.describeAddresses(region, List.of(), Map.of()).size());
+        assertEquals(tables, service.describeRouteTables(region, List.of(), Map.of()).size());
+        assertTrue(service.describeNatGateways(region, List.of(), List.of()).isEmpty());
+
+        service.releaseAddress(region, allocated.getFirst().getAllocationId());
+        NatGateway natGateway = service.createRegionalNatGateway(region, vpcId, List.of(), List.of(), null, false);
+        assertEquals(2, natGateway.getNatGatewayAddresses().size());
+
+        // The subnet is made though its zone gets no address, and the gateway catches up on the next change.
+        service.createSubnet(region, vpcId, "10.241.3.0/24", region + "c");
+        assertEquals(2, service.describeNatGateways(region, List.of(natGateway.getNatGatewayId()), List.of())
+                .getFirst().getNatGatewayAddresses().size());
+        service.releaseAddress(region, allocated.get(1).getAllocationId());
+        service.createSubnet(region, vpcId, "10.241.4.0/24", region + "c");
+        assertEquals(3, service.describeNatGateways(region, List.of(natGateway.getNatGatewayId()), List.of())
+                .getFirst().getNatGatewayAddresses().size());
     }
 
     @Test
@@ -10268,9 +10304,9 @@ class Ec2ServiceTest {
 
         assertEquals("deleted", deleted.getState());
         assertTrue(routeTables.scan(k -> true).isEmpty(), "the default route table goes with the gateway");
-        AwsException gone = assertThrows(AwsException.class,
-                () -> service.describeTransitGateways("us-east-1", List.of(id), Map.of()));
-        assertEquals("InvalidTransitGatewayID.NotFound", gone.getErrorCode());
+        assertEquals("deleted",
+                service.describeTransitGateways("us-east-1", List.of(id), Map.of()).get(0).getState());
+        assertTrue(service.describeTransitGateways("us-east-1", List.of(), Map.of()).isEmpty());
     }
 
     /**
@@ -10323,6 +10359,74 @@ class Ec2ServiceTest {
         String subnetA = service.createSubnet("us-east-1", vpcId, "10.90.1.0/24", "us-east-1a").getSubnetId();
         String subnetB = service.createSubnet("us-east-1", vpcId, "10.90.2.0/24", "us-east-1b").getSubnetId();
         return new String[] {transitGatewayId, vpcId, subnetA, subnetB};
+    }
+
+    /**
+     * A repeat delete answers with the already-deleted gateway. The deleted-gateway record lives in
+     * its own store, like the peering attachment's (below), so {@code clear()} on its own does not
+     * forget it: the real reset wipes storage before it calls {@code clear()} (see the comment on
+     * {@code Ec2Service.clear()}), which this unit test, calling {@code clear()} directly, does not simulate.
+     */
+    @Test
+    void repeatedDeleteOfAGatewayStillAnswersDeletedAfterAPlainClear() {
+        Ec2Service service = Ec2ServiceFixtures.mockModeService();
+        TransitGateway requester = service.createTransitGateway("us-east-1", "a", null, List.of());
+        String gatewayId = requester.getTransitGatewayId();
+        service.deleteTransitGateway("us-east-1", gatewayId);
+
+        assertEquals("deleted", service.deleteTransitGateway("us-east-1", gatewayId).getState());
+
+        service.clear();
+
+        assertEquals("deleted", service.deleteTransitGateway("us-east-1", gatewayId).getState());
+    }
+
+    /**
+     * Like a deleted gateway (above), a deleted peering attachment stays in its own store, so
+     * {@code clear()} on its own does not forget it: the real reset path wipes storage before it
+     * calls {@code clear()} (see the comment on {@code Ec2Service.clear()}), which this unit test, calling
+     * {@code clear()} directly, does not simulate.
+     */
+    @Test
+    void repeatedDeleteOfAPeeringStillAnswersDeletedAfterAPlainClear() {
+        Ec2Service service = Ec2ServiceFixtures.mockModeService();
+        TransitGateway requester = service.createTransitGateway("us-east-1", "a", null, List.of());
+        String gatewayId = requester.getTransitGatewayId();
+        String peerId = service.createTransitGateway("us-east-1", "b", null, List.of()).getTransitGatewayId();
+        String peeringId = service.createTransitGatewayPeeringAttachment("us-east-1", gatewayId, peerId,
+                requester.getOwnerId(), "us-east-1", null, List.of()).getTransitGatewayAttachmentId();
+        service.deleteTransitGatewayPeeringAttachment("us-east-1", peeringId);
+
+        assertEquals("deleted",
+                service.deleteTransitGatewayPeeringAttachment("us-east-1", peeringId).getState());
+
+        service.clear();
+
+        assertEquals("deleted",
+                service.deleteTransitGatewayPeeringAttachment("us-east-1", peeringId).getState());
+    }
+
+    /**
+     * The resource-agnostic describe documents the policy-table association filter. Floci has no policy tables, so
+     * it is accepted and matches nothing, while the route-table one on the same attachment still matches.
+     */
+    @Test
+    void thePolicyTableAssociationFilterIsAcceptedAndMatchesNoAttachment() {
+        Ec2Service service = mockModeService();
+        String[] fixture = attachmentFixture(service);
+        TransitGatewayVpcAttachment created = service.createTransitGatewayVpcAttachment("us-east-1", fixture[0],
+                fixture[1], List.of(fixture[2]), null, List.of());
+        String attachmentId = created.getTransitGatewayAttachmentId();
+        String tableId = created.getAssociationRouteTableId();
+
+        // This entry point serves DescribeTransitGatewayAttachments; the VPC-only describe refuses the name.
+        assertEquals(List.of(attachmentId), service.describeTransitGatewayVpcAttachments("us-east-1", List.of(),
+                Map.of("association.transit-gateway-route-table-id", List.of(tableId))).stream()
+                .map(TransitGatewayVpcAttachment::getTransitGatewayAttachmentId).toList());
+        assertEquals(0, service.describeTransitGatewayVpcAttachments("us-east-1", List.of(),
+                Map.of("association.transit-gateway-policy-table-id", List.of("ptb-0123456789abcdef0"))).size());
+        assertEquals(0, service.describeTransitGatewayVpcAttachments("us-east-1", List.of(),
+                Map.of("association.transit-gateway-policy-table-id", List.of("*"))).size());
     }
 
     /**

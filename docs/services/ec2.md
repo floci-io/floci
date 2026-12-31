@@ -487,6 +487,8 @@ Notes and limitations:
 
 EC2 containers receive `AWS_EC2_METADATA_SERVICE_ENDPOINT` for IMDS and `AWS_ENDPOINT_URL` for AWS service API calls back to Floci.
 
+CloudFormation `AWS::EC2::VPCCidrBlock` associates a secondary IPv4 `CidrBlock` or an Amazon-provided IPv6 block with the VPC, with the checks of `AssociateVpcCidrBlock`, so a subnet that depends on it can use the IPv4 block. `Ref` and `Fn::GetAtt Id` return the association ID. The IPAM and BYOIP properties are ignored: a resource that names its block only through them gets an association without a block, as the API call does in Floci. `Fn::GetAtt Ipv6CidrBlocks` of an `AWS::EC2::VPC` is read when the stack creates or updates the VPC, so it does not show an IPv6 block that the same create associates.
+
 CloudFormation `AWS::EC2::VPCEndpoint` resolves `IpAddressType` on create and update, including parameter references. Omission, a selected `AWS::NoValue` branch, or `not-specified` uses the default `ipv4`; an explicitly empty value is rejected. Updates retain the existing replacement behavior; synthetic interfaces remain IPv4-only.
 
 CloudFormation `AWS::EC2::LaunchTemplate` stores `LaunchTemplateData.MetadataOptions`, and `AWS::EC2::Instance` launches with its own `MetadataOptions` over those of the launch template it names, as `RunInstances` merges them, so CDK's `requireImdsv2` sets `HttpTokens=required`. A block or member of the wrong type, such as `HttpTokens: [required]`, fails the resource with CloudFormation's type error, a member given as an empty or padded string fails an instance with `InvalidParameterValue` (a launch template stores it unchecked, as `CreateLaunchTemplate` does, and the instances launched from it fail), and `AWS::NoValue` leaves a member or the whole block out. A stack update checks the options before it changes anything, applies changed ones in place, returns options it no longer declares to their defaults, and puts them back if the stack update rolls back. An update that kept the instance and changed no EC2 setting, such as one that only declares the options the instance already has, rolls back in full. When the same update also changed the instance's type, security groups, user data or tags, which have no in-place rollback, the options still go back but the stack ends `UPDATE_ROLLBACK_FAILED` for the instance ("Rollback is not implemented"). The options handling includes an update that changes or drops the instance's `LaunchTemplate` (another template or version, as `Fn::GetAtt LatestVersionNumber` gives after the template changes): AWS replaces the instance then, as `LaunchTemplate` is a replacement property, but Floci keeps it and applies what the new template declares, unless the `ImageId` or `KeyName` the template supplies changed, which replaces it. A change set still previews a literal `LaunchTemplate` change as a replacement.
@@ -1114,13 +1116,21 @@ is slow, so callers see `available` and `deleted` immediately. `ModifyTransitGat
 `DeleteTransitGateway` echo the gateway without its `tagSet`, matching AWS; `CreateTransitGateway`
 and `DescribeTransitGateways` include it.
 
+The transit gateway describe actions, and `SearchTransitGatewayRoutes`, refuse `MaxResults` outside 5 to 1000: above 1000 is
+`InvalidParameterValue`, 1 to 4 is `InvalidMaxResults` ("Expecting a value greater than or equal
+to 5."), and zero or a negative value is `InvalidParameter`. A filter name the action does not
+model is refused with `InvalidParameterValue`. Deleting a gateway again answers it in state
+`deleted`, and `DescribeTransitGateways` by id still returns a deleted gateway with that state,
+while the unfiltered list no longer carries it. A peering attachment naming a same-account peer
+gateway that does not exist is refused, and the requester of a peering cannot accept it.
+
 ### Transit Gateway VPC Attachments
 
 | Action | Description |
 |--------|-------------|
 | CreateTransitGatewayVpcAttachment | Attaches a VPC to a transit gateway through one subnet per availability zone. As on AWS, a missing `SubnetIds`, `TransitGatewayId` or `VpcId` is refused first (`MissingParameter`, naming each, in AWS's words: "The request must include the SubnetIds parameter. ..." for one, "The request must include the following parameters: ..." for several), then a subnet that doesn't exist, a malformed id among them (`InvalidSubnetID.NotFound`), before the gateway and the VPC are looked up. `DryRun=true` is answered with `DryRunOperation` and changes nothing after every check the real call makes, as AWS looks the subnets up before it answers. |
-| DescribeTransitGatewayVpcAttachments | Lists or returns VPC attachments with their subnets and options. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| DescribeTransitGatewayAttachments | Returns the same attachments in the resource-agnostic shape, including the route table association. Filters by `resource-owner-id` and `transit-gateway-owner-id`, so a gateway's owner can find the attachments one account made to it, and by `association.state` and `association.transit-gateway-route-table-id` (an attachment still pending acceptance has no association and matches neither). `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
+| DescribeTransitGatewayVpcAttachments | Lists or returns VPC attachments with their subnets and options. Filters are `state`, `tag-key`, `tag-value`, `transit-gateway-attachment-id`, `transit-gateway-id` and `vpc-id`; any other filter name is refused with `InvalidParameterValue`. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
+| DescribeTransitGatewayAttachments | Returns the same attachments in the resource-agnostic shape, including the route table association. Filters by `resource-owner-id` and `transit-gateway-owner-id`, so a gateway's owner can find the attachments one account made to it, and by `association.state` and `association.transit-gateway-route-table-id` (an attachment still pending acceptance has no association and matches neither). `association.transit-gateway-policy-table-id` is accepted and matches no attachment, since Floci has no policy tables. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | DescribeTransitGatewayConnects | Always returns an empty list, since Connect attachments cannot be created yet; requested ids are still validated. `DryRun=true` is answered with `DryRunOperation` before that validation. |
 | ModifyTransitGatewayVpcAttachment | Adds or removes attachment subnets and updates its options. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
 | DeleteTransitGatewayVpcAttachment | Deletes a VPC attachment. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
@@ -1216,7 +1226,7 @@ gateway](#traffic-through-a-transit-gateway).
 | CreateTransitGatewayRoute | Adds a static or blackhole route to a route table, to a VPC attachment or a peering attachment of the table's gateway. `DryRun=true` is answered with `DryRunOperation` and writes no route. |
 | DeleteTransitGatewayRoute | Removes a static route. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` and `DestinationCidrBlock` are given; as on AWS, neither is checked first. |
 | ReplaceTransitGatewayRoute | Points an existing route at a different target, or writes it if absent. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` and `DestinationCidrBlock` are given; as on AWS, neither is checked first. |
-| SearchTransitGatewayRoutes | Returns a route table's routes, static and propagated, filtered. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` and a filter are given, before anything is looked up, as AWS answers it. |
+| SearchTransitGatewayRoutes | Returns a route table's routes, static and propagated, filtered. `MaxResults` outside 5 to 1000 is refused as for the describe actions. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` and a filter are given, before anything is looked up, as AWS answers it. |
 | ExportTransitGatewayRoutes | Reports the S3 object a route-table export would be written to. `DryRun=true` is answered with `DryRunOperation`. |
 
 A route table asked for by name is never a default one; only the table a gateway mints for itself
@@ -1275,18 +1285,34 @@ With `floci.services.ec2.vpc-route-programming` on and VPC networks enabled, a t
 
 | Action | Description |
 |--------|-------------|
-| CreateNatGateway | Creates a NAT gateway record. A retry with the same `ClientToken` returns the gateway the first call created, while that gateway exists, and the response echoes the token; the same token with another subnet, Elastic IP, connectivity type, private address, secondary address or `TagSpecification` tag set fails with `IdempotentParameterMismatch` (tags added later with `CreateTags` do not count). Once the gateway is deleted its token can create a new one. `DryRun=true` is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet), and nothing is created. |
+| CreateNatGateway | Creates a NAT gateway record. A retry with the same `ClientToken` returns the gateway the first call created, while that gateway exists, and the response echoes the token; the same token with another subnet, Elastic IP, connectivity type, private address, secondary address or `TagSpecification` tag set fails with `IdempotentParameterMismatch` (tags added later with `CreateTags` do not count). Once the gateway is deleted its token can create a new one. `DryRun=true` creates nothing. For a zonal gateway it is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet). For a regional gateway the whole request is checked first, so a parameter it cannot take, such as `SubnetId`, `ConnectivityType=private` or a secondary address count, a zone without an `AllocationId`, and an unknown VPC or Elastic IP keep their error (not measured on AWS); a VPC with no internet gateway or an Elastic IP in use, which make the real call's gateway `failed`, get `DryRunOperation`. |
 | DescribeNatGateways | Lists or returns stored NAT gateways. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | DeleteNatGateway | Deletes the gateway. `DescribeRouteTables` shows routes to it as `blackhole` until you replace or delete them. Each route keeps its destination and gateway ID. `DryRun=true` is answered with `DryRunOperation` before the gateway is looked up, as AWS answers it: an unknown one still gets it, and the gateway stays. |
 
 Floci also accepts a NAT gateway ID that does not exist in `CreateRoute` and `ReplaceRoute`.
 `DescribeRouteTables` reports those routes as `blackhole`, including routes loaded from storage.
 
-Every NAT gateway Floci creates is zonal: it sits in the subnet it was created in, and responses
-report `availabilityMode` as `zonal`. Regional NAT gateways are not supported: `CreateNatGateway` with
-`AvailabilityMode=regional` fails with `UnsupportedOperation`, and an `AWS::EC2::NatGateway` whose
-`AvailabilityMode` is `regional` fails with the reason `NAT gateways with AvailabilityMode regional
-are not supported.`
+A NAT gateway is zonal unless the request says `AvailabilityMode=regional`: it sits in the subnet it was
+created in. A regional gateway names a `VpcId` instead of a subnet and serves the whole VPC:
+
+- Without `AvailabilityZoneAddresses` it is automatic (`autoProvisionZones` and `autoScalingIps` are
+  `enabled`). It has one Elastic IP of its own in every Availability Zone the VPC has a subnet in, gains
+  one with the first subnet of another zone and gives it up with the last. AWS takes up to 60 minutes to
+  do so; Floci does it at once. It never adds an address for load. `DescribeAddresses` shows these
+  addresses with `serviceManaged` `rnat`, and they go with the gateway.
+- With `AvailabilityZoneAddresses` it holds the Elastic IPs listed for each zone and does not follow the
+  subnets.
+- `routeTableId` is a route table of its own, with a default route to the VPC's internet gateway. Routes
+  can be added to it. It cannot be associated with a subnet, `DeleteRouteTable` refuses it with
+  `DependencyViolation`, and `DeleteNatGateway` deletes it.
+- A VPC with no internet gateway attached gets a gateway in state `failed` with `Gateway.NotAttached`.
+- `ConnectivityType=private`, `SubnetId`, `AllocationId`, `PrivateIpAddress` and the secondary address
+  parameters fail with `InvalidParameterCombination`.
+- An address reports its zone, and no `networkInterfaceId`, `privateIp` or `isPrimary`: the gateway has
+  no interface in the VPC.
+- The addresses of an existing gateway cannot be changed: `AssociateNatGatewayAddress` and
+  `DisassociateNatGatewayAddress` are not implemented, and a stack update that changes
+  `AvailabilityZoneAddresses` fails.
 
 `PrivateIpAddress` gives the gateway's interface that address instead of the next free one, on
 `CreateNatGateway` and on `AWS::EC2::NatGateway`, and `DescribeNetworkInterfaces` and

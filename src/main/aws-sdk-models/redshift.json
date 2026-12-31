@@ -103,7 +103,7 @@
   "enableSnapshotCopy": {"input": "EnableSnapshotCopyMessage"},
   "failoverPrimaryCompute": {"input": "FailoverPrimaryComputeInputMessage"},
   "getClusterCredentials": {"input": "GetClusterCredentialsMessage"},
-  "getClusterCredentialsWithIAM": {"input": "GetClusterCredentialsWithIAMMessage"},
+  "getClusterCredentialsWithIAM": {"input": "GetClusterCredentialsWithIAMMessage", "sdkName": "GetClusterCredentialsWithIam"},
   "getIdentityCenterAuthToken": {"input": "GetIdentityCenterAuthTokenRequest"},
   "getReservedNodeExchangeConfigurationOptions": {"input": "GetReservedNodeExchangeConfigurationOptionsInputMessage"},
   "getReservedNodeExchangeOfferings": {"input": "GetReservedNodeExchangeOfferingsInputMessage"},

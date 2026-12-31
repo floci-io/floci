@@ -3467,6 +3467,7 @@ public class DynamoDbService implements AccountPurgeable {
                 throughput.setPendingReadCapacityUnits(0L);
                 throughput.setPendingWriteCapacityUnits(0L);
             }
+            DynamoDbReplicaSettings.forgetReadLimits(table);
             // A billing switch shows its capacity at once. Only its warm throughput waits for the window.
             takePendingCapacity(throughput);
         }
@@ -3479,7 +3480,7 @@ public class DynamoDbService implements AccountPurgeable {
 
         for (String indexName : gsiDeletes) {
             table.getGlobalSecondaryIndexes().removeIf(g -> indexName.equals(g.getIndexName()));
-            table.getReplicaIndexReadCapacity().keySet().removeIf(key -> key.endsWith("/" + indexName));
+            DynamoDbReplicaSettings.forgetIndex(table, indexName);
             pendingWindows.remove(indexWindowKey(storageKey, indexName));
             keyUsage.forgetIndex(table, indexName);
         }
@@ -3795,9 +3796,7 @@ public class DynamoDbService implements AccountPurgeable {
         table.setReplicaRegions(replicas);
         if (removeRegions != null) {
             for (String removed : removeRegions) {
-                table.getReplicaReadCapacity().remove(removed);
-                table.getReplicaTableClasses().remove(removed);
-                table.getReplicaIndexReadCapacity().keySet().removeIf(key -> key.startsWith(removed + "/"));
+                DynamoDbReplicaSettings.forgetReplica(table, removed);
             }
         }
         // Adding a replica turns the table into a global table, whose home region is the one the
@@ -3880,9 +3879,7 @@ public class DynamoDbService implements AccountPurgeable {
         table.setGlobalTableHomeRegion(null);
         table.setDisassociationProtectionEnabled(true);
         table.setReplicaRegions(new ArrayList<>());
-        table.getReplicaReadCapacity().clear();
-        table.getReplicaIndexReadCapacity().clear();
-        table.getReplicaTableClasses().clear();
+        DynamoDbReplicaSettings.forgetAll(table);
         table.setStronglyConsistent(false);
         table.setWitnessRegion(null);
     }

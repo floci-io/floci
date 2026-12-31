@@ -27,7 +27,26 @@ INSTANCE = {"DBInstanceClass": "The name of the class.", "DBName": "The initial 
             "AllocatedStorage": "The amount of storage in gibibytes (GiB) allocated.", "Port": "The port."}
 REQUESTS = {"CreateDBInstance": [*INSTANCE], "DeleteDBInstance": ["DBInstanceIdentifier"],
             "CreateDBCluster": ["DBClusterInstanceClass", "DatabaseName", "Iops"],
-            "CreateBlueGreenDeployment": ["TargetDBInstanceClass"], "ModifyDBInstance": ["DBInstanceClass", "Engine"]}
+            "CreateBlueGreenDeployment": ["TargetDBInstanceClass"], "ModifyDBInstance": ["DBInstanceClass", "Engine"],
+            "CreateDBClusterGroup": ["DeletionProtection", "BackupRetentionPeriod"],
+            "RestoreDBClusterGroupFromSnapshot": ["DeletionProtection", "BackupRetentionPeriod"]}
+# The rows of the keys of a database cluster group, which the Service Reference lists on no DB instance.
+GROUP_ROWS = {"rds:BackupRetentionPeriod": "Filters access by the backup retention period",
+              "rds:DeletionProtection": "Filters access by the deletion protection setting"}
+DELETION = {"Statement": [{"Effect": "Deny", "Action": ["rds:CreateDBClusterGroup",
+                                                        "rds:RestoreDBClusterGroupFromSnapshot"],
+                           "Resource": "*", "Condition": {"Bool": {"rds:DeletionProtection": "false"}}}]}
+RETENTION = {"Statement": [{"Effect": "Deny", "Action": "rds:CreateDBClusterGroup", "Resource": "*",
+                            "Condition": {"NumericLessThan": {"rds:BackupRetentionPeriod": 8}}}]}
+GROUP_PAGE = (
+    "<p><b>Require deletion protection on every new group.</b> The following policy denies a create or restore "
+    "request that sets deletion protection to <code class=\"code\">false</code>. Amazon RDS evaluates an omitted "
+    "setting as <code class=\"code\">false</code>, so the policy also denies a request that leaves the setting out."
+    f"</p><pre class=\"programlisting\"><code class=\"json \">{json.dumps(DELETION)}</code></pre>"
+    "<p><b>Require a minimum backup retention period.</b> A create request that leaves out <code class=\"code\">"
+    "BackupRetentionPeriod</code> keeps backups for 1 day, but IAM evaluates the <code class=\"code\">"
+    "rds:BackupRetentionPeriod</code> key as 7 for that request.</p><pre class=\"programlisting\"><code "
+    f"class=\"json \">{json.dumps(RETENTION)}</code></pre>")
 DOCUMENTED = {"StorageEncrypted": "<p>By default, it isn't encrypted.</p>",
               "Engine": "<p>The target Oracle DB engine when you convert a non-CDB to a CDB.</p>"}
 MODEL = {
@@ -48,15 +67,20 @@ def pages(rows: dict[str, str] = ROWS) -> dict[str, str]:
         {"Name": "CreateDBInstance", "Resources": [{"Name": "db"}]},
         {"Name": "DeleteDBInstance", "Resources": [{"Name": "db"}]},
         {"Name": "CreateDBCluster", "ActionConditionKeys": ["rds:DatabaseClass", "rds:Piops"], "Resources": []},
-        {"Name": "CreateBlueGreenDeployment", "Resources": [{"Name": "db"}]}]}
+        {"Name": "CreateBlueGreenDeployment", "Resources": [{"Name": "db"}]},
+        {"Name": "CreateDBClusterGroup", "Resources": [],
+         "ActionConditionKeys": ["rds:BackupRetentionPeriod", "rds:DeletionProtection"]},
+        {"Name": "RestoreDBClusterGroupFromSnapshot", "Resources": [],
+         "ActionConditionKeys": ["rds:DeletionProtection"]}]}
     return {
         f.KEYS_PAGE: "<table>" + "".join(f"<tr><td><a>{key}</a></td><td>{row}</td><td>String</td></tr>"
-                                         for key, row in rows.items()) + "</table>",
+                                         for key, row in {**rows, **GROUP_ROWS}.items()) + "</table>",
         f.REFERENCE: json.dumps(reference),
         f.CREATE_PAGE: f"<pre><code class=\"json\">{json.dumps(CREATE)}</code></pre>",
         f.CONDITIONS_PAGE: "<h3>Example 1: Grant permission to create a DB instance that uses a specific DB engine and "
                            f"isn't MultiAZ</h3><pre><code class=\"json\">{json.dumps(NOT_MULTI_AZ)}</code></pre>",
-        f.VPC_PAGE: "<p>Your DB instance is in a virtual private cloud (VPC). A VPC is a network.</p>"}
+        f.VPC_PAGE: "<p>Your DB instance is in a virtual private cloud (VPC). A VPC is a network.</p>",
+        f.CLUSTER_GROUP_PAGE: GROUP_PAGE}
 
 
 def test_each_key_is_read_at_the_member_its_row_names():
@@ -79,10 +103,28 @@ def test_a_create_leaving_a_member_out_has_the_value_aws_says():
     assert {entry["key"]: (entry["default"], entry["defaultOperations"]) for entry in built["keys"]
             if "default" in entry} == {
         "rds:MultiAz": ("false", ["CreateDBInstance"]), "rds:Piops": ("0", ["CreateDBInstance"]),
-        "rds:StorageEncrypted": ("false", ["CreateDBInstance"])}
+        "rds:StorageEncrypted": ("false", ["CreateDBInstance"]),
+        # The cluster group page's sentences, on the operations of the policy after each that condition the key.
+        "rds:DeletionProtection": ("false", ["CreateDBClusterGroup", "RestoreDBClusterGroupFromSnapshot"]),
+        "rds:BackupRetentionPeriod": ("7", ["CreateDBClusterGroup"])}
+    retention, = [entry for entry in built["keys"] if entry["key"] == "rds:BackupRetentionPeriod"]
+    assert retention == {"key": "rds:BackupRetentionPeriod", "path": "BackupRetentionPeriod",
+                         "operations": ["CreateDBClusterGroup"], "row": GROUP_ROWS["rds:BackupRetentionPeriod"],
+                         "default": "7", "defaultSentence": "A create request that leaves out BackupRetentionPeriod "
+                                                            "keeps backups for 1 day, but IAM evaluates the "
+                                                            "rds:BackupRetentionPeriod key as 7 for that request",
+                         "defaultOperations": ["CreateDBClusterGroup"]}
     vpc, = [entry for entry in built["keys"] if entry["key"] == "rds:Vpc"]
     assert vpc["operationValues"] == {"CreateBlueGreenDeployment": "true", "CreateDBInstance": "true",
                                       "DeleteDBInstance": "true"}
+
+
+def test_a_cluster_group_page_reworded_is_refused():
+    given = pages()
+    given[f.CLUSTER_GROUP_PAGE] = given[f.CLUSTER_GROUP_PAGE].replace("evaluates an omitted setting", "reads a")
+    given[f.CLUSTER_GROUP_PAGE] = given[f.CLUSTER_GROUP_PAGE].replace("IAM evaluates the", "IAM reads the")
+    with pytest.raises(ValueError, match="no longer says what a key holds on a request leaving its setting out"):
+        f.build(given, MODEL)
 
 
 REPLICA = {
@@ -130,6 +172,7 @@ def test_each_operation_taking_a_member_from_its_source_is_given_with_the_instan
     reference = json.loads(built[f.REFERENCE])
     reference["Actions"].append({"Name": "RestoreDBInstanceFromDBSnapshot", "Resources": [{"Name": "db"}]})
     built[f.REFERENCE] = json.dumps(reference)
+    built[f.EMULATOR_CODE + "restore_db_instance_from_db_snapshot.rs"] = "iops: input.iops.or(source.iops),"
     piops, = [entry for entry in f.build(built, model)["keys"] if entry["key"] == "rds:Piops" and "sources" in entry]
     assert piops["sources"] == [{"operation": "RestoreDBInstanceFromDBSnapshot",
                                  "sentence": "the IOPS value is taken from the backup",
@@ -138,6 +181,138 @@ def test_each_operation_taking_a_member_from_its_source_is_given_with_the_instan
                                           {"member": "SourceDbiResourceId", "by": "resource ID",
                                            "thing": "source DB instance"}],
                                  "recorded": "Iops", "unset": "0"}]
+
+
+CLUSTER_RESTORE = {
+    "SnapshotIdentifier": "<p>The identifier for the DB snapshot or DB cluster snapshot to restore from.</p>",
+    "DBClusterInstanceClass": "<p>The compute and memory capacity of the each DB instance.</p>",
+    "Iops": "<p>The amount of Provisioned IOPS.</p>", "KmsKeyId": "<p>The KMS key identifier.</p>"}
+RESTORED_CLUSTER = """
+        let restored = DbCluster {
+            iops: input.iops.or(source.iops),
+            // `AllocatedStorage` is not a member of this operation: the restored cluster
+            // starts with the storage the snapshot holds.
+            allocated_storage: source.allocated_storage,
+            db_cluster_instance_class: input
+                .db_cluster_instance_class
+                .clone()
+                .or(source.db_cluster_instance_class)
+                .filter(|_| multi_az_cluster),
+            storage_encrypted: input.kms_key_id.is_some() || source.storage_encrypted,
+        };
+"""
+REPLICATED = """
+            db_instance_class: input.db_instance_class.clone().unwrap_or(source.db_instance_class.clone()),
+            multi_az: input.multi_az.unwrap_or(false),
+            iops: input.iops.or(source.iops),
+"""
+
+
+def emulated() -> tuple[dict[str, str], dict]:
+    """Pages and a model with a cluster restore and a read replica, and AWS's emulator's code of each."""
+    model = json.loads(json.dumps(MODEL))
+    replica = {**REPLICA, "MultiAZ": "<p>Whether the read replica is in a Multi-AZ deployment.</p>",
+               "Iops": "<p>The amount of Provisioned IOPS.</p>"}
+    for name, members in (("RestoreDBClusterFromSnapshot", CLUSTER_RESTORE), ("CreateDBInstanceReadReplica", replica)):
+        model["operations"][name] = {"input": {"shape": name + "Message"}}
+        model["shapes"][name + "Message"] = {"members": documented(members)}
+    built = pages()
+    reference = json.loads(built[f.REFERENCE])
+    reference["Actions"] += [
+        {"Name": "RestoreDBClusterFromSnapshot", "Resources": [],
+         "ActionConditionKeys": ["rds:DatabaseClass", "rds:Piops", "rds:StorageEncrypted", "rds:StorageSize"]},
+        {"Name": "CreateDBInstanceReadReplica", "Resources": [{"Name": "db"}]}]
+    built[f.REFERENCE] = json.dumps(reference)
+    built[f.EMULATOR_CODE + "restore_db_cluster_from_snapshot.rs"] = RESTORED_CLUSTER
+    built[f.EMULATOR_CODE + "create_db_instance_read_replica.rs"] = REPLICATED
+    return built, model
+
+
+def test_what_botocore_documents_no_default_of_is_taken_as_aws_s_emulator_builds_it(monkeypatch):
+    given, model = emulated()
+    built = f.build(given, model)
+    taken = {(entry["key"], source["operation"]): source for entry in built["keys"]
+             for source in entry.get("sources", [])}
+    snapshot = [{"member": "SnapshotIdentifier", "by": "identifier", "thing": "DB snapshot or DB cluster snapshot"}]
+    assert taken[("rds:Piops", "RestoreDBClusterFromSnapshot")] == {
+        "operation": "RestoreDBClusterFromSnapshot", "code": "iops: input.iops.or(source.iops)", "given": "Iops",
+        "from": snapshot, "recorded": "Iops", "unset": "0"}
+    # The class of the cluster's instances is the cluster's own member, its comments and line breaks left out.
+    assert taken[("rds:DatabaseClass", "RestoreDBClusterFromSnapshot")] == {
+        "operation": "RestoreDBClusterFromSnapshot",
+        "code": "db_cluster_instance_class: input.db_cluster_instance_class.clone()"
+                ".or(source.db_cluster_instance_class).filter(|_| multi_az_cluster)",
+        "given": "DBClusterInstanceClass", "from": snapshot, "recorded": "DBClusterInstanceClass"}
+    # botocore's sentence goes before the emulator's code, and a source each member names gives it.
+    assert taken[("rds:DatabaseClass", "CreateDBInstanceReadReplica")]["sentence"] == (
+        "Default: Inherits the value from the source DB instance")
+    assert [named["member"] for named in taken[("rds:Piops", "CreateDBInstanceReadReplica")]["from"]] == [
+        "SourceDBClusterIdentifier", "SourceDBInstanceIdentifier"]
+    # A key the request carries no member of is taken from the source always.
+    assert built["sourceKeys"] == [{"key": "rds:StorageSize", "row": ROWS["rds:StorageSize"], "sources": [
+        {"operation": "RestoreDBClusterFromSnapshot", "code": "allocated_storage: source.allocated_storage",
+         "given": None, "from": snapshot, "recorded": "AllocatedStorage"}]}]
+    # An expression giving more than the source's value is not read as it.
+    assert not [source for (key, _), source in taken.items() if key == "rds:StorageEncrypted"]
+    multi_az, = [entry for entry in built["keys"] if entry["key"] == "rds:MultiAz" and "default" in entry]
+    assert multi_az["defaultOperations"] == ["CreateDBInstance", "CreateDBInstanceReadReplica"]
+    assert multi_az["defaultCode"] == {"CreateDBInstanceReadReplica": "multi_az: input.multi_az.unwrap_or(false)"}
+    # The emulator's code is fetched with the pages, after them, and read as they are.
+    monkeypatch.setattr(f, "rds_model", lambda: model)
+    urls = f.page_urls(model)
+    assert urls[len(f.PAGES):] == (f.EMULATOR_CODE + "create_db_instance_read_replica.rs",
+                                   f.EMULATOR_CODE + "restore_db_cluster_from_snapshot.rs")
+    assert f.fetch_all(given.__getitem__) == tuple(given[url] for url in urls)
+    assert not f.stale(built, *(given[url] for url in urls))
+
+
+CLONED = """
+            let mut green = source.clone();
+            green.identifier = crate::state::green_identifier(&source_identifier, mint, 63);
+            if let Some(class) = &input.target_db_instance_class {
+                green.db_instance_class = class.clone();
+            }
+            if let Some(iops) = input.target_iops {
+                green.iops = Some(iops);
+            }
+            green.multi_az = false;
+"""
+
+
+def test_what_a_copy_keeps_of_what_it_names_is_taken_from_it():
+    model = json.loads(json.dumps(MODEL))
+    model["shapes"]["CreateBlueGreenDeploymentMessage"]["members"] = documented({
+        "Source": "<p>The Amazon Resource Name (ARN) of the source production database.</p> <p>Specify the database "
+                  "that you want to clone. The blue/green deployment creates this database in the green "
+                  "environment.</p>",
+        "TargetDBInstanceClass": "<p>Specify the DB instance class for the databases in the green environment.</p>"})
+    given = pages()
+    given[f.EMULATOR_CODE + "create_blue_green_deployment.rs"] = CLONED
+    built = f.build(given, model)
+    source = [{"member": "Source", "by": "Amazon Resource Name (ARN)", "thing": "source production database"}]
+    taken = {(entry["key"], source["operation"]): source for entry in built["keys"]
+             for source in entry.get("sources", [])}
+    # A field set only from the request's member, where it gives one, is the source's where it gives none.
+    assert taken[("rds:DatabaseClass", "CreateBlueGreenDeployment")] == {
+        "operation": "CreateBlueGreenDeployment", "code": "let mut green = source.clone();",
+        "given": "TargetDBInstanceClass", "from": source, "recorded": "DBInstanceClass"}
+    # A field the copy keeps, of a key the request has no member of, is the source's always; one it sets otherwise
+    # (`multi_az`) is not.
+    alone = {entry["key"]: entry["sources"] for entry in built["sourceKeys"]}
+    assert alone["rds:DatabaseName"] == [{"operation": "CreateBlueGreenDeployment",
+                                          "code": "let mut green = source.clone();", "given": None, "from": source,
+                                          "recorded": "DBName"}]
+    assert "rds:MultiAz" not in alone
+    assert f.cloned(CLONED, "iops", "TargetIops") == "let mut green = source.clone();"
+    assert f.cloned(CLONED, "iops", None) is None
+    assert f.cloned("iops: source.iops,", "iops", None) is None
+
+
+def test_an_emulator_giving_a_member_two_literals_is_refused():
+    given, model = emulated()
+    given[f.EMULATOR_CODE + "create_db_instance_read_replica.rs"] += "multi_az: input.multi_az.unwrap_or(true),\n"
+    with pytest.raises(ValueError, match="two literals: its code changed"):
+        f.build(given, model)
 
 
 def test_the_tag_keys_are_those_attached_to_a_resource():

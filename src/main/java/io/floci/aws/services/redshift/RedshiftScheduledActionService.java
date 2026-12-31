@@ -109,12 +109,16 @@ public class RedshiftScheduledActionService implements Resettable {
      * Lists the account's actions filtered by the given members, which are all optional. {@code active}
      * keeps only the enabled actions when true and only the disabled ones when false. The time
      * filters keep the enabled actions with an invocation at or after {@code startTime}, or at or
-     * before {@code endTime}.
+     * before {@code endTime}. A {@code name} no action has is ScheduledActionNotFound, while an action
+     * the other members leave out gives an empty list.
      */
     public synchronized PaginatedResult<ScheduledAction> describeScheduledActions(
             String name, String targetActionType, Instant startTime, Instant endTime, Boolean active,
             List<String> clusterIdentifiers, List<String> iamRoles, Integer maxRecords, String marker) {
         int limit = RedshiftPaging.maxRecords(maxRecords);
+        if (name != null) {
+            require(name);
+        }
         Instant now = clock.instant();
         List<ScheduledAction> matching = owned.live().stream()
                 .filter(action -> name == null || name.equals(action.getScheduledActionName()))

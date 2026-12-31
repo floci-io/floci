@@ -479,6 +479,7 @@ import fetch_apigateway_tag_inheritance
 import fetch_athena_glue_ddl_permissions
 import fetch_backup_arn_formats
 import fetch_bedrock_runtime_required_actions
+import fetch_cli_examples
 import fetch_cloudwatch_dataset_events
 import fetch_codeartifact_permissions
 import fetch_dms_arn_formats
@@ -958,6 +959,20 @@ ATTACHED_TAG_KEY_SOURCES: dict[str, Path] = {
 # Fetched API response examples supplement the identifier prefixes in botocore.
 ID_EXAMPLE_SOURCES = {"ec2": fetch_ec2_id_examples.OUTPUT}
 ID_EXAMPLE_FETCHERS = {"ec2": fetch_ec2_id_examples}
+
+# CLI_EXAMPLE_SOURCES: the namespaces whose requests and answers the AWS CLI's examples and botocore's API reference
+# examples show (tools/aws/fetch_cli_examples.py), read where no row reads a member or names a type yet
+# (`with_examples`). Granted for RDS, whose members botocore names after no type (CreateBlueGreenDeployment's
+# `Source`, an `arn:aws:rds:us-east-1:123456789012:db:my-db-instance` in one example and an
+# `arn:aws:rds:us-east-1:123456789012:cluster:my-aurora-mysql-cluster` in another) or after several
+# (`GlobalClusterIdentifier`, which CreateGlobalCluster's example answers as the name in
+# `arn:aws:rds::123456789012:global-cluster:myglobalcluster`). Nothing about a member is stated here.
+CLI_EXAMPLE_SOURCES: dict[str, Path] = {
+    "rds": fetch_cli_examples.OUTPUT,
+}
+CLI_EXAMPLE_FETCHERS = {
+    "rds": fetch_cli_examples,
+}
 
 # ---------------------------------------------------------------------------------------------------------------------
 # RECORD_KEY_SOURCES: namespaces not read by id (`reads_by_id`) whose resource types' condition keys are read from the
@@ -3133,11 +3148,15 @@ def holds_arns(element: dict, lead: str) -> bool:
                 or re.search(r"\b(?:arns?|amazon resource names?)\b", doc_head(lead)[0]))
 
 
-# A member's documentation saying its value is an ARN, "This value is an Amazon Resource Name (ARN).", or the ARN of a
-# thing it names: `CreateTokenWithIAM`'s `clientId`, "This value is an application ARN that has OAuth grants
-# configured".
+# A member's documentation saying its value is an ARN, "This value is an Amazon Resource Name (ARN).", "Use the Amazon
+# Resource Name (ARN) for the identifier" (FailoverGlobalCluster's `TargetDbClusterIdentifier`), "The Amazon Resource
+# Name (ARN) to use as the primary cluster of the global database" (CreateGlobalCluster's `SourceDBClusterIdentifier`),
+# or the ARN of a thing it names: `CreateTokenWithIAM`'s `clientId`, "This value is an application ARN that has OAuth
+# grants configured".
 ARN_VALUE_RE = re.compile(r"(?:^|\. )this value is an? (?:amazon resource name \(arn\)\."
-                          r"|(?P<thing>[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*){0,3}) arn(?: that\b| which\b|\.|$))")
+                          r"|(?P<thing>[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*){0,3}) arn(?: that\b| which\b|\.|$))"
+                          r"|(?:^|\. )use the (?:amazon resource name \(arn\)|arn) for the identifier\b"
+                          r"|^the (?:amazon resource name \(arn\)|arn) to use as\b")
 
 
 # A member's documentation saying the things it names it takes by their name or their ARN, and those it takes only by
@@ -3147,6 +3166,149 @@ SPECIFIED_BY_NAME_RE = re.compile(r"\byou can use either the name or the (?:amaz
                                   r"specify (?:a |an )?(?P<thing>[a-z][a-z0-9 -]*?)\.")
 SPECIFIED_BY_ARN_RE = re.compile(r"\byou can use only the (?:amazon resource name \(arn\)|arn) to specify "
                                  r"(?:a |an )?(?P<thing>[a-z][a-z0-9 -]*?)\.")
+# An operation's documentation saying which member it names what it acts on by, or that thing's ARN: "Deletes
+# automated backups using the DbClusterResourceId value of the source DB cluster or the Amazon Resource Name (ARN) of
+# the automated backups" (RDS's DeleteDBClusterAutomatedBackup).
+USING_VALUE_RE = re.compile(r"^[A-Z][a-z]+ (?P<thing>[a-z][a-z ]*?) using the (?P<member>[A-Za-z0-9]+) value of the "
+                            r"(?P<source>[A-Za-z][A-Za-z ]*?) or the Amazon Resource Name \(ARN\) of the (?P=thing)$")
+# A member's documentation saying it names a thing by the resource ID of what the thing is of: "The resource ID of the
+# DB cluster that is the source of the automated backup" (RDS's DescribeDBClusterAutomatedBackups), "The resource ID
+# of the DB cluster group whose automated backups you want to delete" (DeleteDBClusterGroupAutomatedBackup).
+SOURCE_RESOURCE_ID_RE = re.compile(r"^the resource id of the (?P<source>[a-z][a-z ]*?) (?:that is the source of the "
+                                   r"(?P<thing>[a-z][a-z ]*?)|whose (?P<owned>[a-z][a-z ]*?) you want to [a-z]+)$")
+
+
+# A member's documentation saying the thing it names by its name lies in what another member of the request names:
+# "The branch must belong to the DB cluster that you specify in DBClusterIdentifier" (RDS's DeleteBranch), "Specify
+# either the Amazon Resource Name (ARN) of the branch, or the name of the branch together with DBClusterIdentifier"
+# (DescribeBranches), which says the member takes the thing's ARN too.
+NAMED_WITHIN_RE = re.compile(r"(?:^|\. )(?:the (?P<thing>[a-z][a-z ]*?) must belong to the (?P<owner>[a-z][a-z ]*?) "
+                             r"that you specify in (?P<within>[a-z0-9]+)|specify either the "
+                             r"(?:amazon resource name \(arn\)|arn) of the (?P<named>[a-z][a-z ]*?), or the name of "
+                             r"the (?P=named) together with (?P<with>[a-z0-9]+))\.")
+# A member's documentation saying it names the thing an operation makes as it acts on another: "The DB cluster snapshot
+# identifier of the new DB cluster snapshot created when SkipFinalSnapshot is disabled" (RDS's DeleteDBCluster).
+NEW_ONE_RE = re.compile(r"^the (?P<thing>[a-z][a-z ]*?) identifier of the new (?P=thing) created when [a-z]+ is "
+                        r"[a-z ]+$")
+
+
+def with_named_within(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                      models: dict[str, dict]) -> list[dict]:
+    """The resources, and a type the action acts on that a member of the request names by its name within what another
+    member names (`NAMED_WITHIN_RE`), a type a resource fills from that member, which the documentation names where it
+    says what it is: its service finds it by the two members, and the member is read as its ARN too where its
+    documentation says it is a name or an ARN of it (`_documented_name_or_arn`) or takes its ARN. RDS's DeleteBranch
+    finds its `branch` by `DBClusterIdentifier` and `BranchName`, "The name or Amazon Resource Name (ARN) of the branch
+    to delete. The branch must belong to the DB cluster that you specify in DBClusterIdentifier"; a branch's format
+    holds no name to fill."""
+    name = operation.split(":", 1)[1]
+    kinds = [kind for kind in types if kind in formats]
+    filling = {member: resource["type"] for resource in resources
+               if resource.get("type") and not {"find", "when", "unless", "made"} & set(resource)
+               for member in resource.get("fill", {}).values()}
+    added: list[dict] = []
+    for model in models.values():
+        spec = model["operations"].get(name)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        request = model["shapes"][spec["input"]["shape"]].get("members", {})
+        spelled = {member.lower(): member for member in request}
+        for member, shape in request.items():
+            said = NAMED_WITHIN_RE.search(_lead_text(shape.get("documentation")))
+            if said is None:
+                continue
+            within = spelled.get(said.group("within") or said.group("with"))
+            thing = said.group("thing") or said.group("named")
+            owner = filling.get(within)
+            things = [kind for kind in kinds if _phrase_names(thing, kind, formats)]
+            if len(things) != 1 or owner is None or within == member or said.group("owner") is not None \
+                    and not _phrase_names(said.group("owner"), owner, formats):
+                continue
+            added.append({"type": things[0], "fill": {}, "find": [within, member]})
+            either = _documented_name_or_arn(shape.get("documentation"))
+            if said.group("named") or either and _phrase_names(either.replace("-", " "), things[0], formats):
+                added.append({"types": things, "arn": member})
+    return resources + [resource for at, resource in enumerate(added) if resource not in resources + added[:at]]
+
+
+def with_new_one(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                 models: dict[str, dict]) -> list[dict]:
+    """The resources, and a type the action acts on that a member of the request names as the new one the operation
+    makes as it acts on another (`NEW_ONE_RE`), filling its one variable, a name, from that member: RDS's
+    DeleteDBCluster makes the `cluster-snapshot` its `FinalDBSnapshotIdentifier` names, "The DB cluster snapshot
+    identifier of the new DB cluster snapshot created when SkipFinalSnapshot is disabled"."""
+    name = operation.split(":", 1)[1]
+    kinds = [kind for kind in types if kind in formats]
+    added: list[dict] = []
+    for model in models.values():
+        spec = model["operations"].get(name)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        for member, shape in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
+            said = NEW_ONE_RE.match(_lead(shape.get("documentation")))
+            things = [kind for kind in kinds if said and _phrase_names(said.group("thing"), kind, formats)]
+            if len(things) != 1:
+                continue
+            own = [variable for variable in VARIABLE_RE.findall(formats[things[0]])
+                   if variable not in KNOWN_VARIABLES]
+            if len(own) == 1 and kind_of(own[0]) == "name":
+                added.append({"type": things[0], "fill": {own[0]: member}, "made": True})
+    return resources + [resource for at, resource in enumerate(added) if resource not in resources + added[:at]]
+
+
+def _phrase_names(phrase: str, kind: str, formats: dict[str, str]) -> bool:
+    """Whether a phrase of a documentation names the type: its last words are the type's name or its format's leading
+    resource word, a plural read as its singular. "db cluster snapshot" names a `cluster-snapshot`, "db cluster" a
+    `cluster`."""
+    word = RESOURCE_PART_RE.match(formats.get(kind, ""))
+    targets = {stem(kind)} | ({stem(word.group(1))} if word else set())
+    words = phrase.split()
+    return any(stem("".join(words[start:])) in targets for start in range(len(words)))
+
+
+def _named_by_words(thing: str, kinds: list[str], formats: dict[str, str]) -> list[str]:
+    """The types of `kinds` whose format's own variable `thing` names: its words, a plural read as its singular, the
+    variable's last words (`named_words`). "automated backups" names a `cluster-auto-backup`, whose format's
+    `${DbClusterAutomatedBackupId}` ends with them, and no `cluster`, whose `${DbClusterInstanceName}` does not."""
+    said = stem(thing.replace(" ", ""))
+    found = []
+    for kind in kinds:
+        own = [variable for variable in VARIABLE_RE.findall(formats[kind]) if variable not in KNOWN_VARIABLES]
+        words = named_words(own[0]) if len(own) == 1 else []
+        if any("".join(words[start:]) == said for start in range(len(words))):
+            found.append(kind)
+    return found
+
+
+def with_source_resource_ids(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                             models: dict[str, dict]) -> list[dict]:
+    """The resources, and the type the action acts on that botocore says a member of the request names by a resource
+    ID, which its service finds it by: the type whose own variable names the thing (`_named_by_words`) the operation's
+    documentation says it acts on by the member's value or by the thing's ARN (`USING_VALUE_RE`), which the member is
+    then read as too, or that the member's documentation says it names by the resource ID of what the thing is of
+    (`SOURCE_RESOURCE_ID_RE`). RDS's DeleteDBClusterAutomatedBackup finds its `cluster-auto-backup` by
+    `DbClusterResourceId`, or reads that member as the backup's ARN; DescribeDBClusterAutomatedBackups finds it by the
+    same member, "The resource ID of the DB cluster that is the source of the automated backup"."""
+    name = operation.split(":", 1)[1]
+    kinds = [kind for kind in types if kind in formats]
+    added: list[dict] = []
+    for model in models.values():
+        spec = model["operations"].get(name)
+        if spec is None or "input" not in spec or _reading(model) != "all":
+            continue
+        request = model["shapes"][spec["input"]["shape"]].get("members", {})
+        text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", spec.get("documentation") or "")).strip()
+        said = USING_VALUE_RE.match(re.split(r"(?<=[A-Za-z0-9)])\.(?:\s|$)", text, maxsplit=1)[0])
+        named = _named_by_words(said.group("thing"), kinds, formats) if said else []
+        if len(named) == 1 and said.group("member") in request:
+            added += [{"type": named[0], "fill": {}, "find": [said.group("member")]},
+                      {"types": named, "arn": said.group("member")}]
+        for member, shape in request.items():
+            of = SOURCE_RESOURCE_ID_RE.match(_lead(shape.get("documentation")))
+            named = _named_by_words(of.group("thing") or of.group("owned"), kinds, formats) if of else []
+            if len(named) == 1:
+                added.append({"type": named[0], "fill": {}, "find": [member]})
+    return resources + [resource for at, resource in enumerate(added) if resource not in resources + added[:at]]
 
 
 def arn_value_sentence(text: str) -> tuple[bool, str | None]:
@@ -6498,9 +6660,13 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         resources = routed
     else:
         resources = by_client(operation, models, lambda read: read_resources(operation, types, formats, read), formats)
+        resources = with_examples(resources, operation, types, formats, models)
+        resources = with_source_resource_ids(resources, operation, types, formats, models)
         resources = with_batch_entries(resources, operation, upstream["action"], types, formats, models)
         resources = with_documented_creation(resources, operation, types, formats, models)
         resources = with_made(resources, operation, formats, models)
+        resources = with_named_within(resources, operation, types, formats, models)
+        resources = with_new_one(resources, operation, types, formats, models)
         resources = with_recorded_mints(resources, operation)
         resources = with_answered_token(resources, operation, types, models)
         resources = with_answered_iterator(resources, operation, types, models)
@@ -8508,6 +8674,217 @@ def _left_out(resource: dict, variable: str, value: str) -> dict:
     return {**{key: kept for key, kept in resource.items() if key not in ("fill", "unless")},
             "fill": {key: path for key, path in resource["fill"].items() if key != variable},
             "fixed": {**resource.get("fixed", {}), variable: value}, "when": {member: [None]}}
+
+
+@dataclass(frozen=True)
+class ExampleEvidence:
+    """What a namespace's vendored examples show (`example_evidence`): the types whose ARNs each member or field holds
+    (`arns`), by its name; the member filling the one variable of each type's ARN (`fills`, by type, the variable by
+    member); the members each type is found by (`finds`, by type); and the types each member reaches through the
+    resource it names, with that resource's type (`throughs`, by member)."""
+    arns: dict[str, frozenset[str]]
+    fills: dict[str, dict[str, str]]
+    finds: dict[str, frozenset[str]]
+    throughs: dict[str, frozenset[tuple[str, str]]]
+
+
+_EXAMPLE_EVIDENCE: dict[str, ExampleEvidence] = {}
+
+
+def _example_records(value: object) -> Iterator[dict]:
+    """Each JSON object of an answer, at any depth."""
+    if isinstance(value, dict):
+        yield value
+        for held in value.values():
+            yield from _example_records(held)
+    elif isinstance(value, list):
+        for held in value:
+            yield from _example_records(held)
+
+
+def _example_arn(value: object, formats: dict[str, str]) -> list[tuple[str, dict[str, str]]]:
+    """Each type of the formats an example value is an ARN of, with the values of its own variables, each of them
+    given."""
+    if not isinstance(value, str) or not value.startswith("arn:"):
+        return []
+    found = []
+    for kind, arn_format in sorted(formats.items()):
+        matched = _format_pattern(arn_format).fullmatch(value)
+        if matched and all(matched.groupdict().values()):
+            found.append((kind, matched.groupdict()))
+    return found
+
+
+def _arn_field_kinds(field: str, formats: dict[str, str]) -> list[str]:
+    """The types a field is named as the ARN of: `TenantDatabaseARN`, a `tenant-database`'s."""
+    return [kind for kind in sorted(formats)
+            if re.search(r"arns?$", field, re.IGNORECASE) and stem(field) == stem(kind)]
+
+
+def example_evidence(namespace: str, formats: dict[str, str]) -> ExampleEvidence | None:
+    """What the namespace's vendored examples (`CLI_EXAMPLE_SOURCES`) show, None for a namespace they are not granted.
+    A member or a field holds ARNs of each type its values are ARNs of, a request's member and an answer's field of one
+    name alike: DescribePendingMaintenanceActions' `ResourceIdentifier` holds a `db` in the request of botocore's
+    example and a `cluster` in the answer of the CLI's. A field of an answered object holding an ARN of a type whose
+    format has one variable of its own fills that variable where its value is the ARN's: `GlobalClusterIdentifier`
+    beside `GlobalClusterArn`. And a member of the request whose value the object holding the ARN holds in a field of
+    the member's name, which is none of the ARN's variables, finds the resource: ModifyDBProxyEndpoint's
+    `DBProxyEndpointName`, beside the `prx-endpoint-0123a01b12345c0ab` of its endpoint's ARN. An object holding no ARN
+    is of a type whose one variable of its own it holds a field of the name of, and such a member finds that type too:
+    DeleteDBShardGroup's `DBShardGroupIdentifier`, beside the `DBShardGroupResourceId` of a shard group's
+    `${DbShardGroupResourceId}`. A field named as the ARN of a type (`_arn_field_kinds`) holds that type's alone, and
+    the object holding it is of that type whatever its example's value is: the RDS guide's `TenantDatabaseARN` of
+    `arn:aws:rds:us-east-1:123456789012:db:my-cdb-inst:pdb-test` is a tenant database's, which its
+    `DBInstanceIdentifier` and `TenantDBName` find. A member finding a resource names or identifies it (`kind_of`): the
+    `Engine` a create's answer gives back finds nothing. A field filling two variables, or a type filled by two fields,
+    fills nothing. And a member naming the resource an object is of, by filling or finding it, reaches each other type
+    the object names or identifies in a field named after it (`related`) through that resource: DeleteDataGroup's
+    `DataGroupIdentifier` names a data group whose object holds the `DBClusterIdentifier` of its cluster. Only an object
+    whose ARN's field is named after its type (`related`) is that type's own, which what it holds finds or reaches
+    through: a data group's restore window holds the ARN of one of its automated backups, which the data group's
+    identifier does not find."""
+    path = CLI_EXAMPLE_SOURCES.get(namespace)
+    if path is None:
+        return None
+    if namespace in _EXAMPLE_EVIDENCE:
+        return _EXAMPLE_EVIDENCE[namespace]
+    examples = json.loads(path.read_text(encoding="utf-8"))["namespaces"][namespace]["examples"]
+    arns: dict[str, set[str]] = {}
+    fills: dict[str, dict[str, set[str]]] = {}
+    finds: dict[str, set[str]] = {}
+    throughs: dict[str, set[tuple[str, str]]] = {}
+    for example in examples:
+        request = example["request"]
+        for member, given in request.items():
+            for value in given if isinstance(given, list) else [given]:
+                for kind, _ in _example_arn(value, formats):
+                    arns.setdefault(member, set()).add(kind)
+        def finding(record: dict, kind: str, variables: dict[str, str]) -> None:
+            naming = set()
+            for member, held in record.items():
+                if kind_of(member) and request.get(member) == held:
+                    if held not in variables.values():
+                        finds.setdefault(kind, set()).add(member)
+                    naming.add(member)
+            for member, given in request.items():
+                if kind_of(member) in ("id", "identifier") and given in variables.values() and given not in (
+                        variables.get(known) for known in KNOWN_VARIABLES):
+                    naming.add(member)
+            for member in naming:
+                for other, held in record.items():
+                    if other in naming or not isinstance(held, str) or kind_of(other) not in ("id", "identifier",
+                                                                                            "name"):
+                        continue
+                    for reached in formats:
+                        if reached != kind and stem(other) and related(stem(other), stem(reached)):
+                            throughs.setdefault(member, set()).add((kind, reached))
+
+        for record in _example_records(example["response"]):
+            held_arn = False
+            for field, value in record.items():
+                named = _arn_field_kinds(field, formats)
+                fitted = [(kind, variables) for kind, variables in _example_arn(value, formats)
+                          if not named or kind in named]
+                if named and not fitted and isinstance(value, str):
+                    fitted = [(named[0], {})] if len(named) == 1 else []
+                for kind, variables in fitted:
+                    held_arn = True
+                    if variables:
+                        arns.setdefault(field, set()).add(kind)
+                    own = [variable for variable in variables if variable not in KNOWN_VARIABLES]
+                    for other, held in record.items():
+                        if other != field and isinstance(held, str) and len(own) == 1 and held == variables[own[0]]:
+                            fills.setdefault(kind, {}).setdefault(other, set()).add(own[0])
+                    # Only the type's own object, its ARN's field named after it, is found by what it holds: a data
+                    # group's restore window holds the ARN of one of its backups beside the data group's identifier.
+                    if named or stem(field) and related(stem(field), stem(kind)):
+                        finding(record, kind, variables)
+            if held_arn:
+                continue
+            for kind, arn_format in sorted(formats.items()):
+                own = [variable for variable in VARIABLE_RE.findall(arn_format) if variable not in KNOWN_VARIABLES]
+                fields = [field for field in record if len(own) == 1 and field.lower() == own[0].lower()
+                          and isinstance(record[field], str)]
+                if fields:
+                    finding(record, kind, {own[0]: record[fields[0]]})
+    filled = {}
+    for kind, by_member in fills.items():
+        single = {member: next(iter(variables)) for member, variables in by_member.items() if len(variables) == 1}
+        if len(single) == 1:
+            filled[kind] = single
+    _EXAMPLE_EVIDENCE[namespace] = ExampleEvidence(
+        {member: frozenset(kinds) for member, kinds in arns.items()}, filled,
+        {kind: frozenset(members) for kind, members in finds.items()},
+        {member: frozenset(reached) for member, reached in throughs.items()})
+    return _EXAMPLE_EVIDENCE[namespace]
+
+
+def _named_members(resource: dict) -> set[str]:
+    """The members a resource reads: the one holding its ARN, those filling its variables, those its service finds it
+    by, and the one it is named through."""
+    named = set((resource.get("fill") or {}).values()) | set(resource.get("find") or [])
+    named.update(resource[key] for key in ("arn", "through") if isinstance(resource.get(key), str))
+    return named
+
+
+def with_examples(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                  models: dict[str, dict]) -> list[dict]:
+    """The resources, each top-level member of the request no resource reads read as the namespace's examples show
+    (`example_evidence`): one holding ARNs of types the action acts on holds them (CreateBlueGreenDeployment's
+    `Source`, a `db` or a `cluster`); and a type no resource names yet is filled by the one member the examples show
+    filling its one variable (FailoverGlobalCluster's `GlobalClusterIdentifier`, its `global-cluster`), or else found
+    by the members they show finding it, one of them read by no other resource (ModifyDBProxyEndpoint's
+    `DBProxyEndpointName`, its `proxy-endpoint`; DeleteTenantDatabase's `DBInstanceIdentifier`, its instance's too, and
+    `TenantDBName`, its `tenant-database`), or else
+    named through the member they show naming a resource of a type the action does not act on that names it
+    (ModifyDataGroup's `DataGroupIdentifier`, its data group's `cluster`): the reader asks the service for the ARN of
+    the caller's resource at the other end."""
+    evidence = example_evidence(namespace_of(operation), formats)
+    if evidence is None:
+        return resources
+    top = [member for member, path in request_members(models, operation.split(":", 1)[1]).items() if path == member]
+    read = set().union(*(_named_members(resource) for resource in resources))
+
+    # An ARN member of several types names the one it is named after, as `with_documented` takes it: FailoverGlobal
+    # Cluster's `TargetDbClusterIdentifier` its `cluster`, leaving its `global-cluster` to be named.
+    def naming(resource: dict) -> list[str]:
+        kinds = _kinds(resource)
+        if "arn" not in resource or len(kinds) < 2 or "." in resource["arn"]:
+            return kinds
+        held = stem(resource["arn"])
+        return [kind for kind in kinds if held in ("", "resource") or related(held, stem(kind))]
+    named = {kind for resource in resources for kind in naming(resource)}
+    added = []
+    for member in top:
+        kinds = sorted(evidence.arns.get(member, frozenset()) & set(types))
+        if kinds and member not in read:
+            added.append({"types": kinds, "arn": member})
+            read.add(member)
+            named.update(kinds)
+    for kind in types:
+        if kind in named or kind not in formats:
+            continue
+        own = [variable for variable in VARIABLE_RE.findall(formats[kind]) if variable not in KNOWN_VARIABLES]
+        filling = [member for member in top if member not in read
+                   and len(own) == 1 and evidence.fills.get(kind, {}).get(member) == own[0]]
+        # A member another resource reads may find this one beside a member of its own: a tenant database's
+        # `DBInstanceIdentifier`, its instance's too, with its `TenantDBName`.
+        finding = sorted(member for member in top if member in evidence.finds.get(kind, ()))
+        if all(member in read for member in finding):
+            finding = []
+        if len(filling) == 1:
+            added.append({"type": kind, "fill": {own[0]: filling[0]}})
+        elif not filling and finding:
+            added.append({"type": kind, "fill": {}, "find": finding})
+    through: dict[str, list[str]] = {}
+    named.update(kind for resource in added for kind in _kinds(resource))
+    for kind in types:
+        reaching = [member for member in top if member not in read and any(
+            reached == kind and of not in types for of, reached in evidence.throughs.get(member, ()))]
+        if kind not in named and len(reaching) == 1:
+            through.setdefault(reaching[0], []).append(kind)
+    added += [{"types": sorted(kinds), "through": member} for member, kinds in sorted(through.items())]
+    return resources + added
 
 
 # The namespaces whose API reference says, beside what an operation requires permission for, what a member of its
@@ -13331,6 +13708,8 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(SAMPLE_SOURCES, SAMPLE_FETCHERS)
             # A call of its own: DMS has an ARN format source too, which one dict of both would lose.
             untrue += verify_sources(TAG_KEY_FORMAT_SOURCES, TAG_KEY_FORMAT_FETCHERS)
+            # A call of its own: RDS has a permission source too.
+            untrue += verify_sources(CLI_EXAMPLE_SOURCES, CLI_EXAMPLE_FETCHERS)
             # A call of its own: S3 has a tag inheritance source too.
             untrue += verify_sources(TYPED_TAG_KEY_SOURCES, TYPED_TAG_KEY_FETCHERS)
             # A call of its own: SSM has a permission source too.

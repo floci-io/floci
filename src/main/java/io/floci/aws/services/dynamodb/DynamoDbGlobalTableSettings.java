@@ -78,7 +78,7 @@ final class DynamoDbGlobalTableSettings {
                 putAutoScaling(index, "ProvisionedWriteCapacityAutoScalingSettings", indexResource,
                         DynamoDbReplicaAutoScalingService.INDEX_WRITE, region);
             }
-            String tableClass = table.getTableClass() != null ? table.getTableClass() : "STANDARD";
+            String tableClass = DynamoDbReplicaSettings.ownClass(table);
             replica.putObject("ReplicaTableClassSummary").put("TableClass",
                     home ? tableClass : table.getReplicaTableClasses().getOrDefault(region, tableClass));
         }
@@ -138,7 +138,7 @@ final class DynamoDbGlobalTableSettings {
             return;
         }
         long read = table.getProvisionedThroughput().getReadCapacityUnits();
-        String tableClass = table.getTableClass() != null ? table.getTableClass() : "STANDARD";
+        String tableClass = DynamoDbReplicaSettings.ownClass(table);
         for (String region : replicaRegions(table)) {
             if (region.equals(table.getGlobalTableHomeRegion())) {
                 continue;

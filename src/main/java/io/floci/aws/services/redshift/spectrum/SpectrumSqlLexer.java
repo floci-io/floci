@@ -42,13 +42,17 @@ final class SpectrumSqlLexer {
     }
 
     static Result tokenize(String sql) {
+        return tokenize(sql, Integer.MAX_VALUE);
+    }
+
+    static Result tokenize(String sql, int maxTokens) {
         if (sql == null || sql.isEmpty()) {
             return new Result(List.of(), false);
         }
         List<Token> tokens = new ArrayList<>();
         boolean unsafe = false;
         int i = 0;
-        while (i < sql.length()) {
+        while (i < sql.length() && tokens.size() < maxTokens) {
             char c = sql.charAt(i);
             if (Character.isWhitespace(c)) {
                 i++;

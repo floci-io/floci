@@ -132,10 +132,10 @@ Stack deletion removes the owned configuration.
 | `RegisterOnPremisesInstance` | Registers an instance name with an IAM session or user ARN; a blank name raises `InstanceNameRequiredException`, a name with invalid characters or starting with `i-` raises `InvalidInstanceNameException`, and a name that is already registered raises `InstanceNameAlreadyRegisteredException` |
 | `DeregisterOnPremisesInstance` | Purges the instance record: Get then raises `InstanceNotRegisteredException`, neither status filter lists it, and re-registering mints a new `instanceArn` with no tags; repeating the call on a gone instance succeeds |
 | `GetOnPremisesInstance` | Returns registration information for one instance; names are validated as in `RegisterOnPremisesInstance` |
-| `BatchGetOnPremisesInstances` | Returns registration information for named instances; unknown names are omitted, more than 100 names raise `BatchLimitExceededException`, and names are validated as in `RegisterOnPremisesInstance` |
+| `BatchGetOnPremisesInstances` | Returns registration information for named instances; unknown names are omitted, an empty name list raises `InstanceNameRequiredException`, more than 100 names raise `BatchLimitExceededException`, and names are validated as in `RegisterOnPremisesInstance` |
 | `ListOnPremisesInstances` | Lists registered names, optionally filtered by status or tags, with `nextToken` continuation |
-| `AddTagsToOnPremisesInstances` | Adds or replaces tags by key on named instances; an unregistered name raises `InstanceNotRegisteredException` |
-| `RemoveTagsFromOnPremisesInstances` | Removes matching tag keys from named instances; an unregistered name raises `InstanceNotRegisteredException` |
+| `AddTagsToOnPremisesInstances` | Adds or replaces tags by key on named instances; an empty name list raises `InstanceNameRequiredException`, an invalid name raises `InvalidInstanceNameException`, and an unregistered name raises `InstanceNotRegisteredException` |
+| `RemoveTagsFromOnPremisesInstances` | Removes matching tag keys from named instances; an empty name list raises `InstanceNameRequiredException`, an invalid name raises `InvalidInstanceNameException`, and an unregistered name raises `InstanceNotRegisteredException` |
 
 ## Pre-seeded Built-in Deployment Configs
 

@@ -88,7 +88,7 @@ class SageMakerArchiveRetryTest {
         S3Object input = new S3Object("bucket", "input/nested/data.csv", payload, "text/plain");
         when(s3.getObject("bucket", "model.bin"))
                 .thenReturn(new S3Object("bucket", "model.bin", payload, "application/octet-stream"));
-        when(s3.listObjects("bucket", "input/", null, 1000)).thenReturn(List.of(input));
+        when(s3.listObjects("bucket", "input/", null, Integer.MAX_VALUE)).thenReturn(List.of(input));
         when(s3.getObject("bucket", "input/nested/data.csv")).thenReturn(input);
         when(lifecycle.create(any(ContainerSpec.class))).thenReturn("container");
         when(lifecycle.getDockerClient()).thenReturn(docker);
@@ -128,7 +128,7 @@ class SageMakerArchiveRetryTest {
                 "{\"train\":{\"ContentType\":\"application/octet-stream\",\"TrainingInputMode\":\"File\"}}"
                         .getBytes(StandardCharsets.UTF_8),
                 "opt/ml/input/data/train/nested/data.csv", payload));
-        verify(s3).listObjects("bucket", "input/", null, 1000);
+        verify(s3).listObjects("bucket", "input/", null, Integer.MAX_VALUE);
         verify(s3).getObject("bucket", "input/nested/data.csv");
     }
 
@@ -216,8 +216,13 @@ class SageMakerArchiveRetryTest {
             reported.countDown();
             return true;
         }).when(service).finalizeEndpointStart(endpoint);
+        CountDownLatch recordedBeforeUpload = new CountDownLatch(1);
         doAnswer(invocation -> {
-            reported.countDown();
+            if ("Failed".equals(job.trainingJobStatus)) {
+                reported.countDown();
+            } else if ("container".equals(job.containerId) && uploads.commands.isEmpty()) {
+                recordedBeforeUpload.countDown();
+            }
             return true;
         }).when(service).updateTrainingJob(job);
 
@@ -231,6 +236,9 @@ class SageMakerArchiveRetryTest {
         assertEquals("Failed", training ? job.trainingJobStatus : endpoint.endpointStatus);
         assertTrue((training ? job.failureReason : endpoint.failureReason).contains(reason));
         assertEquals(attempts, uploads.commands.size());
+        if (training) {
+            assertEquals(0, recordedBeforeUpload.getCount());
+        }
         verify(lifecycle).create(any(ContainerSpec.class));
         verify(lifecycle).stopAndRemove("container", null);
         verify(lifecycle, never()).startCreated(any(), any());

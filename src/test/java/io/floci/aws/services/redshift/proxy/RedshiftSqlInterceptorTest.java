@@ -509,6 +509,19 @@ class RedshiftSqlInterceptorTest {
     }
 
     @Test
+    void shouldRewriteTopTogetherWithOtherRedshiftSyntax() {
+        assertEquals("CREATE TABLE x  AS SELECT COALESCE(a, b) FROM t ORDER BY dateadd('day', 1, ts) LIMIT 2",
+                RedshiftSqlInterceptor.rewrite(
+                        "CREATE TABLE x DISTSTYLE ALL AS SELECT TOP 2 NVL(a, b) FROM t ORDER BY dateadd(day, 1, ts)"));
+    }
+
+    @Test
+    void shouldKeepTheDefaultSourceColumnNameAfterTop() {
+        assertEquals(RedshiftSqlInterceptor.rewrite("SELECT adsrc FROM pg_attrdef LIMIT 2"),
+                RedshiftSqlInterceptor.rewrite("SELECT TOP 2 adsrc FROM pg_attrdef"));
+    }
+
+    @Test
     void shouldRewriteSysdateTogetherWithRedshiftTableDdl() {
         String sql = "CREATE TABLE events (id INT ENCODE az64, created_at TIMESTAMP DEFAULT sysdate) DISTSTYLE ALL";
         String rewritten = RedshiftSqlInterceptor.rewrite(sql);

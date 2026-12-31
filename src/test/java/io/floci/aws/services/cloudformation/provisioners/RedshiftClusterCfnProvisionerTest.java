@@ -402,7 +402,8 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void snapshotPrivateAttributesUseHiddenKeys() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1"))
+        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1",
+                null))
                 .thenReturn(availableCluster("restored"));
         RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
         StackResource resource = new StackResource();
@@ -425,7 +426,8 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void snapshotCreateRestoresWithoutMasterPasswordAndSetsReferences() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1"))
+        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1",
+                null))
                 .thenReturn(availableCluster("restored"));
         RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
         StackResource resource = new StackResource();
@@ -441,13 +443,15 @@ class RedshiftClusterCfnProvisionerTest {
         assertEquals("5439", resource.getAttributes().get("Endpoint.Port"));
         assertTrue(resource.getAttributes().get("ClusterNamespaceArn").contains(":namespace:"));
         verify(service).createTags(ARN_PREFIX + "cluster:restored", Map.of("env", "restore"));
-        verify(service, never()).createCluster(any(), any(), any(), any(), any(), anyList());
+        verify(service, never()).createCluster(any(), any(), any(), any(), any(), anyList(),
+                anyList(), any(), any(), any(), any());
     }
 
     @Test
     void unchangedSnapshotUpdatesWithoutRestoringAgain() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1"))
+        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1",
+                null))
                 .thenReturn(availableCluster("restored"));
         when(service.modifyCluster(eq("restored"), eq("ra3.large"), isNull(), isNull(), isNull(), anyList()))
                 .thenReturn(availableCluster("restored"));
@@ -460,7 +464,8 @@ class RedshiftClusterCfnProvisionerTest {
         provisioner.provision(resource, props, ctx(null));
         provisioner.provision(resource, props, ctx("restored"));
 
-        verify(service).restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1");
+        verify(service).restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1",
+                null);
         assertEquals("restored", resource.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(resource));
     }
@@ -468,7 +473,8 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void changedSnapshotReplacesAndRollbackRestoresPriorSnapshot() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot(anyString(), anyString(), eq("ra3.large"), isNull(), eq(false), isNull(), eq("us-east-1")))
+        when(service.restoreFromClusterSnapshot(anyString(), anyString(), eq("ra3.large"), isNull(), eq(false),
+                isNull(), eq("us-east-1"), isNull()))
                 .thenAnswer(invocation -> availableCluster(invocation.getArgument(0)));
         RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
         StackResource resource = new StackResource();
@@ -489,7 +495,8 @@ class RedshiftClusterCfnProvisionerTest {
         assertNotEquals("restored", replacement);
         assertFalse(resource.getAttributes().containsKey("MasterPasswordSecretArn"));
         assertEquals("restored", provisioner.updateCleanupPhysicalId(resource));
-        verify(service).restoreFromClusterSnapshot(replacement, "new-backup", "ra3.large", null, false, null, "us-east-1");
+        verify(service).restoreFromClusterSnapshot(replacement, "new-backup", "ra3.large", null, false, null,
+                "us-east-1", null);
         assertTrue(provisioner.rollbackUpdate(resource));
         assertEquals("restored", resource.getPhysicalId());
         assertEquals("backup", resource.getAttributes().get("__FlociUsesRedshiftSnapshotIdentifier"));
@@ -508,7 +515,8 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void missingSnapshotPropagatesWithoutAssigningPhysicalId() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot("restored", "missing", "ra3.large", null, false, null, "us-east-1"))
+        when(service.restoreFromClusterSnapshot("restored", "missing", "ra3.large", null, false, null, "us-east-1",
+                null))
                 .thenThrow(new AwsException("ClusterSnapshotNotFound", "Snapshot missing not found", 404));
         RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
         StackResource resource = new StackResource();
@@ -528,7 +536,7 @@ class RedshiftClusterCfnProvisionerTest {
         Cluster restored = availableCluster("restored");
         restored.setMasterPasswordSecretArn("secret-arn");
         when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", "restore-subnets",
-                true, "alias/restore", "us-east-1")).thenReturn(restored);
+                true, "alias/restore", "us-east-1", null)).thenReturn(restored);
         RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
         StackResource resource = new StackResource();
         resource.setResourceType("AWS::Redshift::Cluster");
@@ -546,7 +554,8 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void snapshotCreateCleansUpWhenConfigurationFails() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1"))
+        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1",
+                null))
                 .thenReturn(availableCluster("restored"));
         when(service.modifyCluster(eq("restored"), eq("ra3.large"), isNull(), isNull(), eq("params"), anyList()))
                 .thenThrow(new AwsException("InternalFailure", "storage failed", 500));
@@ -582,7 +591,7 @@ class RedshiftClusterCfnProvisionerTest {
     void unchangedTemplateAfterSnapshotReplacementKeepsTheReplacement() {
         RedshiftService service = service();
         when(service.restoreFromClusterSnapshot(anyString(), anyString(), anyString(), isNull(),
-                eq(false), isNull(), eq("us-east-1")))
+                eq(false), isNull(), eq("us-east-1"), isNull()))
                 .thenAnswer(invocation -> availableCluster(invocation.getArgument(0)));
         when(service.modifyCluster(anyString(), eq("ra3.large"), isNull(), isNull(), isNull(), anyList()))
                 .thenAnswer(invocation -> availableCluster(invocation.getArgument(0)));
@@ -608,7 +617,8 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void removingSnapshotReplacesWithFreshCluster() {
         RedshiftService service = service();
-        when(service.createCluster(anyString(), eq("ra3.large"), eq("admin"), eq("Secret123"), isNull(), anyList()))
+        when(service.createCluster(anyString(), eq("ra3.large"), eq("admin"), eq("Secret123"), isNull(), anyList(),
+                eq(List.of()), isNull(), isNull(), isNull(), isNull()))
                 .thenAnswer(invocation -> availableCluster(invocation.getArgument(0)));
         RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
         StackResource resource = new StackResource();
@@ -629,7 +639,8 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void snapshotCreateCleansUpWhenTaggingFails() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1"))
+        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1",
+                null))
                 .thenReturn(availableCluster("restored"));
         doThrow(new AwsException("InternalFailure", "tag storage failed", 500))
                 .when(service).createTags(ARN_PREFIX + "cluster:restored", Map.of("env", "restore"));
@@ -666,7 +677,8 @@ class RedshiftClusterCfnProvisionerTest {
     void provisionCreatesClusterAndSetsRefAndEndpointAttributes() {
         RedshiftService service = service();
         when(service.createCluster(eq("my-cluster"), eq("ra3.large"), eq("admin"), eq("Secret123"),
-                isNull(), anyList())).thenReturn(availableCluster("my-cluster"));
+                isNull(), anyList(), eq(List.of()), isNull(), isNull(), isNull(), isNull()))
+                .thenReturn(availableCluster("my-cluster"));
         RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
 
         StackResource r = new StackResource();
@@ -690,7 +702,8 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void provisionGeneratesLowercaseIdentifierWhenAbsent() {
         RedshiftService service = service();
-        when(service.createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList()))
+        when(service.createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList(),
+                anyList(), any(), any(), any(), isNull()))
                 .thenAnswer(inv -> availableCluster(inv.getArgument(0)));
         RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
 
@@ -709,11 +722,13 @@ class RedshiftClusterCfnProvisionerTest {
     void provisionSupportsManageMasterPassword() {
         RedshiftService service = service();
         when(service.createClusterWithManagedMasterPassword(anyString(), anyString(), anyString(), isNull(),
-                anyList(), anyList(), any(), anyString())).thenAnswer(inv -> {
-            Cluster cluster = availableCluster(inv.getArgument(0));
-            cluster.setMasterPasswordSecretArn("arn:aws:secretsmanager:us-east-1:000000000000:secret:redshift-managed");
-            return cluster;
-        });
+                anyList(), anyList(), any(), anyString(), isNull(), isNull(), isNull(), isNull()))
+                .thenAnswer(inv -> {
+                    Cluster cluster = availableCluster(inv.getArgument(0));
+                    cluster.setMasterPasswordSecretArn(
+                            "arn:aws:secretsmanager:us-east-1:000000000000:secret:redshift-managed");
+                    return cluster;
+                });
         RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
         StackResource r = new StackResource();
         r.setResourceType("AWS::Redshift::Cluster");
@@ -724,7 +739,8 @@ class RedshiftClusterCfnProvisionerTest {
              "MasterPasswordSecretKmsKeyId":"alias/redshift-key"}"""), ctx(null));
 
         verify(service).createClusterWithManagedMasterPassword(anyString(), eq("ra3.large"), eq("admin"),
-                isNull(), anyList(), eq(List.of()), eq("alias/redshift-key"), eq("us-east-1"));
+                isNull(), anyList(), eq(List.of()), eq("alias/redshift-key"), eq("us-east-1"),
+                isNull(), isNull(), isNull(), isNull());
         assertEquals("arn:aws:secretsmanager:us-east-1:000000000000:secret:redshift-managed",
                 r.getAttributes().get("MasterPasswordSecretArn"));
     }
@@ -744,7 +760,8 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void provisionAppliesTags() {
         RedshiftService service = service();
-        when(service.createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList()))
+        when(service.createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList(),
+                anyList(), any(), any(), any(), isNull()))
                 .thenReturn(availableCluster("my-cluster"));
         RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
         StackResource r = new StackResource();
@@ -793,13 +810,15 @@ class RedshiftClusterCfnProvisionerTest {
 
         verify(service).modifyCluster(eq("my-cluster"), eq("ra3.4xlarge"), isNull(), eq("NewSecret9"),
                 isNull(), anyList());
-        verify(service, never()).createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList());
+        verify(service, never()).createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList(),
+                anyList(), any(), any(), any(), any());
     }
 
     @Test
     void replacementCreatesNewClusterAndReportsOldIdForCleanup() {
         RedshiftService service = service();
-        when(service.createCluster(eq("new-name"), anyString(), anyString(), anyString(), any(), anyList()))
+        when(service.createCluster(eq("new-name"), anyString(), anyString(), anyString(), any(), anyList(),
+                anyList(), any(), any(), any(), isNull()))
                 .thenReturn(availableCluster("new-name"));
         RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
 
@@ -824,7 +843,8 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void replacementCleanupToleratesAlreadyDeletedOldCluster() {
         RedshiftService service = service();
-        when(service.createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList()))
+        when(service.createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList(),
+                anyList(), any(), any(), any(), isNull()))
                 .thenReturn(availableCluster("new-name"));
         doThrow(new AwsException("ClusterNotFound", "gone", 404)).when(service).deleteCluster("old-name");
         RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
@@ -842,7 +862,8 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void clearUpdateDropsCleanupRecord() {
         RedshiftService service = service();
-        when(service.createCluster(eq("new-name"), anyString(), anyString(), anyString(), any(), anyList()))
+        when(service.createCluster(eq("new-name"), anyString(), anyString(), anyString(), any(), anyList(),
+                anyList(), any(), any(), any(), isNull()))
                 .thenReturn(availableCluster("new-name"));
         RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
 
@@ -863,7 +884,8 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void rollbackUpdateRestoresPriorPhysicalIdAndDeletesReplacement() {
         RedshiftService service = service();
-        when(service.createCluster(eq("new-name"), anyString(), anyString(), anyString(), any(), anyList()))
+        when(service.createCluster(eq("new-name"), anyString(), anyString(), anyString(), any(), anyList(),
+                anyList(), any(), any(), any(), isNull()))
                 .thenReturn(availableCluster("new-name"));
         RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
 
@@ -889,7 +911,8 @@ class RedshiftClusterCfnProvisionerTest {
         Cluster existing = availableCluster("my-cluster");
         existing.setMasterUsername("admin");
         when(service.describeClusters("my-cluster")).thenReturn(List.of(existing));
-        when(service.createCluster(anyString(), anyString(), eq("newadmin"), anyString(), any(), anyList()))
+        when(service.createCluster(anyString(), anyString(), eq("newadmin"), anyString(), any(), anyList(),
+                anyList(), any(), any(), any(), isNull()))
                 .thenAnswer(inv -> availableCluster(inv.getArgument(0)));
         RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
 
@@ -918,7 +941,8 @@ class RedshiftClusterCfnProvisionerTest {
         existing.setMasterUsername("admin");
         existing.setClusterSubnetGroupName("subnet-group-1");
         when(service.describeClusters("my-cluster")).thenReturn(List.of(existing));
-        when(service.createCluster(anyString(), anyString(), anyString(), anyString(), eq("subnet-group-2"), anyList()))
+        when(service.createCluster(anyString(), anyString(), anyString(), anyString(), eq("subnet-group-2"), anyList(),
+                anyList(), any(), any(), any(), isNull()))
                 .thenAnswer(inv -> availableCluster(inv.getArgument(0)));
         RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
 
@@ -941,7 +965,8 @@ class RedshiftClusterCfnProvisionerTest {
         Cluster existing = availableCluster("my-cluster");
         existing.setMasterUsername("admin");
         when(service.describeClusters("my-cluster")).thenReturn(List.of(existing));
-        when(service.createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList()))
+        when(service.createCluster(anyString(), anyString(), anyString(), anyString(), any(), anyList(),
+                anyList(), any(), any(), any(), isNull()))
                 .thenAnswer(inv -> availableCluster(inv.getArgument(0)));
         when(service.modifyCluster(eq("my-cluster"), any(), any(), any(), any(), anyList()))
                 .thenReturn(availableCluster("my-cluster"));
@@ -967,7 +992,8 @@ class RedshiftClusterCfnProvisionerTest {
     @Test
     void unrelatedUpdateOnSnapshotRestoredClusterPreservesInheritedPassword() {
         RedshiftService service = service();
-        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1"))
+        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1",
+                null))
                 .thenReturn(availableCluster("restored"));
         when(service.modifyCluster(eq("restored"), eq("ra3.xlplus"), isNull(), isNull(), isNull(), anyList()))
                 .thenReturn(availableCluster("restored"));
@@ -997,5 +1023,68 @@ class RedshiftClusterCfnProvisionerTest {
              "MasterUserPassword":"BrandNewPass2"}"""), ctx("restored"));
 
         verify(service).modifyCluster(eq("restored"), eq("ra3.xlplus"), isNull(), eq("BrandNewPass2"), isNull(), anyList());
+    }
+
+    @Test
+    void provisionForwardsNumberOfNodesOnCreate() {
+        RedshiftService service = service();
+        when(service.createCluster(eq("multi-cluster"), eq("ra3.large"), eq("admin"), eq("Secret123"),
+                isNull(), anyList(), eq(List.of()), isNull(), isNull(), isNull(), eq(3)))
+                .thenReturn(availableCluster("multi-cluster"));
+        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Redshift::Cluster");
+        r.setLogicalId("Warehouse");
+
+        p.provision(r, json("""
+            {"ClusterIdentifier":"multi-cluster","NodeType":"ra3.large","ClusterType":"multi-node",
+             "NumberOfNodes":3,"MasterUsername":"admin","MasterUserPassword":"Secret123"}"""), ctx(null));
+
+        assertEquals("multi-cluster", r.getPhysicalId());
+        verify(service).createCluster(eq("multi-cluster"), eq("ra3.large"), eq("admin"), eq("Secret123"),
+                isNull(), anyList(), eq(List.of()), isNull(), isNull(), isNull(), eq(3));
+    }
+
+    @Test
+    void provisionForwardsNumberOfNodesWithManagedMasterPassword() {
+        RedshiftService service = service();
+        when(service.createClusterWithManagedMasterPassword(eq("managed-multi"), eq("ra3.large"), eq("admin"),
+                isNull(), anyList(), eq(List.of()), eq("alias/redshift-key"), eq("us-east-1"),
+                isNull(), isNull(), isNull(), eq(4)))
+                .thenReturn(availableCluster("managed-multi"));
+        RedshiftClusterCfnProvisioner p = new RedshiftClusterCfnProvisioner(service);
+        StackResource r = new StackResource();
+        r.setResourceType("AWS::Redshift::Cluster");
+        r.setLogicalId("Warehouse");
+
+        p.provision(r, json("""
+            {"ClusterIdentifier":"managed-multi","NodeType":"ra3.large","ClusterType":"multi-node",
+             "NumberOfNodes":4,"MasterUsername":"admin","ManageMasterPassword":true,
+             "MasterPasswordSecretKmsKeyId":"alias/redshift-key"}"""), ctx(null));
+
+        assertEquals("managed-multi", r.getPhysicalId());
+        verify(service).createClusterWithManagedMasterPassword(eq("managed-multi"), eq("ra3.large"), eq("admin"),
+                isNull(), anyList(), eq(List.of()), eq("alias/redshift-key"), eq("us-east-1"),
+                isNull(), isNull(), isNull(), eq(4));
+    }
+
+    @Test
+    void snapshotCreateForwardsNumberOfNodes() {
+        RedshiftService service = service();
+        when(service.restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null, "us-east-1",
+                2))
+                .thenReturn(availableCluster("restored"));
+        RedshiftClusterCfnProvisioner provisioner = new RedshiftClusterCfnProvisioner(service);
+        StackResource resource = new StackResource();
+        resource.setResourceType("AWS::Redshift::Cluster");
+        resource.setLogicalId("Warehouse");
+
+        provisioner.provision(resource, json("""
+                {"ClusterIdentifier":"restored","SnapshotIdentifier":"backup","NodeType":"ra3.large",
+                 "NumberOfNodes":2}"""), ctx(null));
+
+        assertEquals("restored", resource.getPhysicalId());
+        verify(service).restoreFromClusterSnapshot("restored", "backup", "ra3.large", null, false, null,
+                "us-east-1", 2);
     }
 }

@@ -47,6 +47,23 @@ class CopyJobRunnerTest {
     }
 
     @Test
+    void tellsTheOwnerHowToFixAnExistingJsonJobWithNullAs() throws Exception {
+        S3Service s3 = mock(S3Service.class);
+        String savedCopy = COPY.replace(" CSV", " JSON 'auto' NULL AS 'N/A'");
+        withBackend(new ByteArrayOutputStream(), new ArrayList<>(),
+                sql -> List.of(List.of("1", savedCopy, "bucket", "prefix/", "0", "job_owner")), backend -> {
+                    backend.begin(false);
+                    S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
+                            () -> CopyJobRunner.load(backend, "job", s3, jobIam(),
+                                    new RedshiftRoleCaller(ACCOUNT, List.of(ROLE))));
+                    assertEquals("0A000", error.sqlState());
+                    assertTrue(error.getMessage().contains("Recreate the job without NULL AS"));
+                    backend.finish(true);
+                });
+        verifyNoInteractions(s3);
+    }
+
+    @Test
     void skipsOldAndCheckpointedFilesAndLoadsOnlyTheUnseenObjectAcrossPagesAsItsOwner() throws Exception {
         S3Service s3 = mock(S3Service.class);
         IamService iam = jobIam();
