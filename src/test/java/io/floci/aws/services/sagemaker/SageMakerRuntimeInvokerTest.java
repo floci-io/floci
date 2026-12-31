@@ -95,6 +95,18 @@ class SageMakerRuntimeInvokerTest {
     }
 
     @Test
+    void aLargeContainerClientErrorIsBoundedToMaxErrorBytes() {
+        container.status(400);
+        container.respond("x".repeat(SageMakerRuntimeInvoker.MAX_ERROR_BYTES + 128));
+
+        SageMakerModelErrorException error = assertThrows(SageMakerModelErrorException.class,
+                () -> invoke("churn", null));
+
+        assertEquals(400, error.originalStatusCode());
+        assertEquals(SageMakerRuntimeInvoker.MAX_ERROR_BYTES, error.originalMessage().length());
+    }
+
+    @Test
     void aContainerServerErrorIsAModelErrorCarryingTheOriginalAnswer() {
         container.status(503);
         container.respond("model exploded");
