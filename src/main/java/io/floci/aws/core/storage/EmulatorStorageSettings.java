@@ -65,8 +65,9 @@ public final class EmulatorStorageSettings extends ConfigStorageSettings {
     }
 
     /**
-     * What lies in the data directory for the services that keep their state in memory. They write no file, so a run
-     * with another storage mode left it there, or it is a memory seed file.
+     * What lies in the data directory for the services that keep their state in memory. They write no store file, so a
+     * run with another storage mode left it there, or it is a memory seed file. The directory of
+     * {@link MemoryRunDirectory} counts by the global mode.
      */
     public Set<Path> filesOfServicesInMemory() {
         Path directory = Path.of(persistentPath());

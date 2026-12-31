@@ -1,6 +1,8 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ResolvedServiceCatalog;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.Instance;
@@ -305,7 +307,8 @@ class Ec2ShutdownTest {
                     mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), storage);
         }
         return new Ec2Service(config, containers, mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class),
-                mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), storage, null, null, volumeManager);
+                mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), storage, null, null, volumeManager, null,
+                new ServiceConfigAccess(new ResolvedServiceCatalog(config), config));
     }
 
     private static Volume attachedVolume(String volumeId, String instanceId, String device) {

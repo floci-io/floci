@@ -18,6 +18,7 @@ import io.floci.aws.core.common.PlannedResources;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
@@ -544,6 +545,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // Only the CDI constructor receives it; null on the hand-built constructors, which seed every account.
     private jakarta.enterprise.inject.Instance<ClosedAccountLookup> closedAccountLookup;
     private AccountRegions accountRegions;
+    // Null on the hand-built constructors but the longest one, which a test of the storage mode uses.
+    private ServiceConfigAccess serviceConfigAccess;
 
     public void addRouteTableListener(VpcRouteTableListener listener) {
         if (listener != null && !this.routeTableListeners.contains(listener)) {
@@ -993,10 +996,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       VpcPeeringRouters peeringRouters, TransitGatewayRouters transitGatewayRouters,
                       jakarta.enterprise.inject.Instance<Ec2TaggableResourceProvider> taggableResourceProviders,
                       jakarta.enterprise.inject.Instance<ClosedAccountLookup> closedAccountLookup,
-                      AccountRegions accountRegions) {
+                      AccountRegions accountRegions, ServiceConfigAccess serviceConfigAccess) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
                 instanceTypeCatalog, storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager,
-                ramService);
+                ramService, serviceConfigAccess);
         this.peeringRouters = peeringRouters;
         this.transitGatewayRouters = transitGatewayRouters;
         this.vpcNetworkManager = vpcNetworkManager;
@@ -1031,7 +1034,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance,
                       RamService ramService) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
-                instanceTypeCatalog, storageFactory, requestContextInstance, null, null, ramService);
+                instanceTypeCatalog, storageFactory, requestContextInstance, null, null, ramService, null);
     }
 
     public Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
@@ -1052,7 +1055,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       IamService iamService,
                       Ec2VolumeBlockDeviceManager volumeBlockDeviceManager) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog, instanceTypeCatalog,
-                storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager, null);
+                storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager, null, null);
     }
 
     public Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
@@ -1062,7 +1065,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       jakarta.enterprise.inject.Instance<RequestContext> requestContextInstance,
                       IamService iamService,
                       Ec2VolumeBlockDeviceManager volumeBlockDeviceManager,
-                      RamService ramService) {
+                      RamService ramService, ServiceConfigAccess serviceConfigAccess) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog, instanceTypeCatalog,
                 storageFactory.create("ec2", "ec2-vpcs.json", new TypeReference<Map<String, Vpc>>() {}),
                 storageFactory.create("ec2", "ec2-subnets.json", new TypeReference<Map<String, Subnet>>() {}),
@@ -1112,6 +1115,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         new TypeReference<Map<String, InstanceConnectEndpoint>>() {}), ramService,
                 storageFactory.create("ec2", "ec2-deleted-transit-gateways.json",
                         new TypeReference<Map<String, TransitGateway>>() {}));
+        this.serviceConfigAccess = serviceConfigAccess;
     }
 
     // Package-private for hermetic tests (pass in-memory or temp-dir-backed StorageBackends directly).
@@ -8095,8 +8099,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private boolean keepsRecordsInMemory() {
-        return StorageSettings.MEMORY.equals(
-                config.storage().services().ec2().mode().orElse(config.storage().mode()));
+        return StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("ec2"));
     }
 
     /** The IDs of every account's volumes. */
