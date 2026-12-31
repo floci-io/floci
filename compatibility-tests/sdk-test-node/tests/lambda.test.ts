@@ -20,7 +20,7 @@ import {
   ListVersionsByFunctionCommand,
   UpdateFunctionCodeCommand,
 } from '@aws-sdk/client-lambda';
-import { makeClient, uniqueName, ACCOUNT, buildMinimalZip } from './setup';
+import { makeClient, uniqueName, ACCOUNT, REGION, buildMinimalZip } from './setup';
 
 describe('Lambda', () => {
   let lambda: LambdaClient;
@@ -135,7 +135,7 @@ describe('Lambda', () => {
 
 describe('Lambda ImageConfig.WorkingDirectory', () => {
   let lambda: LambdaClient;
-  const IMAGE_URI = '123456789012.dkr.ecr.us-east-1.amazonaws.com/fake-repo:latest';
+  const IMAGE_URI = `123456789012.dkr.ecr.${REGION}.amazonaws.com/fake-repo:latest`;
   const ROLE = 'arn:aws:iam::000000000000:role/lambda-role';
 
   beforeAll(() => {

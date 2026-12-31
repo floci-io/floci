@@ -248,7 +248,7 @@ class LambdaFunctionConfigTest {
                     .packageType(PackageType.IMAGE)
                     .role(ROLE)
                     .code(FunctionCode.builder()
-                            .imageUri("123456789012.dkr.ecr.us-east-1.amazonaws.com/fake-repo:latest")
+                            .imageUri("123456789012.dkr.ecr." + TestFixtures.region().id() + ".amazonaws.com/fake-repo:latest")
                             .build())
                     .imageConfig(ImageConfig.builder()
                             .workingDirectory("/app")

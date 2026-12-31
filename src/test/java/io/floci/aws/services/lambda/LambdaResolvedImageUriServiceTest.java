@@ -47,7 +47,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** Code.ResolvedImageUri pins an image function's repository to the digest its tag had at deployment. */
@@ -275,14 +274,15 @@ class LambdaResolvedImageUriServiceTest {
     }
 
     @Test
-    void aDryRunUpdateDoesNotReachTheRegistry() throws Exception {
+    void aDryRunUpdateResolvesNoDigest() throws Exception {
         imageHasDigest(DIGEST);
         service.createFunction(REGION, imageRequest(REPO_URI + ":v1"));
         clearInvocations(ecr);
 
         service.updateFunctionCode(REGION, "img-fn", new HashMap<>(Map.of("ImageUri", REPO_URI + ":v2", "DryRun", true)));
 
-        verifyNoInteractions(ecr);
+        // The image is still validated, but no digest is resolved for a dry run.
+        verify(ecr, never()).ownImageDigest(any(), any());
         assertEquals(REPO_URI + "@" + DIGEST, getFunctionCode().get("ResolvedImageUri").asText());
     }
 }

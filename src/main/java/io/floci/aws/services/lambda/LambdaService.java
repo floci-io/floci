@@ -25,7 +25,6 @@ import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ecr.EcrService;
-import io.floci.aws.services.ecr.model.ImageIdentifier;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.IamAuthorizedActions;
@@ -1178,21 +1177,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 || !regionResolver.getAccountId().equals(ref.registryId())) {
             return null;
         }
-        try {
-            ecrService.describeImages(ref.repository(), List.of(new ImageIdentifier(ref.tag(), ref.digest())),
-                    ref.registryId(), region);
-        } catch (AwsException e) {
-            if ("RepositoryNotFoundException".equals(e.getErrorCode())
-                    || "ImageNotFoundException".equals(e.getErrorCode())) {
-                if (ecrService.isLocallyBuilt(imageUri)) {
-                    return null;
-                }
-                return new AwsException("InvalidParameterValueException",
-                        "Source image " + imageUri + " does not exist. Provide a valid source image.", 400);
-            }
-            LOG.debugv("Image {0} cannot be checked against Floci's ECR ({1}); accepting it", imageUri, e.getMessage());
+        // Only a registry that answered "absent" refuses; one that cannot say (no Docker, an error) lets it through.
+        if (ecrService.holdsImage(ref).orElse(true) || ecrService.isLocallyBuilt(imageUri)) {
+            return null;
         }
-        return null;
+        return new AwsException("InvalidParameterValueException",
+                "Source image " + imageUri + " does not exist. Provide a valid source image.", 400);
     }
 
     private LambdaFunction updateFunctionCodeLocked(String region, LambdaFunction fn,

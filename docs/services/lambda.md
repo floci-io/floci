@@ -1556,7 +1556,7 @@ Container image functions (`"PackageType": "Image"`) that pull from private regi
 - a repository that does not exist, or a tag or digest that was never pushed to it: `Source image <ImageUri> does not exist. Provide a valid source image.`
 - a registry of another Region than the function's: `Source image <ImageUri> is not valid. Provide a valid source image.`
 
-A refused create leaves no function behind, and a refused update leaves the deployed image in place. Push the image to the emulated registry first (see [ECR](ecr.md)), or build it on the Docker daemon under its ECR URI (above), which needs no push. An `ImageUri` outside ECR, in another account's registry, or checked while Floci's ECR is disabled or has no Docker daemon to query is not refused (a registry of another Region is refused regardless).
+A refused create leaves no function behind, and a refused update leaves the deployed image in place. Push the image to the emulated registry first (see [ECR](ecr.md)), or build it on the Docker daemon under its ECR URI (above), which needs no push. An `ImageUri` outside ECR, in another account's registry, or checked while Floci's ECR is disabled, has no Docker daemon to query, or its registry answers with an error, is not refused (a registry of another Region is refused regardless).
 
 ### Image user and working directory
 

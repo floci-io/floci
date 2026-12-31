@@ -8,8 +8,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ecr.EcrService;
-import io.floci.aws.services.ecr.EcrService.DescribeImagesResult;
-import io.floci.aws.services.ecr.model.ImageIdentifier;
+import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
@@ -758,18 +757,12 @@ class LambdaServiceTest {
 
     private EcrService ecr;
 
-    /** A Floci ECR holding repository "app" with only tag "v1"; every other image is not found. */
+    /** A Floci ECR holding repository "app" with only tag "v1"; every other image it answers for is absent. */
     private void ecrHoldingAppV1() {
         ecr = mock(EcrService.class);
-        when(ecr.describeImages(anyString(), anyList(), anyString(), anyString())).thenAnswer(inv -> {
-            ImageIdentifier id = ((List<ImageIdentifier>) inv.getArgument(1)).getFirst();
-            if (!"app".equals(inv.getArgument(0))) {
-                throw new AwsException("RepositoryNotFoundException", "no such repository", 400);
-            }
-            if (!"v1".equals(id.getImageTag())) {
-                throw new AwsException("ImageNotFoundException", "no such image", 400);
-            }
-            return new DescribeImagesResult(List.of(), List.of());
+        when(ecr.holdsImage(any())).thenAnswer(inv -> {
+            EcrRegistryManager.EcrImage image = inv.getArgument(0);
+            return Optional.of("app".equals(image.repository()) && "v1".equals(image.tag()));
         });
         service = newService(ecr);
     }
@@ -821,8 +814,7 @@ class LambdaServiceTest {
         assertEquals(ECR_HOST + "app:v1", service.getFunction(REGION, "img-pushed").getImageUri());
 
         // No Docker behind Floci's ECR: the registry cannot say, so nothing is refused.
-        doThrow(new AwsException("ServerException", "no Docker", 500))
-                .when(ecr).describeImages(anyString(), anyList(), anyString(), anyString());
+        doReturn(Optional.empty()).when(ecr).holdsImage(any());
         service.createFunction(REGION, imageRequest("img-unchecked", ECR_HOST + "app:v9"));
         assertNotNull(service.getFunction(REGION, "img-unchecked"));
     }
@@ -862,15 +854,9 @@ class LambdaServiceTest {
 
     @Test
     void createImageFunctionReadsAnImageWithNoTagAsLatest() {
-        ecr = mock(EcrService.class);
-        when(ecr.describeImages(anyString(), anyList(), anyString(), anyString())).thenAnswer(inv -> {
-            ImageIdentifier id = ((List<ImageIdentifier>) inv.getArgument(1)).getFirst();
-            if (!"latest".equals(id.getImageTag())) {
-                throw new AwsException("ImageNotFoundException", "no such image", 400);
-            }
-            return new DescribeImagesResult(List.of(), List.of());
-        });
-        service = newService(ecr);
+        ecrHoldingAppV1();
+        doAnswer(inv -> Optional.of("latest".equals(((EcrRegistryManager.EcrImage) inv.getArgument(0)).tag())))
+                .when(ecr).holdsImage(any());
         service.createFunction(REGION, imageRequest("img-tagless", ECR_HOST + "app"));
         assertEquals(ECR_HOST + "app", service.getFunction(REGION, "img-tagless").getImageUri());
     }
