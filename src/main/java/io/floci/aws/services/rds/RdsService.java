@@ -196,9 +196,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * one ({@code oracle-ee-19}); the three Db2 editions are also families without a version.
      */
     private static final Pattern DEFAULT_PARAMETER_GROUP_FAMILY = Pattern.compile(
-            "(?:(?:aurora-mysql|aurora-postgresql|mysql|mariadb|postgres|docdb|neptune)\\d+(?:\\.\\d+)*)"
-                    + "|(?:(?:custom-)?oracle-(?:ee|se2)(?:-cdb)?|custom-sqlserver-(?:dev|ee|se|web)"
-                    + "|sqlserver-(?:dev-ee|dev-se|ee|ex|se|web)|db2-(?:ae|ce|se))-\\d+(?:\\.\\d+)*"
+            "(?:(?:aurora-mysql|mysql|mariadb|docdb)\\d+\\.\\d+)"
+                    + "|(?:(?:aurora-postgresql|postgres)(?:9\\.\\d+|\\d+))"
+                    + "|(?:neptune\\d+(?:\\.\\d+)?)"
+                    + "|(?:(?:custom-)?oracle-(?:ee|se2)(?:-cdb)?-\\d+)"
+                    + "|(?:(?:custom-sqlserver-(?:dev|ee|se|web)|sqlserver-(?:dev-ee|dev-se|ee|ex|se|web)"
+                    + "|db2-(?:ae|ce|se))-\\d+\\.\\d+)"
                     + "|db2-(?:ae|ce|se)");
 
     /**
@@ -4872,6 +4875,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         instance.setStatus(DbInstanceStatus.AVAILABLE);
         if (changesParameterGroup) {
             instance.setParameterGroupName(dbParameterGroupName);
+        } else if (!isBlank(resolvedScaling.engineVersion())
+                && isDefaultParameterGroupName(instance.getParameterGroupName())) {
+            // an instance on a default group follows it to the default of the version it moves to
+            instance.setParameterGroupName(null);
         }
         if (optionGroupName != null && !optionGroupName.isBlank()) {
             validateInstanceOptionGroup(optionGroupName,
@@ -9525,16 +9532,19 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             group = managedParameterGroup(name, effectiveRegion(region));
         }
         if (group == null) {
-            throw new AwsException("DBParameterGroupNotFound",
-                    "DBParameterGroup not found: " + name, 404);
+            throw parameterGroupNotFound(name);
         }
         return group;
+    }
+
+    private static AwsException parameterGroupNotFound(String name) {
+        return new AwsException("DBParameterGroupNotFound", "DBParameterGroup not found: " + name, 404);
     }
 
     /** A parameter group the account holds; a default group is not one, so it cannot carry tags. */
     private DbParameterGroup getStoredDbParameterGroup(String name, String region) {
         if (isDefaultParameterGroupName(name)) {
-            throw new AwsException("DBParameterGroupNotFound", "DBParameterGroup not found: " + name, 404);
+            throw parameterGroupNotFound(name);
         }
         return getDbParameterGroup(name, region);
     }
@@ -9585,8 +9595,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String effectiveRegion = effectiveRegion(region);
         refuseDefaultParameterGroupDelete(name);
         if (findParameterGroupForRegion(name, effectiveRegion) == null) {
-            throw new AwsException("DBParameterGroupNotFound",
-                    "DBParameterGroup not found: " + name, 404);
+            throw parameterGroupNotFound(name);
         }
         deleteParameterGroupForRegion(name, effectiveRegion);
     }
@@ -9617,7 +9626,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         MANAGED_CLUSTER_PARAMETER_GROUPS.stream().map(ManagedClusterParameterGroup::family)
                 .filter(f -> !f.startsWith("docdb")).forEach(families::add);
         families.add("mysql5.7");
-        // the catalogue's bare sqlserver15 is not a family AWS publishes a default group for
+        // the catalogue's bare sqlserver15 is not a family AWS publishes; its editions' families are
+        if (families.remove("sqlserver15")) {
+            List.of("ee", "ex", "se", "web").forEach(edition -> families.add("sqlserver-" + edition + "-15.0"));
+        }
         families.removeIf(f -> !DEFAULT_PARAMETER_GROUP_FAMILY.matcher(f).matches());
         return List.copyOf(families);
     }
@@ -9735,9 +9747,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     private static void resetParameters(Map<String, String> overrides, boolean resetAllParameters,
                                         List<String> parameterNames) {
-        boolean namesGiven = parameterNames != null && !parameterNames.isEmpty();
-        requireResetScope(resetAllParameters, parameterNames);
-        if (namesGiven) {
+        if (parameterNames != null && !parameterNames.isEmpty()) {
             parameterNames.forEach(overrides::remove);
         } else {
             overrides.clear();

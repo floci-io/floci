@@ -1773,12 +1773,18 @@ public class RdsQueryHandler {
             MultivaluedMap<String, String> params, String region) {
         String filterName = params.getFirst("DBParameterGroupName");
         try {
-            Collection<DbParameterGroup> result = service.listDbParameterGroups(filterName, region);
+            int limit = recordPageLimit(params);
+            int offset = parseMarker(params.getFirst("Marker"));
+            PaginatedResult<DbParameterGroup> page = recordPage(
+                    List.copyOf(service.listDbParameterGroups(filterName, region)), offset, limit);
             XmlBuilder xml = new XmlBuilder().start("DBParameterGroups");
-            for (DbParameterGroup g : result) {
+            for (DbParameterGroup g : page.items()) {
                 xml.start("DBParameterGroup").raw(paramGroupInnerXml(g)).end("DBParameterGroup");
             }
             xml.end("DBParameterGroups");
+            if (page.nextToken() != null) {
+                xml.elem("Marker", page.nextToken());
+            }
             return Response.ok(AwsQueryResponse.envelope("DescribeDBParameterGroups", AwsNamespaces.RDS, xml.build())).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.RDS, e.getHttpStatus());
@@ -3833,11 +3839,16 @@ public class RdsQueryHandler {
             return name;
         }
 
-        String engine = instanceEngine(instance);
+        // older state records name SQL Server without an edition; the catalogue runs Standard
+        String engine = instanceEngine(instance).equals("sqlserver") ? "sqlserver-se" : instanceEngine(instance);
         String version = dbEngineMajorVersion(instance, engine);
         // AWS writes the Oracle, SQL Server and Db2 families with a hyphen: oracle-ee-19, sqlserver-se-15.0
-        boolean hyphenated = !version.isEmpty() && engine.matches("(?:custom-)?(?:oracle|sqlserver|db2)-.*");
+        boolean hyphenated = !version.isEmpty() && isHyphenatedFamilyEngine(engine);
         return "default." + (engine.isEmpty() ? "unknown" : engine) + (hyphenated ? "-" : "") + version;
+    }
+
+    private static boolean isHyphenatedFamilyEngine(String engine) {
+        return engine.matches("(?:custom-)?(?:oracle|sqlserver|db2)-.*");
     }
 
     /**
@@ -3863,7 +3874,7 @@ public class RdsQueryHandler {
             return "";
         }
         boolean majorMinor = engine.contains("mysql") || engine.equals("mariadb")
-                || engine.contains("sqlserver-") || engine.startsWith("db2-");
+                || (isHyphenatedFamilyEngine(engine) && !engine.contains("oracle-"));
         if (!majorMinor || end >= trimmed.length() || trimmed.charAt(end) != '.') {
             return trimmed.substring(0, end);
         }
@@ -3877,7 +3888,8 @@ public class RdsQueryHandler {
         String minor = trimmed.substring(end + 1, minorEnd);
         // SQL Server writes its minor as 00; the family is sqlserver-se-15.0
         return engine.contains("sqlserver-")
-                ? trimmed.substring(0, end) + "." + Integer.parseInt(minor) : trimmed.substring(0, minorEnd);
+                ? trimmed.substring(0, end) + "." + minor.replaceFirst("^0+(?=\\d)", "")
+                : trimmed.substring(0, minorEnd);
     }
 
     private static void writeTags(XmlBuilder xml, Map<String, String> tags) {

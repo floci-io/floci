@@ -39,7 +39,8 @@ class RdsDefaultDbParameterGroupIntegrationTest {
         try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
             List<String> names = client.describeDBParameterGroups().dbParameterGroups().stream()
                     .map(DBParameterGroup::dbParameterGroupName).toList();
-            assertTrue(names.containsAll(List.of("default.mysql5.7", "default.mysql8.0", "default.postgres16")));
+            assertTrue(names.containsAll(List.of("default.mysql5.7", "default.mysql8.0", "default.postgres16",
+                    "default.sqlserver-se-15.0")));
             assertTrue(names.stream().noneMatch(n -> n.startsWith("default.docdb")));
         }
     }
@@ -131,10 +132,13 @@ class RdsDefaultDbParameterGroupIntegrationTest {
                     .engineVersion("5.7.44").dbInstanceClass("db.t3.micro").masterUsername("admin")
                     .masterUserPassword("password123").allocatedStorage(20)
                     .dbParameterGroupName("default.mysql5.7"));
-            assertEquals("default.mysql5.7", client.describeDBInstances(r ->
-                    r.dbInstanceIdentifier("default-pg-db")).dbInstances().get(0)
-                    .dbParameterGroups().get(0).dbParameterGroupName());
-            client.deleteDBInstance(r -> r.dbInstanceIdentifier("default-pg-db").skipFinalSnapshot(true));
+            try {
+                assertEquals("default.mysql5.7", client.describeDBInstances(r ->
+                        r.dbInstanceIdentifier("default-pg-db")).dbInstances().get(0)
+                        .dbParameterGroups().get(0).dbParameterGroupName());
+            } finally {
+                client.deleteDBInstance(r -> r.dbInstanceIdentifier("default-pg-db").skipFinalSnapshot(true));
+            }
         }
     }
 
@@ -167,7 +171,7 @@ class RdsDefaultDbParameterGroupIntegrationTest {
     void malformedFamiliesAreNotDefaultGroups() {
         try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
             for (String name : List.of("default.mysql-8", "default.mysql8.", "default.mysql8..0",
-                    "default.sqlserver15", "default.sqlserver16.0", "default.sqlserver-16.0", "default.mysql", "default.db2-ae-")) {
+                    "default.sqlserver15", "default.sqlserver16.0", "default.sqlserver-16.0", "default.mysql", "default.db2-ae-", "default.mysql8.0.36")) {
                 assertRefused(() -> client.describeDBParameterGroups(r -> r.dbParameterGroupName(name)),
                         "DBParameterGroupNotFound", "DBParameterGroup not found: " + name);
             }
@@ -225,10 +229,11 @@ class RdsDefaultDbParameterGroupIntegrationTest {
             List<Parameter> many = IntStream.range(0, 21)
                     .mapToObj(i -> Parameter.builder()
                             .parameterName("p" + i).applyMethod("immediate").build()).toList();
-            assertEquals("InvalidParameterValue", assertThrows(RdsException.class, () ->
+            RdsException tooMany = assertThrows(RdsException.class, () ->
                     client.resetDBParameterGroup(r -> r.dbParameterGroupName("default.mysql8.0")
-                            .resetAllParameters(false).parameters(many)))
-                    .awsErrorDetails().errorCode());
+                            .resetAllParameters(false).parameters(many)));
+            assertEquals("InvalidParameterValue", tooMany.awsErrorDetails().errorCode());
+            assertTrue(tooMany.awsErrorDetails().errorMessage().contains("maximum of 20"));
         }
     }
 
@@ -262,10 +267,13 @@ class RdsDefaultDbParameterGroupIntegrationTest {
                         .allocatedStorage(20));
                 String reported = client.describeDBInstances(r -> r.dbInstanceIdentifier(id)).dbInstances().get(0)
                         .dbParameterGroups().get(0).dbParameterGroupName();
-                assertEquals(expected.get(engine), reported);
-                assertEquals(reported, client.describeDBParameterGroups(r -> r.dbParameterGroupName(reported))
-                        .dbParameterGroups().get(0).dbParameterGroupName());
-                client.deleteDBInstance(r -> r.dbInstanceIdentifier(id).skipFinalSnapshot(true));
+                try {
+                    assertEquals(expected.get(engine), reported);
+                    assertEquals(reported, client.describeDBParameterGroups(r -> r.dbParameterGroupName(reported))
+                            .dbParameterGroups().get(0).dbParameterGroupName());
+                } finally {
+                    client.deleteDBInstance(r -> r.dbInstanceIdentifier(id).skipFinalSnapshot(true));
+                }
             });
         }
     }
@@ -284,12 +292,15 @@ class RdsDefaultDbParameterGroupIntegrationTest {
                     .engineVersion("8.0.36").dbInstanceClass("db.t3.micro").masterUsername("admin")
                     .masterUserPassword("password123").allocatedStorage(20)
                     .dbParameterGroupName("default.mysql8.0"));
-            assertEquals("InvalidParameterCombination", assertThrows(RdsException.class, () ->
-                    client.modifyDBInstance(r -> r.dbInstanceIdentifier("family-match-db")
-                            .dbParameterGroupName("default.mysql5.7"))).awsErrorDetails().errorCode());
-            client.modifyDBInstance(r -> r.dbInstanceIdentifier("family-match-db")
-                    .dbParameterGroupName("default.mysql8.0"));
-            client.deleteDBInstance(r -> r.dbInstanceIdentifier("family-match-db").skipFinalSnapshot(true));
+            try {
+                assertEquals("InvalidParameterCombination", assertThrows(RdsException.class, () ->
+                        client.modifyDBInstance(r -> r.dbInstanceIdentifier("family-match-db")
+                                .dbParameterGroupName("default.mysql5.7"))).awsErrorDetails().errorCode());
+                client.modifyDBInstance(r -> r.dbInstanceIdentifier("family-match-db")
+                        .dbParameterGroupName("default.mysql8.0"));
+            } finally {
+                client.deleteDBInstance(r -> r.dbInstanceIdentifier("family-match-db").skipFinalSnapshot(true));
+            }
         }
     }
 
@@ -300,16 +311,20 @@ class RdsDefaultDbParameterGroupIntegrationTest {
                     .engineVersion("5.7.44").dbInstanceClass("db.t3.micro").masterUsername("admin")
                     .masterUserPassword("password123").allocatedStorage(20)
                     .dbParameterGroupName("default.mysql5.7"));
-            assertEquals("InvalidParameterCombination", assertThrows(RdsException.class, () ->
-                    client.modifyDBInstance(r -> r.dbInstanceIdentifier("upgrade-pg-db").engineVersion("8.0.36")
-                            .allowMajorVersionUpgrade(true).applyImmediately(true)
-                            .dbParameterGroupName("default.mysql5.7"))).awsErrorDetails().errorCode());
-            client.modifyDBInstance(r -> r.dbInstanceIdentifier("upgrade-pg-db").engineVersion("8.0.36")
-                    .allowMajorVersionUpgrade(true).applyImmediately(true).dbParameterGroupName("default.mysql8.0"));
-            assertEquals("default.mysql8.0", client.describeDBInstances(r ->
-                    r.dbInstanceIdentifier("upgrade-pg-db")).dbInstances().get(0)
-                    .dbParameterGroups().get(0).dbParameterGroupName());
-            client.deleteDBInstance(r -> r.dbInstanceIdentifier("upgrade-pg-db").skipFinalSnapshot(true));
+            try {
+                assertEquals("InvalidParameterCombination", assertThrows(RdsException.class, () ->
+                        client.modifyDBInstance(r -> r.dbInstanceIdentifier("upgrade-pg-db").engineVersion("8.0.36")
+                                .allowMajorVersionUpgrade(true).applyImmediately(true)
+                                .dbParameterGroupName("default.mysql5.7"))).awsErrorDetails().errorCode());
+                client.modifyDBInstance(r -> r.dbInstanceIdentifier("upgrade-pg-db").engineVersion("8.0.36")
+                        .allowMajorVersionUpgrade(true).applyImmediately(true)
+                        .dbParameterGroupName("default.mysql8.0"));
+                assertEquals("default.mysql8.0", client.describeDBInstances(r ->
+                        r.dbInstanceIdentifier("upgrade-pg-db")).dbInstances().get(0)
+                        .dbParameterGroups().get(0).dbParameterGroupName());
+            } finally {
+                client.deleteDBInstance(r -> r.dbInstanceIdentifier("upgrade-pg-db").skipFinalSnapshot(true));
+            }
         }
     }
 
@@ -320,10 +335,47 @@ class RdsDefaultDbParameterGroupIntegrationTest {
                     .engineVersion("15.00.4073.23.v1").dbInstanceClass("db.t3.micro").masterUsername("admin")
                     .masterUserPassword("password123").allocatedStorage(20)
                     .dbParameterGroupName("default.sqlserver-se-15.0"));
-            assertEquals("default.sqlserver-se-15.0", client.describeDBInstances(r ->
-                    r.dbInstanceIdentifier("sqlserver-pg-db")).dbInstances().get(0)
-                    .dbParameterGroups().get(0).dbParameterGroupName());
-            client.deleteDBInstance(r -> r.dbInstanceIdentifier("sqlserver-pg-db").skipFinalSnapshot(true));
+            try {
+                assertEquals("default.sqlserver-se-15.0", client.describeDBInstances(r ->
+                        r.dbInstanceIdentifier("sqlserver-pg-db")).dbInstances().get(0)
+                        .dbParameterGroups().get(0).dbParameterGroupName());
+            } finally {
+                client.deleteDBInstance(r -> r.dbInstanceIdentifier("sqlserver-pg-db").skipFinalSnapshot(true));
+            }
+        }
+    }
+
+    @Test
+    void upgradeWithoutAGroupMovesAnInstanceToTheNewVersionsDefault() {
+        try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
+            client.createDBInstance(r -> r.dbInstanceIdentifier("follow-pg-db").engine("mysql")
+                    .engineVersion("5.7.44").dbInstanceClass("db.t3.micro").masterUsername("admin")
+                    .masterUserPassword("password123").allocatedStorage(20)
+                    .dbParameterGroupName("default.mysql5.7"));
+            try {
+                client.modifyDBInstance(r -> r.dbInstanceIdentifier("follow-pg-db").engineVersion("8.0.36")
+                        .allowMajorVersionUpgrade(true).applyImmediately(true));
+                assertEquals("default.mysql8.0", client.describeDBInstances(r ->
+                        r.dbInstanceIdentifier("follow-pg-db")).dbInstances().get(0)
+                        .dbParameterGroups().get(0).dbParameterGroupName());
+            } finally {
+                client.deleteDBInstance(r -> r.dbInstanceIdentifier("follow-pg-db").skipFinalSnapshot(true));
+            }
+        }
+    }
+
+    @Test
+    void listIsPagedByMaxRecordsAndMarker() {
+        try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
+            var first = client.describeDBParameterGroups(r -> r.maxRecords(20));
+            assertEquals(20, first.dbParameterGroups().size());
+            assertTrue(first.marker() != null);
+            var second = client.describeDBParameterGroups(r -> r.maxRecords(20).marker(first.marker()));
+            assertTrue(second.dbParameterGroups().stream().map(DBParameterGroup::dbParameterGroupName)
+                    .noneMatch(first.dbParameterGroups().stream().map(DBParameterGroup::dbParameterGroupName)
+                            .toList()::contains));
+            assertRefused(() -> client.describeDBParameterGroups(r -> r.maxRecords(5)),
+                    "InvalidParameterValue", "MaxRecords must be between 20 and 100.");
         }
     }
 }
