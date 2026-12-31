@@ -626,12 +626,29 @@ class RedshiftQueryHandlerTest {
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("test-cluster");
         cluster.setClusterStatus("available");
-        when(service.describeClusters(any())).thenReturn(List.of(cluster));
+        when(service.describeClusters(any(), any(), any()))
+                .thenReturn(new PaginatedResult<>(List.of(cluster), null));
 
         Response response = handler.handle("DescribeClusters", params);
         assertEquals(200, response.getStatus());
         String xml = (String) response.getEntity();
         assertTrue(xml.contains("<ClusterIdentifier>test-cluster</ClusterIdentifier>"));
+    }
+
+    @Test
+    void describeClustersForwardsPagingAndReturnsTheMarkerOfTheNextPage() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("MaxRecords", "20");
+        params.putSingle("Marker", "Y2x1c3Rlci0wMQ");
+        Cluster cluster = new Cluster();
+        cluster.setClusterIdentifier("cluster-02");
+        when(service.describeClusters(null, 20, "Y2x1c3Rlci0wMQ"))
+                .thenReturn(new PaginatedResult<>(List.of(cluster), "Y2x1c3Rlci0wMg"));
+
+        String xml = (String) handler.handle("DescribeClusters", params).getEntity();
+
+        assertTrue(xml.contains("<DescribeClustersResult><Marker>Y2x1c3Rlci0wMg</Marker><Clusters>"), xml);
+        assertTrue(xml.contains("<ClusterIdentifier>cluster-02</ClusterIdentifier>"), xml);
     }
 
     @Test
@@ -642,7 +659,8 @@ class RedshiftQueryHandlerTest {
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("test-cluster");
         cluster.setClusterStatus("available");
-        when(service.describeClusters(any())).thenReturn(List.of(cluster));
+        when(service.describeClusters(any(), any(), any()))
+                .thenReturn(new PaginatedResult<>(List.of(cluster), null));
 
         Response response = handler.handle("DescribeClusters", params);
         String xml = (String) response.getEntity();
@@ -674,7 +692,8 @@ class RedshiftQueryHandlerTest {
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("test-cluster");
         cluster.setClusterStatus("failed");
-        when(service.describeClusters(any())).thenReturn(List.of(cluster));
+        when(service.describeClusters(any(), any(), any()))
+                .thenReturn(new PaginatedResult<>(List.of(cluster), null));
 
         Response response = handler.handle("DescribeClusters", params);
         String xml = (String) response.getEntity();
@@ -990,7 +1009,8 @@ class RedshiftQueryHandlerTest {
     void clusterXmlCarriesDefaultParameterGroupAndMultiAZ() {
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("ClusterIdentifier", "c1");
-        when(service.describeClusters("c1")).thenReturn(List.of(availableCluster("c1")));
+        when(service.describeClusters("c1", null, null))
+                .thenReturn(new PaginatedResult<>(List.of(availableCluster("c1")), null));
 
         String xml = (String) handler.handle("DescribeClusters", params).getEntity();
         assertTrue(xml.contains("<ParameterGroupName>default.redshift-1.0</ParameterGroupName>"));
@@ -1540,7 +1560,8 @@ class RedshiftQueryHandlerTest {
         cluster.setClusterStatus("available");
         cluster.setClusterParameterGroupName("test-pg");
         cluster.setTags(Map.of("env", "prod"));
-        when(service.describeClusters(any())).thenReturn(List.of(cluster));
+        when(service.describeClusters(any(), any(), any()))
+                .thenReturn(new PaginatedResult<>(List.of(cluster), null));
 
         Response response = handler.handle("DescribeClusters", params);
         String xml = (String) response.getEntity();
@@ -1579,7 +1600,8 @@ class RedshiftQueryHandlerTest {
     private void stubOneOfEachTaggedResource(Map<String, String> tags) {
         Cluster cluster = new Cluster();
         cluster.setTags(tags);
-        when(service.describeClusters(any())).thenReturn(List.of(cluster));
+        when(service.describeClusters(any(), any(), any()))
+                .thenReturn(new PaginatedResult<>(List.of(cluster), null));
         Snapshot snapshot = new Snapshot();
         snapshot.setTags(tags);
         when(service.describeSnapshots(any(), any())).thenReturn(List.of(snapshot));

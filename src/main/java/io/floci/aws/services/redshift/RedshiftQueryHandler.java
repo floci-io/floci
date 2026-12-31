@@ -170,12 +170,16 @@ public class RedshiftQueryHandler {
         }
         case "DescribeClusters" -> {
             String identifier = params.getFirst("ClusterIdentifier");
-            List<Cluster> clusters = service.describeClusters(identifier);
+            PaginatedResult<Cluster> page = service.describeClusters(identifier,
+                    intParam(params, "MaxRecords"), params.getFirst("Marker"));
             XmlBuilder xmlBuilder = new XmlBuilder()
                     .start("DescribeClustersResponse")
-                      .start("DescribeClustersResult")
-                        .start("Clusters");
-            for (Cluster cluster : clusters) {
+                      .start("DescribeClustersResult");
+            if (page.nextToken() != null) {
+                xmlBuilder.elem("Marker", page.nextToken());
+            }
+            xmlBuilder.start("Clusters");
+            for (Cluster cluster : page.items()) {
                 xmlBuilder.raw(buildClusterXml(cluster));
             }
             String xml = xmlBuilder
