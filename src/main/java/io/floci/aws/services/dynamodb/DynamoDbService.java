@@ -3687,6 +3687,8 @@ public class DynamoDbService implements AccountPurgeable {
             if ("PAY_PER_REQUEST".equals(billingMode)) {
                 throughput.setPendingReadCapacityUnits(0L);
                 throughput.setPendingWriteCapacityUnits(0L);
+            } else {
+                DynamoDbOnDemandLimits.forget(table);
             }
             DynamoDbReplicaSettings.forgetReadLimits(table);
             // A billing switch shows its capacity at once. Only its warm throughput waits for the window.

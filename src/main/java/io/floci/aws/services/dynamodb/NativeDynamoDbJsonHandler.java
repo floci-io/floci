@@ -352,15 +352,7 @@ public class NativeDynamoDbJsonHandler {
                     gsi.getProvisionedThroughput().setReadCapacityUnits(JsonNodes.asLong(gsiPt.path("ReadCapacityUnits"), 0));
                     gsi.getProvisionedThroughput().setWriteCapacityUnits(JsonNodes.asLong(gsiPt.path("WriteCapacityUnits"), 0));
                 }
-                JsonNode gsiOnDemand = gsiNode.path("OnDemandThroughput");
-                if (gsiOnDemand.isObject()) {
-                    if (gsiOnDemand.has("MaxReadRequestUnits")) {
-                        gsi.setOnDemandMaxReadRequestUnits(JsonNodes.asLong(gsiOnDemand.get("MaxReadRequestUnits"), 0));
-                    }
-                    if (gsiOnDemand.has("MaxWriteRequestUnits")) {
-                        gsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asLong(gsiOnDemand.get("MaxWriteRequestUnits"), 0));
-                    }
-                }
+                DynamoDbOnDemandLimits.set(gsi, parseOnDemandThroughput(gsiNode.path("OnDemandThroughput")));
                 if (memberPrefix.isEmpty()) {
                     setWarmThroughput(gsi, parseWarmThroughput(gsiNode.path("WarmThroughput")));
                 }
@@ -2244,7 +2236,7 @@ public class NativeDynamoDbJsonHandler {
         }
         DynamoDbUpdateTableChecks.requireAnyChange(request);
         DynamoDbUpdateTableChecks.requireThroughputToFitBilling(request);
-        DynamoDbCapacityQuotas.requireThroughputInBounds(request);
+        DynamoDbCapacityQuotas.requireUpdateInBounds(request);
         requireSupportedSseSpecification(request);
         DynamoDbUpdateTableChecks.requireDistinctIndexNames(request);
 
@@ -2316,15 +2308,7 @@ public class NativeDynamoDbJsonHandler {
                         newGsi.getProvisionedThroughput().setReadCapacityUnits(JsonNodes.asLong(newGsiPt.path("ReadCapacityUnits"), 0));
                         newGsi.getProvisionedThroughput().setWriteCapacityUnits(JsonNodes.asLong(newGsiPt.path("WriteCapacityUnits"), 0));
                     }
-                    JsonNode newGsiOnDemand = createNode.path("OnDemandThroughput");
-                    if (newGsiOnDemand.isObject()) {
-                        if (newGsiOnDemand.has("MaxReadRequestUnits")) {
-                            newGsi.setOnDemandMaxReadRequestUnits(JsonNodes.asLong(newGsiOnDemand.get("MaxReadRequestUnits"), 0));
-                        }
-                        if (newGsiOnDemand.has("MaxWriteRequestUnits")) {
-                            newGsi.setOnDemandMaxWriteRequestUnits(JsonNodes.asLong(newGsiOnDemand.get("MaxWriteRequestUnits"), 0));
-                        }
-                    }
+                    DynamoDbOnDemandLimits.set(newGsi, parseOnDemandThroughput(createNode.path("OnDemandThroughput")));
                     setWarmThroughput(newGsi, parseWarmThroughput(createNode.path("WarmThroughput")));
                     gsiCreates.add(newGsi);
                 }
@@ -2337,6 +2321,7 @@ public class NativeDynamoDbJsonHandler {
                     JsonNode gsiPt = updateNode.path("ProvisionedThroughput");
                     String indexName = JsonNodes.asText(updateNode.get("IndexName"));
                     DynamoDbUpdateTableChecks.requireIndexUpdateToFitBilling(request, updateNode);
+                    DynamoDbCapacityQuotas.requireIndexUpdateInBounds(updateNode);
                     gsiThroughputUpdates.add(new GsiThroughputUpdate(indexName,
                             gsiPt.isObject() ? parseThroughput(gsiPt) : null,
                             parseOnDemandThroughput(updateNode.path("OnDemandThroughput")),
@@ -2415,6 +2400,13 @@ public class NativeDynamoDbJsonHandler {
         ObjectNode tableNode;
         // The windows' timers take this lock too, so none can end a window before the answer is built.
         synchronized (dynamoDbService.tableControlLock(tableName, region)) {
+            if (DynamoDbOnDemandLimits.anyIn(update)) {
+                TableDefinition current = dynamoDbService.describeTable(tableName, region);
+                DynamoDbService.requireNotCreatingOrDeleting(current);
+                dynamoDbService.requireNoChangeDuringIndexAllocation(tableName, false, null,
+                        update.settings().onDemandThroughput() != null, false, null, region);
+                DynamoDbOnDemandLimits.requireToFit(update, current, region);
+            }
             requireIndexUpdatesToFitTable(update, region);
             List<Consumer<TableDefinition>> overrideChanges = !fromApi ? List.of()
                     : dynamoDbService.findTable(tableName, region)

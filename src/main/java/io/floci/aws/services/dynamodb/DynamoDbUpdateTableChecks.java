@@ -170,12 +170,12 @@ final class DynamoDbUpdateTableChecks {
                 + " cannot be specified when table BillingMode is PROVISIONED";
     }
 
-    static AwsException readLimitOnProvisionedTable() {
-        return invalidParameter("MaxReadRequestUnits" + LIMIT_ON_PROVISIONED_TABLE);
+    static AwsException limitOnProvisionedTable(String member) {
+        return invalidParameter(member + LIMIT_ON_PROVISIONED_TABLE);
     }
 
-    static AwsException readLimitOnProvisionedTable(String indexName) {
-        return invalidParameter("MaxReadRequestUnits" + indexLimitOnProvisionedTable(indexName));
+    static AwsException limitOnProvisionedTable(String member, String indexName) {
+        return invalidParameter(member + indexLimitOnProvisionedTable(indexName));
     }
 
     static AwsException indexThroughputOnDemand(String indexName) {
