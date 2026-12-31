@@ -6,7 +6,9 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 /**
  * One entry of a NAT gateway's {@code natGatewayAddressSet}. A public gateway's entry carries the
  * Elastic IP it was given plus the private address and interface AWS creates for it; a private
- * gateway has no Elastic IP and so no {@code publicIp} or {@code associationId}.
+ * gateway has no Elastic IP and so no {@code publicIp} or {@code associationId}. A regional gateway's
+ * entry names the Availability Zone it serves and has no private address or interface: the gateway
+ * sits in no subnet.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -19,6 +21,8 @@ public class NatGatewayAddress {
     private String publicIp;
     private boolean primary = true;
     private String status = "succeeded";
+    private String availabilityZone;
+    private String availabilityZoneId;
 
     public NatGatewayAddress() {}
 
@@ -42,4 +46,10 @@ public class NatGatewayAddress {
 
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
+
+    public String getAvailabilityZone() { return availabilityZone; }
+    public void setAvailabilityZone(String availabilityZone) { this.availabilityZone = availabilityZone; }
+
+    public String getAvailabilityZoneId() { return availabilityZoneId; }
+    public void setAvailabilityZoneId(String availabilityZoneId) { this.availabilityZoneId = availabilityZoneId; }
 }

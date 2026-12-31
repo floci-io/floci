@@ -143,6 +143,7 @@ public final class IamAuthorizedActions {
                  Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
                  Map<String, List<Precondition>> preconditions, Map<String, List<ReturnedOnlyIf>> returnedOnlyIf,
                  WebIdentityClaims webIdentityClaims, Map<String, List<String>> sharedOidcProviders,
+                 GuestSessionPolicy guestSessionPolicy,
                  WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, ExecuteApiInvocation executeApiInvocation,
@@ -1054,6 +1055,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The session policies an identity pool limits its guests with, as the Amazon Cognito Developer Guide gives them:
+     * the inline one of the Regions enabled by default and that of all others, each the policy's JSON, and the name of
+     * the AWS managed one applied beside it.
+     */
+    record GuestSessionPolicy(String defaultRegions, String otherRegions, String managedPolicy) {
+    }
+
+    /**
      * How a web identity token's claims are read as the condition keys of a role's trust policy, as the IAM User
      * Guide's Default mapping gives them for an identity provider it gives no mapping of its own: each key
      * ({@code keys}), and the claims the token's audience is read from, the one AWS STS uses in place of the other
@@ -1252,7 +1261,12 @@ public final class IamAuthorizedActions {
      * record holds there of those types: a PublishPortal needs {@code apigateway:GetPortalProduct} on each portal
      * product its portal includes. With a {@code member} and its {@code values} too, only a request setting that flag
      * needs it: an RDS DeleteDBCluster setting {@code DeleteDBInstances} needs {@code rds:DeleteDBInstance} on each DB
-     * instance its cluster's {@code DBClusterMembers} name.
+     * instance its cluster's {@code DBClusterMembers} name; with a {@code member} alone, a request giving it any value:
+     * a ModifyDBClusterGroup giving an {@code EngineVersion} needs {@code rds:ModifyDBCluster} on each member cluster.
+     * With {@code anyResource} too, the action is checked on {@code *} where the record holds a resource of those types
+     * there: an RDS SwitchoverBlueGreenDeployment of a deployment whose {@code Source} is a DB instance needs
+     * {@code rds:PromoteReadReplica}, as the Amazon RDS user guide lists it for a user who switches over a blue/green
+     * deployment, of resources it names alone ("Only wildcards (*) are supported").
      *
      * <p>With {@code keyResource}, the action is checked on the resource that condition key holds the ARN of, where
      * the request names one: a Converse applying a guardrail needs {@code bedrock:ApplyGuardrail} on it.
@@ -2692,6 +2706,18 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The session policies an identity pool limits its guests with. The file has to give them: without them a guest
+     * would hold everything its role allows.
+     */
+    static GuestSessionPolicy guestSessionPolicy() {
+        GuestSessionPolicy policy = Holder.TABLE.guestSessionPolicy();
+        if (policy == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no guestSessionPolicy");
+        }
+        return policy;
+    }
+
+    /**
      * The claims a web identity token names, limits and authorizes its session with. The file has to give them: the
      * model no longer requires RoleSessionName, so without the claims a request naming no session would go unrefused.
      */
@@ -2789,6 +2815,7 @@ public final class IamAuthorizedActions {
                 preconditions(document.path("preconditions")), returnedOnlyIf(document.path("returnedOnlyIf")),
                 webIdentityClaims(document.path("webIdentityClaims")),
                 sharedOidcProviders(document.path("sharedOidcProviders")),
+                guestSessionPolicy(document.path("guestSessionPolicy")),
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")),
@@ -4534,6 +4561,20 @@ public final class IamAuthorizedActions {
         return Map.copyOf(required);
     }
 
+    private static GuestSessionPolicy guestSessionPolicy(JsonNode policies) {
+        if (policies.isMissingNode()) {
+            return null;
+        }
+        String managed = JsonNodes.asText(policies.path("managedPolicy"), "");
+        if (managed.isEmpty() || !policies.path("defaultRegions").path("Statement").isArray()
+                || !policies.path("otherRegions").path("Statement").isArray()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives guestSessionPolicy " + policies
+                    + ", which is not a policy for each kind of Region and the managed one beside it");
+        }
+        return new GuestSessionPolicy(policies.path("defaultRegions").toString(),
+                policies.path("otherRegions").toString(), managed);
+    }
+
     /** The condition keys a web identity token's claims are read as, and the claims its audience is read from. */
     private static WebIdentityClaims webIdentityClaims(JsonNode claims) {
         if (claims.isMissingNode()) {
@@ -4692,15 +4733,18 @@ public final class IamAuthorizedActions {
                     continue;
                 }
                 if (held != null) {
-                    // One the resource's record calls for, with nothing of the request beside it but a flag a member
-                    // named on its own sets to one of its values.
+                    // One the resource's record calls for, with nothing of the request beside it but a member named
+                    // on its own it gives a value, or one of its values; or, checked on *, one what the record holds
+                    // there calls for by being of some types.
                     List<String> values = texts(companion.path("values"));
                     if (held.isEmpty() || attribute != null || claim != null || key != null
-                            || carried != null || always || anyResource || companion.has("header")
-                            || (member == null) != values.isEmpty() || member != null && (member.indexOf('.') >= 0
+                            || carried != null || always || companion.has("header")
+                            || member == null && !values.isEmpty() || member != null && (member.indexOf('.') >= 0
                             || member.startsWith("/") || member.startsWith("?") || !companion.has("types"))
                             || companion.has("on")
-                            || companion.has("types") && texts(companion.path("types")).isEmpty()) {
+                            || companion.has("types") && texts(companion.path("types")).isEmpty()
+                            || anyResource && (member != null || texts(companion.path("types")).isEmpty()
+                            || held.indexOf('.') >= 0)) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                                 + operation.getKey() + " a companion a resource's record calls for that names "
                                 + "another source or no type");
@@ -4708,7 +4752,7 @@ public final class IamAuthorizedActions {
                     needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
                             member, null, null, null, null,
                             JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
-                            texts(companion.path("types")), null, values, false, null, false, false,
+                            texts(companion.path("types")), null, values, false, null, false, anyResource,
                             companion.has("keys") ? companionKeys(namespace.getKey() + ":" + operation.getKey(),
                                     companion.path("keys")) : Map.of(),
                             List.of(), held, null));

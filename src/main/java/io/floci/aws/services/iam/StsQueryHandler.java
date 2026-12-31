@@ -44,7 +44,6 @@ import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Clock;
@@ -83,7 +82,7 @@ public class StsQueryHandler {
     /** "If not specified, the default duration is 300 seconds (5 minutes)." */
     private static final int DEFAULT_TOKEN_SECONDS = 300;
     /** The session token this emulator has always minted, and the floor a request cannot go under. */
-    private static final int SESSION_TOKEN_LENGTH = 200;
+    static final int SESSION_TOKEN_LENGTH = 200;
     private static final String STS_AUDIENCE = "sts.amazonaws.com"; // partition-literal: web-identity audience; no source outside the commercial partition (P9)
 
     private final IamService iamService;
@@ -189,7 +188,7 @@ public class StsQueryHandler {
             case "GetCallerIdentity"           -> handleGetCallerIdentity(params);
             case "GetAccessKeyInfo"            -> handleGetAccessKeyInfo(params);
             case "GetSessionToken"             -> handleGetSessionToken(iamAction, params);
-            case "AssumeRoleWithWebIdentity"   -> handleAssumeRoleWithWebIdentity(iamAction, params);
+            case "AssumeRoleWithWebIdentity"   -> handleAssumeRoleWithWebIdentity(iamAction, params, false);
             case "AssumeRoleWithSAML"          -> handleAssumeRoleWithSAML(iamAction, params);
             case "GetFederationToken"          -> handleGetFederationToken(iamAction, params);
             case "DecodeAuthorizationMessage"  -> handleDecodeAuthorizationMessage(params);
@@ -345,7 +344,7 @@ public class StsQueryHandler {
      * value as, {@code aws:SourceIdentity}. Empty were the file to give none, which leaves the value echoed and
      * carried by no key.
      */
-    private static Optional<IamAuthorizedActions.Companion> sourceIdentityCompanion() {
+    static Optional<IamAuthorizedActions.Companion> sourceIdentityCompanion() {
         return IamAuthorizedActions.companions("sts:AssumeRole").stream()
                 .filter(companion -> SOURCE_IDENTITY.equals(companion.member()))
                 .findFirst();
@@ -443,15 +442,6 @@ public class StsQueryHandler {
     }
 
     /**
-     * The one limit AWS enforces on a session token, which its refusal names as well. AWS "has
-     * replaced the packed policy size and the overall session token size limits with a single
-     * token size limit of 4,096 bytes": "the assembled session token must fit within 4,096 bytes",
-     * and "the separate packed policy limit, which made failures hard to predict, has been
-     * removed".
-     */
-    private static final int SESSION_TOKEN_LIMIT = 4096;
-
-    /**
      * The operations that carry state into the token they mint and model the refusal for it, which
      * are the same four whose responses still declare the member AWS deprecated, both following
      * from the state: a packed size was what carrying it cost. {@code GetDelegatedAccessToken}
@@ -461,53 +451,6 @@ public class StsQueryHandler {
      */
     private static final Set<String> PACKED_SESSION_OPERATIONS = Set.of(
             "AssumeRole", "AssumeRoleWithSAML", "AssumeRoleWithWebIdentity", "GetFederationToken");
-
-    /**
-     * What a request's session token comes to, and what that costs against the limit it is held
-     * to.
-     *
-     * <p>AWS "serializes and compresses your session policies and tags when assembling the token",
-     * refuses a token that will not fit with {@code PackedPolicyTooLarge} 400, whose "error
-     * message reports the session token size and the maximum allowed size, both in bytes", and
-     * reports what a session that does fit consumed: {@code SessionTokenUtilization} is "the
-     * percentage of the 4,096-byte limit consumed", and {@code PackedPolicySize} "now reports the
-     * same value as SessionTokenUtilization", kept "for backward compatibility" where the API
-     * reference calls it deprecated. This emulator refused nothing and published that member as a
-     * flat zero on every session, so a caller could neither see what its session cost nor be told
-     * it was over.
-     *
-     * <p>The measure is this emulator's own: the token it will mint for the request, whose length
-     * {@code MinimumSessionTokenSize} can ask to be raised, plus the state the request asks to
-     * carry into it, in UTF-8 bytes. AWS's assembly is unpublished and its size does not read off
-     * the input in either direction, since "compression results vary based on the actual content,
-     * not just its length" and "two sets of tags with identical character counts can produce
-     * different token sizes", while the one size recorded here ran larger than the bytes going in,
-     * 26092 for a request carrying about 19000. So this number will differ from AWS's, and
-     * {@code docs/services/iam.md} records the figure that was recorded so a later one can
-     * calibrate the reading.
-     */
-    private record AssembledSession(int bytes) {
-
-        boolean tooLarge() {
-            return bytes > SESSION_TOKEN_LIMIT;
-        }
-
-        /**
-         * The member's own unit, truncated as AWS's own published pairs report it: session tokens
-         * of 1428, 1105 and 856 bytes are published as 34, 26 and 20, and the one pair recorded
-         * here reports 2532 bytes as 61.
-         */
-        int utilization() {
-            return bytes * 100 / SESSION_TOKEN_LIMIT;
-        }
-
-        Response refusal() {
-            return AwsQueryResponse.error("PackedPolicyTooLarge",
-                    "Serialized token too large for session. Token size of " + bytes
-                            + " bytes exceeds the maximum allowed limit of "
-                            + SESSION_TOKEN_LIMIT + " bytes.", AwsNamespaces.STS, 400);
-        }
-    }
 
     /**
      * What the request's token comes to: the length this emulator will mint for it, and the state
@@ -535,22 +478,11 @@ public class StsQueryHandler {
 
     private AssembledSession assembledSession(String action, MultivaluedMap<String, String> params,
                                               Map<String, String> carriedTags) {
-        StringBuilder state = new StringBuilder();
-        if (StsRequestShapes.hasMember(action, "Policy")) {
-            String document = params.getFirst("Policy");
-            if (document != null) {
-                state.append(document);
-            }
-        }
-        if (StsRequestShapes.hasMember(action, "PolicyArns")) {
-            managedSessionPolicyArns(params).forEach(state::append);
-        }
-        if (StsRequestShapes.hasMember(action, "Tags")) {
-            requestTags(params).forEach((key, value) -> state.append(key).append(value));
-        }
-        carriedTags.forEach((key, value) -> state.append(key).append(value));
-        return new AssembledSession(sessionTokenLength(params)
-                + state.toString().getBytes(StandardCharsets.UTF_8).length);
+        String policy = StsRequestShapes.hasMember(action, "Policy") ? params.getFirst("Policy") : null;
+        List<String> policyArns = StsRequestShapes.hasMember(action, "PolicyArns")
+                ? managedSessionPolicyArns(params) : List.of();
+        Map<String, String> tags = StsRequestShapes.hasMember(action, "Tags") ? requestTags(params) : Map.of();
+        return AssembledSession.of(sessionTokenLength(params), policy, policyArns, List.of(tags, carriedTags));
     }
 
     /**
@@ -874,14 +806,13 @@ public class StsQueryHandler {
     }
 
     /**
-     * The keys of the request being served that the trust policy of {@code roleArn} reads where no AWS credentials sign
-     * it, for {@code action}, an assume a SAML assertion or a web identity token authenticates.
+     * The keys the trust policy of {@code roleArn} reads where no AWS credentials sign the request, for {@code action},
+     * an assume a SAML assertion or a web identity token authenticates, without those of its connection
+     * ({@link #putConnectionKeys}).
      */
     private Map<String, List<String>> federatedRequestKeys(String action, String roleArn, String roleAccountId) {
-        Map<String, List<String>> keys = IamConditionContextResolver.federatedRequestContext(roleArn,
-                regionResolver.getRegion(), roleAccountId, action);
-        putConnectionKeys(keys, action);
-        return keys;
+        return IamConditionContextResolver.federatedRequestContext(roleArn, regionResolver.getRegion(),
+                roleAccountId, action);
     }
 
     /**
@@ -992,7 +923,18 @@ public class StsQueryHandler {
         return Response.ok(AwsQueryResponse.envelope("GetSessionToken", AwsNamespaces.STS, result)).build();
     }
 
-    private Response handleAssumeRoleWithWebIdentity(String iamAction, MultivaluedMap<String, String> params) {
+    /**
+     * An {@code AssumeRoleWithWebIdentity} an AWS service makes while it serves the request being answered, whose
+     * connection is therefore none of its own: the role's trust policy finds no {@code aws:SourceIp}, nor a key a
+     * client sends in a header.
+     */
+    Response assumeRoleWithWebIdentityForService(MultivaluedMap<String, String> params) {
+        String action = "AssumeRoleWithWebIdentity";
+        return handleAssumeRoleWithWebIdentity(IamAuthorizedActions.actionFor("sts", action), params, true);
+    }
+
+    private Response handleAssumeRoleWithWebIdentity(String iamAction, MultivaluedMap<String, String> params,
+                                                     boolean byService) {
         Response integerMembers = validateIntegerMembers(params, "DurationSeconds", "MinimumSessionTokenSize");
         if (integerMembers != null) {
             return integerMembers;
@@ -1020,7 +962,7 @@ public class StsQueryHandler {
         String accountId = AwsArnUtils.accountOrDefault(roleArn, callerAccountId);
 
         WebIdentityOutcome outcome = verifyWebIdentityToken(iamAction, webIdentityToken, roleName, accountId,
-                roleArn, sessionName);
+                roleArn, sessionName, byService);
         if (outcome.denial() != null) {
             return outcome.denial();
         }
@@ -1228,10 +1170,12 @@ public class StsQueryHandler {
 
     /**
      * Inspects {@code token} and decides whether it may assume {@code roleArn} as the session
-     * {@code sessionName}, which the trust policy reads as {@code sts:RoleSessionName}.
+     * {@code sessionName}, which the trust policy reads as {@code sts:RoleSessionName}. The connection of the request
+     * being served is not the call's where a service makes it ({@code byService}).
      */
     private WebIdentityOutcome verifyWebIdentityToken(String iamAction, String token, String roleName,
-                                                      String roleAccountId, String roleArn, String sessionName) {
+                                                      String roleAccountId, String roleArn, String sessionName,
+                                                      boolean byService) {
         Optional<String> issuer = tokenVerifier.peekIssuer(token);
         if (issuer.isEmpty()) {
             return config.services().iam().enforcementEnabled()
@@ -1331,6 +1275,9 @@ public class StsQueryHandler {
         IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithWebIdentity")
                 .orElse(null);
         Map<String, List<String>> requestKeys = federatedRequestKeys(iamAction, roleArn, roleAccountId);
+        if (!byService) {
+            putConnectionKeys(requestKeys, iamAction);
+        }
         requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role.get()), sourceIdentityKey,
                 sourceIdentity), claims.principalTags()));
         requestKeys.put(IamAuthorizedActions.webIdentitySession().role().key(), List.of(roleAuthorizedByIdp));
@@ -1504,7 +1451,7 @@ public class StsQueryHandler {
         return keys == null ? Map.of() : keys;
     }
 
-    private static String assumedRoleId(IamRole role, String sessionName) {
+    static String assumedRoleId(IamRole role, String sessionName) {
         String roleId = (role != null && role.getRoleId() != null) ? role.getRoleId() : ("AROA" + randomId(16));
         return roleId + ":" + sessionName;
     }
@@ -1609,6 +1556,7 @@ public class StsQueryHandler {
         IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithSAML")
                 .orElse(null);
         Map<String, List<String>> requestKeys = federatedRequestKeys(iamAction, roleArn, accountId);
+        putConnectionKeys(requestKeys, iamAction);
         requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role), sourceIdentityKey, sourceIdentity),
                 verified.principalTags()));
         if (sourceIdentity != null && !samlTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
@@ -2323,7 +2271,7 @@ public class StsQueryHandler {
         return DateTimeFormatter.ISO_INSTANT.format(instant.truncatedTo(ChronoUnit.MILLIS));
     }
 
-    private static String randomId(int length) {
+    static String randomId(int length) {
         StringBuilder sb = new StringBuilder(length);
         String upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
         for (int i = 0; i < length; i++) {
@@ -2348,13 +2296,18 @@ public class StsQueryHandler {
      */
     private int sessionTokenLength(MultivaluedMap<String, String> params) {
         return Math.max(SESSION_TOKEN_LENGTH,
-                Math.min(getIntParam(params, "MinimumSessionTokenSize", 0), SESSION_TOKEN_LIMIT));
+                Math.min(getIntParam(params, "MinimumSessionTokenSize", 0), AssembledSession.LIMIT));
     }
 
     private String randomSecret(int length) {
+        return randomSecret(secureRandom, length);
+    }
+
+    /** A secret access key or session token of {@code length} characters. */
+    static String randomSecret(SecureRandom random, int length) {
         StringBuilder sb = new StringBuilder(length);
         for (int i = 0; i < length; i++) {
-            sb.append(CHARS.charAt(secureRandom.nextInt(CHARS.length())));
+            sb.append(CHARS.charAt(random.nextInt(CHARS.length())));
         }
         return sb.toString();
     }

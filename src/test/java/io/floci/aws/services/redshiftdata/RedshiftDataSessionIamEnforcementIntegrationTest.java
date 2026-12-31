@@ -1,6 +1,5 @@
 package io.floci.aws.services.redshiftdata;
 
-import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -11,7 +10,6 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
-import org.h2.Driver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -66,9 +64,7 @@ class RedshiftDataSessionIamEnforcementIntegrationTest {
 
     @BeforeEach
     void setup() throws Exception {
-        Driver.load();
-        String url = "jdbc:h2:mem:" + UUID.randomUUID();
-        when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
+        RedshiftDataIntegrationFixture.configureH2(factory);
         when(resolver.find(eq("workgroup"), eq(List.of("analytics")), eq("us-east-1"))).thenReturn(Optional.of(WORKGROUP));
         when(resolver.resolve(any(), any(), any())).thenAnswer(invocation -> {
             JsonNode request = invocation.getArgument(0);

@@ -1284,6 +1284,9 @@ public class CodeDeployService {
 
     /** AddTags/RemoveTags check every name before touching any, and word the refusal "Host X is not registered". */
     private List<OnPremisesInstance> requireRegistered(String region, List<String> instanceNames) {
+        if (instanceNames.isEmpty()) {
+            throw instanceNameMissing();
+        }
         instanceNames.forEach(CodeDeployService::requireValidOnPremisesName);
         // One lookup per name, so a concurrent deregister cannot remove a record between check and use.
         List<OnPremisesInstance> found = new ArrayList<>();
@@ -1333,10 +1336,10 @@ public class CodeDeployService {
         // Resolve target instances
         List<String> instanceIds = resolveServerTargets(region, group);
         if (instanceIds.isEmpty()) {
-            deployment.setStatus("Failed");
             deployment.setCompleteTime(now);
             deployment.setErrorInformation(Map.of("code", "NoInstancesReachable",
                     "message", "No instances found for deployment group"));
+            deployment.setStatus("Failed");
             return deploymentId;
         }
 
@@ -1382,8 +1385,8 @@ public class CodeDeployService {
             for (int i = 0; i < instanceIds.size(); i++) {
                 if (stopFlag.get()) {
                     instanceTargetMaps.forEach(m -> updateTargetStatus(m, "Skipped"));
-                    deployment.setStatus("Stopped");
                     deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+                    deployment.setStatus("Stopped");
                     return;
                 }
                 String instanceId = instanceIds.get(i);
@@ -1394,29 +1397,29 @@ public class CodeDeployService {
                 }
             }
 
+            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
             if (anyFailed) {
-                deployment.setStatus("Failed");
                 deployment.setErrorInformation(Map.of("code", "HEALTH_CONSTRAINTS",
                         "message", "The overall deployment failed because too many individual instances failed "
                                 + "deployment, too few healthy instances are available for deployment, or some "
                                 + "instances in your deployment group are experiencing problems."));
+                deployment.setStatus("Failed");
             } else {
                 deployment.setStatus("Succeeded");
             }
-            deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             instanceTargetMaps.forEach(m -> updateTargetStatus(m, "Skipped"));
-            deployment.setStatus("Stopped");
             deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+            deployment.setStatus("Stopped");
         } catch (Exception e) {
             LOG.warnv("Server deployment {0} failed: {1}", deploymentId, e.getMessage());
             instanceTargetMaps.forEach(m -> updateTargetStatus(m, "Failed"));
-            deployment.setStatus("Failed");
             deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
             deployment.setErrorInformation(Map.of("code", "DeploymentFailed",
                     "message", e.getMessage() != null ? e.getMessage() : "Unknown error"));
+            deployment.setStatus("Failed");
         } finally {
             stopFlags.remove(deploymentId);
         }
@@ -2029,8 +2032,8 @@ public class CodeDeployService {
             }
 
             updateEcsTargetStatus(ecsTargetMap, "Succeeded");
-            deployment.setStatus("Succeeded");
             deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+            deployment.setStatus("Succeeded");
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -2169,16 +2172,16 @@ public class CodeDeployService {
 
     private void finishEcsStopped(Deployment deployment, Map<String, Object> ecsTargetMap) {
         updateEcsTargetStatus(ecsTargetMap, "Skipped");
-        deployment.setStatus("Stopped");
         deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+        deployment.setStatus("Stopped");
     }
 
     private void finishEcsFailed(Deployment deployment, Map<String, Object> ecsTargetMap,
                                   String errorCode, String message) {
         updateEcsTargetStatus(ecsTargetMap, "Failed");
-        deployment.setStatus("Failed");
         deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
         deployment.setErrorInformation(Map.of("code", errorCode, "message", message != null ? message : ""));
+        deployment.setStatus("Failed");
     }
 
     @SuppressWarnings("unchecked")
@@ -2244,8 +2247,8 @@ public class CodeDeployService {
             }
 
             updateTargetStatus(lambdaTargetMap, "Succeeded");
-            deployment.setStatus("Succeeded");
             deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+            deployment.setStatus("Succeeded");
 
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -2419,16 +2422,16 @@ public class CodeDeployService {
 
     private void finishStopped(Deployment deployment, Map<String, Object> lambdaTargetMap) {
         updateTargetStatus(lambdaTargetMap, "Skipped");
-        deployment.setStatus("Stopped");
         deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
+        deployment.setStatus("Stopped");
     }
 
     private void finishFailed(Deployment deployment, Map<String, Object> lambdaTargetMap,
                                String errorCode, String message) {
         updateTargetStatus(lambdaTargetMap, "Failed");
-        deployment.setStatus("Failed");
         deployment.setCompleteTime(EpochSeconds.fromInstant(clock.instant()));
         deployment.setErrorInformation(Map.of("code", errorCode, "message", message != null ? message : ""));
+        deployment.setStatus("Failed");
     }
 
     private String generateDeploymentId() {

@@ -76,8 +76,9 @@ write and query data against it.
 ## Backups
 
 - `CreateDbBackup` runs `influx backup` inside the container, copies the result to
-  `<persistent-path>/timestream-influxdb/backups`, and moves the backup from `IN_PROGRESS` to `COMPLETED`
-  (or `FAILED`).
+  `<persistent-path>/timestream-influxdb/backups`, in `memory` mode in a
+  [directory of the run](../configuration/storage.md#files-of-a-run-in-memory-mode), and moves the backup from
+  `IN_PROGRESS` to `COMPLETED` (or `FAILED`).
 - `RestoreFromDbBackup` with `NEW_RESOURCE` starts a new container and runs `influx restore --full`, so the
   restored resource has the users, tokens, organizations and buckets of the source. `REPLACE_EXISTING`
   restores into the existing container and requires `name` to match the existing resource.

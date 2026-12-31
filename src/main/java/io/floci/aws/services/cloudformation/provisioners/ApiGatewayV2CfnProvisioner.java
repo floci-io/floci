@@ -41,7 +41,7 @@ import java.util.Set;
  * materializes routes, integrations and authorizers of its own. {@code Ref} returns the api id for
  * an Api and the id component for each child type. Deleting the Api cascades to its children, so the
  * child types own no separate delete, except the Authorizer whose delete needs the api id (kept as a
- * create-time attribute).
+ * create-time attribute), and a Stage an update replaced.
  */
 @ApplicationScoped
 public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
@@ -60,6 +60,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
     private static final String BODY_ROUTE_IDS_ATTR = "__FlociApiGatewayV2BodyRouteIds";
     private static final String BODY_INTEGRATION_IDS_ATTR = "__FlociApiGatewayV2BodyIntegrationIds";
     private static final String BODY_AUTHORIZER_IDS_ATTR = "__FlociApiGatewayV2BodyAuthorizerIds";
+    /** The api id of each stage a Stage resource has had, by stage name: the name alone does not find a stage. */
+    private static final String STAGE_APIS_ATTR = "__FlociApiGatewayV2StageApis";
 
     private final ApiGatewayV2Service apiGatewayV2Service;
     private final S3Service s3Service;
@@ -133,6 +135,22 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
                 "NotFoundException");
     }
 
+    /** Deletes what a replacement left over: the old entity after the update, or the new one after its rollback. */
+    private void deleteReplaced(StackResource resource, String resourceType, String physicalId, String region) {
+        if (!STAGE.equals(resourceType)) {
+            delete(resourceType, physicalId, region);
+            return;
+        }
+        String apiId = textOrNull(stageApis(resource), physicalId);
+        if (apiId == null) {
+            LOG.warnv("No API is recorded for stage {0} of {1}, so it is not deleted",
+                    physicalId, resource.getLogicalId());
+            return;
+        }
+        CfnDeletes.safeDelete("API Gateway V2 stage", physicalId,
+                () -> apiGatewayV2Service.deleteStage(region, apiId, physicalId), "NotFoundException");
+    }
+
     @Override
     public boolean hasReplacementUpdate(StackResource resource) {
         return ReplacementCleanup.hasReplacement(resource);
@@ -145,7 +163,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        return ReplacementCleanup.complete(resource, this::delete);
+        return ReplacementCleanup.complete(resource,
+                (type, physicalId, region) -> deleteReplaced(resource, type, physicalId, region));
     }
 
     @Override
@@ -158,7 +177,8 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (ReplacementCleanup.rollback(resource, this::delete)) {
+        if (ReplacementCleanup.rollback(resource,
+                (type, physicalId, region) -> deleteReplaced(resource, type, physicalId, region))) {
             return true;
         }
         if (AUTHORIZER.equals(resource.getResourceType())) {
@@ -785,27 +805,23 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (corsNode == null || corsNode.isNull()) {
             return null;
         }
-        JsonNode resolved = engine.resolveNode(corsNode);
-        if (!resolved.isObject()) {
+        JsonNode cors = engine.resolvePropertyShape(corsNode);
+        if (!cors.isObject() || CloudFormationTemplateEngine.callsIntrinsic(cors)) {
             return null;
         }
         Map<String, Object> out = new HashMap<>();
-        resolved.properties().forEach(e -> {
+        cors.properties().forEach(e -> {
+            if (e.getValue().isNull()) {
+                return;
+            }
             String key = e.getKey();
             String camel = key.isEmpty() || !Character.isUpperCase(key.charAt(0))
                     ? key
                     : Character.toLowerCase(key.charAt(0)) + key.substring(1);
-            JsonNode v = e.getValue();
-            if (v.isArray()) {
-                List<String> list = new ArrayList<>();
-                v.forEach(item -> list.add(JsonNodes.asText(item)));
-                out.put(camel, list);
-            } else if (v.isBoolean()) {
-                out.put(camel, v.booleanValue());
-            } else if (v.isNumber()) {
-                out.put(camel, v.numberValue());
-            } else if (!v.isNull()) {
-                out.put(camel, JsonNodes.asText(v));
+            switch (camel) {
+                case "maxAge" -> out.put(camel, ProvisionContext.resolveOptionalInt(cors, key, engine));
+                case "allowCredentials" -> out.put(camel, Boolean.parseBoolean(engine.resolve(e.getValue())));
+                default -> out.put(camel, CfnPropertyTypes.readStringList(key, e.getValue(), engine));
             }
         });
         return out;
@@ -1208,6 +1224,12 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         return parameters;
     }
 
+    /**
+     * StageName is create-only, so a new name creates a stage. The {@code engine} row in
+     * {@code replacement-policy.tsv} has the old one deleted once the stack update commits. The name is compared with
+     * the deployed stage's, not the previous template's, so a stage deployed under another name than its template
+     * declares is replaced too.
+     */
     private void provisionStage(StackResource r, JsonNode props, ProvisionContext ctx) {
         CloudFormationTemplateEngine engine = ctx.engine();
         String region = ctx.region();
@@ -1226,12 +1248,49 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
             req.put("stageVariables", stageVariables);
         }
 
-        if (r.getPhysicalId() == null) {
+        if (ctx.isUpdate()) {
+            ReplacementCleanup.endRollbackRetry(r);
+        }
+        boolean replaces = ctx.isUpdate() && stageName != null && !stageName.equals(ctx.priorPhysicalId());
+        if (ctx.isUpdate() && !replaces) {
+            apiGatewayV2Service.updateStage(region, apiId, r.getPhysicalId(), req);
+        } else {
+            CfnPropertyTypes.requireText("StageName", stageName);
+            if (replaces) {
+                ApiGatewayRestApiCfnProvisioner.requireStageNameFree("API Gateway V2 stage", stageName,
+                        () -> apiGatewayV2Service.getStage(region, apiId, stageName));
+            }
             apiGatewayV2Service.createStage(region, apiId, req);
             r.setPhysicalId(stageName);
-        } else {
-            apiGatewayV2Service.updateStage(region, apiId, r.getPhysicalId(), req);
         }
+        recordStageApi(r, ctx, apiId, replaces);
+    }
+
+    private void recordStageApi(StackResource r, ProvisionContext ctx, String apiId, boolean replaces) {
+        if (r.getPhysicalId() == null) {
+            return;
+        }
+        ObjectNode apis = stageApis(r);
+        // A stage deployed before its API was recorded is on the one the previous template names.
+        if (replaces && !apis.has(ctx.priorPhysicalId()) && ctx.previouslyDeclared("ApiId")) {
+            apis.put(ctx.priorPhysicalId(), ctx.priorEngine().resolve(ctx.priorProperties().get("ApiId")));
+        }
+        apis.put(r.getPhysicalId(), apiId);
+        r.getAttributes().put(STAGE_APIS_ATTR, apis.toString());
+    }
+
+    private ObjectNode stageApis(StackResource r) {
+        String recorded = r.getAttributes().get(STAGE_APIS_ATTR);
+        if (recorded != null) {
+            try {
+                if (objectMapper.readTree(recorded) instanceof ObjectNode apis) {
+                    return apis;
+                }
+            } catch (JacksonException e) {
+                LOG.warnv("Unreadable stage APIs on {0}, ignoring them: {1}", r.getLogicalId(), e.getMessage());
+            }
+        }
+        return objectMapper.createObjectNode();
     }
 
     // ── Deployment ───────────────────────────────────────────────────────────

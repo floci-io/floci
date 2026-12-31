@@ -68,6 +68,8 @@ public class LambdaExecutorService implements Resettable {
      * fires the invocation timeouts that attempt may be waiting on.
      */
     private static final Executor RETRY_THREADS = task -> Thread.ofVirtual().name("lambda-async-retry").start(task);
+    private static final Executor ENVIRONMENT_THREADS = task ->
+            Thread.ofVirtual().name("lambda-environment-release").start(task);
     private static final DelayedTaskScheduler DELAYED_RETRY_THREADS = (task, delayMs) ->
             CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS, RETRY_THREADS).execute(task);
 
@@ -322,9 +324,10 @@ public class LambdaExecutorService implements Resettable {
             return new InvokeResult(202, null, new byte[0], null, requestId);
         }
 
-        LambdaConcurrencyLimiter.Permit permit = concurrencyLimiter.acquire(latest(lambdaService, fn));
+        EnvironmentPermit permit = new EnvironmentPermit(concurrencyLimiter.acquire(latest(lambdaService, fn)));
         try {
-            return executeSync(fn, payload, requestId, clientContext, invokedQualifier, listener, traceId, logTail);
+            return executeSync(fn, payload, requestId, clientContext, invokedQualifier, listener, traceId, logTail,
+                    permit);
         } finally {
             permit.close();
         }
@@ -365,8 +368,8 @@ public class LambdaExecutorService implements Resettable {
      * Runs one attempt of an asynchronous event and either routes the outcome or schedules the next
      * attempt. Retry n waits n times the configured delay, never past the event's maximum age, and
      * the pending event of a function deleted meanwhile is dropped, whether it was waiting to retry
-     * or to expire. The concurrency permit covers only the attempt; one that finds the concurrency in
-     * use waits {@code throttledWaitMs} without spending an attempt.
+     * or to expire. The concurrency permit covers only the attempt and the extensions' work after it; one
+     * that finds the concurrency in use waits {@code throttledWaitMs} without spending an attempt.
      */
     private void attempt(AsyncEvent event, int attempt, InvokeResult previous, long throttledWaitMs) {
         if (stale(event) || clock.millis() >= event.expiresAtMs()) {
@@ -381,9 +384,9 @@ public class LambdaExecutorService implements Resettable {
             routePreviousOrUnknownError(event, previous, attempt, e);
             return;
         }
-        LambdaConcurrencyLimiter.Permit permit;
+        EnvironmentPermit permit;
         try {
-            permit = concurrencyLimiter.acquire(function);
+            permit = new EnvironmentPermit(concurrencyLimiter.acquire(function));
         } catch (AwsException throttled) {
             if (Objects.equals(function.getReservedConcurrentExecutions(), 0)) {
                 // This Floci-only placeholder covers an event a zero reservation turns away; AWS documents no payload.
@@ -399,7 +402,8 @@ public class LambdaExecutorService implements Resettable {
         }
         InvokeResult result;
         try (permit) {
-            result = executeSync(event.fn(), event.payload(), event.requestId(), null, event.invokedQualifier(), null, null, false);
+            result = executeSync(event.fn(), event.payload(), event.requestId(), null, event.invokedQualifier(), null, null, false,
+                    permit);
         } catch (DockerCapacityExceededException throttled) {
             // Lambda's Docker budget is full: backed off like a throttled event, which it is to the caller.
             schedule(event, throttledWaitMs, attempt, previous, Math.min(throttledWaitMs * 2, throttledRetryMaxWaitMs));
@@ -485,9 +489,69 @@ public class LambdaExecutorService implements Resettable {
         return null;
     }
 
+    /**
+     * Gives the environment back once its extensions are done with the invocation. The caller already has the
+     * result by then: AWS returns the response as soon as the runtime sends it, and ends the Invoke phase only when
+     * every extension asks for its next event. Extensions still busy at the function's deadline cost the
+     * environment, as a timeout does. Without extensions there is nothing to wait for and this releases at once.
+     */
+    private void releaseWhenFree(LambdaFunction fn, ContainerHandle handle, PendingInvocation invocation,
+                                 EnvironmentPermit permit) {
+        CompletableFuture<Void> environmentFree = invocation.awaitEnvironmentFree();
+        if (environmentFree.isDone() && !environmentFree.isCompletedExceptionally()) {
+            warmPool.release(handle);
+            return;
+        }
+        permit.keep();
+        environmentFree.whenCompleteAsync((ignored, timeout) -> {
+            try {
+                if (timeout == null) {
+                    warmPool.release(handle);
+                } else {
+                    LOG.warnv("Extensions of function {0} did not finish invocation {1} within its {2}s timeout; "
+                                    + "stopping the environment",
+                            fn.getFunctionName(), invocation.getRequestId(), fn.getTimeout());
+                    warmPool.destroyHandle(handle);
+                }
+            } finally {
+                permit.release();
+            }
+        }, ENVIRONMENT_THREADS);
+    }
+
+    /**
+     * The concurrency permit of one invocation. Closing it does nothing after {@link #keep()}, which leaves it to
+     * the extensions still using the environment. Only the invoking thread calls {@code keep} and {@code close}.
+     */
+    private static final class EnvironmentPermit implements AutoCloseable {
+
+        private final LambdaConcurrencyLimiter.Permit permit;
+        private boolean kept;
+
+        EnvironmentPermit(LambdaConcurrencyLimiter.Permit permit) {
+            this.permit = permit;
+        }
+
+        void keep() {
+            kept = true;
+        }
+
+        void release() {
+            permit.close();
+        }
+
+        @Override
+        public void close() {
+            if (!kept) {
+                release();
+            }
+        }
+    }
+
     private InvokeResult executeSync(LambdaFunction fn, byte[] payload, String requestId,
                                      String clientContext, String invokedQualifier,
-                                     ResponseStreamListener listener, String traceId, boolean logTail) {
+                                     ResponseStreamListener listener, String traceId, boolean logTail,
+                                     EnvironmentPermit permit) {
         ContainerHandle handle;
         try {
             handle = warmPool.acquireProvisioned(fn, invokedQualifier);
@@ -527,7 +591,7 @@ public class LambdaExecutorService implements Resettable {
             InvokeResult result = invocation.getResultFuture().get();
 
             includeLogTail(result, handle, logs);
-            warmPool.release(handle);
+            releaseWhenFree(fn, handle, invocation, permit);
             return result;
 
         } catch (InterruptedException e) {

@@ -1,6 +1,5 @@
 package io.floci.aws.services.redshiftdata;
 
-import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.testing.PartitionCleanup;
@@ -9,7 +8,6 @@ import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import org.h2.Driver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -18,9 +16,7 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.redshiftdata.RedshiftDataClient;
-import software.amazon.awssdk.services.redshiftdata.model.DescribeStatementResponse;
 import software.amazon.awssdk.services.redshiftdata.model.ExecuteStatementResponse;
-import software.amazon.awssdk.services.redshiftdata.model.StatusString;
 import software.amazon.awssdk.services.redshiftserverless.RedshiftServerlessClient;
 import software.amazon.awssdk.services.redshiftserverless.model.Namespace;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
@@ -32,7 +28,6 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -69,9 +64,7 @@ class RedshiftDataAdminSecretIntegrationTest {
 
     @BeforeEach
     void setup() throws Exception {
-        Driver.load();
-        String url = "jdbc:h2:mem:" + UUID.randomUUID();
-        when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
+        RedshiftDataIntegrationFixture.configureH2(factory);
         RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         when(runtime.generatePassword()).thenReturn(GENERATED_PASSWORD);
         StaticCredentialsProvider credentials = StaticCredentialsProvider.create(
@@ -107,8 +100,7 @@ class RedshiftDataAdminSecretIntegrationTest {
         ExecuteStatementResponse executed = data.executeStatement(request -> request.workgroupName(workgroup)
                 .secretArn(namespace.adminPasswordSecretArn()).database("analytics")
                 .waitTimeSeconds(30).sql("SELECT 42 AS answer"));
-        DescribeStatementResponse described = data.describeStatement(request -> request.id(executed.id()));
-        assertEquals(StatusString.FINISHED, described.status(), described.error());
+        RedshiftDataIntegrationFixture.finished(data, executed.id());
         assertEquals(42L, data.getStatementResult(request -> request.id(executed.id()))
                 .records().getFirst().getFirst().longValue());
         ArgumentCaptor<RedshiftDataResourceResolver.DatabaseTarget> target =
@@ -143,8 +135,7 @@ class RedshiftDataAdminSecretIntegrationTest {
         ExecuteStatementResponse executed = data.executeStatement(request -> request.workgroupName(workgroup)
                 .secretArn(partialSecretArn).database("analytics")
                 .waitTimeSeconds(30).sql("SELECT 101 AS answer"));
-        DescribeStatementResponse described = data.describeStatement(request -> request.id(executed.id()));
-        assertEquals(StatusString.FINISHED, described.status(), described.error());
+        RedshiftDataIntegrationFixture.finished(data, executed.id());
 
         ArgumentCaptor<RedshiftDataResourceResolver.DatabaseTarget> target =
                 ArgumentCaptor.forClass(RedshiftDataResourceResolver.DatabaseTarget.class);
@@ -175,8 +166,7 @@ class RedshiftDataAdminSecretIntegrationTest {
         ExecuteStatementResponse executed = data.executeStatement(request -> request.workgroupName(workgroup)
                 .secretArn(managed.adminPasswordSecretArn()).database("analytics")
                 .waitTimeSeconds(30).sql("SELECT 202 AS answer"));
-        DescribeStatementResponse described = data.describeStatement(request -> request.id(executed.id()));
-        assertEquals(StatusString.FINISHED, described.status(), described.error());
+        RedshiftDataIntegrationFixture.finished(data, executed.id());
 
         ArgumentCaptor<RedshiftDataResourceResolver.DatabaseTarget> target =
                 ArgumentCaptor.forClass(RedshiftDataResourceResolver.DatabaseTarget.class);
@@ -204,8 +194,7 @@ class RedshiftDataAdminSecretIntegrationTest {
         ExecuteStatementResponse executed = data.executeStatement(request -> request.workgroupName(workgroup)
                 .secretArn(callerSecretArn).database("analytics")
                 .waitTimeSeconds(30).sql("SELECT 303 AS answer"));
-        DescribeStatementResponse described = data.describeStatement(request -> request.id(executed.id()));
-        assertEquals(StatusString.FINISHED, described.status(), described.error());
+        RedshiftDataIntegrationFixture.finished(data, executed.id());
 
         ArgumentCaptor<RedshiftDataResourceResolver.DatabaseTarget> target =
                 ArgumentCaptor.forClass(RedshiftDataResourceResolver.DatabaseTarget.class);

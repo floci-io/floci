@@ -3,10 +3,12 @@ package io.floci.aws.services.pipes;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.*;
 
+import java.util.Collections;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -99,13 +101,18 @@ class PipesIntegrationTest {
         .then()
             .statusCode(200);
 
-        given()
+        List<String> names = given()
             .contentType("application/json")
         .when()
             .get("/v1/pipes")
         .then()
             .statusCode(200)
-            .body("Pipes.size()", equalTo(2));
+            .extract().jsonPath().getList("Pipes.Name", String.class);
+
+        for (String expected : List.of("integration-pipe", "second-pipe")) {
+            assertEquals(1, Collections.frequency(names, expected),
+                    () -> "Expected exactly one " + expected + " in " + names);
+        }
     }
 
     @Test

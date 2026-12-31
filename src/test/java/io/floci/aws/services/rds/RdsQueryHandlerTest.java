@@ -815,6 +815,33 @@ class RdsQueryHandlerTest {
     }
 
     @Test
+    void describeDbInstances_defaultParameterGroupOfABareMysqlMajorIsOneThatResolves() {
+        DbInstance instance = makeInstance("mydb");
+        instance.setEngine(DatabaseEngine.MYSQL);
+        instance.setEngineIdentifier("mysql");
+        instance.setEngineVersion("8");
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+        Response response = handler.handle("DescribeDBInstances", params());
+
+        String body = (String) response.getEntity();
+        assertTrue(body.contains("<DBParameterGroupName>default.mysql8.0</DBParameterGroupName>"), body);
+    }
+
+    @Test
+    void describeDbInstances_defaultParameterGroupOfABareMariadbMajorIsOneThatResolves() {
+        DbInstance instance = makeInstance("mydb");
+        instance.setEngine(DatabaseEngine.MARIADB);
+        instance.setEngineIdentifier("mariadb");
+        instance.setEngineVersion("11");
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+        Response response = handler.handle("DescribeDBInstances", params());
+
+        assertTrue(((String) response.getEntity()).contains("<DBParameterGroupName>default.mariadb11.2</DBParameterGroupName>"));
+    }
+
+    @Test
     void describeDbInstances_defaultParameterGroupNameUsesHyphenAndMajorOnlyForAuroraPostgresql() {
         DbInstance instance = makeInstance("aurora-pg");
         instance.setEngine(DatabaseEngine.POSTGRES);
@@ -843,6 +870,29 @@ class RdsQueryHandlerTest {
         String body = (String) response.getEntity();
         assertTrue(body.contains("<DBParameterGroupName>default.aurora-mysql8.0</DBParameterGroupName>"),
                 "AWS uses major.minor for the MySQL family, got: " + body);
+    }
+
+    @Test
+    void describeDbInstances_defaultParameterGroupNameUsesTheAwsFamilyForHyphenatedEngines() {
+        String[][] cases = {
+                {"oracle-ee", "19.0.0.0.ru-2024-07.rur-2024-07.r1", "default.oracle-ee-19"},
+                {"custom-oracle-ee", "19.0.0.0.ru-2024-07.rur-2024-07.r1", "default.custom-oracle-ee-19"},
+                {"sqlserver-se", "15.00.4073.23.v1", "default.sqlserver-se-15.0"},
+                {"sqlserver-ee", "16.00.4120.1.v1", "default.sqlserver-ee-16.0"},
+                {"custom-sqlserver-se", "15.00.4073.23.v1", "default.custom-sqlserver-se-15.0"},
+                {"custom-sqlserver-ee", "16.00.4120.1.v1", "default.custom-sqlserver-ee-16.0"},
+                {"db2-ae", "11.5.9.0.sb00000000.r1", "default.db2-ae-11.5"}};
+        for (String[] c : cases) {
+            DbInstance instance = makeInstance("hyphenated");
+            instance.setEngineIdentifier(c[0]);
+            instance.setEngineVersion(c[1]);
+            when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+            String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+
+            assertTrue(body.contains("<DBParameterGroupName>" + c[2] + "</DBParameterGroupName>"),
+                    c[0] + " expected " + c[2] + ", got: " + body);
+        }
     }
 
     @Test
@@ -1057,6 +1107,68 @@ class RdsQueryHandlerTest {
         verify(service).deleteDbCluster("mycluster", "us-west-2", true);
         verify(service).modifyDbCluster("mycluster", null, null,
                 null, null, null, null, null, null, false, false, "us-west-2");
+    }
+
+    /**
+     * CreateDBCluster gives a Multi-AZ DB cluster's instances their class, storage, storage type and Provisioned IOPS,
+     * which its response and DescribeDBClusters report back as DBClusterInstanceClass, AllocatedStorage, StorageType
+     * and Iops; ModifyDBCluster and the cluster restores give them what their requests name.
+     */
+    @Test
+    void createDbClusterKeepsAndReportsItsMultiAzInstances() {
+        DbCluster cluster = makeCluster("multi-az");
+        cluster.setDbClusterInstanceClass("db.m6gd.large");
+        cluster.setAllocatedStorage(100);
+        cluster.setStorageType("io1");
+        cluster.setIops(1000);
+        when(service.setDbClusterRequestSettings(any(), any(), any(), any(), any())).thenReturn(cluster);
+        when(service.createDbCluster(eq("multi-az"), eq("postgres"), any(), any(), any(), any(), anyBoolean(), any(),
+                any(), any(), anyBoolean(), any(), any(), any(), any(), anyBoolean(), any(), any(), anyBoolean(),
+                any(), anyBoolean())).thenReturn(cluster);
+
+        MultivaluedMap<String, String> p = params();
+        p.add("DBClusterIdentifier", "multi-az");
+        p.add("Engine", "postgres");
+        p.add("MasterUsername", "admin");
+        p.add("MasterUserPassword", "password");
+        p.add("DBClusterInstanceClass", "db.m6gd.large");
+        p.add("AllocatedStorage", "100");
+        p.add("StorageType", "io1");
+        p.add("Iops", "1000");
+        String body = (String) handler.handle("CreateDBCluster", p).getEntity();
+
+        verify(service).setMultiAzClusterInstances(any(), eq("multi-az"), eq("db.m6gd.large"), eq(100), eq("io1"),
+                eq(1000));
+        when(service.listDbClusters(null, null)).thenReturn(List.of(cluster));
+        String described = (String) handler.handle("DescribeDBClusters", params()).getEntity();
+        for (String reported : List.of(body, described)) {
+            assertTrue(reported.contains("<DBClusterInstanceClass>db.m6gd.large</DBClusterInstanceClass>"), reported);
+            assertTrue(reported.contains("<AllocatedStorage>100</AllocatedStorage>"), reported);
+            assertTrue(reported.contains("<StorageType>io1</StorageType>"), reported);
+            assertTrue(reported.contains("<Iops>1000</Iops>"), reported);
+        }
+
+        when(service.getDbCluster(eq("multi-az"), any())).thenReturn(cluster);
+        when(service.modifyDbCluster(eq("multi-az"), any(), any(), any(), any(), any(), any(), any(), any(),
+                anyBoolean(), anyBoolean(), any())).thenReturn(cluster);
+        MultivaluedMap<String, String> modify = params();
+        modify.add("DBClusterIdentifier", "multi-az");
+        modify.add("DBClusterInstanceClass", "db.m6gd.xlarge");
+        modify.add("AllocatedStorage", "200");
+        assertEquals(200, handler.handle("ModifyDBCluster", modify).getStatus());
+        verify(service).setMultiAzClusterInstances(any(), eq("multi-az"), eq("db.m6gd.xlarge"), eq(200), isNull(),
+                isNull());
+
+        MultivaluedMap<String, String> restore = params();
+        restore.add("DBClusterIdentifier", "restored");
+        restore.add("SnapshotIdentifier", "multi-snap");
+        restore.add("Engine", "postgres");
+        restore.add("DBClusterInstanceClass", "db.m6gd.2xlarge");
+        restore.add("StorageType", "io2");
+        restore.add("Iops", "3000");
+        assertEquals(200, handler.handle("RestoreDBClusterFromSnapshot", restore).getStatus());
+        verify(service).setMultiAzClusterInstances(any(), eq("restored"), eq("db.m6gd.2xlarge"), isNull(),
+                eq("io2"), eq(3000));
     }
 
     @Test
@@ -3215,6 +3327,35 @@ class RdsQueryHandlerTest {
         String body = (String) response.getEntity();
         assertTrue(body.contains("<RestoreDBInstanceFromDBSnapshotResult>"));
         assertTrue(body.contains("<DBInstanceIdentifier>mydb</DBInstanceIdentifier>"));
+    }
+
+    /**
+     * Exactly one member names what a restore reads: DBSnapshotIdentifier "Can't be specified when
+     * DBClusterSnapshotIdentifier is specified. Must be specified when DBClusterSnapshotIdentifier isn't specified."
+     * A Multi-AZ DB cluster snapshot named by DBClusterSnapshotIdentifier is restored from.
+     */
+    @Test
+    void restoreDbInstanceFromDbSnapshotReadsTheOneSnapshotTheRequestNames() {
+        when(service.restoreDbInstanceFromDbClusterSnapshot(eq("from-cluster"), eq("multi-snap"), isNull(), isNull(),
+                eq(false), isNull(), eq(List.of()), eq(Map.of()), isNull(), isNull(), isNull(), isNull(), isNull(),
+                eq(2000), isNull())).thenReturn(makeInstance("from-cluster"));
+        MultivaluedMap<String, String> p = params();
+        p.add("DBInstanceIdentifier", "from-cluster");
+        p.add("DBClusterSnapshotIdentifier", "multi-snap");
+        p.add("Iops", "2000");
+        assertEquals(200, handler.handle("RestoreDBInstanceFromDBSnapshot", p).getStatus());
+
+        p.add("DBSnapshotIdentifier", "mysnap");
+        Response both = handler.handle("RestoreDBInstanceFromDBSnapshot", p);
+        assertEquals(400, both.getStatus());
+        assertTrue(((String) both.getEntity()).contains("<Code>InvalidParameterCombination</Code>"));
+        MultivaluedMap<String, String> neither = params();
+        neither.add("DBInstanceIdentifier", "from-nothing");
+        Response none = handler.handle("RestoreDBInstanceFromDBSnapshot", neither);
+        assertEquals(400, none.getStatus());
+        assertTrue(((String) none.getEntity()).contains("<Code>InvalidParameterCombination</Code>"));
+        verify(service, never()).restoreDbInstanceFromDbSnapshot(any(), any(), any(), any(), anyBoolean(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test

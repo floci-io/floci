@@ -37,6 +37,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * Route 53 Resolver: DNS Firewall (managed + custom domain lists), resolver
@@ -49,10 +50,12 @@ import java.util.function.Supplier;
  * without needing storage — this predates the rest of this class and is left
  * untouched; only custom (created) resources use the stores below.</p>
  *
- * <p>All create/update operations complete synchronously: real AWS transitions
+ * <p>Create/update operations complete synchronously: real AWS transitions
  * resources through CREATING/UPDATING before a terminal state; this emulator
  * returns the terminal state immediately (same convention as
- * {@code ServiceCatalogService.copyProduct} and others — see CS-021).</p>
+ * {@code ServiceCatalogService.copyProduct} and others, see CS-021). The
+ * exception is {@code UpdateFirewallDomains}, which answers {@code UPDATING}
+ * though the change has already landed and a read sees {@code COMPLETE}.</p>
  */
 @ApplicationScoped
 public class Route53ResolverService {
@@ -73,6 +76,19 @@ public class Route53ResolverService {
     private static final String INVALID_PARAMETER = "InvalidParameterException";
     /** The DNS Firewall family's parameter-rejection error. See {@link #INVALID_PARAMETER}. */
     private static final String VALIDATION = "ValidationException";
+
+    private static final int MAX_DOMAINS_PER_UPDATE = 1000;
+
+    /** The modelled {@code ResourceType} member the DNS Firewall errors carry for a domain list. */
+    private static final Map<String, Object> DOMAIN_LIST_TYPE = Map.of("ResourceType", "FirewallDomainList");
+
+    /**
+     * A domain specification: an optional leading asterisk (which may be followed by a dot), then dot-separated labels
+     * of letters, digits and hyphens, optionally rooted with a trailing dot; or a bare asterisk, which
+     * matches every domain.
+     */
+    private static final Pattern FIREWALL_DOMAIN = Pattern.compile(
+            "\\*|(\\*\\.?)?[A-Za-z0-9-]{1,63}(\\.[A-Za-z0-9-]{1,63})*\\.?");
 
     /** The ListResolverRules filter names, lower-cased without underscores, and the rule field each one reads. */
     private static final Map<String, String> RULE_FILTER_FIELDS = Map.of(
@@ -226,7 +242,7 @@ public class Route53ResolverService {
         JsonNode tags = validatedTags(request.get("Tags"), VALIDATION);
         Optional<ObjectNode> replay = replayOf(domainListStore, request, region);
         if (replay.isPresent()) {
-            return replay.get();
+            return publicView(replay.get());
         }
         String id = id("rslvr-fdl");
         ObjectNode list = objectMapper.createObjectNode();
@@ -241,24 +257,135 @@ public class Route53ResolverService {
         list.put("ModificationTime", Instant.now().toString());
         domainListStore.put(id, list);
         putTags(list, tags);
-        return list.deepCopy();
+        return publicView(list);
     }
 
-    public ObjectNode deleteFirewallDomainList(String id, String region) {
-        ObjectNode list = require(domainListStore, id, "firewall domain list", region);
+    public synchronized ObjectNode deleteFirewallDomainList(String id, String region) {
+        ObjectNode list = customDomainList(id, region);
         domainListStore.delete(id);
         tagStore.delete(text(list, "Arn"));
-        ObjectNode result = list.deepCopy();
+        ObjectNode result = publicView(list);
         result.put("Status", "DELETING");
         return result;
     }
 
     public List<ObjectNode> listCustomFirewallDomainLists(String region) {
-        return recordsIn(domainListStore, region);
+        return recordsIn(domainListStore, region).stream().map(Route53ResolverService::publicView).toList();
     }
 
     public Optional<ObjectNode> getCustomFirewallDomainList(String id, String region) {
-        return domainListStore.get(id).filter(list -> inRegion(list, region)).map(ObjectNode::deepCopy);
+        return domainListStore.get(id).filter(list -> inRegion(list, region)).map(Route53ResolverService::publicView);
+    }
+
+    /** The stored {@code Domains} are read through {@link #listFirewallDomains}, so a list's own views omit them. */
+    private static ObjectNode publicView(ObjectNode list) {
+        ObjectNode view = list.deepCopy();
+        view.remove("Domains");
+        return view;
+    }
+
+    /** A domain as AWS lists it: one trailing root dot, except the bare asterisk, which has no root to hang one on. */
+    private static String storedForm(String domain) {
+        String key = domainKey(domain);
+        return "*".equals(key) ? key : key + ".";
+    }
+
+    private static String domainKey(String domain) {
+        String lower = domain.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".") ? lower.substring(0, lower.length() - 1) : lower;
+    }
+
+    /**
+     * Adds, removes or replaces the domains of a custom list. A domain is stored lowercased with exactly one trailing
+     * root dot, as AWS lists it, and two spellings of one name ({@code Example.COM.} and {@code example.com}) are one
+     * domain. The change lands at once where AWS applies it asynchronously, so the response reports {@code UPDATING}
+     * and a read already sees {@code COMPLETE}; there is therefore no window in which a second update can conflict.
+     * The per-request limit is checked first, then each domain's form, then the operation.
+     *
+     * @see <a href="https://docs.aws.amazon.com/Route53/latest/APIReference/API_UpdateFirewallDomains.html">UpdateFirewallDomains</a>
+     */
+    public synchronized ObjectNode updateFirewallDomains(JsonNode request, String region) {
+        String id = requireText(request, "FirewallDomainListId", VALIDATION);
+        String operation = requireText(request, "Operation", VALIDATION);
+        JsonNode domains = request.get("Domains");
+        if (domains == null || !domains.isArray()) {
+            throw new AwsException(VALIDATION, "Domains is required", 400);
+        }
+        if (domains.size() > MAX_DOMAINS_PER_UPDATE) {
+            throw new AwsException("LimitExceededException",
+                    "Domains carries at most " + MAX_DOMAINS_PER_UPDATE + " domains per request", 400, DOMAIN_LIST_TYPE);
+        }
+        Map<String, String> requested = new LinkedHashMap<>();
+        for (JsonNode node : domains) {
+            String domain = node.isString() ? JsonNodes.asText(node) : null;
+            if (domain == null || domain.isEmpty() || domain.length() > 255 || !FIREWALL_DOMAIN.matcher(domain).matches()) {
+                throw new AwsException(VALIDATION, "Domains carries \"" + domain
+                        + "\", which is not a domain specification", 400);
+            }
+            requested.putIfAbsent(domainKey(domain), storedForm(domain));
+        }
+        if (!List.of("ADD", "REMOVE", "REPLACE").contains(operation)) {
+            throw new AwsException(VALIDATION, "Operation must be one of ADD, REMOVE, REPLACE", 400);
+        }
+        ObjectNode list = customDomainList(id, region).deepCopy();
+        Map<String, String> stored = new LinkedHashMap<>();
+        for (JsonNode domain : list.path("Domains")) {
+            stored.put(domainKey(JsonNodes.asText(domain)), JsonNodes.asText(domain));
+        }
+        switch (operation) {
+            case "ADD" -> requested.forEach(stored::putIfAbsent);
+            case "REMOVE" -> stored.keySet().removeAll(requested.keySet());
+            default -> {
+                stored.clear();
+                stored.putAll(requested);
+            }
+        }
+        ArrayNode updated = list.putArray("Domains");
+        stored.values().forEach(updated::add);
+        list.put("DomainCount", stored.size());
+        list.put("ModificationTime", Instant.now().toString());
+        domainListStore.put(id, list);
+        ObjectNode result = objectMapper.createObjectNode();
+        result.put("Id", id);
+        result.put("Name", text(list, "Name"));
+        result.put("Status", "UPDATING");
+        return result;
+    }
+
+    /**
+     * One page of a custom list's domains. {@link Pagination} orders a listing by its cursor, so the domains come back
+     * alphabetically, not in the order they were added. The domains of an AWS-managed list are not the caller's to
+     * read, which is {@code AccessDeniedException}; a token the listing did not mint is {@code ValidationException},
+     * the only token error this operation models.
+     */
+    public synchronized ObjectNode listFirewallDomains(JsonNode request, String region) {
+        String id = requireText(request, "FirewallDomainListId", VALIDATION);
+        int pageSize = Pagination.checkPageSize(Pagination.parseMaxResults(request, "MaxResults", VALIDATION),
+                100, 5000, VALIDATION);
+        if (listFirewallDomainLists(region).stream().anyMatch(managed -> managed.id().equals(id))) {
+            throw new AwsException("AccessDeniedException", "You don't have a permission to list the domains inside a "
+                    + "Route 53 Resolver DNS Firewall managed list.", 400);
+        }
+        String nextToken = text(request, "NextToken");
+        if (nextToken != null && nextToken.isEmpty()) {
+            throw foreignDomainToken();
+        }
+        ObjectNode list = customDomainList(id, region);
+        List<String> domains = new ArrayList<>();
+        list.path("Domains").forEach(domain -> domains.add(JsonNodes.asText(domain)));
+        return page(domains, domain -> domain, pageSize,
+                nextToken, "firewall-domains/" + id, "Domains", ArrayNode::add, token -> foreignDomainToken());
+    }
+
+    private static AwsException foreignDomainToken() {
+        return new AwsException(VALIDATION, "The NextToken you provided was not issued by this service "
+                + "for this firewall domain list", 400);
+    }
+
+    /** The stored custom list; AWS words its absence with the RSLVR-02025 text the default {@code require} lacks. */
+    private ObjectNode customDomainList(String id, String region) {
+        return require(domainListStore, id, region, () -> new AwsException("ResourceNotFoundException",
+                "[RSLVR-02025] Can\u2019t find the resource with ID \"" + id + "\".", 400, DOMAIN_LIST_TYPE));
     }
 
     // ---------- DNS Firewall configuration ----------
@@ -1198,8 +1325,13 @@ public class Route53ResolverService {
 
     /** The record {@code id} names in {@code region}; one of another Region is not found, as Resolver is Regional. */
     private ObjectNode require(StorageBackend<String, ObjectNode> store, String id, String type, String region) {
-        return store.get(id).filter(record -> inRegion(record, region))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Unknown " + type + ": " + id, 400));
+        return require(store, id, region,
+                () -> new AwsException("ResourceNotFoundException", "Unknown " + type + ": " + id, 400));
+    }
+
+    private ObjectNode require(StorageBackend<String, ObjectNode> store, String id, String region,
+                               Supplier<AwsException> notFound) {
+        return store.get(id).filter(record -> inRegion(record, region)).orElseThrow(notFound);
     }
 
     /** {@code store}'s records of {@code region}, copied. */
@@ -1298,9 +1430,15 @@ public class Route53ResolverService {
      */
     private <T> ObjectNode page(List<T> items, Function<T, String> cursor, int pageSize, String nextToken,
                                 String namespace, String member, BiConsumer<ArrayNode, T> write) {
-        PaginatedResult<T> paged = Pagination.paginate(items, cursor, pageSize, nextToken, namespace,
+        return page(items, cursor, pageSize, nextToken, namespace, member, write,
                 token -> new AwsException("InvalidNextTokenException", "[RSLVR-00302] Invalid next token: \""
                         + token + "\", invalid version.", 400));
+    }
+
+    private <T> ObjectNode page(List<T> items, Function<T, String> cursor, int pageSize, String nextToken,
+                                String namespace, String member, BiConsumer<ArrayNode, T> write,
+                                Function<String, AwsException> invalidToken) {
+        PaginatedResult<T> paged = Pagination.paginate(items, cursor, pageSize, nextToken, namespace, invalidToken);
         ObjectNode result = objectMapper.createObjectNode();
         ArrayNode page = result.putArray(member);
         for (T item : paged.items()) {

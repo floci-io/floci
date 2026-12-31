@@ -1,0 +1,267 @@
+{
+ "_source": {
+  "pages": [
+   "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/toc-contents.json",
+   "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/toc-contents.json"
+  ],
+  "fetcher": "tools/aws/fetch_guide_permissions.py",
+  "retrieved": "2026-12-31",
+  "note": "Each list of every page of the namespace's user guides whose items are each one action, with the paragraph leading it, ending in a colon, and the page, and the deed and the thing of a paragraph saying what a user doing something must have; each sentence saying a request of an operation changing a setting also authorizes an action on each thing of a kind, with what it names; and each paragraph saying only wildcards are supported, with its page; copied as they stand."
+ },
+ "namespaces": {
+  "rds": {
+   "lists": [
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/CHAP_GettingStartedAurora.AuroraPostgreSQL.ExpressConfig.html",
+     "lead": "Before you can create an Aurora PostgreSQL DB cluster with express configuration, you must at minimum have the following permissions:",
+     "actions": [
+      "ec2:DescribeAvailabilityZones",
+      "iam:CreateServiceLinkedRole",
+      "rds:CreateDBCluster",
+      "rds:CreateDBInstance",
+      "rds:EnableInternetAccessGateway"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/CHAP_GettingStartedAurora.AuroraPostgreSQL.ExpressConfig.html",
+     "lead": "To create the cluster in a VPC, you also need the following permission:",
+     "actions": [
+      "rds:EnableVpcNetworking"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/CHAP_GettingStartedAurora.AuroraPostgreSQL.ExpressConfig.html",
+     "lead": "To move a DB cluster into a VPC, you need permission for the following actions on the DB cluster:",
+     "actions": [
+      "rds:ModifyDBCluster",
+      "rds:EnableVpcNetworking",
+      "rds:DisableInternetAccessGateway"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Overview.Encryption.Keys.html",
+     "lead": "To create an Aurora resource using a customer managed key, a user must have permissions to call the following operations on the customer managed key:",
+     "actions": [
+      "kms:CreateGrant",
+      "kms:DescribeKey"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_PostgreSQL.S3Import.AccessPermission.html",
+     "lead": "Include in the policy the following required actions to allow the transfer of files from an Amazon S3 bucket to Aurora PostgreSQL:",
+     "actions": [
+      "s3:GetObject",
+      "s3:ListBucket"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_VPC.WorkingWithRDSInstanceinaVPC.html",
+     "lead": "To move a DB cluster out of a VPC, you need permission for the following actions on the DB cluster:",
+     "actions": [
+      "rds:ModifyDBCluster",
+      "rds:DisableVpcNetworking",
+      "rds:EnableInternetAccessGateway"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/blue-green-deployments-authorizing-access.html",
+     "lead": "The user who creates a blue/green deployment must have permissions to perform the following RDS operations:",
+     "deed": "creates",
+     "thing": "blue/green deployment",
+     "actions": [
+      "rds:CreateBlueGreenDeployment",
+      "rds:AddTagsToResource",
+      "rds:CreateDBCluster",
+      "rds:CreateDBInstance",
+      "rds:CreateDBClusterEndpoint"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/blue-green-deployments-authorizing-access.html",
+     "lead": "The user who switches over a blue/green deployment must have permissions to perform the following RDS operations:",
+     "deed": "switches over",
+     "thing": "blue/green deployment",
+     "actions": [
+      "rds:SwitchoverBlueGreenDeployment",
+      "rds:ModifyDBCluster",
+      "rds:PromoteReadReplicaDBCluster"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/blue-green-deployments-authorizing-access.html",
+     "lead": "The user who deletes a blue/green deployment must have permissions to perform the following RDS operations:",
+     "deed": "deletes",
+     "thing": "blue/green deployment",
+     "actions": [
+      "rds:DeleteBlueGreenDeployment",
+      "rds:DeleteDBCluster",
+      "rds:DeleteDBInstance",
+      "rds:DeleteDBClusterEndpoint"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/blue-green-deployments-authorizing-access.html",
+     "lead": "The user who creates a blue/green deployment must have permissions to perform the following RDS operations:",
+     "deed": "creates",
+     "thing": "blue/green deployment",
+     "actions": [
+      "rds:CreateGlobalCluster"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/blue-green-deployments-authorizing-access.html",
+     "lead": "The user who switches over a blue/green deployment must have permissions to perform the following RDS operations:",
+     "deed": "switches over",
+     "thing": "blue/green deployment",
+     "actions": [
+      "rds:ModifyGlobalCluster",
+      "rds:PromoteReadReplicaDBCluster"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/blue-green-deployments-authorizing-access.html",
+     "lead": "The user who deletes a blue/green deployment must have permissions to perform the following RDS operations:",
+     "deed": "deletes",
+     "thing": "blue/green deployment",
+     "actions": [
+      "rds:DeleteGlobalCluster"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/postgresql-s3-export-access-bucket.html",
+     "lead": "Include in the policy the following required actions to allow the transfer of files from your PostgreSQL DB cluster to an Amazon S3 bucket:",
+     "actions": [
+      "s3:PutObject",
+      "s3:AbortMultipartUpload"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/rds-secrets-manager.html",
+     "lead": "For create, modify, or restore operations, the user who specifies that Aurora manages the master user password in Secrets Manager must have permissions to perform the following operations:",
+     "actions": [
+      "kms:DescribeKey",
+      "secretsmanager:CreateSecret",
+      "secretsmanager:TagResource"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/rds-secrets-manager.html",
+     "lead": "For create, modify, or restore operations, the user who specifies the customer managed key to encrypt the secret in Secrets Manager must have permissions to perform the following operations:",
+     "actions": [
+      "kms:Decrypt",
+      "kms:GenerateDataKey",
+      "kms:CreateGrant"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/rds-secrets-manager.html",
+     "lead": "For modify operations, the user who rotates the master user password in Secrets Manager must have permissions to perform the following operation:",
+     "actions": [
+      "secretsmanager:RotateSecret"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.Encryption.Keys.html",
+     "lead": "To create an RDS resource using a customer managed key, a user must have permissions to call the following operations on the customer managed key:",
+     "actions": [
+      "kms:CreateGrant",
+      "kms:DescribeKey"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PostgreSQL.S3Import.AccessPermission.html",
+     "lead": "Include in the policy the following required actions to allow the transfer of files from an Amazon S3 bucket to Amazon RDS:",
+     "actions": [
+      "s3:GetObject",
+      "s3:ListBucket"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/blue-green-deployments-authorizing-access.html",
+     "lead": "The user who creates a blue/green deployment must have permissions to perform the following RDS operations:",
+     "deed": "creates",
+     "thing": "blue/green deployment",
+     "actions": [
+      "rds:CreateBlueGreenDeployment",
+      "rds:AddTagsToResource",
+      "rds:CreateDBInstanceReadReplica"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/blue-green-deployments-authorizing-access.html",
+     "lead": "The user who switches over a blue/green deployment must have permissions to perform the following RDS operations:",
+     "deed": "switches over",
+     "thing": "blue/green deployment",
+     "actions": [
+      "rds:SwitchoverBlueGreenDeployment",
+      "rds:ModifyDBInstance",
+      "rds:PromoteReadReplica"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/blue-green-deployments-authorizing-access.html",
+     "lead": "The user who deletes a blue/green deployment must have permissions to perform the following RDS operation:",
+     "deed": "deletes",
+     "thing": "blue/green deployment",
+     "actions": [
+      "rds:DeleteBlueGreenDeployment",
+      "rds:DeleteDBInstance"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/postgresql-s3-export-access-bucket.html",
+     "lead": "Include in the policy the following required actions to allow the transfer of files from your PostgreSQL DB instance to an Amazon S3 bucket:",
+     "actions": [
+      "s3:PutObject",
+      "s3:AbortMultipartUpload"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html",
+     "lead": "For create, modify, or restore operations, the user who specifies that Amazon RDS manages the master user password in Secrets Manager must have permissions to perform the following operations:",
+     "actions": [
+      "kms:DescribeKey",
+      "secretsmanager:CreateSecret",
+      "secretsmanager:TagResource"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html",
+     "lead": "For create, modify, or restore operations, the user who specifies the customer managed key to encrypt the secret in Secrets Manager must have permissions to perform the following operations:",
+     "actions": [
+      "kms:Decrypt",
+      "kms:GenerateDataKey",
+      "kms:CreateGrant"
+     ]
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html",
+     "lead": "For modify operations, the user who rotates the master user password in Secrets Manager must have permissions to perform the following operation:",
+     "actions": [
+      "secretsmanager:RotateSecret"
+     ]
+    }
+   ],
+   "sentences": [
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-iam.html",
+     "sentence": "A ModifyDBClusterGroup call that changes the engine version also authorizes rds:ModifyDBCluster on each member cluster.",
+     "operation": "ModifyDBClusterGroup",
+     "setting": "engine version",
+     "action": "rds:ModifyDBCluster",
+     "each": "member cluster"
+    }
+   ],
+   "wildcards": [
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/blue-green-deployments-authorizing-access.html",
+     "paragraph": "Aurora provisions and modifies resources in the staging environment on your behalf. These resources include DB instances that use an internally defined naming convention. Therefore, attached IAM policies can't contain partial resource name patterns such as my-db-prefix-*. Only wildcards (*) are supported. In general, we recommend using resource tags and other supported attributes to control access to these resources, rather than wildcards. For more information, see Actions, resources, and condition keys for Amazon RDS."
+    },
+    {
+     "page": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/blue-green-deployments-authorizing-access.html",
+     "paragraph": "Amazon RDS provisions and modifies resources in the staging environment on your behalf. These resources include DB instances that use an internally defined naming convention. Therefore, attached IAM policies can't contain partial resource name patterns such as my-db-prefix-*. Only wildcards (*) are supported. In general, we recommend using resource tags and other supported attributes to control access to these resources, rather than wildcards. For more information, see Actions, resources, and condition keys for Amazon RDS."
+    }
+   ]
+  }
+ }
+}

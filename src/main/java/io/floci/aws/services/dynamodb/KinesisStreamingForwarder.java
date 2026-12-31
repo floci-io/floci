@@ -458,7 +458,7 @@ public class KinesisStreamingForwarder {
         if (oldImage != null) {
             dynamodb.set("OldImage", oldImage);
         }
-        dynamodb.put("SizeBytes", 0);
+        dynamodb.put("SizeBytes", DynamoDbItemSize.streamRecordSize(keys, newImage, oldImage));
         dynamodb.put("ApproximateCreationDateTimePrecision", precision);
         payload.set("dynamodb", dynamodb);
 

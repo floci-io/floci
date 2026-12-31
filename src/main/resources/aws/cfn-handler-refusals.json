@@ -16,7 +16,7 @@
     ],
     "operations": "ops/<operation>.rs, for each operation of the Smithy model",
     "fetcher": "tools/aws/fetch_cfn_handler_refusals.py",
-    "retrieved": "2026-12-30",
+    "retrieved": "2026-12-31",
     "note": "How CloudFormation reports a resource whose handler's call was refused, as AWS's emulator words it: the role session the calls are made under, the status and code it reports a refused call with, by signing name the name and shape of the SDK's diagnostic (with the services sharing a signing name and the providers wording another name or shape), each shape's wording, the request ids, the attempt count, the class of a refusal's code, the envelope the quoted message is reported in, the wrapping of a refused tagging call, and the refusal of an operation naming a role CloudFormation cannot assume (with, by operation, the member naming it), and the roles a resource passes its service, which a stack carried out as its caller needs `passRole.action` on. `ownWords` gives the types whose refusal is reported as it reads, with no envelope, each with the codes its provider still answers in the envelope. `observed` is what AWS's evaluation suite records AWS reporting a refused call with, by the SDK's name of the service: its status, the shape of the diagnostic and how the reason writes the action (`upper` its namespace in upper case, `lower` all in lower case, `named` as named), with the checks recording it. Placeholders are in braces.",
     "suite": "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral",
     "commit": "8105249defdbe2bc58a38aabfe5ac240df3eb4e3"
@@ -114,6 +114,10 @@
     },
     "applicationinsights": {
       "name": "ApplicationInsights",
+      "shape": "Attempts"
+    },
+    "appstream": {
+      "name": "AppStream",
       "shape": "Attempts"
     },
     "appsync": {
@@ -354,6 +358,10 @@
     },
     "rbin": {
       "name": "Rbin",
+      "shape": "Attempts"
+    },
+    "resource-explorer-2": {
+      "name": "ResourceExplorer2",
       "shape": "Attempts"
     },
     "route53": {
@@ -1225,6 +1233,11 @@
       "shape": "Attempts"
     },
     {
+      "signingName": "monitoring",
+      "operation": "PutDashboard",
+      "shape": "Envelope"
+    },
+    {
       "signingName": "bedrock-agentcore",
       "operation": "PutResourcePolicy",
       "shape": "Operation"
@@ -1654,6 +1667,11 @@
     {
       "signingName": "monitoring",
       "operation": "PutMetricAlarm",
+      "name": "CloudWatch"
+    },
+    {
+      "signingName": "monitoring",
+      "operation": "PutDashboard",
       "name": "CloudWatch"
     }
   ],

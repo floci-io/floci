@@ -1727,6 +1727,16 @@ class NativeDynamoDbJsonHandlerTest {
             {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","TableClassOverride":"STANDARD"}},{"Update":{"RegionName":"us-west-2","TableClassOverride":"STANDARD"}}]} | ResourceNotFoundException | Requested resource not found: Table: Missing not found
             {"ReplicaUpdates":[{"Create":{"RegionName":"us-west-2"}}],"MultiRegionConsistency":"STRONG","GlobalTableWitnessUpdates":[{}]} | ValidationException | Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.
             {"ReplicaUpdates":[{"Create":{"RegionName":"us-west-2"}}],"MultiRegionConsistency":"STRONG","GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-east-2"}}]} | ValidationException | Only Witness Create actions are supported when MultiRegionConsistency parameter is provided.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-2"}}],"GlobalTableWitnessUpdates":[],"MultiRegionConsistency":"STRONG"} | ValidationException | 1 validation error detected: Value '[]' at 'globalTableWitnessUpdates' failed to satisfy constraint: Member must have length greater than or equal to 1
+            {"GlobalTableWitnessUpdates":[]} | ValidationException | 1 validation error detected: Value '[]' at 'globalTableWitnessUpdates' failed to satisfy constraint: Member must have length greater than or equal to 1
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-2"}}],"GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-west-2"},"Delete":{"RegionName":"us-west-2"}}],"MultiRegionConsistency":"STRONG"} | ValidationException | Update table operation with more than one type of witness actions not allowed.
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}],"GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-west-2"},"Delete":{"RegionName":"us-west-2"}}],"MultiRegionConsistency":"STRONG"} | ValidationException | Update table operation with more than one type of witness actions not allowed.
+            {"ReplicaUpdates":[{"Delete":{"RegionName":"us-east-2"}}],"GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-west-2"},"Delete":{"RegionName":"us-west-2"}}],"MultiRegionConsistency":"STRONG"} | ValidationException | Update table operation with more than one type of witness actions not allowed.
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}},{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}],"MultiRegionConsistency":"STRONG"} | ValidationException | Cannot add, delete, or update duplicate regions through ReplicaUpdates.
+            {"ReplicaUpdates":[{"Delete":{"RegionName":"us-east-2"}},{"Delete":{"RegionName":"us-east-2"}}],"MultiRegionConsistency":"EVENTUAL"} | ValidationException | Cannot add, delete, or update duplicate regions through ReplicaUpdates.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-2"}},{"Create":{"RegionName":"us-east-2"}}],"GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}}],"MultiRegionConsistency":"STRONG"} | ValidationException | Cannot add, delete, or update duplicate regions through ReplicaUpdates.
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"us-east-1","DisassociationMode":"WAIT_FOR_REPLICATION"}}],"GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}}],"MultiRegionConsistency":"STRONG"} | ValidationException | There are no actions specified in the Replica Update Action of the request.
+            {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-2","TableClassOverride":"STANDARD"}}],"GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}}],"MultiRegionConsistency":"STRONG"} | ValidationException | Only Replica Create actions are supported when MultiRegionConsistency parameter is provided.
             {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","TableClassOverride":"X"}}],"TableClass":"X"} | ValidationException | Invalid table-class-override parameter provided. Please try again with a valid table-class-override value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
             {"ReplicaUpdates":[{"Create":{"RegionName":"us-west-2","TableClassOverride":"X"}},{"Create":{}}]} | ValidationException | OMP
             {"ReplicaUpdates":[{"Create":{}}],"TableClass":"X"} | ValidationException | OMP
@@ -1930,9 +1940,31 @@ class NativeDynamoDbJsonHandlerTest {
         assertStrongConsistencyRefused("TimeToLive");
     }
 
-    private void assertStrongConsistencyRefused(String feature) throws Exception {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            UpdateTimeToLive   | TimeToLive   | {"TableName":"Tbl","TimeToLiveSpecification":{"AttributeName":"ttl","Enabled":true}}
+            TransactWriteItems | transactions | {"TransactItems":[{"Put":{"TableName":"Other","Item":{"pk":{"S":"a"}}}},{"Put":{"TableName":"Tbl","Item":{"pk":{"S":"a"}}}}]}
+            TransactWriteItems | transactions | {"TransactItems":[{"ConditionCheck":{"TableName":"Tbl","Key":{"pk":{"S":"a"}},"ConditionExpression":"attribute_not_exists(pk)"}}]}
+            TransactGetItems   | transactions | {"TransactItems":[{"Get":{"TableName":"Tbl","Key":{"pk":{"S":"a"}}}}]}
+            ExecuteTransaction | transactions | {"TransactStatements":[{"Statement":"INSERT INTO \\"Tbl\\" VALUE {'pk':'a'}"}]}
+            ExecuteTransaction | transactions | {"TransactStatements":[{"Statement":"SELECT * FROM \\"Tbl\\" WHERE pk='a'"}]}
+            """)
+    void stronglyConsistentTableRefusesTimeToLiveAndTransactions(String action, String feature, String request)
+            throws Exception {
+        createOnDemandTable("Tbl");
+        createOnDemandTable("Other");
+        updateTable(STRONG_WITH_WITNESS);
+
+        assertUnsupportedWithStrongConsistency(feature, action, request);
+    }
+
+    private void assertUnsupportedWithStrongConsistency(String feature, String action, String request) {
         assertEquals("Unsupported " + feature + " for global tables with MultiRegionConsistency set to STRONG.",
-                expectValidationException("UpdateTable", json(STRONG_WITH_WITNESS)).getMessage());
+                expectValidationException(action, json(request)).getMessage());
+    }
+
+    private void assertStrongConsistencyRefused(String feature) throws Exception {
+        assertUnsupportedWithStrongConsistency(feature, "UpdateTable", STRONG_WITH_WITNESS);
         assertFalse(describedTable("Tbl").has("Replicas"));
     }
 

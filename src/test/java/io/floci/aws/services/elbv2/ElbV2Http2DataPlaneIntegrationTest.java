@@ -58,6 +58,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.VertxFutures.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -505,10 +506,6 @@ class ElbV2Http2DataPlaneIntegrationTest {
     /** {@code text} as a gRPC message: not compressed, its length, and its bytes. */
     private static Buffer message(String text) {
         return Buffer.buffer().appendByte((byte) 0).appendInt(text.length()).appendString(text);
-    }
-
-    private static <T> T await(Future<T> future) throws Exception {
-        return future.toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
     }
 
     private record Reply(int status, HttpVersion version, MultiMap headers, MultiMap trailers, Buffer body) {

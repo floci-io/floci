@@ -264,7 +264,8 @@ public class DynamoDbService implements AccountPurgeable {
                 config.services().dynamodb().gsiBackfillMs(),
                 WindowTimer.DELAYED),
              config.services().dynamodb().ttlChangeIntervalMs(),
-             engine(config), persistentPointInTimeStore(storageFactory));
+             engine(config), persistentPointInTimeStore(storageFactory),
+             pointInTimeHistoryBytes(config.services().dynamodb().pointInTimeHistoryMb()));
         this.transactionConflicts = DynamoDbTransactionConflicts.of(
                 config.services().dynamodb().transactionConflictsEnabled());
         this.unknownRegionsAllowed = config.partitions().allowUnknownRegions();
@@ -285,6 +286,14 @@ public class DynamoDbService implements AccountPurgeable {
 
     private static DynamoDbNativeEngine engine(EmulatorConfig config) {
         return DynamoDbNativeEngine.valueOf(config.services().dynamodb().nativeEngine().name());
+    }
+
+    static long pointInTimeHistoryBytes(int mb) {
+        if (mb < 1) {
+            throw new IllegalArgumentException("floci.services.dynamodb.point-in-time-history-mb "
+                    + "(FLOCI_SERVICES_DYNAMODB_POINT_IN_TIME_HISTORY_MB) must be at least 1, got: " + mb);
+        }
+        return mb * 1024L * 1024;
     }
 
     /**
@@ -339,7 +348,8 @@ public class DynamoDbService implements AccountPurgeable {
                     DynamoDbStreamService streamService) {
         this(tableStore, itemStore, null, null, new InMemoryStorage<>(), new InMemoryStorage<>(), regionResolver,
              streamService, null, null, null, 0, 0, 0, Clock.systemUTC(),
-             command -> Thread.ofVirtual().start(command), TableStateWindows.NONE, 0, engine, false);
+             command -> Thread.ofVirtual().start(command), TableStateWindows.NONE, 0, engine, false,
+             DynamoDbPointInTimeRecovery.DEFAULT_MAX_HISTORY_BYTES);
     }
 
     DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
@@ -462,7 +472,8 @@ public class DynamoDbService implements AccountPurgeable {
         this(tableStore, itemStore, exportStore, importStore, backupStore, pointInTimeStore, regionResolver,
              streamService, kinesisForwarder, s3Service, objectMapper, vectorIndexAllocationSeconds,
              vectorIndexBackfillSeconds, latestRestorableLagSeconds, clock, exportExecutor, tableStateWindows,
-             ttlChangeIntervalMs, DynamoDbNativeEngine.DEFAULT, false);
+             ttlChangeIntervalMs, DynamoDbNativeEngine.DEFAULT, false,
+             DynamoDbPointInTimeRecovery.DEFAULT_MAX_HISTORY_BYTES);
     }
 
     DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
@@ -484,7 +495,8 @@ public class DynamoDbService implements AccountPurgeable {
                     TableStateWindows tableStateWindows,
                     long ttlChangeIntervalMs,
                     DynamoDbNativeEngine engine,
-                    boolean persistentPointInTimeStore) {
+                    boolean persistentPointInTimeStore,
+                    long maxPointInTimeHistoryBytes) {
         this.engine = engine;
         this.tableStateWindows = tableStateWindows;
         this.ttlChangeIntervalMs = ttlChangeIntervalMs;
@@ -494,7 +506,8 @@ public class DynamoDbService implements AccountPurgeable {
         this.importStore = importStore;
         this.backupStore = backupStore;
         this.pointInTimeRecovery = new DynamoDbPointInTimeRecovery(pointInTimeStore, regionResolver.getAccountId(),
-                Duration.ofSeconds(latestRestorableLagSeconds), persistentPointInTimeStore, clock);
+                Duration.ofSeconds(latestRestorableLagSeconds), maxPointInTimeHistoryBytes, persistentPointInTimeStore,
+                clock);
         this.clock = clock;
         this.keyUsage = new DynamoDbKeyUsage(clock);
         this.exportExecutor = exportExecutor;
@@ -521,6 +534,16 @@ public class DynamoDbService implements AccountPurgeable {
     /** For tests: the number of pending windows. */
     int pendingWindowCount() {
         return pendingWindows.size();
+    }
+
+    /** Before a reset wipes the storage. */
+    public void suspendPointInTimePacking() {
+        pointInTimeRecovery.suspendPacking();
+    }
+
+    /** After a reset, failed or not. */
+    public void resumePointInTimePacking() {
+        pointInTimeRecovery.resumePacking();
     }
 
     /** Emulator reset: drops the in-process item cache and idempotency tokens, and stream state. */
@@ -2630,6 +2653,7 @@ public class DynamoDbService implements AccountPurgeable {
     private record AppliedTransactWrite(TransactWriteResult result, List<TransactCost> replayCosts) {}
 
     private AppliedTransactWrite applyTransactWrite(List<JsonNode> transactItems, String region) {
+        requireTransactionsSupported(transactItems, region);
         requireKnownTransactIndexKeyTypes(transactItems, region);
         // Acquire every participant's item lock in a deterministic (storageKey, itemKey)
         // order before evaluating conditions or applying writes. Total-ordered acquisition
@@ -2751,7 +2775,7 @@ public class DynamoDbService implements AccountPurgeable {
                 JsonNode value = stagedTable.get(participant.itemKey());
                 JsonNode before = live.get(participant.itemKey());
                 if (value != null || before != null) {
-                    tableStore.get(participant.storageKey()).ifPresent(participantTable -> pointInTimeRecovery.recordItem(
+                    tableStore.get(participant.storageKey()).ifPresent(participantTable -> pointInTimeRecovery.record(
                             regionResolver.getAccountId(), participant.storageKey(), participantTable,
                             participant.itemKey(), before));
                 }
@@ -2767,6 +2791,11 @@ public class DynamoDbService implements AccountPurgeable {
                         .add(participant.itemKey());
             }
             persistItems(affectedStorageKeys, participantKeys);
+            // Once per item, as each can fill a block.
+            for (TransactParticipant participant : written) {
+                tableStore.get(participant.storageKey()).ifPresent(table -> pointInTimeRecovery.pack(
+                        regionResolver.getAccountId(), participant.storageKey(), table));
+            }
             for (Runnable streamEvent : pendingStreamEvents) {
                 streamEvent.run();
             }
@@ -2956,30 +2985,24 @@ public class DynamoDbService implements AccountPurgeable {
             Comparator.comparing(TransactParticipant::storageKey)
                     .thenComparing(TransactParticipant::itemKey);
 
-    private TransactParticipant resolveParticipant(JsonNode transactItem, String region) {
-        JsonNode target;
-        boolean isPut = false;
-        if (transactItem.has("Put")) {
-            target = transactItem.get("Put");
-            isPut = true;
-        } else if (transactItem.has("Delete")) {
-            target = transactItem.get("Delete");
-        } else if (transactItem.has("Update")) {
-            target = transactItem.get("Update");
-        } else if (transactItem.has("ConditionCheck")) {
-            target = transactItem.get("ConditionCheck");
-        } else if (transactItem.has("Get")) {
-            target = transactItem.get("Get");
-        } else {
-            return null;
+    private void requireTransactionsSupported(List<JsonNode> transactItems, String region) {
+        for (JsonNode transactItem : transactItems) {
+            JsonNode target = transactTarget(transactItem);
+            if (target != null && findTableForItemCall(JsonNodes.asText(target.path("TableName")), region)
+                    .filter(TableDefinition::isStronglyConsistent).isPresent()) {
+                throw DynamoDbUpdateTableChecks.unsupportedWithStrongConsistency("transactions");
+            }
         }
+    }
 
-        String tableName = canonicalTableName(region, JsonNodes.asText(target.path("TableName")));
-        JsonNode keyOrItem = isPut ? target.get("Item") : target.get("Key");
+    private TransactParticipant resolveParticipant(JsonNode transactItem, String region) {
+        JsonNode target = transactTarget(transactItem);
+        JsonNode keyOrItem = target == null ? null : target.get(transactItem.has("Put") ? "Item" : "Key");
         if (keyOrItem == null) {
             return null;
         }
 
+        String tableName = canonicalTableName(region, JsonNodes.asText(target.path("TableName")));
         String storageKey = regionKey(region, tableName);
         TableDefinition table = requireActiveTable(storageKey);
         String itemKey = buildItemKey(table, keyOrItem);
@@ -3029,7 +3052,8 @@ public class DynamoDbService implements AccountPurgeable {
         return transactItem.has("Put") ? transactItem.get("Put")
                 : transactItem.has("Update") ? transactItem.get("Update")
                 : transactItem.has("Delete") ? transactItem.get("Delete")
-                : transactItem.get("ConditionCheck");
+                : transactItem.has("ConditionCheck") ? transactItem.get("ConditionCheck")
+                : transactItem.get("Get");
     }
 
     private void validateTransactMember(JsonNode transactItem, String region) {
@@ -3249,6 +3273,7 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     public TransactGetResult transactGetItems(List<JsonNode> transactItems, String region) {
+        requireTransactionsSupported(transactItems, region);
         TreeMap<TransactParticipant, DynamoDbTransactionConflicts.Item> toAcquire = new TreeMap<>(PARTICIPANT_ORDER);
         for (JsonNode transactItem : transactItems) {
             try {
@@ -3442,6 +3467,7 @@ public class DynamoDbService implements AccountPurgeable {
                 throughput.setPendingReadCapacityUnits(0L);
                 throughput.setPendingWriteCapacityUnits(0L);
             }
+            DynamoDbReplicaSettings.forgetReadLimits(table);
             // A billing switch shows its capacity at once. Only its warm throughput waits for the window.
             takePendingCapacity(throughput);
         }
@@ -3454,7 +3480,7 @@ public class DynamoDbService implements AccountPurgeable {
 
         for (String indexName : gsiDeletes) {
             table.getGlobalSecondaryIndexes().removeIf(g -> indexName.equals(g.getIndexName()));
-            table.getReplicaIndexReadCapacity().keySet().removeIf(key -> key.endsWith("/" + indexName));
+            DynamoDbReplicaSettings.forgetIndex(table, indexName);
             pendingWindows.remove(indexWindowKey(storageKey, indexName));
             keyUsage.forgetIndex(table, indexName);
         }
@@ -3770,9 +3796,7 @@ public class DynamoDbService implements AccountPurgeable {
         table.setReplicaRegions(replicas);
         if (removeRegions != null) {
             for (String removed : removeRegions) {
-                table.getReplicaReadCapacity().remove(removed);
-                table.getReplicaTableClasses().remove(removed);
-                table.getReplicaIndexReadCapacity().keySet().removeIf(key -> key.startsWith(removed + "/"));
+                DynamoDbReplicaSettings.forgetReplica(table, removed);
             }
         }
         // Adding a replica turns the table into a global table, whose home region is the one the
@@ -3855,9 +3879,7 @@ public class DynamoDbService implements AccountPurgeable {
         table.setGlobalTableHomeRegion(null);
         table.setDisassociationProtectionEnabled(true);
         table.setReplicaRegions(new ArrayList<>());
-        table.getReplicaReadCapacity().clear();
-        table.getReplicaIndexReadCapacity().clear();
-        table.getReplicaTableClasses().clear();
+        DynamoDbReplicaSettings.forgetAll(table);
         table.setStronglyConsistent(false);
         table.setWitnessRegion(null);
     }
@@ -4056,6 +4078,9 @@ public class DynamoDbService implements AccountPurgeable {
             boolean ttlOn = table.isTtlActive();
             if (!ttlOn && !enabled) {
                 throw new AwsException("ValidationException", "TimeToLive is already disabled", 400);
+            }
+            if (table.isStronglyConsistent()) {
+                throw DynamoDbUpdateTableChecks.unsupportedWithStrongConsistency("TimeToLive");
             }
             if (ttlOn && !table.getTtlAttributeName().equals(ttlAttributeName)) {
                 throw new AwsException("ValidationException",

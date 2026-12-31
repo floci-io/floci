@@ -56,8 +56,16 @@ class SamTransformProcessor {
     private static final Pattern REST_API_PARAMETER = Pattern.compile("\\{[a-zA-Z0-9._-]+\\+?}");
     private static final Pattern HTTP_API_PARAMETER = Pattern.compile("\\{([a-zA-Z0-9._-]+|proxy\\+)}");
 
+    private static final List<String> HTTP_API_CORS_PROPERTIES = List.of("AllowOrigins", "AllowMethods",
+            "AllowHeaders", "ExposeHeaders", "MaxAge", "AllowCredentials");
+
     /** What SAM accepts as a logical id. */
     private static final Pattern ALPHANUMERIC = Pattern.compile("[A-Za-z0-9]+");
+    /** The stage of an HTTP API that names none, served at the root of its URL. */
+    private static final String DEFAULT_HTTP_STAGE = "$default";
+    /** The properties a {@code ScheduleV2} event passes to its schedule as they are. */
+    private static final List<String> SCHEDULE_PROPERTIES = List.of("Description", "ScheduleExpression",
+            "ScheduleExpressionTimezone", "StartDate", "EndDate", "GroupName", "KmsKeyArn");
 
     private final ObjectMapper objectMapper;
 
@@ -119,11 +127,9 @@ class SamTransformProcessor {
         // VersionDescription are two of them: one value there would name, or describe, every
         // function's version.
         for (String property : List.of("AutoPublishCodeSha256", "VersionDescription")) {
-            if (globals.path("Function").has(property)) {
-                throw new AwsException("ValidationError", "'Globals' section is invalid. '" + property
-                        + "' is not a supported property of 'Function'.", 400);
-            }
+            refuseGlobal(globals, "Function", property);
         }
+        refuseGlobal(globals, "HttpApi", "StageName");
 
         JsonNode resources = expanded.path("Resources");
         if (!resources.isObject()) {
@@ -188,8 +194,9 @@ class SamTransformProcessor {
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::HttpApi" -> {
-                    expandServerlessHttpApi(logicalId, mergeGlobals(globals, "HttpApi", properties),
-                            httpApiRoutes, expandedResources);
+                    String stageId = expandServerlessHttpApi(logicalId, mergeGlobals(globals, "HttpApi", properties),
+                            httpApiRoutes, expandedResources, apiStageDependencies, expanded, parameterValues);
+                    generatedReferences.put(logicalId + ".Stage", stageId);
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
                 case "AWS::Serverless::StateMachine" ->
@@ -220,6 +227,13 @@ class SamTransformProcessor {
         }
         rewriteGeneratedReferences(expanded, generatedReferences);
         return expanded;
+    }
+
+    private static void refuseGlobal(JsonNode globals, String section, String property) {
+        if (globals.path(section).has(property)) {
+            throw new AwsException("ValidationError", "'Globals' section is invalid. '" + property
+                    + "' is not a supported property of '" + section + "'.", 400);
+        }
     }
 
     private void rewriteGeneratedReferences(JsonNode node, Map<String, String> generatedReferences) {
@@ -364,7 +378,7 @@ class SamTransformProcessor {
             return null;
         }
         if (targets.size() > 1) {
-            throw new AwsException("ValidationError", "Ambiguous SAM REST API stage dependency '" + id + "'.", 400);
+            throw new AwsException("ValidationError", "Ambiguous SAM API stage dependency '" + id + "'.", 400);
         }
         return targets.getFirst();
     }
@@ -504,8 +518,10 @@ class SamTransformProcessor {
         return routes;
     }
 
-    private void expandServerlessHttpApi(String logicalId, JsonNode properties,
-                                         List<HttpApiRoute> allRoutes, ObjectNode resources) {
+    /** Returns the logical ID of the stage it generates. */
+    private String expandServerlessHttpApi(String logicalId, JsonNode properties, List<HttpApiRoute> allRoutes,
+                                           ObjectNode resources, Map<String, List<String>> stageDependencies,
+                                           JsonNode template, Map<String, String> parameterValues) {
         resources.remove(logicalId);
 
         ObjectNode apiDef = objectMapper.createObjectNode();
@@ -522,6 +538,7 @@ class SamTransformProcessor {
         // real AWS, us-east-1, create-change-set, it still expands to a bare
         // AWS::ApiGatewayV2::Api and its default stage, carrying no Body and no BodyS3Location.
         applyDefinitionSource(logicalId, properties, apiProps);
+        applyHttpApiCors(logicalId, properties.path("CorsConfiguration"), apiProps, template, parameterValues);
         apiDef.set("Properties", apiProps);
         resources.set(logicalId, apiDef);
 
@@ -550,7 +567,13 @@ class SamTransformProcessor {
         stageDef.put("Type", "AWS::ApiGatewayV2::Stage");
         ObjectNode stageProps = objectMapper.createObjectNode();
         stageProps.set("ApiId", ref(logicalId));
-        stageProps.put("StageName", "$default");
+        JsonNode declaredStageName = properties.path("StageName");
+        // SAM takes an empty name for an absent one.
+        boolean namesStage = !declaredStageName.isMissingNode() && !declaredStageName.isNull()
+                && !(declaredStageName.isString() && declaredStageName.asString().isEmpty());
+        JsonNode stageName = namesStage ? declaredStageName : StringNode.valueOf(DEFAULT_HTTP_STAGE);
+        stageProps.set("StageName", stageName.deepCopy());
+        addStageDependency(logicalId, stageName, stageLogicalId, stageDependencies);
         stageProps.put("AutoDeploy", true);
         stageDef.set("Properties", stageProps);
         resources.set(stageLogicalId, stageDef);
@@ -567,6 +590,104 @@ class SamTransformProcessor {
                 continue;
             }
             expandHttpApiRoute(logicalId, route, defaultAuthorizerLogicalId, resources);
+        }
+        return stageLogicalId;
+    }
+
+    /**
+     * Sets the CORS configuration SAM gives an HTTP API, with SAM's own refusals. SAM writes it into the OpenAPI
+     * document as {@code x-amazon-apigateway-cors}, over what the document declares there. Floci sets the API's
+     * {@code CorsConfiguration}, which its provisioner reads. A property is checked with its parameters resolved,
+     * as SAM does, but emitted as written, so a reference to a list parameter stays a list.
+     */
+    private void applyHttpApiCors(String logicalId, JsonNode cors, ObjectNode apiProps, JsonNode template,
+                                  Map<String, String> parameterValues) {
+        if (isPropertyPresent(cors) && !cors.isBoolean() && !cors.isObject()) {
+            throw invalidResource(logicalId, "Type of property 'CorsConfiguration' is invalid.");
+        }
+        JsonNode resolved = resolveParameterRefs(cors, template, parameterValues);
+        if (!isTruthy(resolved)) {
+            return;
+        }
+        if (apiProps.has("BodyS3Location")) {
+            throw invalidResource(logicalId,
+                    "Cors works only with inline OpenApi specified in 'DefinitionBody' property.");
+        }
+        ArrayNode anyOrigin = objectMapper.createArrayNode().add("*");
+        JsonNode given = cors;
+        if (resolved.isBoolean()) {
+            given = objectMapper.createObjectNode().set("AllowOrigins", anyOrigin);
+            resolved = given;
+        } else if (!resolved.isObject()) {
+            throw invalidResource(logicalId, "Invalid value for 'Cors' property.");
+        }
+        boolean intrinsic = isIntrinsicObject(resolved);
+        if (!intrinsic) {
+            for (String key : resolved.propertyNames()) {
+                if (!HTTP_API_CORS_PROPERTIES.contains(key)) {
+                    throw invalidResource(logicalId, "Invalid key '" + key + "' for 'Cors' property.");
+                }
+            }
+        }
+        JsonNode body = apiProps.path("Body");
+        // SAM generates a definition in place of an empty one.
+        if (isTruthy(body) && !(body.path("paths").isObject()
+                && SamRestApiAuth.isOpenApi3Version(body.path("openapi")))) {
+            throw invalidResource(logicalId, "Unable to add Cors configuration because 'DefinitionBody' does not "
+                    + "contain a valid OpenApi definition.");
+        }
+        if (intrinsic) {
+            apiProps.set("CorsConfiguration", given.deepCopy());
+            return;
+        }
+        if (isTrue(resolved.path("AllowCredentials")) && anyOrigin.equals(resolved.path("AllowOrigins"))) {
+            throw invalidResource(logicalId, "Unable to add Cors configuration because 'AllowCredentials' can not be "
+                    + "true when 'AllowOrigin' is \"'*'\" or not set.");
+        }
+
+        JsonNode declared = body.path("x-amazon-apigateway-cors");
+        ObjectNode merged = objectMapper.createObjectNode();
+        for (String property : HTTP_API_CORS_PROPERTIES) {
+            JsonNode value = resolved.path(property);
+            boolean overrides = switch (property) {
+                case "MaxAge" -> isPropertyPresent(value);
+                case "AllowCredentials" -> isTrue(value);
+                default -> isTruthy(value);
+            };
+            JsonNode effective = overrides ? given.path(property)
+                    : declared.path(Character.toLowerCase(property.charAt(0)) + property.substring(1));
+            if (isPropertyPresent(effective)) {
+                merged.set(property, effective.deepCopy());
+            }
+        }
+        if (!merged.isEmpty()) {
+            apiProps.set("CorsConfiguration", merged);
+        }
+    }
+
+    private static boolean isTrue(JsonNode value) {
+        return value.isBoolean() && isTruthy(value);
+    }
+
+    /**
+     * Accepts the logical ID SAM gives an API's stage, which templates use in {@code DependsOn}, for the one it is
+     * deployed under. The deployed ID stays as it is, so an update of an existing stack keeps its stage. A name that
+     * is an intrinsic is not part of SAM's ID, and the hashed ID of a name with other characters is not accepted.
+     */
+    private static void addStageDependency(String apiLogicalId, JsonNode stageName, String stageLogicalId,
+                                           Map<String, List<String>> stageDependencies) {
+        String samStageId;
+        if (!stageName.isString()) {
+            samStageId = apiLogicalId + "Stage";
+        } else if (DEFAULT_HTTP_STAGE.equals(stageName.asString())) {
+            samStageId = apiLogicalId + "ApiGatewayDefaultStage";
+        } else if (ALPHANUMERIC.matcher(stageName.asString()).matches()) {
+            samStageId = apiLogicalId + stageName.asString() + "Stage";
+        } else {
+            return;
+        }
+        if (!samStageId.equals(stageLogicalId)) {
+            stageDependencies.computeIfAbsent(samStageId, ignored -> new ArrayList<>()).add(stageLogicalId);
         }
     }
 
@@ -2212,7 +2333,9 @@ class SamTransformProcessor {
                 linkEventPolicies(target, eventType);
             }
             case "SNS" -> expandSnsEvent(target, eventName, eventProps);
-            case "EventBridgeRule", "CloudWatchEvent" -> expandRuleEvent(target, eventName, eventType, eventProps);
+            case "EventBridgeRule", "CloudWatchEvent", "Schedule" ->
+                    expandRuleEvent(target, eventName, eventType, eventProps);
+            case "ScheduleV2" -> expandSchedulerEvent(target, eventName, eventProps);
             case "Api" ->
                     LOG.debugv("SAM Api event for {0}.{1} — handled by Api resource",
                             functionLogicalId, eventName);
@@ -2345,12 +2468,17 @@ class SamTransformProcessor {
     }
 
     /**
-     * An {@code EventBridgeRule} or {@code CloudWatchEvent} event as SAM's translator expands it: a rule targeting the
-     * function, the permission it gives EventBridge, and a dead-letter queue of the target with its policy.
+     * An {@code EventBridgeRule}, {@code CloudWatchEvent} or {@code Schedule} event as SAM's translator expands it: a
+     * rule targeting the function, the permission it gives EventBridge, and a dead-letter queue of the target with its
+     * policy. SAM names a {@code Schedule} event's rule by {@code Name}, the others' by {@code RuleName}.
      */
     private void expandRuleEvent(EventTarget target, String eventName, String type, JsonNode eventProps) {
         String functionLogicalId = target.functionLogicalId();
         String eventLogicalId = functionLogicalId + eventName;
+        boolean scheduled = "Schedule".equals(type);
+        if (scheduled && !isPropertyPresent(eventProps.path("Schedule"))) {
+            throw invalidResource(eventLogicalId, "Missing required property 'Schedule'.");
+        }
         JsonNode deadLetterConfig = eventProps.path("DeadLetterConfig");
         JsonNode deadLetterArn = null;
         if (!deadLetterConfig.isMissingNode() && !deadLetterConfig.isNull()) {
@@ -2363,9 +2491,15 @@ class SamTransformProcessor {
             throw invalidEvent(functionLogicalId, eventName, "State and Enabled Properties cannot both be specified.");
         }
         ObjectNode rule = eventResource(target, eventLogicalId, "AWS::Events::Rule");
-        copyIfPresent(eventProps, "EventBusName", rule);
-        copyRenamed(eventProps, "Pattern", rule, "EventPattern");
-        copyRenamed(eventProps, "RuleName", rule, "Name");
+        if (scheduled) {
+            copyRenamed(eventProps, "Schedule", rule, "ScheduleExpression");
+            copyIfPresent(eventProps, "Name", rule);
+            copyIfPresent(eventProps, "Description", rule);
+        } else {
+            copyIfPresent(eventProps, "EventBusName", rule);
+            copyRenamed(eventProps, "Pattern", rule, "EventPattern");
+            copyRenamed(eventProps, "RuleName", rule, "Name");
+        }
         if (isTruthy(state)) {
             rule.set("State", state.deepCopy());
         }
@@ -2373,18 +2507,24 @@ class SamTransformProcessor {
             rule.put("State", isTruthy(enabled) ? "ENABLED" : "DISABLED");
         }
         ObjectNode ruleTarget = rule.putArray("Targets").addObject();
-        ruleTarget.set("Arn", eventFunctionArn(target));
+        fillFunctionTarget(ruleTarget, target, eventProps, deadLetterArn);
         JsonNode targetId = eventProps.path("Target").path("Id");
         ruleTarget.set("Id", eventProps.path("Target").has("Id") ? targetId.deepCopy()
                 : StringNode.valueOf(ruleTargetId(eventLogicalId)));
-        copyIfPresent(eventProps, "Input", ruleTarget);
         copyIfPresent(eventProps, "InputPath", ruleTarget);
-        if (deadLetterArn != null) {
-            ruleTarget.putObject("DeadLetterConfig").set("Arn", deadLetterArn.deepCopy());
-        }
-        copyIfPresent(eventProps, "RetryPolicy", ruleTarget);
         copyIfPresent(eventProps, "InputTransformer", ruleTarget);
         addEventPermission(target, eventLogicalId, type, eventProps);
+    }
+
+    /** What a rule's target and a schedule's have in common, {@code deadLetterArn} being null for no queue. */
+    private void fillFunctionTarget(ObjectNode functionTarget, EventTarget target, JsonNode eventProps,
+                                    JsonNode deadLetterArn) {
+        functionTarget.set("Arn", eventFunctionArn(target));
+        copyIfPresent(eventProps, "Input", functionTarget);
+        if (deadLetterArn != null) {
+            functionTarget.putObject("DeadLetterConfig").set("Arn", deadLetterArn.deepCopy());
+        }
+        copyIfPresent(eventProps, "RetryPolicy", functionTarget);
     }
 
     /** SAM's target id for a rule's function: its logical id and {@code LambdaTarget}, cut to EventBridge's 64. */
@@ -2396,10 +2536,89 @@ class SamTransformProcessor {
     }
 
     /**
-     * The dead-letter queue of a rule event's target, after checking it as SAM's {@code validate_dlq_config} does:
-     * the one its {@code Arn} names, or a queue SAM makes, with the policy that lets the rule send to it.
+     * A {@code ScheduleV2} event as SAM's translator expands it: a schedule of EventBridge Scheduler that targets the
+     * function, with the role Scheduler invokes it as unless the event names one. That role, not a queue policy, is
+     * what lets the schedule send to its dead-letter queue.
      */
+    private void expandSchedulerEvent(EventTarget target, String eventName, JsonNode eventProps) {
+        String eventLogicalId = target.functionLogicalId() + eventName;
+        if (!isPropertyPresent(eventProps.path("ScheduleExpression"))) {
+            throw invalidResource(eventLogicalId, "Missing required property 'ScheduleExpression'.");
+        }
+        JsonNode name = eventProps.path("Name");
+        JsonNode omitName = eventProps.path("OmitName");
+        if (isPropertyPresent(omitName) && !omitName.isBoolean()) {
+            throw invalidResource(eventLogicalId, "Type of property 'OmitName' is invalid.");
+        }
+        if (isTruthy(omitName) && isTruthy(name)) {
+            throw invalidEvent(target.functionLogicalId(), eventLogicalId, "Name cannot be set when OmitName is True");
+        }
+        JsonNode deadLetterConfig = eventProps.path("DeadLetterConfig");
+        JsonNode deadLetterArn = isPropertyPresent(deadLetterConfig)
+                ? deadLetterQueue(target, eventLogicalId, deadLetterConfig).arn() : null;
+
+        ObjectNode schedule = eventResource(target, eventLogicalId, "AWS::Scheduler::Schedule");
+        if (!isTruthy(omitName)) {
+            schedule.set("Name", isTruthy(name) ? name.deepCopy() : StringNode.valueOf(eventLogicalId));
+        }
+        for (String property : SCHEDULE_PROPERTIES) {
+            copyIfPresent(eventProps, property, schedule);
+        }
+        if (isTruthy(eventProps.path("State"))) {
+            schedule.set("State", eventProps.path("State").deepCopy());
+        }
+        JsonNode window = eventProps.path("FlexibleTimeWindow");
+        schedule.set("FlexibleTimeWindow", isTruthy(window) ? window.deepCopy()
+                : objectMapper.createObjectNode().put("Mode", "OFF"));
+
+        JsonNode role = eventProps.path("RoleArn");
+        ObjectNode scheduleTarget = schedule.putObject("Target");
+        fillFunctionTarget(scheduleTarget, target, eventProps, deadLetterArn);
+        scheduleTarget.set("RoleArn", isTruthy(role) ? role.deepCopy()
+                : schedulerRole(target, eventLogicalId, eventProps.path("PermissionsBoundary"), deadLetterArn));
+    }
+
+    /** The ARN of the role SAM makes for a {@code ScheduleV2} event, {@code deadLetterArn} being null for no queue. */
+    private JsonNode schedulerRole(EventTarget target, String eventLogicalId, JsonNode permissionsBoundary,
+                                   JsonNode deadLetterArn) {
+        String roleLogicalId = eventLogicalId + "Role";
+        ObjectNode role = eventResource(target, roleLogicalId, "AWS::IAM::Role");
+        role.set("AssumeRolePolicyDocument", SamPolicies.schedulerTrustPolicy());
+        ArrayNode policies = role.putArray("Policies");
+        policies.add(SamPolicies.functionInvokePolicy(eventLogicalId, eventFunctionArn(target)));
+        if (deadLetterArn != null) {
+            policies.add(SamPolicies.queueSendPolicy(eventLogicalId, deadLetterArn));
+        }
+        if (isTruthy(permissionsBoundary)) {
+            role.set("PermissionsBoundary", permissionsBoundary.deepCopy());
+        }
+        return getAtt(roleLogicalId, "Arn");
+    }
+
+    /** The dead-letter queue of a rule event's target, with the policy that lets the rule send to one SAM makes. */
     private JsonNode ruleDeadLetterQueue(EventTarget target, String eventLogicalId, JsonNode deadLetterConfig) {
+        DeadLetterQueue queue = deadLetterQueue(target, eventLogicalId, deadLetterConfig);
+        if (queue.madeLogicalId() != null) {
+            ObjectNode policy = eventResource(target, eventLogicalId + "QueuePolicy", "AWS::SQS::QueuePolicy");
+            Map<String, JsonNode> parameters = new LinkedHashMap<>();
+            parameters.put("rule_arn", getAtt(eventLogicalId, "Arn"));
+            parameters.put("queue_arn", queue.arn());
+            policy.set("PolicyDocument",
+                    SamPolicies.queuePolicy("eventbridge_dlq_send_message_resource_based_policy", parameters));
+            policy.putArray("Queues").add(ref(queue.madeLogicalId()));
+        }
+        return queue.arn();
+    }
+
+    /** An event's dead-letter queue. {@code madeLogicalId} is that of a queue SAM makes, null for one it is given. */
+    private record DeadLetterQueue(JsonNode arn, String madeLogicalId) {
+    }
+
+    /**
+     * The dead-letter queue of an event's target, after checking it as SAM's {@code validate_dlq_config} does: the one
+     * its {@code Arn} names, or a queue SAM makes.
+     */
+    private DeadLetterQueue deadLetterQueue(EventTarget target, String eventLogicalId, JsonNode deadLetterConfig) {
         String functionLogicalId = target.functionLogicalId();
         boolean arnGiven = deadLetterConfig.has("Arn");
         boolean typeGiven = deadLetterConfig.has("Type");
@@ -2417,7 +2636,7 @@ class SamTransformProcessor {
         }
         JsonNode arn = deadLetterConfig.path("Arn");
         if (arnGiven && !arn.isNull()) {
-            return arn;
+            return new DeadLetterQueue(arn, null);
         }
         JsonNode queueId = deadLetterConfig.path("QueueLogicalId");
         if (!queueId.isMissingNode() && !queueId.isNull() && !queueId.isString()) {
@@ -2425,14 +2644,7 @@ class SamTransformProcessor {
         }
         String queueLogicalId = isTruthy(queueId) ? JsonNodes.asText(queueId) : eventLogicalId + "Queue";
         eventResource(target, queueLogicalId, "AWS::SQS::Queue");
-        ObjectNode policy = eventResource(target, eventLogicalId + "QueuePolicy", "AWS::SQS::QueuePolicy");
-        Map<String, JsonNode> parameters = new LinkedHashMap<>();
-        parameters.put("rule_arn", getAtt(eventLogicalId, "Arn"));
-        parameters.put("queue_arn", getAtt(queueLogicalId, "Arn"));
-        policy.set("PolicyDocument",
-                SamPolicies.queuePolicy("eventbridge_dlq_send_message_resource_based_policy", parameters));
-        policy.putArray("Queues").add(ref(queueLogicalId));
-        return getAtt(queueLogicalId, "Arn");
+        return new DeadLetterQueue(getAtt(queueLogicalId, "Arn"), queueLogicalId);
     }
 
     private void expandEventSourceMapping(String functionLogicalId, String eventName,
@@ -2578,11 +2790,7 @@ class SamTransformProcessor {
 
         JsonNode stageName = properties.has("StageName") ? properties.get("StageName") : StringNode.valueOf("Prod");
         stageProps.set("StageName", stageName.deepCopy());
-        if (stageName.isString() && ALPHANUMERIC.matcher(stageName.asString()).matches()) {
-            // Keep the deployed stage's identity while accepting the name SAM templates use in DependsOn.
-            String samStageId = logicalId + stageName.asString() + "Stage";
-            stageDependencies.computeIfAbsent(samStageId, ignored -> new ArrayList<>()).add(stageLogicalId);
-        }
+        addStageDependency(logicalId, stageName, stageLogicalId, stageDependencies);
 
         stageDef.set("Properties", stageProps);
         ArrayNode stageDeps = objectMapper.createArrayNode();

@@ -313,6 +313,13 @@ class RedshiftServerlessServiceTest {
     }
 
     @Test
+    void createDefaultsTheAdminUsername() {
+        service.createNamespace("no-user-ns", null, null, null, null, null, null, Map.of(), REGION);
+
+        assertEquals("admin", service.getNamespace("no-user-ns", REGION).getAdminUsername());
+    }
+
+    @Test
     void createRejectsADuplicateNamespaceName() {
         create("duplicate-ns");
         AwsException conflict = assertThrows(AwsException.class, () -> create("duplicate-ns"));

@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-30",
+    "retrieved": "2026-12-31",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -192,6 +192,7 @@
       "QueryMetrics": "cloudwatch:GetMetricData"
     },
     "connect": {
+      "SearchTaskTemplates": "connect:GetTaskTemplate",
       "UpdateUserConfig": "connect:UpdateUserPhoneConfig"
     },
     "deadline": {
@@ -6401,6 +6402,51 @@
       ]
     },
     "rds": {
+      "CreateBlueGreenDeployment": [
+        {
+          "action": "rds:CreateDBCluster",
+          "member": "Source",
+          "memberTypes": [
+            "cluster",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:CreateDBClusterEndpoint",
+          "member": "Source",
+          "memberTypes": [
+            "cluster",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:CreateDBInstance",
+          "member": "Source",
+          "memberTypes": [
+            "cluster",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:CreateDBInstanceReadReplica",
+          "member": "Source",
+          "memberTypes": [
+            "db"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ],
       "CreateDBCluster": [
         {
           "action": "rds:EnableInternetAccessGateway",
@@ -6422,6 +6468,42 @@
           "types": [
             "cluster"
           ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DeleteBlueGreenDeployment": [
+        {
+          "action": "rds:DeleteDBCluster",
+          "held": "Source",
+          "types": [
+            "cluster",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:DeleteDBClusterEndpoint",
+          "held": "Source",
+          "types": [
+            "cluster",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:DeleteDBInstance",
+          "held": "Source",
+          "types": [
+            "cluster",
+            "db",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
           "callerPolicyWhenChained": false
         }
       ],
@@ -6459,6 +6541,21 @@
           ],
           "types": [
             "cluster"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ModifyDBClusterGroup": [
+        {
+          "action": "rds:ModifyDBCluster",
+          "member": "EngineVersion",
+          "held": "DBClusterGroupMembers.DBClusterArn",
+          "types": [
+            "cluster",
+            "cluster-pg",
+            "og",
+            "pg",
+            "subgrp"
           ],
           "callerPolicyWhenChained": false
         }
@@ -6519,6 +6616,50 @@
             "db",
             "snapshot"
           ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "SwitchoverBlueGreenDeployment": [
+        {
+          "action": "rds:ModifyDBCluster",
+          "held": "Source",
+          "types": [
+            "cluster",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:ModifyDBInstance",
+          "held": "Source",
+          "types": [
+            "db"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:PromoteReadReplica",
+          "held": "Source",
+          "types": [
+            "db"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "rds:PromoteReadReplicaDBCluster",
+          "held": "Source",
+          "types": [
+            "cluster",
+            "global-cluster"
+          ],
+          "anyResource": true,
+          "keys": {},
           "callerPolicyWhenChained": false
         }
       ]
@@ -11845,6 +11986,94 @@
       "vstoken.actions.githubusercontent.com:sub"
     ]
   },
+  "guestSessionPolicy": {
+    "defaultRegions": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": [
+            "cloudwatch:*",
+            "logs:*",
+            "dynamodb:*",
+            "kinesis:*",
+            "mobileanalytics:*",
+            "s3:*",
+            "ses:*",
+            "sns:*",
+            "sqs:*",
+            "lambda:*",
+            "machinelearning:*",
+            "execute-api:*",
+            "iot:*",
+            "gamelift:*",
+            "cognito-identity:*",
+            "cognito-idp:*",
+            "lex:*",
+            "polly:*",
+            "comprehend:*",
+            "translate:*",
+            "transcribe:*",
+            "rekognition:*",
+            "mobiletargeting:*",
+            "firehose:*",
+            "appsync:*",
+            "personalize:*",
+            "sagemaker:InvokeEndpoint",
+            "cognito-sync:*",
+            "codewhisperer:*",
+            "textract:DetectDocumentText",
+            "textract:AnalyzeDocument",
+            "sdb:*"
+          ],
+          "Resource": [
+            "*"
+          ]
+        }
+      ]
+    },
+    "otherRegions": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Action": [
+            "cloudwatch:*",
+            "logs:*",
+            "dynamodb:*",
+            "kinesis:*",
+            "mobileanalytics:*",
+            "s3:*",
+            "ses:*",
+            "sns:*",
+            "sqs:*",
+            "lambda:*",
+            "machinelearning:*",
+            "execute-api:*",
+            "iot:*",
+            "gamelift:*",
+            "cognito-identity:*",
+            "cognito-idp:*",
+            "lex:*",
+            "polly:*",
+            "comprehend:*",
+            "translate:*",
+            "transcribe:*",
+            "rekognition:*",
+            "mobiletargeting:*",
+            "firehose:*",
+            "appsync:*",
+            "personalize:*",
+            "sagemaker:InvokeEndpoint"
+          ],
+          "Resource": [
+            "*"
+          ]
+        }
+      ]
+    },
+    "managedPolicy": "AmazonCognitoUnAuthedIdentitiesSessionPolicy"
+  },
   "webIdentitySession": {
     "name": {
       "claim": "https://aws.amazon.com/role_session_name",
@@ -12670,6 +12899,9 @@
     "workspaces": {
       "account": "workspaces:AllowVendedLogDeliveryForResource",
       "workspaceimage": "workspaces:AllowVendedLogDeliveryForResource"
+    },
+    "workspaces-instances": {
+      "WorkspaceInstanceId": "workspaces-instances:ModifyWorkspaceInstance"
     }
   },
   "authTokens": {
