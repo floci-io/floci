@@ -102,7 +102,8 @@ class LambdaCodeSigningAttachmentIntegrationTest {
     @Test
     @Timeout(60)
     void createFunctionAttachesExistingConfiguration() {
-        String functionName = "signing-create-" + System.nanoTime();
+        String firstFunction = "000-signing-create-" + System.nanoTime();
+        String functionName = firstFunction + "-signed";
         String functionPath = LEGACY_FUNCTIONS + "/" + functionName;
         String arn = createConfig();
         try {
@@ -123,7 +124,12 @@ class LambdaCodeSigningAttachmentIntegrationTest {
             given().when().get(functionPath)
                     .then().statusCode(200)
                     .body("Configuration.CodeSigningConfigArn", nullValue());
-            assertNull(listedFunction(functionName).get("CodeSigningConfigArn"));
+            createFunction(firstFunction);
+            try {
+                assertNull(listedFunction(functionName).get("CodeSigningConfigArn"));
+            } finally {
+                given().delete(LEGACY_FUNCTIONS + "/" + firstFunction).then().statusCode(204);
+            }
         } finally {
             given().when().delete(functionPath).then().statusCode(204);
             given().when().delete(CONFIGS + "/" + arn).then().statusCode(204);
@@ -201,7 +207,7 @@ class LambdaCodeSigningAttachmentIntegrationTest {
         Set<String> seenMarkers = new HashSet<>();
         String marker = null;
         do {
-            RequestSpecification request = given();
+            RequestSpecification request = given().queryParam("MaxItems", 1);
             if (marker != null) {
                 boolean newMarker = seenMarkers.add(marker);
                 assertTrue(newMarker, "ListFunctions repeated a marker while looking for " + functionName);
