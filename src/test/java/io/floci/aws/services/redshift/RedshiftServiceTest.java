@@ -2716,6 +2716,19 @@ class RedshiftServiceTest {
                 () -> service.describeClusters("missing", 20, null)).getErrorCode());
     }
 
+    @Test
+    void describeClustersRejectsAnIdentifierTogetherWithAMarker() {
+        List<Cluster> stored = storedClusters(21);
+        when(clusterBackend.scan(any())).thenReturn(stored);
+        String marker = service.describeClusters(null, 20, null).nextToken();
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.describeClusters("cluster-001", null, marker));
+
+        assertEquals("InvalidParameterCombination", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+    }
+
     private List<Cluster> storedClusters(int count) {
         List<Cluster> stored = new ArrayList<>();
         for (int i = 1; i <= count; i++) {

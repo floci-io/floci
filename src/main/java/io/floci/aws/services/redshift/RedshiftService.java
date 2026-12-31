@@ -1323,6 +1323,12 @@ public class RedshiftService implements ManagedSecretRotator {
     }
 
     public PaginatedResult<Cluster> describeClusters(String identifier, Integer maxRecords, String marker) {
+        boolean hasIdentifier = identifier != null && !identifier.isBlank();
+        boolean hasMarker = marker != null && !marker.isBlank();
+        if (hasIdentifier && hasMarker) {
+            throw new AwsException("InvalidParameterCombination",
+                    "You can specify either ClusterIdentifier or Marker, but not both.", 400);
+        }
         int pageSize = RedshiftPaging.maxRecords(maxRecords);
         return Pagination.paginate(describeClusters(identifier), Cluster::getClusterIdentifier,
                 pageSize, marker, RedshiftPaging.MAX_MAX_RECORDS, RedshiftPaging.MAX_MAX_RECORDS,
