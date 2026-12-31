@@ -444,6 +444,66 @@ Not emulated yet:
 - The `Deleting` state AWS shows for about a minute after `DeleteFunction` of a durable function.
   Floci removes it at once.
 
+## Extensions and the Telemetry API {#extensions}
+
+Floci starts every executable a layer or an image puts directly under `/opt/extensions` and serves
+the [Extensions API](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-extensions-api.html) and
+the [Telemetry API](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html) at
+`AWS_LAMBDA_RUNTIME_API`. External extensions need the Docker executor.
+
+**When an invocation ends.** As on AWS, the caller gets the response as soon as the runtime sends
+it, and the execution environment stays busy until every extension registered for `INVOKE` asks for
+its next event. Until then the environment takes no other invocation and counts against the
+function's concurrency, so an invocation sent right after the response can start a second container.
+The function's `Timeout` covers the extensions' work too: an environment whose extensions are still
+busy when it passes is stopped, and the next invocation starts cold. An extension that never asked
+for a first event, or whose process ended, is not waited for. A function without extensions is not
+affected.
+
+**Subscribing.** An extension subscribes with `PUT /2022-07-01/telemetry` before it asks for its
+first event. The types are `platform`, `function` and `extension`, and the buffering limits are
+those of AWS:
+
+| Setting | Minimum | Maximum | Default |
+|---|---|---|---|
+| `maxItems` | 1,000 | 10,000 | 10,000 |
+| `maxBytes` | 262,144 | 1,048,576 | 262,144 |
+| `timeoutMs` | 25 | 30,000 | 1,000 |
+
+Floci posts the batches to the listener named in `destination.URI`, whose host must be
+`sandbox.localdomain` or `sandbox`. Bind the listener to one of those names or to `0.0.0.0`, not to
+`localhost`. A batch the listener does not answer with a `2xx` status is sent again with a growing
+delay. Events that no longer fit in the buffer meanwhile, and log lines larger than `maxBytes`, are
+dropped and counted in a `platform.logsDropped` event, and the invocation never waits for the
+listener. Before Floci stops an environment it sends what is still
+buffered, for up to half a second, and then the `SHUTDOWN` event.
+
+The platform events are `initStart`, `initRuntimeDone`, `initReport`, `extension`,
+`telemetrySubscription`, `start`, `runtimeDone`, `report` and `logsDropped`.
+`platform.runtimeDone` is sent when the runtime asks for its next invocation, without waiting for
+extensions, and `platform.report` once they are done too.
+
+Differences from AWS:
+
+- Only HTTP destinations get telemetry. A `TCP` destination is answered with `202` and
+  `Telemetry.NotSupported`, which AWS documents for local testing environments.
+- The same `202` answers a subscription when Floci does not see the container's own address, so it
+  cannot reach the listener: with Docker Desktop and Floci running natively, with
+  `--network host`, and with the Kubernetes and process executors.
+- An environment takes 10 subscriptions, a limit AWS does not document. One more is answered with
+  `403` and `Telemetry.TooManySubscriptions`. Subscribing to the same destination again replaces the
+  earlier subscription.
+- A subscriber gets up to 1,000 events and 256 KiB from before it subscribed. Older log lines are
+  counted in `platform.logsDropped`.
+- `maxMemoryUsedMB` is the function's memory size, because Floci does not measure the memory used.
+- Log lines come from Docker, so a line can arrive after the `platform.runtimeDone` of its
+  invocation.
+- An extension that exits does not fail the environment, where AWS reports `Extension.Crash`.
+- A handler error is a `platform.runtimeDone` with status `success`, because the runtime reported it
+  and carried on. A runtime that exits is an `error` with `Runtime.ExitError`,
+  even after its response.
+- The older Logs API (`PUT /2020-08-15/logs`) is not served.
+
 ## Response streaming
 
 `InvokeWithResponseStream` answers with an `application/vnd.amazon.eventstream` body. It has one
