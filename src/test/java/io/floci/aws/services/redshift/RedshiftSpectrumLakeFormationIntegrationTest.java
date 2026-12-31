@@ -1,7 +1,6 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.services.glue.GlueService;
-import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.lakeformation.LakeFormationService;
 import io.floci.aws.services.lakeformation.model.DataLakePrincipal;
@@ -13,9 +12,6 @@ import io.floci.aws.services.lakeformation.model.Resource;
 import io.floci.aws.services.lakeformation.model.RevokePermissionsRequest;
 import io.floci.aws.services.lakeformation.model.TableResource;
 import io.floci.aws.services.redshift.model.Cluster;
-import io.floci.aws.services.redshift.spectrum.ExternalStatement;
-import io.floci.aws.services.redshift.spectrum.ExternalStatementParser;
-import io.floci.aws.services.redshift.spectrum.GlueTableBuilder;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testing.SidecarServiceSettingsProfile;
@@ -29,15 +25,14 @@ import org.junit.jupiter.api.Timeout;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
 
 import static io.floci.aws.services.redshift.RedshiftConnections.waitForConnection;
+import static io.floci.aws.services.redshift.SpectrumEventsTable.sumAmount;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A Spectrum query is refused until the external schema's role holds a Lake Formation {@code SELECT}
@@ -112,9 +107,7 @@ class RedshiftSpectrumLakeFormationIntegrationTest {
         s3Service.putObject(bucket, "events/part-1.csv", "1,10\n2,7\n".getBytes(StandardCharsets.UTF_8),
                 "text/csv", null);
         glueDatabase = "spectrum_lf_" + System.nanoTime();
-        Database database = new Database();
-        database.setName(glueDatabase);
-        glueService.createDatabase(database);
+        SpectrumEventsTable.create(glueService, glueDatabase, bucket);
         clusterId = "it-lf-" + System.nanoTime();
         Cluster cluster = redshiftService.createCluster(clusterId, "dc2.large", "admin", "Secret123",
                 null, List.of(), List.of(ROLE_ARN));
@@ -122,12 +115,6 @@ class RedshiftSpectrumLakeFormationIntegrationTest {
              Statement statement = connection.createStatement()) {
             statement.execute("CREATE EXTERNAL SCHEMA lake FROM DATA CATALOG DATABASE '" + glueDatabase
                     + "' IAM_ROLE '" + ROLE_ARN + "'");
-            String externalDdl = "CREATE EXTERNAL TABLE lake.events (id INTEGER, amount INTEGER) "
-                    + "ROW FORMAT DELIMITED FIELDS TERMINATED BY ',' STORED AS TEXTFILE LOCATION 's3://"
-                    + bucket + "/events/'";
-            ExternalStatement.CreateTable external = (ExternalStatement.CreateTable)
-                    new ExternalStatementParser().parse(externalDdl).orElseThrow();
-            glueService.createTable(glueDatabase, GlueTableBuilder.toGlueTable(external));
 
             DataLakeSettings settings = new DataLakeSettings();
             settings.setCreateTableDefaultPermissions(List.of());
@@ -196,12 +183,5 @@ class RedshiftSpectrumLakeFormationIntegrationTest {
         Resource resource = new Resource();
         resource.setTable(table);
         return resource;
-    }
-
-    private static long sumAmount(Statement statement) throws SQLException {
-        try (ResultSet rows = statement.executeQuery("SELECT SUM(amount) FROM lake.events")) {
-            assertTrue(rows.next());
-            return rows.getLong(1);
-        }
     }
 }
