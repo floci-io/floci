@@ -174,8 +174,7 @@ class RedshiftScheduledActionCfnProvisionerTest {
     @Test
     void anUpdateOfAnActionDeletedOutsideTheStackFailsAsNotFound() throws Exception {
         when(scheduledActions.describeScheduledActions(eq("nightly"), isNull(), isNull(), isNull(), isNull(),
-                eq(List.of()), eq(List.of()), isNull(), isNull())).thenReturn(new PaginatedResult<>(List.of(), null));
-        when(scheduledActions.modifyScheduledAction(any(), any()))
+                eq(List.of()), eq(List.of()), isNull(), isNull()))
                 .thenThrow(new AwsException("ScheduledActionNotFound", "gone", 400));
         StackResource resource = resource();
         resource.setPhysicalId("nightly");

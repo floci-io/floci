@@ -135,6 +135,8 @@ Endpoint containers are CPU-only for now; the `gpu` settings above apply to trai
 
 Floci stops endpoint containers when it shuts down. With persistent storage, each endpoint that was `InService` or still `Creating` goes back to `Creating` when Floci starts again. Its container is started afresh from its endpoint config and model, `ModelDataUrl` included, and the endpoint reports `InService` once `/ping` answers. If the container can't be started, the endpoint reports `Failed` with the reason, for instance when its model was deleted. A container a crash left running is replaced, a `Failed` endpoint stays as it is, and one a crash left `Deleting` is deleted with its container. Endpoint containers are named after the endpoint's account, Region and name, so endpoints of the same name in two accounts or Regions don't share one.
 
+With persistent storage, Floci marks an `InProgress` training job as `Failed` on restart. `DescribeTrainingJob` reports when the job ended and why. A job that was `Stopping` becomes `Stopped`. Jobs that already finished keep their results.
+
 ## Examples
 
 ```python

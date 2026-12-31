@@ -15,6 +15,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.services.sagemaker.SageMakerTrainingRunner.InterruptedContainer;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
 import io.floci.aws.testing.DockerArchiveUploadFixture;
 import io.floci.aws.testing.InMemoryStorageFactory;
@@ -49,6 +50,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -270,6 +272,29 @@ class SageMakerTrainingRunnerTest {
             runner.stopManagedContainers();
         }
         return uploads;
+    }
+
+    @Test
+    void restartCleanupOnlyConfirmsRemovedContainers() throws InterruptedException {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        SageMakerTrainingRunner runner = runner(lifecycle, mock(S3Service.class));
+        SageMakerService service = mock(SageMakerService.class);
+        InterruptedContainer pending = new InterruptedContainer("account", "first", "busy");
+        InterruptedContainer removed = new InterruptedContainer("account", "second", "gone");
+        when(lifecycle.stopAndConfirmRemoved("gone", null, 5, false)).thenReturn(true);
+        CountDownLatch confirmed = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            confirmed.countDown();
+            return null;
+        }).when(service).confirmTrainingCleanup(removed);
+        try {
+            runner.cleanupAfterRestart(List.of(pending, removed), service);
+            assertTrue(confirmed.await(5, TimeUnit.SECONDS));
+            verify(lifecycle).stopAndConfirmRemoved("busy", null, 5, false);
+            verify(service, never()).confirmTrainingCleanup(pending);
+        } finally {
+            runner.stopManagedContainers();
+        }
     }
 
     private static SageMakerTrainingRunner runner() {
