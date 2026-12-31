@@ -12,6 +12,7 @@ import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.ManagedPrefixList;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.NatGatewayAddress;
+import io.floci.aws.services.ec2.model.NatGatewayZoneAddress;
 import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
@@ -878,17 +879,94 @@ class Ec2NetworkCfnProvisionerTest {
         assertEquals("ValidationError", e2.getErrorCode());
     }
 
+    /** A regional gateway the service made: no subnet, a route table, and one Elastic IP in us-east-1a. */
+    private static NatGateway regionalNatGateway(boolean automatic) {
+        NatGateway nat = natGateway(NAT_ID);
+        nat.setAvailabilityMode("regional");
+        nat.setVpcId(VPC_ID);
+        nat.setRouteTableId(RTB_ID);
+        nat.setAutoProvisionZones(automatic);
+        NatGatewayAddress address = new NatGatewayAddress();
+        address.setAllocationId(ALLOC_ID);
+        address.setPublicIp(PUBLIC_IP);
+        address.setAvailabilityZone("us-east-1a");
+        address.setAvailabilityZoneId("use1-az1");
+        nat.getNatGatewayAddresses().add(address);
+        return nat;
+    }
+
     @Test
-    void aRegionalNatGatewayIsRefusedRatherThanCreatedZonal() {
-        // A regional template names its VPC and no subnet; one that names a subnet as well must not
-        // quietly get a zonal gateway either.
+    void anAutomaticRegionalNatGatewayPublishesItsRouteTableAndIsKeptByAnUnchangedUpdate() {
+        NatGateway nat = regionalNatGateway(true);
+        when(ec2.createRegionalNatGateway(REGION, VPC_ID, List.of(), List.of(), null, false)).thenReturn(nat);
+        ObjectNode props = mapper.createObjectNode().put("AvailabilityMode", "regional").put("VpcId", VPC_ID);
+        StackResource r = resource("AWS::EC2::NatGateway", "Nat");
+        r.getAttributes().put("EniId", "eni-of-the-zonal-gateway-it-replaces");
+
+        provisioner.provision(r, props, ctx());
+
+        assertEquals(NAT_ID, r.getPhysicalId());
+        assertEquals(RTB_ID, r.getAttributes().get("RouteTableId"));
+        assertEquals("enabled", r.getAttributes().get("AutoProvisionZones"));
+        assertEquals("enabled", r.getAttributes().get("AutoScalingIps"));
+        assertFalse(r.getAttributes().containsKey("EniId"));
+
+        when(ec2.describeNatGateways(REGION, List.of(NAT_ID), Map.of())).thenReturn(List.of(nat));
+        StackResource kept = prior("AWS::EC2::NatGateway", "Nat", NAT_ID, Map.of("NatGatewayId", NAT_ID));
+        provisioner.provision(kept, props, ctx(NAT_ID));
+        assertEquals(NAT_ID, kept.getPhysicalId());
+        verify(ec2).createRegionalNatGateway(any(), any(), any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void aManualRegionalNatGatewayKeepsItsZoneAddressesAndRefusesToChangeThemInPlace() {
+        NatGateway nat = regionalNatGateway(false);
+        when(ec2.createRegionalNatGateway(REGION, VPC_ID,
+                List.of(new NatGatewayZoneAddress("us-east-1a", null, List.of(ALLOC_ID))), List.of(), null, false))
+                .thenReturn(nat);
+        ObjectNode props = mapper.createObjectNode().put("AvailabilityMode", "regional").put("VpcId", VPC_ID);
+        ObjectNode zone = props.putArray("AvailabilityZoneAddresses").addObject().put("AvailabilityZone", "us-east-1a");
+        zone.putArray("AllocationIds").add(ALLOC_ID);
+        StackResource r = resource("AWS::EC2::NatGateway", "Nat");
+
+        provisioner.provision(r, props, ctx());
+
+        assertEquals("disabled", r.getAttributes().get("AutoProvisionZones"));
+        assertEquals(PUBLIC_IP, r.getAttributes().get(CfnRollback.USES_ATTR_PREFIX + "ZonePublicIp.0"));
+
+        when(ec2.describeNatGateways(REGION, List.of(NAT_ID), Map.of())).thenReturn(List.of(nat));
+        // The same zone by its id is no change.
+        zone.remove("AvailabilityZone");
+        zone.put("AvailabilityZoneId", "use1-az1");
+        provisioner.provision(prior("AWS::EC2::NatGateway", "Nat", NAT_ID, Map.of()), props, ctx(NAT_ID));
+
+        // One address listed twice is refused, not taken for two the gateway holds.
+        zone.withArray("AllocationIds").add(ALLOC_ID);
+        AwsException twice = assertThrows(AwsException.class, () -> provisioner.provision(
+                prior("AWS::EC2::NatGateway", "Nat", NAT_ID, Map.of()), props, ctx(NAT_ID)));
+        assertEquals("InvalidParameterValue", twice.getErrorCode());
+        zone.withArray("AllocationIds").remove(1);
+
+        zone.put("AvailabilityZoneId", "use1-az2");
+        ObjectNode automatic = mapper.createObjectNode().put("AvailabilityMode", "regional").put("VpcId", VPC_ID);
+        for (ObjectNode changed : List.of(props, automatic)) {
+            AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(
+                    prior("AWS::EC2::NatGateway", "Nat", NAT_ID, Map.of()), changed, ctx(NAT_ID)));
+            assertEquals("UnsupportedOperation", e.getErrorCode());
+        }
+        verify(ec2).createRegionalNatGateway(any(), any(), any(), any(), any(), anyBoolean());
+    }
+
+    @Test
+    void aNatGatewayPropertyOfTheOtherAvailabilityModeIsRefused() {
         for (ObjectNode props : List.of(
-                mapper.createObjectNode().put("AvailabilityMode", "regional").put("VpcId", VPC_ID),
-                mapper.createObjectNode().put("AvailabilityMode", "regional").put("SubnetId", SUBNET_ID)
-                        .put("AllocationId", ALLOC_ID))) {
+                mapper.createObjectNode().put("SubnetId", SUBNET_ID),
+                mapper.createObjectNode().put("AllocationId", ALLOC_ID),
+                mapper.createObjectNode().put("ConnectivityType", "private"))) {
+            props.put("AvailabilityMode", "regional").put("VpcId", VPC_ID);
             AwsException e = assertThrows(AwsException.class,
                     () -> provisioner.provision(resource("AWS::EC2::NatGateway", "Nat"), props, ctx()));
-            assertEquals("UnsupportedOperation", e.getErrorCode());
+            assertEquals("InvalidParameterCombination", e.getErrorCode());
         }
         // The schema's enum is exact-case, so a value that is neither mode is invalid, not zonal.
         AwsException invalid = assertThrows(AwsException.class, () -> provisioner.provision(resource("AWS::EC2::NatGateway", "Nat"),
@@ -896,6 +974,7 @@ class Ec2NetworkCfnProvisionerTest {
                         .put("ConnectivityType", "private"), ctx()));
         assertEquals("InvalidParameterValue", invalid.getErrorCode());
         verify(ec2, never()).createNatGateway(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(ec2, never()).createRegionalNatGateway(any(), any(), any(), any(), any(), anyBoolean());
     }
 
     /**

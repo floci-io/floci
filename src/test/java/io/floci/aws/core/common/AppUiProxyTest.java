@@ -37,6 +37,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.VertxFutures.await;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -60,6 +61,7 @@ class AppUiProxyTest {
     private static final Map<String, String> REWRITES = Map.of(NODE_ORIGIN, BROWSER_ORIGIN);
 
     private static final String REFUSAL = "This link is not valid, or its hour has passed.";
+    private static final Duration ANSWER_WAIT = Duration.ofSeconds(30);
 
     private final AppUiRoutes appUis = mock(AppUiRoutes.class);
     private final AppUiRoutes otherService = mock(AppUiRoutes.class);
@@ -91,9 +93,9 @@ class AppUiProxyTest {
     @BeforeEach
     void setUp() throws Exception {
         vertx = Vertx.vertx();
-        node = await(interfaceServer(new HttpServerOptions()));
+        node = await(interfaceServer(new HttpServerOptions()), ANSWER_WAIT);
         tlsNode = await(interfaceServer(new HttpServerOptions().setSsl(true)
-                .setKeyCertOptions(SelfSignedCertificate.create().keyCertOptions())));
+                .setKeyCertOptions(SelfSignedCertificate.create().keyCertOptions())), ANSWER_WAIT);
         when(appUis.hostLabel()).thenReturn("emrappui");
         when(appUis.service()).thenReturn("emr");
         when(otherService.hostLabel()).thenReturn("other-ui");
@@ -104,7 +106,7 @@ class AppUiProxyTest {
         // An interface that sends nothing for two seconds is given up.
         new AppUiProxy(List.of(appUis, otherService), services, vertx, Duration.ofSeconds(2)).register(router);
         router.route().handler(context -> context.response().setStatusCode(404).end("not a link"));
-        floci = await(vertx.createHttpServer().requestHandler(router).listen(0, "127.0.0.1"));
+        floci = await(vertx.createHttpServer().requestHandler(router).listen(0, "127.0.0.1"), ANSWER_WAIT);
         client = vertx.createHttpClient();
         webSockets = vertx.createWebSocketClient();
         browsers = vertx.createNetClient();
@@ -112,7 +114,7 @@ class AppUiProxyTest {
 
     @AfterEach
     void tearDown() throws Exception {
-        await(vertx.close());
+        await(vertx.close(), ANSWER_WAIT);
     }
 
     @Test
@@ -206,14 +208,14 @@ class AppUiProxyTest {
     void aWebSocketAPageOpensIsTunnelledToTheInterface() throws Exception {
         routeTo(node.actualPort());
 
-        WebSocket socket = await(webSockets.connect(webSocket("/ws?user=anonymous")));
+        WebSocket socket = await(webSockets.connect(webSocket("/ws?user=anonymous")), ANSWER_WAIT);
         CompletableFuture<String> echoed = new CompletableFuture<>();
         socket.textMessageHandler(echoed::complete);
         socket.writeTextMessage("{\"op\":\"LIST_NOTES\"}");
 
         assertEquals("{\"op\":\"LIST_NOTES\"} on /ws?user=anonymous at " + HOST + ":4566",
                 echoed.get(10, TimeUnit.SECONDS));
-        await(socket.close());
+        await(socket.close(), ANSWER_WAIT);
     }
 
     @Test
@@ -234,14 +236,14 @@ class AppUiProxyTest {
     void aWebSocketToAnInterfaceServingHttpsIsTunnelledToIt() throws Exception {
         routeToTls();
 
-        WebSocket socket = await(webSockets.connect(webSocket("/user/jovyan/api/kernels/k1/channels")));
+        WebSocket socket = await(webSockets.connect(webSocket("/user/jovyan/api/kernels/k1/channels")), ANSWER_WAIT);
         CompletableFuture<String> echoed = new CompletableFuture<>();
         socket.textMessageHandler(echoed::complete);
         socket.writeTextMessage("execute_request");
 
         assertEquals("execute_request on /user/jovyan/api/kernels/k1/channels at " + HOST + ":4566",
                 echoed.get(10, TimeUnit.SECONDS));
-        await(socket.close());
+        await(socket.close(), ANSWER_WAIT);
     }
 
     @Test
@@ -258,7 +260,7 @@ class AppUiProxyTest {
         routeTo(node.actualPort());
 
         ExecutionException failed = assertThrows(ExecutionException.class,
-                () -> await(webSockets.connect(webSocket("/refused"))));
+                () -> await(webSockets.connect(webSocket("/refused")), ANSWER_WAIT));
 
         assertEquals(403, assertInstanceOf(UpgradeRejectedException.class, failed.getCause()).getStatus());
     }
@@ -269,11 +271,11 @@ class AppUiProxyTest {
         NetServer cutting = await(vertx.createNetServer().connectHandler(socket -> socket.handler(request -> {
             socket.write("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\nshort");
             socket.close();
-        })).listen(0, "127.0.0.1"));
+        })).listen(0, "127.0.0.1"), ANSWER_WAIT);
         routeTo(cutting.actualPort());
 
         ExecutionException failed = assertThrows(ExecutionException.class,
-                () -> await(webSockets.connect(webSocket("/refused"))));
+                () -> await(webSockets.connect(webSocket("/refused")), ANSWER_WAIT));
 
         assertEquals(502, assertInstanceOf(UpgradeRejectedException.class, failed.getCause()).getStatus());
     }
@@ -283,7 +285,7 @@ class AppUiProxyTest {
         routeTo(node.actualPort());
 
         ExecutionException failed = assertThrows(ExecutionException.class,
-                () -> await(webSockets.connect(webSocket("/silent"))));
+                () -> await(webSockets.connect(webSocket("/silent")), ANSWER_WAIT));
 
         assertEquals(502, assertInstanceOf(UpgradeRejectedException.class, failed.getCause()).getStatus());
     }
@@ -294,7 +296,8 @@ class AppUiProxyTest {
         routeTo(node.actualPort(), Duration.ofMillis(500));
 
         ExecutionException failed = assertThrows(ExecutionException.class,
-                () -> await(webSockets.connect(webSocket("/silent").setPort(patientFloci().actualPort()))));
+                () -> await(webSockets.connect(webSocket("/silent").setPort(patientFloci().actualPort())),
+                        ANSWER_WAIT));
 
         assertEquals(502, assertInstanceOf(UpgradeRejectedException.class, failed.getCause()).getStatus());
     }
@@ -319,13 +322,13 @@ class AppUiProxyTest {
     void aWebSocketTheBrowserGivesUpOnIsGivenUpOnTheInterfaceToo() throws Exception {
         routeTo(node.actualPort());
         HttpServer patientFloci = patientFloci();
-        NetSocket browser = await(browsers.connect(patientFloci.actualPort(), "127.0.0.1"));
+        NetSocket browser = await(browsers.connect(patientFloci.actualPort(), "127.0.0.1"), ANSWER_WAIT);
         browser.write("GET /silent HTTP/1.1\r\nHost: " + HOST + ":4566\r\nUpgrade: websocket\r\n"
                 + "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
                 + "Sec-WebSocket-Version: 13\r\n\r\n");
         silentHandshake.get(10, TimeUnit.SECONDS);
 
-        await(browser.close());
+        await(browser.close(), ANSWER_WAIT);
 
         interfaceConnectionClosed.get(10, TimeUnit.SECONDS);
     }
@@ -344,7 +347,7 @@ class AppUiProxyTest {
     @Test
     void anInterfaceThatDoesNotAnswerIsABadGatewayAndForgotten() throws Exception {
         int closed = node.actualPort();
-        await(node.close());
+        await(node.close(), ANSWER_WAIT);
         AtomicBoolean forgotten = new AtomicBoolean();
         when(appUis.route(eq(HOST + ":4566"), anyString())).thenReturn(new AppUiRoute("127.0.0.1",
                 closed, REWRITES, () -> forgotten.set(true), 0, null));
@@ -397,7 +400,7 @@ class AppUiProxyTest {
     @Test
     void anInterfaceThatIsNotUpYetIsAnsweredAsItsRouteSays() throws Exception {
         int closed = node.actualPort();
-        await(node.close());
+        await(node.close(), ANSWER_WAIT);
         when(appUis.route(eq(HOST + ":4566"), anyString())).thenReturn(AppUiRoute.to("127.0.0.1", closed, 503,
                 "Not answering yet."));
 
@@ -462,7 +465,7 @@ class AppUiProxyTest {
     private HttpServer patientFloci() throws Exception {
         Router patient = Router.router(vertx);
         new AppUiProxy(List.of(appUis, otherService), services, vertx, Duration.ofMinutes(1)).register(patient);
-        return await(vertx.createHttpServer().requestHandler(patient).listen(0, "127.0.0.1"));
+        return await(vertx.createHttpServer().requestHandler(patient).listen(0, "127.0.0.1"), ANSWER_WAIT);
     }
 
     /** An answer through the proxy, its body read as it came. */
@@ -493,16 +496,12 @@ class AppUiProxyTest {
         headers.forEach(options::putHeader);
         return await(client.request(options)
                 .compose(request -> ClientAnswers.answer(request, body, response -> response.body()
-                        .map(read -> new Answered(response, read)))));
+                        .map(read -> new Answered(response, read)))), ANSWER_WAIT);
     }
 
     // A WebSocket's handshake to the interface's host, through Floci.
     private WebSocketConnectOptions webSocket(String uri) {
         return new WebSocketConnectOptions().setHost("127.0.0.1").setPort(floci.actualPort()).setURI(uri)
                 .addHeader("Host", HOST + ":4566");
-    }
-
-    private static <T> T await(Future<T> future) throws Exception {
-        return future.toCompletionStage().toCompletableFuture().get(30, TimeUnit.SECONDS);
     }
 }

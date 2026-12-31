@@ -13,8 +13,9 @@ import java.util.regex.Pattern;
 
 /**
  * Rewrites Redshift-specific table DDL so a plain PostgreSQL backend accepts it, reads of
- * {@code pg_attrdef.adsrc} (which Redshift keeps and PostgreSQL 12 removed), Redshift
- * {@code QUALIFY} clauses via {@link RedshiftQualifySqlRewriter}, Redshift date
+ * {@code pg_attrdef.adsrc} (which Redshift keeps and PostgreSQL 12 removed), {@code SELECT TOP n} via
+ * {@link RedshiftTopSqlRewriter}, Redshift {@code QUALIFY} clauses via {@link RedshiftQualifySqlRewriter},
+ * Redshift date
  * syntax ({@code DATEADD}, {@code DATEDIFF} bare datepart keywords and bare {@code SYSDATE}) via
  * {@link RedshiftDateSqlRewriter}, Redshift conditional expressions ({@code NVL}, {@code NVL2},
  * {@code DECODE}) via {@link RedshiftConditionalSqlRewriter}, and the aggregate syntax PostgreSQL lacks
@@ -141,7 +142,11 @@ public final class RedshiftSqlInterceptor {
         if (sql == null || sql.isEmpty()) {
             return sql;
         }
+        // First, so that the other rewrites see a plain select list.
+        return rewriteWithoutTop(RedshiftTopSqlRewriter.rewrite(sql));
+    }
 
+    private static String rewriteWithoutTop(String sql) {
         List<String> literals = new ArrayList<>();
         String masked = maskStringLiterals(sql, literals);
 

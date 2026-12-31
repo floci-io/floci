@@ -402,20 +402,13 @@ public class RedshiftEventService {
         if (blankToNull(name) != null) {
             matching = List.of(requireSubscription(name));
         } else {
-            boolean filterByTag = tagKeys != null && !tagKeys.isEmpty() || tagValues != null && !tagValues.isEmpty();
             matching = subscriptions.scan(this::inRegion).stream()
-                    .filter(subscription -> !filterByTag || hasAnyTag(subscription, tagKeys, tagValues))
+                    .filter(subscription -> RedshiftTags.hasAnyTag(subscription.getTags(), tagKeys, tagValues))
                     .sorted(Comparator.comparing(EventSubscription::getCustSubscriptionId))
                     .toList();
         }
         return Pagination.paginate(matching, EventSubscription::getCustSubscriptionId, pageSize, marker,
                 RedshiftPaging.MAX_MAX_RECORDS, RedshiftPaging.MAX_MAX_RECORDS, "InvalidParameterValue", "Marker");
-    }
-
-    private static boolean hasAnyTag(EventSubscription subscription, List<String> keys, List<String> values) {
-        return subscription.getTags().entrySet().stream().anyMatch(tag ->
-                (keys == null || keys.isEmpty() || keys.contains(tag.getKey()))
-                        && (values == null || values.isEmpty() || values.contains(tag.getValue())));
     }
 
     /** The tags of the subscription {@code name} in an account's Region, read in place; null for none. */

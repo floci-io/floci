@@ -1,26 +1,20 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.DynamoDbTableFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
-import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
-import software.amazon.awssdk.services.dynamodb.model.BillingMode;
-import software.amazon.awssdk.services.dynamodb.model.KeySchemaElement;
-import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.Record;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
-import software.amazon.awssdk.services.dynamodb.model.Shard;
-import software.amazon.awssdk.services.dynamodb.model.ShardIteratorType;
 import software.amazon.awssdk.services.dynamodb.model.StreamViewType;
 import software.amazon.awssdk.services.dynamodb.model.TransactWriteItem;
 import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -43,14 +37,8 @@ class DynamoDbStreamsUpdateItemEventNameIntegrationTest {
         ddb = AwsTestClients.create(DynamoDbClient.builder(), "test", Region.US_EAST_1);
         streams = AwsTestClients.create(DynamoDbStreamsClient.builder(), "test", Region.US_EAST_1);
         tableName = "StreamEventName-" + UUID.randomUUID();
-        streamArn = ddb.createTable(b -> b.tableName(tableName)
-                        .keySchema(KeySchemaElement.builder().attributeName("pk").keyType(KeyType.HASH).build())
-                        .attributeDefinitions(AttributeDefinition.builder()
-                                .attributeName("pk").attributeType(ScalarAttributeType.S).build())
-                        .billingMode(BillingMode.PAY_PER_REQUEST)
-                        .streamSpecification(s -> s.streamEnabled(true)
-                                .streamViewType(StreamViewType.NEW_AND_OLD_IMAGES)))
-                .tableDescription().latestStreamArn();
+        streamArn = DynamoDbTableFixtures.createTableWithStream(ddb, tableName, StreamViewType.NEW_AND_OLD_IMAGES,
+                ScalarAttributeType.S, "pk");
     }
 
     @AfterEach
@@ -109,17 +97,7 @@ class DynamoDbStreamsUpdateItemEventNameIntegrationTest {
     }
 
     private List<Record> recordsFor(String pk) {
-        List<Record> matching = new ArrayList<>();
-        for (Shard shard : streams.describeStream(b -> b.streamArn(streamArn)).streamDescription().shards()) {
-            String iterator = streams.getShardIterator(b -> b.streamArn(streamArn)
-                    .shardId(shard.shardId())
-                    .shardIteratorType(ShardIteratorType.TRIM_HORIZON)).shardIterator();
-            for (Record record : streams.getRecords(b -> b.shardIterator(iterator)).records()) {
-                if (pk.equals(record.dynamodb().keys().get("pk").s())) {
-                    matching.add(record);
-                }
-            }
-        }
-        return matching;
+        return DynamoDbTableFixtures.readStream(streams, streamArn).stream()
+                .filter(record -> pk.equals(record.dynamodb().keys().get("pk").s())).toList();
     }
 }

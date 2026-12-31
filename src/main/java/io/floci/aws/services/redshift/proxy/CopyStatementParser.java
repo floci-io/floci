@@ -1,5 +1,7 @@
 package io.floci.aws.services.redshift.proxy;
 
+import io.floci.aws.core.common.SqlParameterParser;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
@@ -496,6 +498,15 @@ public final class CopyStatementParser {
     }
 
     public static S3Statement parse(String sql, String defaultIamRoleArn) {
+        try {
+            return parseWithOptionErrors(sql, defaultIamRoleArn);
+        } catch (UnsupportedCopyOptions e) {
+            return null;
+        }
+    }
+
+    /** Distinguishes a recognized COPY with incompatible options from SQL this parser does not handle. */
+    static S3Statement parseWithOptionErrors(String sql, String defaultIamRoleArn) {
         String job = CopyJobSql.runName(sql);
         if (job != null) {
             return new S3CopyJobRun(job);
@@ -511,7 +522,16 @@ public final class CopyStatementParser {
         if (unload.matches()) {
             return parseUnload(unload, defaultIamRoleArn);
         }
-        return parseCopy(cleaned, defaultIamRoleArn);
+        return startsWithKeyword(cleaned, "COPY")
+                ? parseCopy(SqlParameterParser.stripComments(cleaned, SqlParameterParser.Options.REDSHIFT),
+                        defaultIamRoleArn)
+                : null;
+    }
+
+    static final class UnsupportedCopyOptions extends RuntimeException {
+        private UnsupportedCopyOptions(String message) {
+            super(message);
+        }
     }
 
     private static S3Unload parseUnload(Matcher matcher, String defaultIamRoleArn) {
@@ -1090,6 +1110,9 @@ public final class CopyStatementParser {
         if (parquet && (csv || jsonAuto || gzip || seenHeader || seenDelimiter || seenNull
                 || auth.seenRegion || transforms.any() || transforms.toleratesErrors())) {
             return null;
+        }
+        if (jsonAuto && seenNull) {
+            throw new UnsupportedCopyOptions("NULL AS is not supported with JSON COPY");
         }
         if (jsonAuto && (blanksAsNull || emptyAsNull || removeQuotes || truncateColumns || invalidChar != null
                 || transforms.temporal() || fillRecord || trimBlanks)) {

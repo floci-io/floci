@@ -1839,6 +1839,111 @@ class SamTransformProcessorTest {
                 error.getMessage());
     }
 
+    /** Each form of CorsConfiguration, after an extension the DefinitionBody declares, with what the API gets. */
+    static Stream<Arguments> httpApiCorsConfigurations() {
+        String declared = "{\"allowOrigins\": [\"https://body.example\"], \"allowMethods\": [\"GET\"], \"maxAge\": 60}";
+        return Stream.of(
+                Arguments.of("true", null, "{\"AllowOrigins\": [\"*\"]}"),
+                Arguments.of("""
+                        {"AllowOrigins": ["https://a.example"], "AllowHeaders": ["x-a"], "AllowMethods": ["GET"],
+                         "ExposeHeaders": ["x-b"], "MaxAge": 0, "AllowCredentials": true}""", null, """
+                        {"AllowOrigins": ["https://a.example"], "AllowHeaders": ["x-a"], "AllowMethods": ["GET"],
+                         "ExposeHeaders": ["x-b"], "MaxAge": 0, "AllowCredentials": true}"""),
+                Arguments.of("{\"AllowOrigins\": [{\"Ref\": \"Origin\"}], \"MaxAge\": {\"Ref\": \"Age\"}}", null,
+                        "{\"AllowOrigins\": [{\"Ref\": \"Origin\"}], \"MaxAge\": {\"Ref\": \"Age\"}}"),
+                Arguments.of("{\"Fn::If\": [\"C\", {\"AllowMethods\": [\"GET\"]}, {\"Ref\": \"AWS::NoValue\"}]}", null,
+                        "{\"Fn::If\": [\"C\", {\"AllowMethods\": [\"GET\"]}, {\"Ref\": \"AWS::NoValue\"}]}"),
+                // SAM lets an intrinsic AllowOrigins stand for the whole configuration; Floci keeps the rest.
+                Arguments.of("{\"AllowOrigins\": {\"Fn::If\": [\"C\", [\"a\"], [\"b\"]]}, \"AllowMethods\": [\"GET\"]}", null,
+                        "{\"AllowOrigins\": {\"Fn::If\": [\"C\", [\"a\"], [\"b\"]]}, \"AllowMethods\": [\"GET\"]}"),
+                Arguments.of("true", declared,
+                        "{\"AllowOrigins\": [\"*\"], \"AllowMethods\": [\"GET\"], \"MaxAge\": 60}"),
+                Arguments.of("{\"AllowMethods\": [\"PUT\"], \"AllowOrigins\": [], \"MaxAge\": 0}", declared, """
+                        {"AllowOrigins": ["https://body.example"], "AllowMethods": ["PUT"], "MaxAge": 0}"""),
+                Arguments.of("{\"AllowMethods\": [\"GET\"], \"AllowCredentials\": false}", null,
+                        "{\"AllowMethods\": [\"GET\"]}"),
+                Arguments.of("{\"AllowCredentials\": false}", null, null),
+                Arguments.of("false", null, null),
+                Arguments.of("{}", null, null),
+                Arguments.of("null", null, null));
+    }
+
+    @ParameterizedTest
+    @MethodSource("httpApiCorsConfigurations")
+    void httpApiCorsConfigurationReachesTheApi(String cors, String declared, String expected) throws Exception {
+        String extension = declared == null ? "" : ", \"x-amazon-apigateway-cors\": " + declared;
+        JsonNode api = expandHttpApi("""
+                {"CorsConfiguration": %s, "DefinitionBody": {"openapi": "3.0.1", "paths": {}%s}}
+                """.formatted(cors, extension), "{}");
+
+        assertEquals(expected == null ? objectMapper.missingNode() : objectMapper.readTree(expected),
+                api.at("/Properties/CorsConfiguration"));
+    }
+
+    @Test
+    void httpApiWithoutADefinitionTakesACorsConfiguration() throws Exception {
+        JsonNode api = expandHttpApi("{\"CorsConfiguration\": true}", "{}");
+
+        assertEquals("*", api.at("/Properties/CorsConfiguration/AllowOrigins/0").asString());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"AllowOrigins": ["https://a"], "MaxAge": 5}|{"AllowOrigins": ["https://b"]}|{"AllowOrigins": ["https://a", "https://b"], "MaxAge": 5}
+            {"AllowOrigins": ["https://a"]}|true|{"AllowOrigins": ["*"]}
+            true|{"AllowOrigins": ["https://b"]}|{"AllowOrigins": ["https://b"]}
+            """)
+    void httpApiCorsConfigurationMergesWithGlobals(String global, String own, String expected) throws Exception {
+        JsonNode api = expandHttpApi("{\"CorsConfiguration\": " + own + "}",
+                "{\"HttpApi\": {\"CorsConfiguration\": " + global + "}}");
+
+        assertEquals(objectMapper.readTree(expected), api.at("/Properties/CorsConfiguration"));
+    }
+
+    /** The refusals of SAM's translator, in its words. */
+    static Stream<Arguments> refusedHttpApiCorsConfigurations() {
+        String credentials = "Unable to add Cors configuration because 'AllowCredentials' can not be true when "
+                + "'AllowOrigin' is \"'*'\" or not set.";
+        String definition = "Unable to add Cors configuration because 'DefinitionBody' does not contain a valid "
+                + "OpenApi definition.";
+        return Stream.of(
+                Arguments.of("{\"CorsConfiguration\": true, \"DefinitionUri\": \"s3://bucket/key\"}",
+                        "Cors works only with inline OpenApi specified in 'DefinitionBody' property."),
+                Arguments.of("{\"CorsConfiguration\": {\"AllowOrigin\": [\"*\"]}}",
+                        "Invalid key 'AllowOrigin' for 'Cors' property."),
+                Arguments.of("{\"CorsConfiguration\": \"https://a.example\"}",
+                        "Type of property 'CorsConfiguration' is invalid."),
+                Arguments.of("{\"CorsConfiguration\": {\"Ref\": \"Origin\"}}", "Invalid value for 'Cors' property."),
+                Arguments.of("{\"CorsConfiguration\": {\"AllowOrigins\": [\"*\"], \"AllowCredentials\": true}}", credentials),
+                Arguments.of("{\"CorsConfiguration\": {\"AllowOrigins\": [{\"Ref\": \"Any\"}], \"AllowCredentials\": true}}",
+                        credentials),
+                Arguments.of("{\"CorsConfiguration\": true, \"DefinitionBody\": {\"swagger\": \"2.0\", \"paths\": {}}}",
+                        definition),
+                Arguments.of("{\"CorsConfiguration\": true, \"DefinitionBody\": {\"openapi\": \"3.0.1\"}}", definition));
+    }
+
+    @ParameterizedTest
+    @MethodSource("refusedHttpApiCorsConfigurations")
+    void httpApiCorsConfigurationSamRefusesIsRefused(String properties, String reason) {
+        AwsException error = assertThrows(AwsException.class, () -> expandHttpApi(properties, "{}"));
+
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("Resource with id [Api] is invalid. " + reason, error.getMessage());
+    }
+
+    private JsonNode expandHttpApi(String properties, String globals) throws Exception {
+        JsonNode template = objectMapper.readTree("""
+            {
+              "Transform": "AWS::Serverless-2016-10-31",
+              "Parameters": {"Origin": {"Type": "String"}, "Any": {"Type": "String", "Default": "*"},
+                             "Age": {"Type": "Number", "Default": 600}},
+              "Globals": %s,
+              "Resources": {"Api": {"Type": "AWS::Serverless::HttpApi", "Properties": %s}}
+            }
+            """.formatted(globals, properties));
+        return processor.expandSamTemplate(template, Map.of("Origin", "https://a.example")).at("/Resources/Api");
+    }
+
     @Test
     void expandSamTemplate_apiPreservesDefinitionBodyAsBody() throws Exception {
         // A route-bearing Api carries its routes in the inline OpenAPI DefinitionBody, which

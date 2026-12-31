@@ -1611,6 +1611,9 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_bedrock_guardrail_permissions.py tools/aws/sources/bedrock-guardrail-condition-keys.json \
 	tools/aws/sources/instance-scheduler-permissions.json tools/aws/fetch_instance_scheduler_permissions.py \
 	tools/aws/test_fetch_instance_scheduler_permissions.py \
+	tools/aws/sources/guide-permissions.json tools/aws/fetch_guide_permissions.py \
+	tools/aws/test_fetch_guide_permissions.py tools/aws/sources/cli-examples.json tools/aws/fetch_cli_examples.py \
+	tools/aws/test_fetch_cli_examples.py src/main/resources/aws/iam-request-resources.json \
 	tools/aws/sources/apigateway-authorization.json tools/aws/fetch_apigateway_authorization.py \
 	tools/aws/test_fetch_apigateway_authorization.py tools/aws/sources/apigateway-roles.json \
 	tools/aws/fetch_apigateway_roles.py \
@@ -1805,6 +1808,9 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/fetch_dynamodb_permissions.py tools/aws/test_fetch_dynamodb_permissions.py \
 	tools/aws/sources/iam-identifiers.json tools/aws/fetch_iam_identifiers.py tools/aws/test_fetch_iam_identifiers.py \
 	tools/aws/sources/ec2-id-examples.json tools/aws/fetch_ec2_id_examples.py tools/aws/test_fetch_ec2_id_examples.py \
+	tools/aws/sources/cli-examples.json tools/aws/fetch_cli_examples.py tools/aws/test_fetch_cli_examples.py \
+	tools/aws/sources/guide-permissions.json tools/aws/fetch_guide_permissions.py \
+	tools/aws/test_fetch_guide_permissions.py \
 	tools/aws/sources/ec2-request-samples.json tools/aws/fetch_ec2_request_samples.py \
 	tools/aws/test_fetch_ec2_request_samples.py \
 	tools/aws/sources/ec2-condition-keys.json tools/aws/fetch_ec2_conditions.py \

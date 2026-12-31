@@ -102,7 +102,11 @@ record SdkRestRequest(String method, String target, Map<String, List<String>> he
             boolean absent = payload == null || payload.isNull();
             if ("blob".equals(type) || "string".equals(type)) {
                 text = absent ? "" : plain(payload);
-                contentType = "blob".equals(type) ? "application/octet-stream" : "text/plain";
+                if (member.path("streaming").asBoolean(false)) {
+                    contentType = "text/plain; charset=UTF-8";
+                } else {
+                    contentType = "blob".equals(type) ? "application/octet-stream" : "text/plain";
+                }
             } else if (xml) {
                 text = absent ? "" : SdkXmlBody.of(shapes, member.path("locationName").stringValue(payloadMember),
                         member, shape, payload);
