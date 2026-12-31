@@ -16,6 +16,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.StringJoiner;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -200,6 +203,70 @@ class RedshiftSuperNavigationDockerNightlyIntegrationTest {
             assertNull(string(statement, "SELECT doc.n::numeric(2,0) FROM events"));
             assertEquals("t", string(statement, "SELECT doc.flag::boolean FROM events"));
             assertNull(string(statement, "SELECT doc.flag_dec::boolean FROM events"));
+        }
+    }
+
+    private static List<String> rows(Statement statement, String sql) throws SQLException {
+        List<String> result = new ArrayList<>();
+        try (ResultSet rows = statement.executeQuery(sql)) {
+            int columns = rows.getMetaData().getColumnCount();
+            while (rows.next()) {
+                StringJoiner row = new StringJoiner("|");
+                for (int column = 1; column <= columns; column++) {
+                    row.add(String.valueOf(rows.getString(column)));
+                }
+                result.add(row.toString());
+            }
+        }
+        return result;
+    }
+
+    @Test
+    void unnestsSuperArraysInFrom() throws Exception {
+        cluster = RedshiftTestCluster.create(service, "supernav");
+        for (String queryMode : List.of("extended", "simple")) {
+            try (Connection connection = cluster.connect(RedshiftTestCluster.MASTER_USER, queryMode);
+                 Statement statement = connection.createStatement()) {
+                statement.execute("DROP TABLE IF EXISTS orders");
+                statement.execute("CREATE TABLE orders (id INT, items SUPER)");
+                statement.execute("INSERT INTO orders VALUES "
+                        + "(1, JSON_PARSE('[{\"sku\":\"a\",\"tags\":[1,2]},{\"sku\":\"b\",\"tags\":[3]}]')), "
+                        + "(2, JSON_PARSE('[]')), (3, JSON_PARSE('{\"sku\":\"x\"}')), (4, JSON_PARSE('7')), "
+                        + "(5, NULL), (6, JSON_PARSE('[null]'))");
+
+                assertEquals(List.of("1|a|0", "1|b|1", "6|null|0"), rows(statement,
+                        "SELECT o.id, i.sku::varchar, idx FROM orders o, o.items AS i AT idx ORDER BY o.id, idx"));
+                assertEquals(List.of("a|1", "a|2", "b|3"), rows(statement,
+                        "SELECT i.sku::varchar, t::int FROM orders o, o.items i, i.tags t ORDER BY 1, 2"));
+                assertEquals(List.of("1|2", "2|0", "3|0", "4|0", "5|0", "6|1"), rows(statement,
+                        "SELECT o.id, (SELECT COUNT(*) FROM o.items i) FROM orders o ORDER BY o.id"));
+                assertEquals(List.of("2|null", "3|null", "4|null", "5|null"), rows(statement,
+                        "SELECT o.id, i FROM orders o LEFT JOIN o.items i WHERE i IS NULL ORDER BY o.id"));
+                assertEquals(List.of("2"), rows(statement,
+                        "WITH c AS (SELECT i AS item FROM orders o, o.items i) "
+                                + "SELECT COUNT(item.sku) FROM c"));
+                assertEquals(List.of("[1, 2]|1", "[1, 2]|2", "[3]|3"), rows(statement,
+                        "SELECT array, element FROM (SELECT JSON_PARSE('[[1,2],[3]]') AS nested) f, "
+                                + "f.nested AS array, array AS element ORDER BY element::int"));
+                assertEquals(List.of("1|b"), rows(statement,
+                        "SELECT o.id, i.sku::varchar AS sku FROM orders o, o.items i WHERE o.id = 1 "
+                                + "QUALIFY ROW_NUMBER() OVER (PARTITION BY o.id ORDER BY i.sku::varchar DESC) = 1"));
+
+                statement.execute("CREATE VIEW order_items AS "
+                        + "SELECT o.id, i AS item, idx FROM orders o, o.items i AT idx");
+                assertEquals(List.of("a", "b"), rows(statement,
+                        "SELECT item.sku::varchar FROM order_items WHERE id = 1 ORDER BY idx"));
+                statement.execute("DROP VIEW order_items");
+
+                try (PreparedStatement ps = connection.prepareStatement(
+                        "SELECT o.id FROM orders o, o.items i WHERE i.sku::varchar = ?")) {
+                    ps.setString(1, "b");
+                    try (ResultSet found = ps.executeQuery()) {
+                        assertTrue(found.next());
+                        assertEquals(1, found.getInt(1));
+                    }
+                }
+            }
         }
     }
 }

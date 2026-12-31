@@ -26,6 +26,9 @@ import static io.floci.aws.services.redshift.proxy.RedshiftQualifySqlRewriter.fi
  * Rewrites Redshift PartiQL path navigation ({@code doc.a[0].b}, {@code doc['k']}, {@code JSON_PARSE(...).a})
  * and lax scalar casts ({@code ::type}, {@code CAST(... AS type)}) on {@code SUPER} values into calls on
  * {@code floci_internal.super_field}, {@code floci_internal.super_subscript}, and {@code floci_internal.super_to_*}.
+ * Array unnesting in {@code FROM} ({@code FROM orders o, o.items i AT idx}) becomes a call on
+ * {@code floci_internal.super_unnest} or {@code floci_internal.super_unnest_at}, whose element column has the
+ * name of the element alias, so {@code i} reads as a value and {@code i.i} names it without ambiguity.
  */
 public final class RedshiftSuperSqlRewriter {
 
@@ -72,6 +75,9 @@ public final class RedshiftSuperSqlRewriter {
     private record ChainResult(int endIndex, String rewrittenSql, boolean navigated) {
     }
 
+    private record UnnestItem(int baseEnd, int pathEnd, Token alias, Token indexAlias, int nextIndex) {
+    }
+
     private record TableColumns(Set<String> superCols, List<String> allCols) {
         static final TableColumns EMPTY = new TableColumns(Set.of(), List.of());
     }
@@ -84,6 +90,7 @@ public final class RedshiftSuperSqlRewriter {
         final Map<String, List<String>> orderedAliasColumns = new LinkedHashMap<>();
         final Map<String, Set<String>> qualifiedTables = new HashMap<>();
         final Set<String> tableNames = new HashSet<>();
+        final Set<String> elementAliases = new HashSet<>();
 
         Scope(Scope parent, Map<String, Set<String>> cteSuperColumns) {
             this.parent = parent;
@@ -101,6 +108,22 @@ public final class RedshiftSuperSqlRewriter {
                 allAliasColumns.put(alias, Set.copyOf(allCols));
                 orderedAliasColumns.put(alias, List.copyOf(allCols));
             }
+        }
+
+        void registerElement(String alias, String indexAlias) {
+            registerAlias(alias, Set.of(alias), indexAlias == null ? List.of(alias) : List.of(alias, indexAlias));
+            elementAliases.add(alias);
+        }
+
+        boolean isElementAlias(String name) {
+            Scope cur = this;
+            while (cur != null) {
+                if (cur.tableNames.contains(name)) {
+                    return cur.elementAliases.contains(name);
+                }
+                cur = cur.parent;
+            }
+            return false;
         }
 
         void registerQualified(String schema, String table, Set<String> superCols) {
@@ -236,8 +259,20 @@ public final class RedshiftSuperSqlRewriter {
                     && i + 1 < tokens.size() && isIdent(tokens.get(i + 1))
                     && (i + 2 >= tokens.size() || !isSymbol(tokens.get(i + 2), "."))
                     && tokens.get(i - 2).kind() == Kind.WORD
-                    && TABLE_REF_KEYWORDS.contains(tokens.get(i - 2).identifier());
+                    && TABLE_REF_KEYWORDS.contains(tokens.get(i - 2).identifier())
+                    && !isUsedAsTableAlias(tokens, tokens.get(i - 1).identifier());
             if (!isSchemaDotTable) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether a name also stands on its own in the statement, as the alias of {@code FROM t o JOIN o.items i} does. */
+    private static boolean isUsedAsTableAlias(List<Token> tokens, String name) {
+        for (int i = 0; i < tokens.size(); i++) {
+            if (isIdent(tokens.get(i)) && name.equals(tokens.get(i).identifier())
+                    && (i + 1 >= tokens.size() || !isSymbol(tokens.get(i + 1), "."))) {
                 return true;
             }
         }
@@ -573,7 +608,7 @@ public final class RedshiftSuperSqlRewriter {
                 if (parsed == null) {
                     return i;
                 }
-                i = parsed.nextIndex;
+                i = skipNavigationPath(tokens, parsed.nextIndex, end);
                 // Skip function call in FROM (e.g., generate_series(1, 10))
                 if (i < end && isSymbol(tokens.get(i), "(")) {
                     int close = closingParen(tokens, i, end);
@@ -612,6 +647,10 @@ public final class RedshiftSuperSqlRewriter {
                 }
             }
 
+            if (i + 1 < end && tokens.get(i).keyword("AT") && isIdent(tokens.get(i + 1))) {
+                i += 2;
+            }
+
             if (singleItem) {
                 return i;
             }
@@ -623,6 +662,22 @@ public final class RedshiftSuperSqlRewriter {
                 return i;
             }
             return i;
+        }
+        return i;
+    }
+
+    private static int skipNavigationPath(List<Token> tokens, int start, int end) {
+        int i = start;
+        while (i < end) {
+            if (isSymbol(tokens.get(i), ".") && i + 1 < end && isIdent(tokens.get(i + 1))) {
+                i += 2;
+                continue;
+            }
+            int close = isSymbol(tokens.get(i), "[") ? findMatchingBracket(tokens, i, end) : -1;
+            if (close < 0) {
+                break;
+            }
+            i = close + 1;
         }
         return i;
     }
@@ -977,6 +1032,17 @@ public final class RedshiftSuperSqlRewriter {
                 continue;
             }
 
+            UnnestItem unnest = parseUnnestItem(tokens, i, end, resolver, cteMap, scope);
+            if (unnest != null) {
+                if (rewriteJoinOns) {
+                    replacements.add(rewriteUnnestItem(sql, tokens, start, i, end, unnest, resolver, scope, depth));
+                }
+                scope.registerElement(unnest.alias.identifier(),
+                        unnest.indexAlias == null ? null : unnest.indexAlias.identifier());
+                i = unnest.nextIndex;
+                continue;
+            }
+
             Set<String> itemSupers;
             List<String> itemAllCols = List.of();
             String defaultAlias = null;
@@ -1068,6 +1134,96 @@ public final class RedshiftSuperSqlRewriter {
             }
         }
         return i;
+    }
+
+    /**
+     * Parses {@code path [AS] alias [AT index]} in a {@code FROM} list when {@code path} starts at a {@code SUPER}
+     * column of a table already in scope or at the element of an earlier unnest. Returns null for anything else.
+     */
+    private static UnnestItem parseUnnestItem(List<Token> tokens, int start, int end, SuperColumnResolver resolver,
+                                              Map<String, Set<String>> cteMap, Scope scope) {
+        int baseLen = matchUnnestBase(tokens, start, end, resolver, cteMap, scope);
+        if (baseLen == 0) {
+            return null;
+        }
+        int pathEnd = skipNavigationPath(tokens, start + baseLen, end);
+        int i = pathEnd;
+        if (i < end && tokens.get(i).keyword("AS")) {
+            i++;
+        }
+        if (i >= end || !isIdent(tokens.get(i)) || isStopWord(tokens.get(i)) || tokens.get(i).keyword("AT")) {
+            return null;
+        }
+        Token alias = tokens.get(i);
+        i++;
+        Token indexAlias = null;
+        if (i + 1 < end && tokens.get(i).keyword("AT") && isIdent(tokens.get(i + 1))) {
+            indexAlias = tokens.get(i + 1);
+            i += 2;
+        }
+        return new UnnestItem(start + baseLen, pathEnd, alias, indexAlias, i);
+    }
+
+    private static int matchUnnestBase(List<Token> tokens, int i, int end, SuperColumnResolver resolver,
+                                       Map<String, Set<String>> cteMap, Scope scope) {
+        if (!isIdent(tokens.get(i))) {
+            return 0;
+        }
+        String name = tokens.get(i).identifier();
+        if (scope.isElementAlias(name)) {
+            boolean bareOuterName = !scope.elementAliases.contains(name)
+                    && skipNavigationPath(tokens, i + 1, end) == i + 1;
+            boolean isTable = bareOuterName
+                    && (cteMap.containsKey(name) || !resolver.allColumns(null, name).isEmpty());
+            return isTable ? 0 : 1;
+        }
+        int baseLen = matchSuperBase(tokens, i, end, scope);
+        return baseLen > 1 ? baseLen : 0;
+    }
+
+    private static Replacement rewriteUnnestItem(String sql, List<Token> tokens, int fromStart, int start, int end,
+                                                 UnnestItem item, SuperColumnResolver resolver, Scope scope,
+                                                 int depth) {
+        ChainResult path = consumeNavigationChain(sql, tokens, item.baseEnd, item.pathEnd,
+                superBaseSql(sql, tokens, start, item.baseEnd, scope), resolver, scope, depth + 1);
+        String alias = nameSql(item.alias);
+        String columns = item.indexAlias == null ? alias : alias + ", " + nameSql(item.indexAlias);
+        String text = "floci_internal." + (item.indexAlias == null ? "super_unnest(" : "super_unnest_at(")
+                + path.rewrittenSql + ") AS " + alias + "(" + columns + ")";
+        if (isJoinWithoutCondition(tokens, fromStart, start, end, item.nextIndex)) {
+            text += " ON TRUE";
+        }
+        return new Replacement(tokens.get(start).start(), tokens.get(item.nextIndex - 1).end(), text);
+    }
+
+    /** Redshift lets a join on a {@code SUPER} path leave out {@code ON}, which PostgreSQL requires. */
+    private static boolean isJoinWithoutCondition(List<Token> tokens, int fromStart, int start, int end, int next) {
+        int join = start - 1;
+        if (join >= fromStart && tokens.get(join).keyword("LATERAL")) {
+            join--;
+        }
+        if (join < fromStart || !tokens.get(join).keyword("JOIN")) {
+            return false;
+        }
+        for (int i = join - 1; i >= fromStart && (isJoinKeyword(tokens.get(i)) || tokens.get(i).keyword("OUTER")); i--) {
+            if (tokens.get(i).keyword("CROSS") || tokens.get(i).keyword("NATURAL")) {
+                return false;
+            }
+        }
+        return next >= end || !(tokens.get(next).keyword("ON") || tokens.get(next).keyword("USING"));
+    }
+
+    private static String superBaseSql(String sql, List<Token> tokens, int start, int afterBase, Scope scope) {
+        Token first = tokens.get(start);
+        if (afterBase == start + 1 && scope.isElementAlias(first.identifier())) {
+            return nameSql(first) + "." + nameSql(first);
+        }
+        return sql.substring(first.start(), tokens.get(afterBase - 1).end());
+    }
+
+    /** {@code ARRAY} is a usable alias in Redshift and a reserved word in PostgreSQL. */
+    private static String nameSql(Token name) {
+        return name.keyword("ARRAY") ? "\"array\"" : name.text();
     }
 
     private static Set<String> remapSuperColumns(Set<String> superCols, List<String> allCols,
@@ -1374,9 +1530,12 @@ public final class RedshiftSuperSqlRewriter {
                 int baseLen = matchSuperBase(tokens, i, end, scope);
                 if (baseLen > 0) {
                     int afterBase = i + baseLen;
-                    String baseSql = sql.substring(tok.start(), tokens.get(afterBase - 1).end());
+                    String baseSql = superBaseSql(sql, tokens, i, afterBase, scope);
                     int nextIdx = tryRewriteChainAndCast(sql, tokens, afterBase, end, tok.start(),
                             baseSql, resolver, scope, depth, replacements);
+                    if (nextIdx < 0 && baseLen == 1 && tok.keyword("ARRAY")) {
+                        replacements.add(new Replacement(tok.start(), tok.end(), nameSql(tok)));
+                    }
                     i = nextIdx >= 0 ? nextIdx : afterBase;
                     continue;
                 }
@@ -1552,7 +1711,7 @@ public final class RedshiftSuperSqlRewriter {
             int baseLen = matchSuperBase(tokens, start, end, scope);
             if (baseLen > 0) {
                 int afterBase = start + baseLen;
-                String baseSql = sql.substring(first.start(), tokens.get(afterBase - 1).end());
+                String baseSql = superBaseSql(sql, tokens, start, afterBase, scope);
                 ChainResult chain = consumeNavigationChain(sql, tokens, afterBase, end, baseSql,
                         resolver, scope, depth + 1);
                 if (chain.endIndex == end) {
@@ -1564,6 +1723,10 @@ public final class RedshiftSuperSqlRewriter {
     }
 
     private static int matchSuperBase(List<Token> tokens, int i, int end, Scope scope) {
+        // 0. element of an unnested array, which is a value and not a table
+        if (isIdent(tokens.get(i)) && scope.isElementAlias(tokens.get(i).identifier())) {
+            return i + 1 < end && isSymbol(tokens.get(i + 1), "(") ? 0 : 1;
+        }
         // 1. schema.table.col
         if (i + 4 < end && isIdent(tokens.get(i)) && isSymbol(tokens.get(i + 1), ".")
                 && isIdent(tokens.get(i + 2)) && isSymbol(tokens.get(i + 3), ".")

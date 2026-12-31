@@ -415,4 +415,130 @@ class RedshiftSuperSqlRewriterTest {
                         + "FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.name::character varying FROM events", EVENTS));
     }
+
+    private static final SuperColumnResolver ORDERS = new SuperColumnResolver() {
+        @Override
+        public Set<String> superColumns(String schema, String table) {
+            return "orders".equals(table) ? Set.of("items") : Set.of();
+        }
+
+        @Override
+        public List<String> allColumns(String schema, String table) {
+            return switch (table) {
+                case "orders" -> List.of("id", "items");
+                case "products" -> List.of("sku");
+                default -> List.of();
+            };
+        }
+    };
+
+    private static void assertRewritten(String expected, String sql) {
+        assertEquals(expected, RedshiftSuperSqlRewriter.rewrite(sql, ORDERS));
+    }
+
+    @Test
+    void unnestsSuperArrayInFrom() {
+        assertRewritten(
+                "SELECT o.id, floci_internal.super_field(i.i, E'sku') AS sku "
+                        + "FROM orders o, floci_internal.super_unnest(o.items) AS i(i)",
+                "SELECT o.id, i.sku FROM orders o, o.items i");
+        assertRewritten(
+                "SELECT i FROM orders, floci_internal.super_unnest(orders.items) AS i(i)",
+                "SELECT i FROM orders, orders.items AS i");
+        assertRewritten(
+                "SELECT i FROM app.orders, floci_internal.super_unnest(app.orders.items) AS i(i)",
+                "SELECT i FROM app.orders, app.orders.items i");
+        assertRewritten(
+                "SELECT \"It\" FROM orders o, floci_internal.super_unnest(o.items) AS \"It\"(\"It\")",
+                "SELECT \"It\" FROM orders o, o.items \"It\"");
+    }
+
+    @Test
+    void unnestsNavigatedPathAndKeepsFollowingFromItems() {
+        String sql = "SELECT s, p.sku FROM orders o, o.items[0].subs.list s AT n, products p";
+        assertRewritten(
+                "SELECT s, p.sku FROM orders o, floci_internal.super_unnest_at(floci_internal.super_field("
+                        + "floci_internal.super_field(floci_internal.super_subscript(o.items, 0), E'subs'), "
+                        + "E'list')) AS s(s, n), products p",
+                sql);
+        assertTrue(RedshiftSuperSqlRewriter.extractTableReferences(sql).contains(new TableRef(null, "products")));
+    }
+
+    @Test
+    void unnestsWithZeroBasedIndexAlias() {
+        assertRewritten(
+                "SELECT i, idx FROM orders o, floci_internal.super_unnest_at(o.items) AS i(i, idx) ORDER BY idx",
+                "SELECT i, idx FROM orders o, o.items AS i AT idx ORDER BY idx");
+    }
+
+    @Test
+    void unnestsElementsOfAnEarlierUnnest() {
+        assertRewritten(
+                "SELECT floci_internal.super_to_int4(t.t) AS t FROM orders o, "
+                        + "floci_internal.super_unnest(o.items) AS i(i), "
+                        + "floci_internal.super_unnest(floci_internal.super_field(i.i, E'tags')) AS t(t)",
+                "SELECT t::int FROM orders o, o.items i, i.tags t");
+        assertRewritten(
+                "SELECT \"array\" AS array, element FROM orders f, "
+                        + "floci_internal.super_unnest(f.items) AS \"array\"(\"array\"), "
+                        + "floci_internal.super_unnest(\"array\".\"array\") AS element(element)",
+                "SELECT array, element FROM orders f, f.items AS array, array AS element");
+    }
+
+    @Test
+    void navigatesAndCastsElementInEveryClause() {
+        assertRewritten(
+                "SELECT count(*) FROM orders o, floci_internal.super_unnest(o.items) AS i(i) "
+                        + "WHERE floci_internal.super_to_int4(floci_internal.super_field(i.i, E'i')) > 1 "
+                        + "GROUP BY floci_internal.super_to_text(floci_internal.super_subscript(i.i, 0))",
+                "SELECT count(*) FROM orders o, o.items i WHERE i.i::int > 1 GROUP BY CAST(i[0] AS varchar)");
+    }
+
+    @Test
+    void unnestsInJoinsAndAddsOmittedCondition() {
+        assertRewritten(
+                "SELECT i FROM orders o LEFT JOIN floci_internal.super_unnest(o.items) AS i(i) ON true",
+                "SELECT i FROM orders o LEFT JOIN o.items i ON true");
+        assertRewritten(
+                "SELECT i FROM orders o LEFT JOIN floci_internal.super_unnest(o.items) AS i(i) ON TRUE WHERE o.id = 1",
+                "SELECT i FROM orders o LEFT JOIN o.items i WHERE o.id = 1");
+        assertRewritten(
+                "SELECT i FROM orders o CROSS JOIN floci_internal.super_unnest(o.items) AS i(i)",
+                "SELECT i FROM orders o CROSS JOIN o.items i");
+    }
+
+    @Test
+    void unnestsInCorrelatedSubqueryAndDerivedTable() {
+        assertRewritten(
+                "SELECT (SELECT count(*) FROM floci_internal.super_unnest(o.items) AS i(i)) FROM orders o",
+                "SELECT (SELECT count(*) FROM o.items i) FROM orders o");
+        assertRewritten(
+                "WITH c AS (SELECT i AS item FROM orders o, floci_internal.super_unnest(o.items) AS i(i)) "
+                        + "SELECT floci_internal.super_field(item, E'sku') AS sku FROM c",
+                "WITH c AS (SELECT i AS item FROM orders o, o.items i) SELECT item.sku FROM c");
+    }
+
+    @Test
+    void prefersTableOverOuterElementAliasInSubqueryFrom() {
+        assertRewritten(
+                "SELECT 1 FROM orders o, floci_internal.super_unnest(o.items) AS products(products) "
+                        + "WHERE EXISTS (SELECT 1 FROM products p)",
+                "SELECT 1 FROM orders o, o.items products WHERE EXISTS (SELECT 1 FROM products p)");
+        assertRewritten(
+                "SELECT 1 FROM orders o, floci_internal.super_unnest(o.items) AS i(i) "
+                        + "WHERE EXISTS (SELECT 1 FROM floci_internal.super_unnest(i.i) AS p(p))",
+                "SELECT 1 FROM orders o, o.items i WHERE EXISTS (SELECT 1 FROM i p)");
+    }
+
+    @Test
+    void leavesTablesAndUnaliasedOrNonSuperPathsInFromUntouched() {
+        for (String sql : List.of(
+                "SELECT p.sku FROM orders o, app.products p",
+                "SELECT o.id FROM orders o, o.id i",
+                "SELECT o.id FROM orders o, o.items")) {
+            assertRewritten(sql, sql);
+        }
+        assertFalse(RedshiftSuperSqlRewriter.mightContainSuperNavigation(
+                "SELECT * FROM public.orders JOIN public.products USING (id)"));
+    }
 }
