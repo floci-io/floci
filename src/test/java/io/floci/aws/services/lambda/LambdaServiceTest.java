@@ -780,7 +780,7 @@ class LambdaServiceTest {
     }
 
     @Test
-    void createImageFunctionRefusesAnImageFloociEcrHoldsNothingFor() {
+    void createImageFunctionRefusesAnImageFlociEcrHoldsNothingFor() {
         ecrHoldingAppV1();
         for (String uri : List.of(ECR_HOST + "app:absent", ECR_HOST + "app@sha256:" + "0".repeat(64),
                 ECR_HOST + "norepo:v1")) {
@@ -858,6 +858,16 @@ class LambdaServiceTest {
         LambdaFunction kept = service.getFunction(REGION, "img-update");
         assertEquals(ECR_HOST + "app:v1", kept.getImageUri());
         assertEquals(revisionId, kept.getRevisionId());
+    }
+
+    @Test
+    void updateFunctionCodeDryRunRefusesAMissingImageToo() {
+        ecrHoldingAppV1();
+        service.createFunction(REGION, imageRequest("img-dry", ECR_HOST + "app:v1"));
+        String missing = ECR_HOST + "app:absent";
+        AwsException ex = assertThrows(AwsException.class, () -> service.updateFunctionCode(REGION, "img-dry",
+                Map.of("ImageUri", missing, "DryRun", true)));
+        assertEquals("Source image " + missing + " does not exist. Provide a valid source image.", ex.getMessage());
     }
 
     @Test

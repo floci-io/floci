@@ -803,7 +803,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (code != null) {
             String imageUri = (String) code.get("ImageUri");
             if (imageUri != null) {
-                requireSourceImage(region, imageUri);
+                AwsException refusal = checkSourceImage(region, imageUri);
+                if (refusal != null) {
+                    throw refusal;
+                }
                 fn.setImageUri(imageUri);
                 fn.setResolvedImageUri(resolveImageUri(imageUri));
             }
@@ -1109,12 +1112,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // the nested acquisitions further down, and publishVersion's own when Publish is set, are
         // no-ops rather than a second lock.
         // The registry lookup can take seconds, so it runs before the lock rather than holding other updaters.
-        // A dry run changes nothing, so it never reaches the registry.
+        // A dry run changes nothing, so it resolves no digest, but AWS still validates its image.
         String imageUri = (String) request.get("ImageUri");
-        boolean checksImage = imageUri != null && !booleanMember(request, "DryRun");
-        String resolvedImageUri = checksImage ? resolveImageUri(imageUri) : null;
+        String resolvedImageUri = imageUri != null && !booleanMember(request, "DryRun")
+                ? resolveImageUri(imageUri) : null;
         // Thrown inside the lock after the revision check, so a stale RevisionId still wins over a bad image.
-        AwsException imageRefusal = checksImage ? checkSourceImage(region, imageUri) : null;
+        AwsException imageRefusal = imageUri != null ? checkSourceImage(region, imageUri) : null;
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             // Read again under the lock: a DeleteFunction during the lookup must not be undone by saving the old object.
             return updateFunctionCodeLocked(region, getFunction(region, functionName), request, resolvedImageUri,
@@ -1160,14 +1163,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
      * An image outside ECR, in another account's registry, built on the Docker daemon, or that Floci's ECR
      * cannot be asked about (disabled, or no Docker) shows nothing and is let through.
      */
-    private void requireSourceImage(String region, String imageUri) {
-        AwsException refusal = checkSourceImage(region, imageUri);
-        if (refusal != null) {
-            throw refusal;
-        }
-    }
-
-    /** The refusal {@link #requireSourceImage} would throw, or null; lets UpdateFunctionCode ask before its lock. */
+    /** The refusal to throw, or null; lets UpdateFunctionCode ask before its lock. */
     private AwsException checkSourceImage(String region, String imageUri) {
         Optional<EcrRegistryManager.EcrImage> image = EcrRegistryManager.ecrImage(imageUri);
         if (image.isEmpty()) {
@@ -1186,7 +1182,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             ecrService.describeImages(ref.repository(), List.of(new ImageIdentifier(ref.tag(), ref.digest())),
                     ref.registryId(), region);
         } catch (AwsException e) {
-            if (Set.of("RepositoryNotFoundException", "ImageNotFoundException").contains(e.getErrorCode())) {
+            if ("RepositoryNotFoundException".equals(e.getErrorCode())
+                    || "ImageNotFoundException".equals(e.getErrorCode())) {
                 if (ecrService.isLocallyBuilt(imageUri)) {
                     return null;
                 }
