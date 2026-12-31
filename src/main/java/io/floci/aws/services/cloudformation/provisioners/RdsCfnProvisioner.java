@@ -1005,6 +1005,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         try {
             if (cluster != null) {
                 Boolean manageChange = manageMasterUserPasswordChange(props, ctx);
+                // read before the call: the cluster object may be the one it modifies
+                String secretBefore = cluster.getMasterUserSecretArn();
+                String secretKeyBefore = cluster.getMasterUserSecretKmsKeyId();
                 cluster = rdsService.modifyDbCluster(
                         id,
                         resolveDynamicReferences(resolveOptionalWithoutDynamicReferences(props, "MasterUserPassword", engine), region, true),
@@ -1013,7 +1016,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         parseServerlessV2Capacity(props, "MaxCapacity", engine),
                         parseServerlessV2SecondsUntilAutoPause(props, engine),
                         manageChange, masterUserSecretKmsKeyId(props, engine), region);
-                managedPasswordChanged = manageChange != null;
+                managedPasswordChanged = !Objects.equals(secretBefore, cluster.getMasterUserSecretArn())
+                        || !Objects.equals(secretKeyBefore, cluster.getMasterUserSecretKmsKeyId());
             } else {
                 Double serverlessV2MinCapacity = parseServerlessV2Capacity(props, "MinCapacity", engine);
                 Double serverlessV2MaxCapacity = parseServerlessV2Capacity(props, "MaxCapacity", engine);
@@ -1060,7 +1064,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 // update added or removed, not a diff against a prior snapshot a third party could
                 // have changed by the time a sibling resource's failure triggers a stack rollback.
                 r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR,
-                        stateBefore.record(region, ctx, roleChange.added(), roleChange.removed(), managedPasswordChanged).toString());
+                        stateBefore.record(region, ctx, roleChange.added(), roleChange.removed(),
+                                managedPasswordChanged).toString());
             }
             ASSOCIATED_ROLES.record(r, ctx, attributesBefore, associatedRolesRecord(roles));
             // EnableHttpEndpoint updates with no interruption; a template that leaves it out wants it off.

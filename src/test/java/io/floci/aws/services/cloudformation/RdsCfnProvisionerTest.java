@@ -2911,9 +2911,15 @@ class RdsCfnProvisionerTest {
      * on file being {@code onFile} at the update; the update's own call is not what these tests read.
      */
     private StackResource updateClusterInPlace(DbCluster onFile, String previous, String current) {
+        return updateClusterInPlace(onFile, previous, current, null);
+    }
+
+    private StackResource updateClusterInPlace(DbCluster onFile, String previous, String current,
+                                               String secretArnAfter) {
         when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(onFile);
         DbCluster reconciled = mock(DbCluster.class);
         when(reconciled.getDbClusterIdentifier()).thenReturn("mycluster");
+        when(reconciled.getMasterUserSecretArn()).thenReturn(secretArnAfter);
         when(rdsService.modifyDbCluster(eq("mycluster"), any(), anyBoolean(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(reconciled);
         StackResource r = provisioner.provision("Cluster", "AWS::RDS::DBCluster", props(current), engine(),
@@ -2987,11 +2993,25 @@ class RdsCfnProvisionerTest {
     @Test
     void aRollbackOfAnUpdateThatTurnedPasswordManagementOnIsNotCompleteBecauseTheSecretStays() {
         StackResource r = updateClusterInPlace(mock(DbCluster.class), "{" + CLUSTER_BASE + "}",
-                "{" + CLUSTER_BASE + ",\"ManageMasterUserPassword\":true}");
+                "{" + CLUSTER_BASE + ",\"ManageMasterUserPassword\":true}", "arn:secret");
         DbCluster live = new DbCluster();
         when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(live);
 
         assertFalse(provisioner.rollbackUpdate(r), "management has no rollback here");
+    }
+
+    @Test
+    void aRollbackOfAnUpdateOfAnAlreadyManagedClusterStillCompletes() {
+        DbCluster managed = mock(DbCluster.class);
+        when(managed.getMasterUserSecretArn()).thenReturn("arn:secret");
+        String template = "{" + CLUSTER_BASE + ",\"ManageMasterUserPassword\":true}";
+        StackResource r = updateClusterInPlace(managed, template,
+                "{" + CLUSTER_BASE + ",\"ManageMasterUserPassword\":true,\"PreferredBackupWindow\":\"03:00-04:00\"}",
+                "arn:secret");
+        DbCluster live = new DbCluster();
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(live);
+
+        assertTrue(provisioner.rollbackUpdate(r), "management did not change");
     }
 
     @Test
