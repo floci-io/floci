@@ -56,8 +56,6 @@ class SamTransformProcessor {
     private static final Pattern REST_API_PARAMETER = Pattern.compile("\\{[a-zA-Z0-9._-]+\\+?}");
     private static final Pattern HTTP_API_PARAMETER = Pattern.compile("\\{([a-zA-Z0-9._-]+|proxy\\+)}");
 
-    /** The OpenAPI versions SAM edits a definition of. */
-    private static final Pattern OPENAPI_3_VERSION = Pattern.compile("3(\\.\\d)(\\.\\d)?");
     private static final List<String> HTTP_API_CORS_PROPERTIES = List.of("AllowOrigins", "AllowMethods",
             "AllowHeaders", "ExposeHeaders", "MaxAge", "AllowCredentials");
 
@@ -630,7 +628,8 @@ class SamTransformProcessor {
         }
         JsonNode body = apiProps.path("Body");
         // SAM generates a definition in place of an empty one.
-        if (isTruthy(body) && !isOpenApi3(body)) {
+        if (isTruthy(body) && !(body.path("paths").isObject()
+                && SamRestApiAuth.isOpenApi3Version(body.path("openapi")))) {
             throw invalidResource(logicalId, "Unable to add Cors configuration because 'DefinitionBody' does not "
                     + "contain a valid OpenApi definition.");
         }
@@ -665,11 +664,6 @@ class SamTransformProcessor {
 
     private static boolean isTrue(JsonNode value) {
         return value.isBoolean() && isTruthy(value);
-    }
-
-    private static boolean isOpenApi3(JsonNode definition) {
-        return definition.path("paths").isObject()
-                && OPENAPI_3_VERSION.matcher(JsonNodes.asText(definition.path("openapi"), "")).matches();
     }
 
     /**
