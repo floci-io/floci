@@ -150,6 +150,7 @@ AWS::EMR::StudioSessionMapping	engine
 AWS::EMRContainers::VirtualCluster	engine
 AWS::EMRServerless::Application	engine
 AWS::ElastiCache::CacheCluster	engine
+AWS::ElastiCache::ParameterGroup	engine
 AWS::ElastiCache::ReplicationGroup	engine
 AWS::ElastiCache::ServerlessCache	engine
 AWS::ElastiCache::SubnetGroup	engine

@@ -4196,6 +4196,25 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         LOG.debugv("Modified {0} parameter(s) on cache parameter group {1}", parameters.size(), name);
     }
 
+    /**
+     * Sets the group's description, parameters and tags to exactly the ones given, for CloudFormation: a parameter
+     * the group had and {@code parameters} leaves out is back at its default. The ElastiCache API has no call that
+     * changes a description.
+     */
+    public CacheParameterGroup replaceCacheParameterGroup(String name, String description,
+                                                          Map<String, String> parameters, Map<String, String> tags) {
+        synchronized (parameterGroupLock(name)) {
+            CacheParameterGroup existing = parameterGroups.get(parameterGroupKey(name))
+                    .orElseThrow(() -> new AwsException("CacheParameterGroupNotFound",
+                            "CacheParameterGroup not found: " + name, 404));
+            CacheParameterGroup updated = new CacheParameterGroup(name, existing.getFamily(), description);
+            updated.setParameters(new LinkedHashMap<>(parameters));
+            updated.setTags(new LinkedHashMap<>(tags));
+            parameterGroups.put(parameterGroupKey(name), updated);
+            return updated;
+        }
+    }
+
     public void deleteCacheParameterGroup(String name) {
         validateParameterGroupName(name);
         synchronized (parameterGroupLock(name)) {

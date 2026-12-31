@@ -10,12 +10,14 @@ import io.floci.aws.services.elasticache.ElastiCacheService;
 import io.floci.aws.services.elasticache.UserAuthentication;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.CacheCluster;
+import io.floci.aws.services.elasticache.model.CacheParameterGroup;
 import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
 import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.ElastiCacheUserGroup;
 import io.floci.aws.services.elasticache.model.Endpoint;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.model.ReplicationGroupSettings;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -25,6 +27,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -32,8 +35,8 @@ import java.util.Set;
 import java.util.function.UnaryOperator;
 
 /**
- * Provisions AWS::ElastiCache::CacheCluster, ReplicationGroup, SubnetGroup, User and UserGroup. A cache cluster needs
- * the Memcached service as well as the Redis one, because the two engines keep their clusters in
+ * Provisions AWS::ElastiCache::CacheCluster, ReplicationGroup, ParameterGroup, SubnetGroup, User and UserGroup. A cache
+ * cluster needs the Memcached service as well as the Redis one, because the two engines keep their clusters in
  * separate stores.
  */
 @ApplicationScoped
@@ -44,9 +47,11 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String CACHE_CLUSTER = "AWS::ElastiCache::CacheCluster";
     private static final String REPLICATION_GROUP = "AWS::ElastiCache::ReplicationGroup";
+    private static final String PARAMETER_GROUP = "AWS::ElastiCache::ParameterGroup";
     private static final String SUBNET_GROUP = "AWS::ElastiCache::SubnetGroup";
     private static final String USER = "AWS::ElastiCache::User";
     private static final String USER_GROUP = "AWS::ElastiCache::UserGroup";
+    private static final String PARAMETER_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociCacheParameterGroupUpdateSnapshot";
     private static final String SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociCacheSubnetGroupUpdateSnapshot";
     private static final String USER_UPDATE_SNAPSHOT_ATTR = "__FlociUserUpdateSnapshot";
     private static final String USER_GROUP_UPDATE_SNAPSHOT_ATTR = "__FlociUserGroupUpdateSnapshot";
@@ -63,6 +68,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             "ConfigurationEndPoint.Address", "ConfigurationEndPoint.Port");
     private static final int CLUSTER_ID_MAX_LENGTH = 50;
     private static final int REPLICATION_GROUP_ID_MAX_LENGTH = 40;
+    private static final int PARAMETER_GROUP_NAME_MAX_LENGTH = 255;
     private static final int SUBNET_GROUP_NAME_MAX_LENGTH = 255;
 
     private final ElastiCacheService elastiCacheService;
@@ -77,7 +83,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(CACHE_CLUSTER, REPLICATION_GROUP, SUBNET_GROUP, USER, USER_GROUP);
+        return Set.of(CACHE_CLUSTER, REPLICATION_GROUP, PARAMETER_GROUP, SUBNET_GROUP, USER, USER_GROUP);
     }
 
     @Override
@@ -87,12 +93,14 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        r.getAttributes().remove(PARAMETER_GROUP_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(USER_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(USER_GROUP_UPDATE_SNAPSHOT_ATTR);
         switch (r.getResourceType()) {
             case CACHE_CLUSTER -> provisionCacheCluster(r, props, ctx);
             case REPLICATION_GROUP -> provisionReplicationGroup(r, props, ctx);
+            case PARAMETER_GROUP -> provisionParameterGroup(r, props, ctx);
             case SUBNET_GROUP -> provisionSubnetGroup(r, props, ctx);
             case USER -> provisionUser(r, props, ctx);
             case USER_GROUP -> provisionUserGroup(r, props, ctx);
@@ -114,6 +122,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         if ("UPDATE_COMPLETE".equals(resource.getStatus())) {
+            resource.getAttributes().remove(PARAMETER_GROUP_UPDATE_SNAPSHOT_ATTR);
             resource.getAttributes().remove(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR);
             resource.getAttributes().remove(USER_UPDATE_SNAPSHOT_ATTR);
             resource.getAttributes().remove(USER_GROUP_UPDATE_SNAPSHOT_ATTR);
@@ -123,6 +132,7 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(PARAMETER_GROUP_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(USER_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(USER_GROUP_UPDATE_SNAPSHOT_ATTR);
@@ -131,6 +141,20 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        if (PARAMETER_GROUP.equals(resource.getResourceType())) {
+            String rawSnapshot = resource.getAttributes().remove(PARAMETER_GROUP_UPDATE_SNAPSHOT_ATTR);
+            if (rawSnapshot != null) {
+                try {
+                    ParameterGroupSnapshot snapshot = MAPPER.readValue(rawSnapshot, ParameterGroupSnapshot.class);
+                    elastiCacheService.replaceCacheParameterGroup(snapshot.name(), snapshot.description(),
+                            snapshot.parameters(), snapshot.tags());
+                    return true;
+                } catch (Exception e) {
+                    LOG.errorv("Could not restore parameter group {0} after failed update: {1}",
+                            resource.getPhysicalId(), e.getMessage());
+                }
+            }
+        }
         if (SUBNET_GROUP.equals(resource.getResourceType())) {
             String rawSnapshot = resource.getAttributes().remove(SUBNET_GROUP_UPDATE_SNAPSHOT_ATTR);
             if (rawSnapshot != null) {
@@ -472,6 +496,55 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    private void provisionParameterGroup(StackResource r, JsonNode props, ProvisionContext ctx) {
+        String family = ctx.resolveOptional(props, "CacheParameterGroupFamily");
+        String description = ctx.resolveOptional(props, "Description");
+        if (family == null || family.isBlank() || description == null || description.isBlank()) {
+            throw new AwsException("ValidationException",
+                    "CacheParameterGroupFamily and Description are required", 400);
+        }
+        Map<String, String> parameters = resolveParameters(props, ctx);
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        // The schema's CacheParameterGroupName is read-only, so the name is always a generated one.
+        NamedChange change = ctx.changes(PARAMETER_GROUP, props, null, r.getLogicalId(),
+                PARAMETER_GROUP_NAME_MAX_LENGTH, true, UnaryOperator.identity());
+        String name = change.name();
+        if (ctx.isUpdate() && !change.replaces()) {
+            snapshotParameterGroup(r, elastiCacheService.requireParameterGroup(name));
+        } else {
+            elastiCacheService.createCacheParameterGroup(name, family, description, tags);
+        }
+        elastiCacheService.replaceCacheParameterGroup(name, description, parameters, tags);
+        r.setPhysicalId(name);
+        r.getAttributes().put("CacheParameterGroupName", name);
+    }
+
+    private static void snapshotParameterGroup(StackResource r, CacheParameterGroup group) {
+        ParameterGroupSnapshot snapshot = new ParameterGroupSnapshot(group.getName(), group.getDescription(),
+                group.getParameters(), group.getTags());
+        try {
+            r.getAttributes().put(PARAMETER_GROUP_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
+        } catch (JacksonException e) {
+            LOG.errorv("Could not snapshot parameter group {0} before update: {1}", group.getName(), e.getMessage());
+        }
+    }
+
+    private static Map<String, String> resolveParameters(JsonNode props, ProvisionContext ctx) {
+        Map<String, String> parameters = new LinkedHashMap<>();
+        JsonNode resolved = props.hasNonNull("Properties") ? ctx.engine().resolveNode(props.get("Properties")) : null;
+        if (resolved == null || resolved.isNull()) {
+            return parameters;
+        }
+        if (!resolved.isObject()) {
+            throw new AwsException("ValidationException", "Properties must be an object of parameter names and values",
+                    400);
+        }
+        for (Map.Entry<String, JsonNode> parameter : resolved.properties()) {
+            parameters.put(parameter.getKey(), JsonNodes.asText(parameter.getValue()));
+        }
+        return parameters;
+    }
+
     private void provisionSubnetGroup(StackResource r, JsonNode props, ProvisionContext ctx) {
         String description = ctx.resolveOptional(props, "Description");
         if (description == null || description.isBlank()) {
@@ -638,6 +711,8 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
             }, "CacheClusterNotFound");
             case REPLICATION_GROUP -> CfnDeletes.safeDelete("ElastiCache replication group", physicalId,
                     () -> elastiCacheService.deleteReplicationGroup(physicalId), "ReplicationGroupNotFoundFault");
+            case PARAMETER_GROUP -> CfnDeletes.safeDelete("ElastiCache parameter group", physicalId,
+                    () -> elastiCacheService.deleteCacheParameterGroup(physicalId), "CacheParameterGroupNotFound");
             case SUBNET_GROUP -> CfnDeletes.safeDelete("ElastiCache subnet group", physicalId,
                     () -> elastiCacheService.deleteCacheSubnetGroup(physicalId), "CacheSubnetGroupNotFoundFault");
             case USER_GROUP -> CfnDeletes.safeDelete("ElastiCache user group", physicalId,
@@ -652,6 +727,10 @@ public class ElastiCacheCfnProvisioner implements CfnResourceProvisioner {
     private static Integer optionalInt(String raw) {
         return raw == null || raw.isBlank() ? null : Integer.valueOf(raw);
     }
+
+    @RegisterForReflection
+    private record ParameterGroupSnapshot(String name, String description, Map<String, String> parameters,
+                                          Map<String, String> tags) {}
 
     private record SubnetGroupSnapshot(String name, String description, List<String> subnetIds,
                                        Map<String, String> tags) {}

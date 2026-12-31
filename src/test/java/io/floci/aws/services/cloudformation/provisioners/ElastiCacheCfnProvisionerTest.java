@@ -10,6 +10,7 @@ import io.floci.aws.services.elasticache.ElastiCacheService;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.CacheClusterStatus;
+import io.floci.aws.services.elasticache.model.CacheParameterGroup;
 import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
 import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import io.floci.aws.services.elasticache.model.ElastiCacheUserGroup;
@@ -883,6 +884,72 @@ class ElastiCacheCfnProvisionerTest {
 
         verify(cache).createCacheCluster(any());
         assertEquals("6402", r.getAttributes().get("RedisEndpoint.Port"));
+    }
+
+    @Test
+    void parameterGroupIsCreatedUnderAGeneratedNameWithItsParameters() throws Exception {
+        StackResource r = resource("AWS::ElastiCache::ParameterGroup", "Params");
+
+        provisioner.provision(r, props("""
+                {"CacheParameterGroupFamily":"valkey8","Description":"d",
+                 "Properties":{"maxmemory-policy":"allkeys-lru","timeout":30},
+                 "Tags":[{"Key":"env","Value":"test"}]}
+                """), ctx(null));
+
+        String name = r.getPhysicalId();
+        assertTrue(name.startsWith("my-stack-params-"), name);
+        assertEquals(name, r.getAttributes().get("CacheParameterGroupName"));
+        verify(cache).createCacheParameterGroup(name, "valkey8", "d", Map.of("env", "test"));
+        verify(cache).replaceCacheParameterGroup(name, "d",
+                Map.of("maxmemory-policy", "allkeys-lru", "timeout", "30"), Map.of("env", "test"));
+    }
+
+    @Test
+    void parameterGroupWithoutItsRequiredPropertiesIsRejected() throws Exception {
+        for (String json : List.of("{\"Description\":\"d\"}", "{\"CacheParameterGroupFamily\":\"valkey8\"}",
+                "{\"CacheParameterGroupFamily\":\"valkey8\",\"Description\":\"d\",\"Properties\":\"timeout\"}")) {
+            StackResource r = resource("AWS::ElastiCache::ParameterGroup", "Params");
+            AwsException error = assertThrows(AwsException.class,
+                    () -> provisioner.provision(r, props(json), ctx(null)));
+            assertEquals("ValidationException", error.getErrorCode());
+        }
+        verify(cache, never()).createCacheParameterGroup(any(), any(), any(), any());
+    }
+
+    @Test
+    void parameterGroupUpdateIsInPlaceAndRollsBackToThePriorSettings() throws Exception {
+        CacheParameterGroup existing = new CacheParameterGroup("pg", "valkey8", "old");
+        existing.setParameters(Map.of("timeout", "30"));
+        existing.setTags(Map.of("env", "old"));
+        when(cache.requireParameterGroup("pg")).thenReturn(existing);
+        StackResource r = resource("AWS::ElastiCache::ParameterGroup", "Params");
+        r.setPhysicalId("pg");
+
+        provisioner.provision(r, props("{\"CacheParameterGroupFamily\":\"valkey8\",\"Description\":\"new\"}"),
+                ctx("pg", "{\"CacheParameterGroupFamily\":\"valkey8\",\"Description\":\"old\"}"));
+
+        assertEquals("pg", r.getPhysicalId());
+        verify(cache, never()).createCacheParameterGroup(any(), any(), any(), any());
+        verify(cache).replaceCacheParameterGroup("pg", "new", Map.of(), Map.of());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(cache).replaceCacheParameterGroup("pg", "old", Map.of("timeout", "30"), Map.of("env", "old"));
+    }
+
+    @Test
+    void changedParameterGroupFamilyReplacesTheGroup() throws Exception {
+        StackResource r = resource("AWS::ElastiCache::ParameterGroup", "Params");
+        r.setPhysicalId("old-pg");
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r,
+                props("{\"CacheParameterGroupFamily\":\"valkey8\",\"Description\":\"d\"}"),
+                ctx("old-pg", "{\"CacheParameterGroupFamily\":\"valkey7\",\"Description\":\"d\"}"));
+
+        assertNotEquals("old-pg", r.getPhysicalId());
+        verify(cache).createCacheParameterGroup(r.getPhysicalId(), "valkey8", "d", Map.of());
+        assertEquals("old-pg", provisioner.updateCleanupPhysicalId(r));
+        provisioner.completeUpdate(r);
+        verify(cache).deleteCacheParameterGroup("old-pg");
     }
 
     @Test

@@ -726,6 +726,9 @@
     "Engine",
     "NetworkType"
   ],
+  "AWS::ElastiCache::ParameterGroup": [
+    "CacheParameterGroupFamily"
+  ],
   "AWS::ElastiCache::ReplicationGroup": [
     "AtRestEncryptionEnabled",
     "CacheSubnetGroupName",
