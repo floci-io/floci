@@ -1,6 +1,13 @@
 package io.floci.aws.services.sagemaker;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.CopyArchiveFromContainerCmd;
+import com.github.dockerjava.api.command.LogContainerCmd;
+import com.github.dockerjava.api.exception.DockerException;
+import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -14,10 +21,13 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.docker.ContainerDetector;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,11 +40,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -132,6 +144,104 @@ class SageMakerTrainingRunnerTest {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> copyChannel(s3, "input"));
         assertTrue(error.getMessage().contains("train/input"));
+    }
+
+    @Test
+    void failureReasonIsTheFailureFileRatherThanTheLog() throws Exception {
+        assertEquals("column y is missing",
+                failureReason(new ByteArrayInputStream(failureArchive("column y is missing\n")), "some warning\n"));
+    }
+
+    @Test
+    void failureReasonIsTheFirst1024CharactersOfTheFailureFile() throws Exception {
+        String kept = "a".repeat(1023) + "\uD83D\uDE00";
+
+        assertEquals(kept, failureReason(new ByteArrayInputStream(failureArchive(kept + "tail")), "some warning\n"));
+    }
+
+    @Test
+    void failureReasonKeepsCharactersWholeWhenEachTakesFourBytes() throws Exception {
+        String emoji = "\uD83D\uDE00";
+
+        // The leading letter puts the end of the bytes that are read inside an emoji.
+        assertEquals("a" + emoji.repeat(1023), failureReason(
+                new ByteArrayInputStream(failureArchive("a" + emoji.repeat(2000))), "some warning\n"));
+    }
+
+    @Test
+    void onlyTheStartOfAHugeFailureFileIsTakenIntoMemory() throws Exception {
+        byte[] archive = failureArchive("x".repeat(1024 * 1024));
+        ByteArrayInputStream stream = new ByteArrayInputStream(archive);
+
+        assertEquals("x".repeat(1024), failureReason(stream, "some warning\n"));
+        int read = archive.length - stream.available();
+        assertTrue(read < 64 * 1024, "read " + read + " bytes");
+    }
+
+    @Test
+    void failureReasonIsTheLogWithoutAFailureFile() {
+        assertEquals("some warning", failureReason(
+                new NotFoundException("Could not find the file /opt/ml/output/failure"), "some warning\n"));
+        assertEquals("Container exited with code 3", failureReason(
+                new NotFoundException("Could not find the file /opt/ml/output/failure"), ""));
+    }
+
+    @Test
+    void failureReasonIsTheLogWhenTheFailureFileIsBlank() throws Exception {
+        assertEquals("some warning",
+                failureReason(new ByteArrayInputStream(failureArchive("")), "some warning\n"));
+        assertEquals("some warning",
+                failureReason(new ByteArrayInputStream(failureArchive(" \n")), "some warning\n"));
+    }
+
+    @Test
+    void failureReasonIsTheLogWhenTheFailureFileCannotBeRead() {
+        assertEquals("some warning", failureReason(new DockerException("daemon error", 500), "some warning\n"));
+        // An archive that ends inside its first header.
+        assertEquals("some warning",
+                failureReason(new ByteArrayInputStream(new byte[]{1, 2, 3}), "some warning\n"));
+    }
+
+    private static String failureReason(ByteArrayInputStream archive, String stderr) {
+        CopyArchiveFromContainerCmd copy = mock(CopyArchiveFromContainerCmd.class);
+        when(copy.exec()).thenReturn(archive);
+        return failureReason(copy, stderr);
+    }
+
+    private static String failureReason(RuntimeException copyFailure, String stderr) {
+        CopyArchiveFromContainerCmd copy = mock(CopyArchiveFromContainerCmd.class);
+        when(copy.exec()).thenThrow(copyFailure);
+        return failureReason(copy, stderr);
+    }
+
+    /** The reason for a container that exited with code 3, wrote {@code stderr} and answers {@code copy} for the file. */
+    private static String failureReason(CopyArchiveFromContainerCmd copy, String stderr) {
+        DockerClient docker = mock(DockerClient.class);
+        when(docker.copyArchiveFromContainerCmd("container", "/opt/ml/output/failure")).thenReturn(copy);
+        LogContainerCmd logs = mock(LogContainerCmd.class, RETURNS_SELF);
+        when(docker.logContainerCmd("container")).thenReturn(logs);
+        when(logs.exec(any())).thenAnswer(reading -> {
+            ResultCallback<Frame> reader = reading.getArgument(0);
+            reader.onNext(new Frame(StreamType.STDERR, stderr.getBytes(StandardCharsets.UTF_8)));
+            reader.onComplete();
+            return reader;
+        });
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        when(lifecycle.getDockerClient()).thenReturn(docker);
+        SageMakerTrainingRunner runner = runner(lifecycle, mock(S3Service.class));
+        try {
+            return runner.readFailure("container", 3);
+        } finally {
+            runner.stopManagedContainers();
+        }
+    }
+
+    private static byte[] failureArchive(String content) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(out)) {
+            SageMakerEndpointManager.addFile(tar, "failure", content.getBytes(StandardCharsets.UTF_8));
+        }
+        return out.toByteArray();
     }
 
     private static S3Service channelStorage(Path directory) {

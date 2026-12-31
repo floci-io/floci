@@ -119,15 +119,7 @@ class SageMakerTest {
 
         assertThat(created.trainingJobArn()).contains(":training-job/" + trainingJobName);
 
-        DescribeTrainingJobResponse job = null;
-        for (int i = 0; i < 60; i++) {
-            job = sagemaker.describeTrainingJob(r -> r.trainingJobName(trainingJobName));
-            if (job.trainingJobStatus() == TrainingJobStatus.COMPLETED
-                    || job.trainingJobStatus() == TrainingJobStatus.FAILED) {
-                break;
-            }
-            Thread.sleep(2000);
-        }
+        DescribeTrainingJobResponse job = awaitTrainingJobEnd(trainingJobName);
 
         assertThat(job).isNotNull();
         assertThat(job.trainingJobStatus()).isEqualTo(TrainingJobStatus.COMPLETED);
@@ -152,5 +144,44 @@ class SageMakerTest {
     @Order(7)
     void deleteModel() {
         sagemaker.deleteModel(r -> r.modelName(modelName));
+    }
+
+    @Test
+    @Order(8)
+    void failedTrainingJob_reportsItsFailureFile() throws InterruptedException {
+        String name = trainingJobName + "-failed";
+        sagemaker.createTrainingJob(r -> r
+                .trainingJobName(name)
+                .roleArn(ROLE_ARN)
+                .algorithmSpecification(a -> a
+                        .trainingImage(TRAINING_IMAGE)
+                        .trainingInputMode("File")
+                        .containerEntrypoint("/bin/sh", "-c")
+                        .containerArguments("mkdir -p /opt/ml/output; echo column y is missing > /opt/ml/output/failure; "
+                                + "echo some warning >&2; exit 1"))
+                .outputDataConfig(o -> o.s3OutputPath("s3://" + bucket + "/output"))
+                .resourceConfig(c -> c
+                        .instanceType("ml.m5.large")
+                        .instanceCount(1)
+                        .volumeSizeInGB(1))
+                .stoppingCondition(c -> c.maxRuntimeInSeconds(60)));
+
+        DescribeTrainingJobResponse job = awaitTrainingJobEnd(name);
+
+        assertThat(job.trainingJobStatus()).isEqualTo(TrainingJobStatus.FAILED);
+        assertThat(job.failureReason()).isEqualTo("column y is missing");
+    }
+
+    private static DescribeTrainingJobResponse awaitTrainingJobEnd(String name) throws InterruptedException {
+        DescribeTrainingJobResponse job = null;
+        for (int i = 0; i < 60; i++) {
+            job = sagemaker.describeTrainingJob(r -> r.trainingJobName(name));
+            if (job.trainingJobStatus() == TrainingJobStatus.COMPLETED
+                    || job.trainingJobStatus() == TrainingJobStatus.FAILED) {
+                break;
+            }
+            Thread.sleep(2000);
+        }
+        return job;
     }
 }

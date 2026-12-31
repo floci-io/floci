@@ -191,6 +191,31 @@ class SageMakerDockerNightlyIntegrationTest {
     }
 
     @Test
+    void failedTrainingJobReportsItsFailureFile() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String bucket = "sm-fail-" + suffix;
+        s3Service.createBucket(bucket, "us-east-1");
+        String job = "sm-fail-" + suffix;
+        post("SageMaker.CreateTrainingJob", """
+                {
+                  "TrainingJobName":"%s",
+                  "AlgorithmSpecification":{
+                    "TrainingImage":"%s",
+                    "ContainerEntrypoint":["/bin/sh","-c"],
+                    "ContainerArguments":["mkdir -p /opt/ml/output; echo column y is missing > /opt/ml/output/failure; echo some warning >&2; exit 1"]
+                  },
+                  "OutputDataConfig":{"S3OutputPath":"s3://%s/output"},
+                  "ResourceConfig":{"InstanceType":"ml.m5.large","InstanceCount":1,"VolumeSizeInGB":1},
+                  "StoppingCondition":{"MaxRuntimeInSeconds":60}
+                }
+                """.formatted(job, TestImages.BUSYBOX, bucket)).then().statusCode(200);
+
+        waitForTraining(job, "Failed");
+        post("SageMaker.DescribeTrainingJob", "{\"TrainingJobName\":\"%s\"}".formatted(job))
+                .then().statusCode(200).body("FailureReason", equalTo("column y is missing"));
+    }
+
+    @Test
     void deletingAnEndpointDuringStartupDoesNotResurrectIt() throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
         String model = "sm-del-model-" + suffix;
