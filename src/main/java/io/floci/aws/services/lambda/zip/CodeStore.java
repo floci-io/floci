@@ -2,6 +2,9 @@ package io.floci.aws.services.lambda.zip;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.FileTrees;
+import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.aws.core.storage.MemoryRunDirectory;
+import io.floci.core.storage.StorageSettings;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -18,10 +21,11 @@ import java.util.stream.Stream;
 /**
  * Manages on-disk locations of extracted Lambda function code.
  * Each function gets its own directory under
- * {@code <codePath>/<accountId>/@regions/<region>/}, mirroring the account- and
- * region-scoped Lambda namespace. The reserved namespace marker is intentional: it keeps
- * this layout disjoint from the preceding account/name layout, including when a legacy
- * function is named like a region.
+ * {@code <root>/<accountId>/@regions/<region>/}, mirroring the account- and
+ * region-scoped Lambda namespace. The root is the code path or, while the functions' records
+ * are in memory, this run's own directory in it ({@link MemoryRunDirectory}). The reserved
+ * namespace marker is intentional: it keeps this layout disjoint from the preceding
+ * account/name layout, including when a legacy function is named like a region.
  */
 @ApplicationScoped
 public class CodeStore {
@@ -37,19 +41,31 @@ public class CodeStore {
     /** Namespace marker keeps the new layout disjoint from the preceding account/name layout. */
     private static final String REGIONS_DIR = "@regions";
 
-    private final Path baseDir;
+    private final Path codePath;
+    /** Whether the functions' records are in memory, so that their code does not go to what another run kept. */
+    private final boolean inMemory;
 
     @Inject
-    public CodeStore(EmulatorConfig config) {
-        this.baseDir = Path.of(config.services().lambda().codePath());
+    public CodeStore(EmulatorConfig config, ServiceConfigAccess serviceConfigAccess) {
+        this(Path.of(config.services().lambda().codePath()),
+                StorageSettings.MEMORY.equals(serviceConfigAccess.storageMode("lambda")));
     }
 
-    public CodeStore(Path baseDir) {
-        this.baseDir = baseDir;
+    public CodeStore(Path codePath) {
+        this(codePath, false);
+    }
+
+    CodeStore(Path codePath, boolean inMemory) {
+        this.codePath = codePath;
+        this.inMemory = inMemory;
+    }
+
+    private Path baseDir() {
+        return MemoryRunDirectory.of(codePath, inMemory);
     }
 
     public Path getCodePath(String accountId, String region, String functionName) {
-        return baseDir.resolve(sanitizeName(accountId))
+        return baseDir().resolve(sanitizeName(accountId))
                 .resolve(REGIONS_DIR)
                 .resolve(sanitizeName(region))
                 .resolve(sanitizeName(functionName));
@@ -61,7 +77,7 @@ public class CodeStore {
      * directory left behind by a function created before that migration.
      */
     public Path getLegacyCodePath(String functionName) {
-        return baseDir.resolve(sanitizeName(functionName));
+        return baseDir().resolve(sanitizeName(functionName));
     }
 
     /**
@@ -82,7 +98,7 @@ public class CodeStore {
      * silently corrupts the other.
      */
     public Path getVersionsPath(String accountId, String region, String functionName) {
-        return baseDir.resolve(sanitizeName(accountId))
+        return baseDir().resolve(sanitizeName(accountId))
                 .resolve(REGIONS_DIR)
                 .resolve(sanitizeName(region))
                 .resolve(sanitizeName(functionName) + VERSIONS_DIR_SUFFIX);
@@ -189,7 +205,7 @@ public class CodeStore {
      * Replaces disallowed characters, then collapses any segment that consists entirely of dots
      * ({@code "."}, {@code ".."}, ...) to a safe placeholder: dots alone survive the character
      * replacement above but are special path segments that {@link Path#resolve} would otherwise
-     * follow outside {@link #baseDir}.
+     * follow outside {@link #baseDir()}.
      */
     private String sanitizeName(String name) {
         String sanitized = name.replaceAll("[^a-zA-Z0-9_\\-.]", "_");
