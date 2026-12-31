@@ -56,6 +56,11 @@ class SamTransformProcessor {
     private static final Pattern REST_API_PARAMETER = Pattern.compile("\\{[a-zA-Z0-9._-]+\\+?}");
     private static final Pattern HTTP_API_PARAMETER = Pattern.compile("\\{([a-zA-Z0-9._-]+|proxy\\+)}");
 
+    /** The OpenAPI versions SAM edits a definition of. */
+    private static final Pattern OPENAPI_3_VERSION = Pattern.compile("3(\\.\\d)(\\.\\d)?");
+    private static final List<String> HTTP_API_CORS_PROPERTIES = List.of("AllowOrigins", "AllowMethods",
+            "AllowHeaders", "ExposeHeaders", "MaxAge", "AllowCredentials");
+
     /** What SAM accepts as a logical id. */
     private static final Pattern ALPHANUMERIC = Pattern.compile("[A-Za-z0-9]+");
     /** The stage of an HTTP API that names none, served at the root of its URL. */
@@ -189,7 +194,7 @@ class SamTransformProcessor {
                 }
                 case "AWS::Serverless::HttpApi" -> {
                     String stageId = expandServerlessHttpApi(logicalId, mergeGlobals(globals, "HttpApi", properties),
-                            httpApiRoutes, expandedResources, apiStageDependencies);
+                            httpApiRoutes, expandedResources, apiStageDependencies, expanded, parameterValues);
                     generatedReferences.put(logicalId + ".Stage", stageId);
                     copyResourceLevelAttributes(resDef, (ObjectNode) expandedResources.path(logicalId));
                 }
@@ -514,7 +519,8 @@ class SamTransformProcessor {
 
     /** Returns the logical ID of the stage it generates. */
     private String expandServerlessHttpApi(String logicalId, JsonNode properties, List<HttpApiRoute> allRoutes,
-                                           ObjectNode resources, Map<String, List<String>> stageDependencies) {
+                                           ObjectNode resources, Map<String, List<String>> stageDependencies,
+                                           JsonNode template, Map<String, String> parameterValues) {
         resources.remove(logicalId);
 
         ObjectNode apiDef = objectMapper.createObjectNode();
@@ -531,6 +537,7 @@ class SamTransformProcessor {
         // real AWS, us-east-1, create-change-set, it still expands to a bare
         // AWS::ApiGatewayV2::Api and its default stage, carrying no Body and no BodyS3Location.
         applyDefinitionSource(logicalId, properties, apiProps);
+        applyHttpApiCors(logicalId, properties.path("CorsConfiguration"), apiProps, template, parameterValues);
         apiDef.set("Properties", apiProps);
         resources.set(logicalId, apiDef);
 
@@ -584,6 +591,85 @@ class SamTransformProcessor {
             expandHttpApiRoute(logicalId, route, defaultAuthorizerLogicalId, resources);
         }
         return stageLogicalId;
+    }
+
+    /**
+     * Sets the CORS configuration SAM gives an HTTP API, with SAM's own refusals. SAM writes it into the OpenAPI
+     * document as {@code x-amazon-apigateway-cors}, over what the document declares there. Floci sets the API's
+     * {@code CorsConfiguration}, which its provisioner reads. A property is checked with its parameters resolved,
+     * as SAM does, but emitted as written, so a reference to a list parameter stays a list.
+     */
+    private void applyHttpApiCors(String logicalId, JsonNode cors, ObjectNode apiProps, JsonNode template,
+                                  Map<String, String> parameterValues) {
+        if (isPropertyPresent(cors) && !cors.isBoolean() && !cors.isObject()) {
+            throw invalidResource(logicalId, "Type of property 'CorsConfiguration' is invalid.");
+        }
+        JsonNode resolved = resolveParameterRefs(cors, template, parameterValues);
+        if (!isTruthy(resolved)) {
+            return;
+        }
+        if (apiProps.has("BodyS3Location")) {
+            throw invalidResource(logicalId,
+                    "Cors works only with inline OpenApi specified in 'DefinitionBody' property.");
+        }
+        ArrayNode anyOrigin = objectMapper.createArrayNode().add("*");
+        JsonNode given = cors;
+        if (resolved.isBoolean()) {
+            given = objectMapper.createObjectNode().set("AllowOrigins", anyOrigin);
+            resolved = given;
+        } else if (!resolved.isObject()) {
+            throw invalidResource(logicalId, "Invalid value for 'Cors' property.");
+        }
+        boolean intrinsic = isIntrinsicObject(resolved);
+        if (!intrinsic) {
+            for (String key : resolved.propertyNames()) {
+                if (!HTTP_API_CORS_PROPERTIES.contains(key)) {
+                    throw invalidResource(logicalId, "Invalid key '" + key + "' for 'Cors' property.");
+                }
+            }
+        }
+        JsonNode body = apiProps.path("Body");
+        // SAM generates a definition in place of an empty one.
+        if (isTruthy(body) && !isOpenApi3(body)) {
+            throw invalidResource(logicalId, "Unable to add Cors configuration because 'DefinitionBody' does not "
+                    + "contain a valid OpenApi definition.");
+        }
+        if (intrinsic) {
+            apiProps.set("CorsConfiguration", given.deepCopy());
+            return;
+        }
+        if (isTrue(resolved.path("AllowCredentials")) && anyOrigin.equals(resolved.path("AllowOrigins"))) {
+            throw invalidResource(logicalId, "Unable to add Cors configuration because 'AllowCredentials' can not be "
+                    + "true when 'AllowOrigin' is \"'*'\" or not set.");
+        }
+
+        JsonNode declared = body.path("x-amazon-apigateway-cors");
+        ObjectNode merged = objectMapper.createObjectNode();
+        for (String property : HTTP_API_CORS_PROPERTIES) {
+            JsonNode value = resolved.path(property);
+            boolean overrides = switch (property) {
+                case "MaxAge" -> isPropertyPresent(value);
+                case "AllowCredentials" -> isTrue(value);
+                default -> isTruthy(value);
+            };
+            JsonNode effective = overrides ? given.path(property)
+                    : declared.path(Character.toLowerCase(property.charAt(0)) + property.substring(1));
+            if (isPropertyPresent(effective)) {
+                merged.set(property, effective.deepCopy());
+            }
+        }
+        if (!merged.isEmpty()) {
+            apiProps.set("CorsConfiguration", merged);
+        }
+    }
+
+    private static boolean isTrue(JsonNode value) {
+        return value.isBoolean() && isTruthy(value);
+    }
+
+    private static boolean isOpenApi3(JsonNode definition) {
+        return definition.path("paths").isObject()
+                && OPENAPI_3_VERSION.matcher(JsonNodes.asText(definition.path("openapi"), "")).matches();
     }
 
     /**

@@ -86,6 +86,40 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
+    void corsConfigurationTakesListsAndNumbersFromIntrinsics() throws Exception {
+        provisioner.provision("HttpApi", "AWS::ApiGatewayV2::Api", mapper.readTree("""
+                        {"CorsConfiguration": {
+                          "AllowOrigins": {"Fn::Split": [",", "https://a.example,https://b.example"]},
+                          "AllowMethods": {"Fn::If": ["Restricted", ["GET"], ["*"]]},
+                          "AllowHeaders": {"Fn::If": ["Restricted", {"Ref": "AWS::NoValue"}, ["*"]]},
+                          "MaxAge": {"Fn::Sub": "600"},
+                          "AllowCredentials": true}}
+                        """),
+                engine(Map.of("Restricted", true)), REGION, "000000000000", "test-stack", null, Map.of());
+
+        ArgumentCaptor<Map<String, Object>> request = requestCaptor();
+        verify(apiGatewayV2Service).createApi(eq(REGION), request.capture());
+        assertEquals(Map.of("allowOrigins", List.of("https://a.example", "https://b.example"),
+                "allowMethods", List.of("GET"), "maxAge", 600, "allowCredentials", true),
+                request.getValue().get("corsConfiguration"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void conditionalCorsConfigurationTakesTheSelectedBranch(boolean restricted) throws Exception {
+        provisioner.provision("HttpApi", "AWS::ApiGatewayV2::Api", mapper.readTree("""
+                        {"CorsConfiguration": {"Fn::If": ["Restricted",
+                          {"AllowMethods": ["GET"]}, {"Ref": "AWS::NoValue"}]}}
+                        """),
+                engine(Map.of("Restricted", restricted)), REGION, "000000000000", "test-stack", null, Map.of());
+
+        ArgumentCaptor<Map<String, Object>> request = requestCaptor();
+        verify(apiGatewayV2Service).createApi(eq(REGION), request.capture());
+        assertEquals(restricted ? Map.of("allowMethods", List.of("GET")) : null,
+                request.getValue().get("corsConfiguration"));
+    }
+
+    @Test
     void authorizerWithNonNumericTtlIsRejected() throws Exception {
         StackResource authorizer = provisioner.provision("MyAuth", "AWS::ApiGatewayV2::Authorizer",
                 mapper.readTree("""

@@ -1522,6 +1522,28 @@ A new stage whose `StageName` resolves to `AWS::NoValue` fails, on an HTTP API a
 intrinsic on without reading it, and `AWS::ApiGatewayV2::Stage` requires the name. Use `$default` instead
 of `AWS::NoValue` in the condition.
 
+## SAM HTTP API CORS
+
+The `CorsConfiguration` of an `AWS::Serverless::HttpApi`, on the resource or in `Globals.HttpApi`, sets the
+API's CORS configuration, which answers preflights and adds the CORS headers to responses
+([API Gateway](api-gateway.md)). `true` allows every origin. The object form takes `AllowOrigins`,
+`AllowMethods`, `AllowHeaders`, `ExposeHeaders`, `MaxAge` and `AllowCredentials`, with intrinsic functions
+as values. As in SAM, a property set here wins over the same one in the `x-amazon-apigateway-cors` of the
+`DefinitionBody`, and only a literal `AllowCredentials: true` turns credentials on.
+
+Floci refuses what SAM refuses: `CorsConfiguration` with `DefinitionUri` or with a `DefinitionBody` that is
+not OpenAPI 3, an unknown property, a string, and `AllowCredentials: true` with `AllowOrigins: ['*']`.
+[AWS SAM HttpApiCorsConfiguration](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-httpapi-httpapicorsconfiguration.html)
+
+Three differences remain:
+
+- The processed template carries the configuration in the API's `CorsConfiguration`, where SAM writes
+  `x-amazon-apigateway-cors` into the `Body`.
+- An intrinsic function as the whole value of `AllowOrigins` sets the origins. SAM puts it in place of the
+  whole configuration and drops the other properties, so list the origins and use the function in the list.
+- A `Body` or `DefinitionBody` that declares `x-amazon-apigateway-cors` without a `CorsConfiguration` beside
+  it gets no CORS configuration from CloudFormation.
+
 ## Explicit SAM REST API authentication
 
 `AWS::Serverless::Api.Auth` supports `DefaultAuthorizer: AWS_IAM` and the boolean
