@@ -39,7 +39,7 @@ class TrinoSqlCompatibilityTest {
     void theMacrosCallDuckDbsOwnRegexpReplaceByItsFullName() {
         String macros = TrinoSqlCompatibility.FUNCTION_MACROS;
         assertTrue(macros.contains("CREATE OR REPLACE MACRO regexp_replace(s, p) AS "
-                + "system.main.regexp_replace(s, p, '', 'g'), (s, p, r) AS system.main.regexp_replace(s, p, "));
+                + "system.main.regexp_replace(s, p, '', 'g'), (s, p, r) AS list_transform([system.main.regexp_replace(s, p, "));
 
         String others = macros.replace("MACRO regexp_replace(", "").replace("system.main.regexp_replace(", "");
         assertFalse(others.contains("regexp_replace("), others);

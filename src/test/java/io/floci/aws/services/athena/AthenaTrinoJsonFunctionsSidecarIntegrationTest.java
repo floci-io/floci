@@ -220,7 +220,7 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
                 + "regexp_replace('xxx', '(x)', '$01') AS leading_zero, "
                 + "regexp_replace('xxx', 'x', '$05') AS zero_then_digit, "
                 + "regexp_replace('xxx', '(x)', '$12') AS longest_group, "
-                + "regexp_replace('123456789', '(1)(2)(3)(4)(5)(6)(7)(8)(9)', '$9$1a') AS nine_groups");
+                + "regexp_replace('123456789', '(1)(2)(3)(4)(5)(6)(7)(8)(9)', '$9$1a$10') AS nine_groups");
 
         assertEquals("a[b]c", row.get("whole"));
         assertEquals("<a|><|b>", row.get("group_not_in_the_match"));
@@ -231,7 +231,22 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
         assertEquals("xxx", row.get("leading_zero"));
         assertEquals("x5x5x5", row.get("zero_then_digit"));
         assertEquals("x2x2x2", row.get("longest_group"));
-        assertEquals("91a", row.get("nine_groups"));
+        assertEquals("91a10", row.get("nine_groups"));
+    }
+
+    /** DuckDB replaces nothing, without an error, when the replacement names a group the pattern lacks. */
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', value = {"a; 0", "(a); 1", "((a)(b)); 3", "(?:a)(b); 1", "(?i)(a)(?i:b); 1",
+            "(?P<n>a)(b); 2", "\\((a)\\); 1", "\\\\(a); 1", "[(](a)[^)(]; 1", "[]()](a); 1", "[^]()](a); 1",
+            "[\\](](a); 1", "[[:alpha:](](a); 1", "\\Q(a)(\\E(b); 1", "\\Q((; 0", "()(a|(b))*; 3"})
+    void aPatternsGroupsAreCounted(String pattern, int groups) {
+        Map<String, Object> row = row(duck, "SELECT floci_regexp_groups('" + pattern + "') AS counted, "
+                + "len(regexp_extract_all('', '|' || '" + pattern + "', " + groups + ")) AS taken");
+
+        assertEquals(groups, ((Number) row.get("counted")).intValue());
+        RuntimeException refused = assertThrows(RuntimeException.class, () -> row(duck,
+                "SELECT regexp_extract_all('', '|' || '" + pattern + "', " + (groups + 1) + ") AS v"));
+        assertTrue(refused.getMessage().contains("Pattern has " + groups + " groups"), refused.getMessage());
     }
 
     @Test
@@ -256,6 +271,17 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
                 "SELECT regexp_replace((SELECT 'abc'), (SELECT '(b)'), (SELECT '<$1>')) AS v").get("v"));
     }
 
+    @Test
+    void regexpReplaceReadsTheReplacementOnlyWhereThePatternMatches() {
+        List<Map<String, Object>> rows = rows(duck, "SELECT regexp_replace(s, p, r) AS v FROM (VALUES "
+                + "(1, 'plan', 'z', '$1'), (2, NULL, 'a', 'a$'), (3, 'plan', NULL, '$a')) AS t(id, s, p, r) ORDER BY id");
+
+        assertEquals("plan", rows.get(0).get("v"));
+        assertNull(rows.get(1).get("v"));
+        assertNull(rows.get(2).get("v"));
+        assertEquals("plan", row(duck, "SELECT regexp_replace('plan', 'z', '${n}') AS v").get("v"));
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = ';', value = {
             "(x);   $2;      INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: unknown group 2",
@@ -263,11 +289,12 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
             "x;     $a;      INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: $a",
             "x;     a\\;     INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: a\\",
             "(?P<n>x); ${n}; NOT_SUPPORTED: A named group in a replacement is not bridged: ${n}",
-            "(1)(2)(3)(4)(5)(6)(7)(8)(9)(0); $10; NOT_SUPPORTED: Replacement group $10 is not bridged"})
+            "(1)(2)(3)(4)(5)(6)(7)(8)(9)(0); $10; NOT_SUPPORTED: A group past 9 in a replacement is not bridged: $10"})
     void regexpReplaceRefusesAReplacementItCannotFollow(String pattern, String replacement, String message) {
         RuntimeException refused = assertThrows(RuntimeException.class, () -> rows(duck,
-                "SELECT regexp_replace('x', '" + pattern + "', '" + replacement + "') AS v"));
+                "SELECT regexp_replace('1234567890x', '" + pattern + "', '" + replacement + "') AS v"));
 
-        assertTrue(refused.getMessage().contains(message), refused.getMessage());
+        String wholeMessage = "\"Invalid Input Error: " + message.replace("\\", "\\\\") + "\"";
+        assertTrue(refused.getMessage().contains(wholeMessage), refused.getMessage());
     }
 }

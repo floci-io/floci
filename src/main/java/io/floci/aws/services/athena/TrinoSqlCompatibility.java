@@ -32,10 +32,9 @@ import java.util.stream.Stream;
  * which also looks for the pattern anywhere in the string. {@code regexp_replace} hides DuckDB's own (still
  * reachable as {@code system.main.regexp_replace}, which the macros here call), which replaces the first match
  * alone unless told otherwise: the macro replaces every match and {@code floci_regexp_replacement} writes Trino's
- * replacement as DuckDB's, {@code $1} as {@code \1} and an escaped {@code \$} as {@code $}. DuckDB silently
- * replaces nothing when the pattern has no such group, so {@code floci_regexp_has_group} asks first: it matches
- * the pattern's empty alternative and sees whether a replacement naming the group is taken. It also defines
- * {@code from_iso8601_timestamp},
+ * replacement as DuckDB's, {@code $1} as {@code \1} and an escaped {@code \$} as {@code $}. DuckDB takes no
+ * replacement that names a group the pattern lacks, so {@code floci_regexp_groups} counts them first. A replacement Trino
+ * refuses fails the query only where the pattern matches, as on Trino. It also defines {@code from_iso8601_timestamp},
  * which DuckDB lacks: a cast to {@code TIMESTAMP WITH TIME ZONE}, which reads an ISO 8601 calendar
  * date with an optional time and offset, after giving a time written to the minute its seconds, and
  * truncated to milliseconds, the precision of Trino's result. A value without an offset is read in
@@ -165,6 +164,15 @@ final class TrinoSqlCompatibility {
     /** One part of a Trino replacement: an escaped character, a group reference, plain text, or a stray one. */
     private static final String REPLACEMENT_PART = "(?s)\\\\.|\\$\\d+|\\$\\{|[^\\\\$]+|.";
 
+    /** A character class of a pattern whose escapes are taken out: a {@code ]} that comes first does not end it. */
+    private static final String CHARACTER_CLASS = "\\[\\^?\\]?(?:\\[:\\^?\\w+:\\]|[^\\]])*\\]";
+
+    /**
+     * What starts the message of a replacement Trino refuses, which {@code chr(1)} ends. It stands in the replacement
+     * and so reaches the result only where the pattern matches: Trino reads a replacement no sooner than that.
+     */
+    private static final String REPLACEMENT_ERROR = "(chr(1) || 'floci_regexp_error:')";
+
     /** DuckDB's date and time types that hold no zone, which its zoned timestamp type would otherwise stand in for. */
     private static final List<String> UNZONED_TYPES = List.of("DATE", "TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS",
             "TIMESTAMP_NS");
@@ -190,29 +198,41 @@ final class TrinoSqlCompatibility {
                     + " ELSE error('Unexpected parameters (' || typeof(x) || ') for function cardinality') END;",
             "CREATE OR REPLACE MACRO is_json_scalar(j) AS json_type(json(j)) NOT IN ('OBJECT', 'ARRAY');",
             "CREATE OR REPLACE MACRO regexp_like(s, p) AS regexp_matches(s, p);",
-            "CREATE OR REPLACE MACRO floci_regexp_has_group(p, g) AS " + DUCKDB_REGEXP_REPLACE
-                    + "('', '|' || p, '\\' || g || 'x') = 'x';",
-            "CREATE OR REPLACE MACRO floci_regexp_group(p, zeros, g, digits) AS CASE WHEN g = '' THEN '\\0'"
-                    + " WHEN NOT floci_regexp_has_group(p, g) THEN CASE WHEN zeros <> '' THEN '\\0' || g || digits"
-                    + " ELSE error('INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: unknown group ' || g) END"
-                    + " WHEN digits <> '' AND floci_regexp_has_group(p, '9')"
-                    + " THEN error('NOT_SUPPORTED: Replacement group $' || g || digits"
-                    + " || ' is not bridged for a pattern with nine or more groups')"
-                    + " ELSE '\\' || g || digits END;",
-            "CREATE OR REPLACE MACRO floci_regexp_replacement(p, r) AS " + withRead(List.of("p", "r"),
+            "CREATE OR REPLACE MACRO floci_regexp_error(m) AS " + REPLACEMENT_ERROR
+                    + " || replace(m, '\\', '\\\\') || chr(1);",
+            // An escape or a character class can hold a parenthesis that opens no group, and (? opens one only by a name.
+            "CREATE OR REPLACE MACRO floci_regexp_groups(p) AS " + let("floci_u", DUCKDB_REGEXP_REPLACE + "("
+                    + DUCKDB_REGEXP_REPLACE + "(p, '(?s)\\\\Q.*?(?:\\\\E|$)|\\\\.', '_', 'g'), '"
+                    + CHARACTER_CLASS + "', '_', 'g')",
+                    "len(regexp_extract_all(floci_u, '\\(')) - len(regexp_extract_all(floci_u, '\\(\\?'))"
+                            + " + len(regexp_extract_all(floci_u, '\\(\\?P?<'))") + ";",
+            // The digits after a $ name the longest group number the pattern has; the rest of them is text.
+            "CREATE OR REPLACE MACRO floci_regexp_group(d, n) AS " + withRead(List.of("d", "n"),
+                    let("floci_k", "coalesce(list_max(list_filter(range(1, len(floci_d) + 1), lambda floci_e:"
+                                    + " TRY_CAST(floci_d[1:floci_e] AS BIGINT) <= floci_n)), 0)",
+                            "CASE WHEN floci_k = 0 THEN floci_regexp_error('INVALID_FUNCTION_ARGUMENT: Illegal"
+                                    + " replacement sequence: unknown group ' || floci_d[1])"
+                                    + " WHEN CAST(floci_d[1:floci_k] AS BIGINT) > 9 THEN floci_regexp_error("
+                                    + "'NOT_SUPPORTED: A group past 9 in a replacement is not bridged: $'"
+                                    + " || floci_d[1:floci_k])"
+                                    + " ELSE '\\' || CAST(floci_d[1:floci_k] AS BIGINT) || floci_d[floci_k + 1:] END"))
+                    + ";",
+            "CREATE OR REPLACE MACRO floci_regexp_replacement(n, r) AS " + withRead(List.of("n", "r"),
                     "array_to_string(list_transform(regexp_extract_all(floci_r, '" + REPLACEMENT_PART
                             + "'), lambda floci_t: CASE"
-                            + " WHEN floci_t = '${' THEN error('NOT_SUPPORTED: A named group in a replacement is not"
-                            + " bridged: ' || floci_r)"
+                            + " WHEN floci_t = '${' THEN floci_regexp_error('NOT_SUPPORTED: A named group in a"
+                            + " replacement is not bridged: ' || floci_r)"
                             + " WHEN floci_t IN ('$', '\\')"
-                            + " THEN error('INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: ' || floci_r)"
-                            + " WHEN floci_t[1] = '$' THEN floci_regexp_group(floci_p,"
-                            + " regexp_extract(floci_t, '^\\$(0*)', 1), regexp_extract(floci_t, '^\\$0*([1-9]?)', 1),"
-                            + " regexp_extract(floci_t, '^\\$0*[1-9]?(.*)', 1))"
+                            + " THEN floci_regexp_error('INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: '"
+                            + " || floci_r)"
+                            + " WHEN floci_t[1] = '$' THEN floci_regexp_group(floci_t[2:], floci_n)"
                             + " WHEN floci_t[1] = '\\' AND floci_t <> '\\\\' THEN floci_t[2]"
                             + " ELSE floci_t END), '')") + ";",
             "CREATE OR REPLACE MACRO regexp_replace(s, p) AS " + DUCKDB_REGEXP_REPLACE + "(s, p, '', 'g'),"
-                    + " (s, p, r) AS " + DUCKDB_REGEXP_REPLACE + "(s, p, floci_regexp_replacement(p, r), 'g');",
+                    + " (s, p, r) AS " + let("floci_v",
+                            DUCKDB_REGEXP_REPLACE + "(s, p, floci_regexp_replacement(floci_regexp_groups(p), r), 'g')",
+                            "CASE WHEN contains(floci_v, " + REPLACEMENT_ERROR + ") THEN error(split_part(split_part("
+                                    + "floci_v, " + REPLACEMENT_ERROR + ", 2), chr(1), 1)) ELSE floci_v END") + ";",
             "CREATE OR REPLACE MACRO floci_two_digit_year(t) AS list_transform([t], lambda floci_t:"
                     + " CASE WHEN year(floci_t) = 1969 THEN floci_t + INTERVAL 100 YEAR ELSE floci_t END)[1];",
             "CREATE OR REPLACE MACRO from_iso8601_timestamp(s) AS date_trunc('millisecond', CAST("
