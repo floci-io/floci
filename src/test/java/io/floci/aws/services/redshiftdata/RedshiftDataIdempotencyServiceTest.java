@@ -130,10 +130,9 @@ class RedshiftDataIdempotencyServiceTest {
     @Test
     void batchRetryMutatesOnceAndPublishesOneParentEvent() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            ObjectNode request = fixture.mapper.createObjectNode().put("ClientToken", "batch-token")
-                    .put("WaitTimeSeconds", 5).put("WithEvent", true);
-            request.putArray("Sqls").add("INSERT INTO mutations VALUES (1)")
-                    .add("INSERT INTO mutations VALUES (2)");
+            ObjectNode request = RedshiftDataRequests.batch(
+                    fixture.single("batch-token", "unused").put("WithEvent", true),
+                    "INSERT INTO mutations VALUES (1)", "INSERT INTO mutations VALUES (2)");
             ObjectNode first = fixture.service.batchExecuteStatement(request, "us-east-1");
             ObjectNode retry = fixture.service.batchExecuteStatement(request, "us-east-1");
             assertEquals(first.path("Id"), retry.path("Id"));
@@ -229,8 +228,7 @@ class RedshiftDataIdempotencyServiceTest {
                     .path("Id").asString();
             String otherRegion = fixture.service.executeStatement(fixture.single("shared", "SELECT 1"), "eu-west-1")
                     .path("Id").asString();
-            ObjectNode batch = fixture.mapper.createObjectNode().put("ClientToken", "shared").put("WaitTimeSeconds", 5);
-            batch.putArray("Sqls").add("SELECT 1");
+            ObjectNode batch = RedshiftDataRequests.batch(fixture.single("shared", "unused"), "SELECT 1");
             String otherOperation = fixture.service.batchExecuteStatement(batch, "us-east-1").path("Id").asString();
             assertEquals(3, List.of(first, otherRegion, otherOperation).stream().distinct().count());
         }
