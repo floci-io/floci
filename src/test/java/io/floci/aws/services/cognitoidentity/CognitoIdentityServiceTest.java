@@ -781,6 +781,30 @@ class CognitoIdentityServiceTest {
                 () -> service.getOpenIdToken(other, facebook, REGION));
     }
 
+    @Test
+    void withIamEnforcedALoginNamingNoUserHasAnIdentityOfItsOwn() {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("social");
+        spec.setSupportedLoginProviders(Map.of("accounts.google.com", "app"));
+        spec.setCognitoIdentityProviders(List.of(provider(NORTH, false)));
+        String poolId = service.createIdentityPool(spec, REGION).getIdentityPoolId();
+        String token = publicToken("https://accounts.google.com");
+        when(federatedLogins.checked()).thenReturn(true);
+        when(federatedLogins.withPublicProvider("accounts.google.com", "app", token)).thenReturn(Standing.TRUSTED);
+        Map<String, String> verified = Map.of("accounts.google.com", token);
+        Map<String, String> plain = Map.of("accounts.google.com", "ivy");
+
+        String first = service.getId(poolId, plain, REGION);
+        String ivy = service.getId(poolId, verified, REGION);
+        assertNotEquals(first, ivy);
+        assertEquals(first, service.getId(poolId, plain, REGION));
+        assertEquals(first, service.getId(poolId, Map.of("accounts.google.com", "ivy",
+                NORTH, idToken("us-east-1_north", "kim")), REGION));
+        assertRefused("NotAuthorizedException", LOGINS_DONT_MATCH,
+                () -> service.unlinkIdentity(ivy, plain, List.of("accounts.google.com"), REGION));
+        assertEquals(ivy, service.getId(poolId, verified, REGION));
+    }
+
     private void assertRefusedLogin(String message, String poolId, String identityId, Map<String, String> login) {
         assertRefused("NotAuthorizedException", message, () -> service.getId(poolId, login, REGION));
         assertRefused("NotAuthorizedException", message, () -> service.getOpenIdToken(identityId, login, REGION));

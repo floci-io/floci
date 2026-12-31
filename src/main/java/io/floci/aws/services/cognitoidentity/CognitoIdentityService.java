@@ -1785,7 +1785,11 @@ public class CognitoIdentityService implements StoredResourceArns, IdentityPoolT
             return providerName + ":" + loginValue;
         }
         String subject = subjectOf(providerName, loginValue);
-        return providerName + ":" + (subject != null ? subject : loginValue);
+        if (subject != null) {
+            return providerName + ":" + subject;
+        }
+        // Not a key of any user: RFC 7519 makes a sub with a colon in it a URI, so none starts with one.
+        return providerName + (federatedLogins.checked() ? "::" : ":") + loginValue;
     }
 
     /** The user a login names, null for a token that names none. */
