@@ -90,6 +90,8 @@ public class AutoScalingService implements PassedRoleLookup {
     static final String GROUP_NAME_TAG = "aws:autoscaling:groupName";
 
     private static final Logger LOG = Logger.getLogger(AutoScalingService.class);
+    static final Set<String> STANDBY_STATES = Set.of("EnteringStandby", "Standby");
+    private static final String LAUNCH_BEFORE_TERMINATE = "launchBeforeTerminate";
     private static final String FULLY_FORMED_LAUNCH_TEMPLATE = "You must use a valid fully-formed launch template. ";
     static final String MISSING_LAUNCH_TEMPLATE_IMAGE_ID_MESSAGE =
             FULLY_FORMED_LAUNCH_TEMPLATE + "The request must contain the parameter ImageId";
@@ -207,6 +209,7 @@ public class AutoScalingService implements PassedRoleLookup {
     private Map<String, InstanceRefresh> instanceRefreshes = new ConcurrentHashMap<>();
     Map<String, ScheduledAction> scheduledActions = new ConcurrentHashMap<>();
     private Map<String, WarmPoolConfiguration> warmPools = new ConcurrentHashMap<>();
+    private Map<String, String> accountSettings = new ConcurrentHashMap<>();
     /**
      * Held over each write of a scaling policy or a scheduled action, from reading it to writing it back, and over
      * each delete, so an update cannot write a deleted one, and its ARN, back over the one created in its place.
@@ -228,6 +231,8 @@ public class AutoScalingService implements PassedRoleLookup {
         this.activities = storageBacked("autoscaling-activities.json", new TypeReference<Map<String, ScalingActivity>>() {});
         this.instanceRefreshes = storageBacked("autoscaling-instance-refreshes.json", new TypeReference<Map<String, InstanceRefresh>>() {});
         this.scheduledActions = storageBacked("autoscaling-scheduled-actions.json", new TypeReference<Map<String, ScheduledAction>>() {});
+        this.accountSettings = storageBacked("autoscaling-account-settings.json",
+                new TypeReference<Map<String, String>>() {});
         this.warmPools = storageBacked("autoscaling-warm-pools.json", new TypeReference<Map<String, WarmPoolConfiguration>>() {});
     }
 
@@ -921,6 +926,11 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     public void setDesiredCapacity(String region, String name, int desiredCapacity) {
+        setDesiredCapacity(region, name, desiredCapacity, false);
+    }
+
+    /** With {@code honorCooldown}, a group whose cooldown still runs refuses to be resized. */
+    public void setDesiredCapacity(String region, String name, int desiredCapacity, boolean honorCooldown) {
         String key = asgKey(region, name);
         synchronized (lockFor(key)) {
             AutoScalingGroup asg = requireGroup(region, name);
@@ -928,6 +938,12 @@ public class AutoScalingService implements PassedRoleLookup {
                 throw new AwsException("ValidationError",
                         "New DesiredCapacity=" + desiredCapacity + " must be between MinSize="
                                 + asg.getMinSize() + " and MaxSize=" + asg.getMaxSize() + ".", 400);
+            }
+            // Not the cooldown of the policy that ran last: a manual resize waits for the group's own.
+            if (honorCooldown && inCooldown(asg, asg.getDefaultCooldown(), Instant.now())) {
+                // AWS's own text, with the space where it names no activity.
+                throw new AwsException("ScalingActivityInProgress",
+                        "Scaling activity  is in progress and blocks this action", 400);
             }
             resize(asg, desiredCapacity, null);
             groups.put(key, asg);
@@ -1657,6 +1673,8 @@ public class AutoScalingService implements PassedRoleLookup {
                     asg.getLaunchTemplateId(), asg.getLaunchTemplateName(), asg.getLaunchTemplateVersion(),
                     null, null));
             applyDesiredConfiguration(asg, refresh);
+            refresh.setLaunchBeforeTerminate("Rolling".equals(refresh.getStrategy())
+                    && refreshSurplus(asg, refresh) > 0);
             List<InstanceRefreshReplacement> replacements = markInstancesForRefresh(asg, refresh);
             List<String> instanceIds = replacements.stream()
                     .map(InstanceRefreshReplacement::getOriginalInstanceId).toList();
@@ -1702,7 +1720,8 @@ public class AutoScalingService implements PassedRoleLookup {
                 throw new AwsException("ActiveInstanceRefreshNotFound", "No in progress, baking, pending, or "
                         + "cancelling Instance Refresh found for Auto Scaling group " + asgName + ".", 400);
             }
-            boolean inFlight = keepUnreplacedInstances(asg, refresh);
+            boolean inFlight = keepUnreplacedInstances(asg, refresh,
+                    waitForTransitioningInstances ? LaunchedReplacements.FINISH : LaunchedReplacements.LEAVE_TO_GROUP);
             restorePreviousLaunch(asg, refresh);
             refresh.setStatusReason("Cancelled due to user request.");
             if (inFlight && waitForTransitioningInstances) {
@@ -1740,7 +1759,7 @@ public class AutoScalingService implements PassedRoleLookup {
                 throw irreversibleRefresh("The instance refresh cannot be rolled back because an earlier version of "
                         + "Floci started it and did not keep the previous configuration.");
             }
-            keepUnreplacedInstances(asg, refresh);
+            keepUnreplacedInstances(asg, refresh, LaunchedReplacements.UNDO);
             restorePreviousLaunch(asg, refresh);
             Set<String> replaced = refresh.getReplacements().stream()
                     .map(InstanceRefreshReplacement::getReplacementInstanceId)
@@ -1748,7 +1767,7 @@ public class AutoScalingService implements PassedRoleLookup {
             List<InstanceRefreshReplacement> replacements = new ArrayList<>();
             asg.getInstances().stream().filter(instance -> replaced.contains(instance.getInstanceId()))
                     .filter(AutoScalingService::isPendingOrInService)
-                    .forEach(instance -> replacements.add(markForRefresh(instance)));
+                    .forEach(instance -> replacements.add(markForRefresh(instance, refresh)));
             refresh.setRollback(new InstanceRefreshRollback("Rollback triggered due to user request.", Instant.now(),
                     refresh.getPercentageComplete(), refresh.getInstancesToUpdate()));
             refresh.setReplacements(replacements);
@@ -1803,11 +1822,13 @@ public class AutoScalingService implements PassedRoleLookup {
     /**
      * Gives each instance the refresh selected and has not terminated the state it had before, and drops it from the
      * refresh's replacements. A refresh an earlier Floci started does not record which instances it selected, so
-     * those are left to be replaced.
+     * those are left to be replaced. {@code launchedReplacements} says what becomes of an instance still in the group
+     * whose replacement is launched.
      *
      * @return whether a replacement is still in flight
      */
-    private static boolean keepUnreplacedInstances(AutoScalingGroup asg, InstanceRefresh refresh) {
+    private static boolean keepUnreplacedInstances(AutoScalingGroup asg, InstanceRefresh refresh,
+                                                   LaunchedReplacements launchedReplacements) {
         if (refresh.getReplacements() == null) {
             return remainingInstancesToUpdate(asg) > 0;
         }
@@ -1818,11 +1839,37 @@ public class AutoScalingService implements PassedRoleLookup {
             if (original == null) {
                 return false;
             }
+            AsgInstance launched = members.get(replacement.getReplacementInstanceId());
+            if (launched != null) {
+                switch (launchedReplacements) {
+                    case FINISH -> {
+                        return false;
+                    }
+                    case LEAVE_TO_GROUP -> {
+                        original.setReplacedBy(launched.getInstanceId());
+                        return true;
+                    }
+                    case UNDO -> {
+                        launched.setLifecycleState("Terminating");
+                        original.setReplacedBy(null);
+                    }
+                }
+            }
             original.setLifecycleState(replacement.getOriginalLifecycleState() == null ? "InService"
                     : replacement.getOriginalLifecycleState());
             return true;
         });
         return refresh.getReplacements().stream().anyMatch(replacement -> !replacement.isComplete());
+    }
+
+    /** What stopping a refresh does with a launched replacement whose original is still in the group. */
+    private enum LaunchedReplacements {
+        /** The refresh waits for it to take over. */
+        FINISH,
+        /** It takes over in the background, the refresh having stopped. */
+        LEAVE_TO_GROUP,
+        /** It goes, and the original stays. */
+        UNDO
     }
 
     private static void restorePreviousLaunch(AutoScalingGroup asg, InstanceRefresh refresh) {
@@ -1862,6 +1909,9 @@ public class AutoScalingService implements PassedRoleLookup {
         for (InstanceRefresh refresh : activeRefreshes) {
             if (refresh.getReplacements() != null) {
                 for (InstanceRefreshReplacement replacement : refresh.getReplacements()) {
+                    if (refresh.isLaunchBeforeTerminate() && awaitsRetirement(asg, replacement)) {
+                        continue;
+                    }
                     if (asg.getInstances().stream().anyMatch(instance ->
                             instance.getInstanceId().equals(replacement.getReplacementInstanceId())
                                     && "InService".equals(instance.getLifecycleState()))) {
@@ -2554,7 +2604,11 @@ public class AutoScalingService implements PassedRoleLookup {
 
     /** The activity that ran sets how long the group waits, not the policy asking for the next one. */
     private static boolean inCooldown(AutoScalingGroup asg, Instant now) {
-        int cooldown = asg.getPolicyCooldown() != null ? asg.getPolicyCooldown() : asg.getDefaultCooldown();
+        return inCooldown(asg, asg.getPolicyCooldown() != null ? asg.getPolicyCooldown() : asg.getDefaultCooldown(),
+                now);
+    }
+
+    private static boolean inCooldown(AutoScalingGroup asg, int cooldown, Instant now) {
         Instant started = asg.getCooldownStartedAt();
         return started != null && now.isBefore(started.plusSeconds(cooldown));
     }
@@ -2663,13 +2717,68 @@ public class AutoScalingService implements PassedRoleLookup {
         return failed;
     }
 
+    /** Sets an account setting in {@code region}. AWS documents one, to be {@code enabled} or {@code disabled}. */
+    void putAccountSetting(String region, String name, String value) {
+        if (!LAUNCH_BEFORE_TERMINATE.equals(name)) {
+            throw new AwsException("ValidationError", "The account setting " + name + " does not exist.", 400);
+        }
+        if (!"enabled".equals(value) && !"disabled".equals(value)) {
+            throw new AwsException("ValidationError",
+                    "The account setting " + name + " must be enabled or disabled.", 400);
+        }
+        accountSettings.put(accountSettingKey(region), value);
+    }
+
+    private String launchBeforeTerminate(String region) {
+        return Objects.requireNonNullElse(accountSettings.get(accountSettingKey(region)), "disabled");
+    }
+
+    private static String accountSettingKey(String region) {
+        return region + "::" + LAUNCH_BEFORE_TERMINATE;
+    }
+
     /**
-     * The account's settings. {@code launchBeforeTerminate} is the only one the user guide names, and is off: a
-     * replacement starts once the instance it replaces is gone.
+     * How many instances a group may have above its desired capacity while it replaces some, each launched before the
+     * one it replaces is terminated, or 0 for a group that terminates first. The group's maintenance policy decides,
+     * and without one the account setting, which stands for 100 to 110 percent.
      */
-    static PaginatedResult<AccountSetting> describeAccountSettings(String region, String name, Integer maxRecords,
-                                                                   String nextToken) {
-        List<AccountSetting> settings = Stream.of(new AccountSetting("launchBeforeTerminate", "disabled", "none"))
+    int replacementSurplus(AutoScalingGroup asg) {
+        InstanceMaintenancePolicy policy = asg.getInstanceMaintenancePolicy();
+        if (policy != null && policy.getMinHealthyPercentage() != null) {
+            return surplus(asg, policy.getMinHealthyPercentage(), policy.getMaxHealthyPercentage());
+        }
+        return "enabled".equals(launchBeforeTerminate(asg.getRegion())) ? surplus(asg, 100, 110) : 0;
+    }
+
+    /** As {@link #replacementSurplus}, for a refresh, whose own preferences come first. */
+    int refreshSurplus(AutoScalingGroup asg, InstanceRefresh refresh) {
+        Integer minHealthy = refresh.getMinHealthyPercentage();
+        Integer maxHealthy = refresh.getMaxHealthyPercentage();
+        if (minHealthy == null) {
+            return replacementSurplus(asg);
+        }
+        // Set to 100 both, no instance could be replaced within them, so AWS goes above by one. A maximum left out
+        // is the policy's, or else 100, and then the instance is terminated first.
+        if (minHealthy == 100 && maxHealthy != null && maxHealthy == 100) {
+            return 1;
+        }
+        InstanceMaintenancePolicy policy = asg.getInstanceMaintenancePolicy();
+        if (maxHealthy == null && policy != null) {
+            maxHealthy = policy.getMaxHealthyPercentage();
+        }
+        return surplus(asg, minHealthy, maxHealthy);
+    }
+
+    private static int surplus(AutoScalingGroup asg, int minHealthy, Integer maxHealthy) {
+        return minHealthy < 100 || maxHealthy == null || maxHealthy <= 100 ? 0
+                : (int) Math.max(1, asg.getDesiredCapacity() * (maxHealthy - 100L) / 100);
+    }
+
+    /** The account's settings in {@code region}: the one the user guide names, disabled until it is set. */
+    PaginatedResult<AccountSetting> describeAccountSettings(String region, String name, Integer maxRecords,
+                                                            String nextToken) {
+        List<AccountSetting> settings = Stream.of(new AccountSetting(LAUNCH_BEFORE_TERMINATE,
+                        launchBeforeTerminate(region), "none"))
                 .filter(setting -> name == null || name.equals(setting.name()))
                 .toList();
         return Pagination.paginate(settings, AccountSetting::name, checkMaxRecords(maxRecords), nextToken,
@@ -3538,21 +3647,36 @@ public class AutoScalingService implements PassedRoleLookup {
         boolean skipMatching = Boolean.TRUE.equals(refresh.getSkipMatching());
         List<InstanceRefreshReplacement> replacements = new ArrayList<>();
         for (AsgInstance instance : asg.getInstances()) {
-            if (!isRefreshCandidate(instance, asg, skipMatching)) {
+            // One an earlier refresh has already launched a replacement for is on its way out.
+            if (!isRefreshCandidate(instance, asg, skipMatching) || isActiveMember(asg, instance.getReplacedBy())) {
                 continue;
             }
-            replacements.add(markForRefresh(instance));
+            replacements.add(markForRefresh(instance, refresh));
         }
         return replacements;
     }
 
-    private static InstanceRefreshReplacement markForRefresh(AsgInstance instance) {
+    private static InstanceRefreshReplacement markForRefresh(AsgInstance instance, InstanceRefresh refresh) {
         InstanceRefreshReplacement replacement = new InstanceRefreshReplacement();
         replacement.setOriginalInstanceId(instance.getInstanceId());
         replacement.setOriginalLifecycleState(instance.getLifecycleState());
         replacement.setLaunchClientToken(UUID.randomUUID().toString());
-        instance.setLifecycleState("Terminating");
+        if (!refresh.isLaunchBeforeTerminate()) {
+            instance.setLifecycleState("Terminating");
+        }
         return replacement;
+    }
+
+    /** Whether the original is still to go. One moved to standby is not: the refresh leaves it alone. */
+    static boolean awaitsRetirement(AutoScalingGroup asg, InstanceRefreshReplacement replacement) {
+        return asg.getInstances().stream()
+                .anyMatch(instance -> instance.getInstanceId().equals(replacement.getOriginalInstanceId())
+                        && !STANDBY_STATES.contains(instance.getLifecycleState()));
+    }
+
+    static boolean isActiveMember(AutoScalingGroup asg, String instanceId) {
+        return asg.getInstances().stream().anyMatch(instance -> instance.getInstanceId().equals(instanceId)
+                && isPendingOrInService(instance));
     }
 
     private static boolean isPendingOrInService(AsgInstance instance) {

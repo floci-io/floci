@@ -20,6 +20,7 @@ MODEL = Path("servicediscovery/2017-03-14")
 
 OPERATIONS = (
     "DeleteServiceAttributes",
+    "DiscoverInstances",
     "GetServiceAttributes",
     "UpdateHttpNamespace",
     "UpdateInstanceCustomHealthStatus",

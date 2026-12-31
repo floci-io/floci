@@ -66,11 +66,17 @@ class Ec2DestructiveDryRunTest {
         assertEquals(validatesInService ? 1 : 0, validationCalls.get());
     }
 
+    /**
+     * After the deletion, a dry run naming the deleted resource is answered as AWS answers one naming a resource that
+     * doesn't exist (measured): DryRunOperation for a VPC or subnet, which AWS doesn't look up on a dry run, and so
+     * for an internet gateway; the real call's error for a volume, which it looks up. The route table's isn't
+     * measured and keeps it.
+     */
     @ParameterizedTest
     @CsvSource({
-            "DeleteVpc, VpcId, InvalidVpcID.NotFound",
-            "DeleteSubnet, SubnetId, InvalidSubnetID.NotFound",
-            "DeleteInternetGateway, InternetGatewayId, InvalidInternetGatewayID.NotFound",
+            "DeleteVpc, VpcId, DryRunOperation",
+            "DeleteSubnet, SubnetId, DryRunOperation",
+            "DeleteInternetGateway, InternetGatewayId, DryRunOperation",
             "DeleteRouteTable, RouteTableId, InvalidRouteTableID.NotFound",
             "DeleteVolume, VolumeId, InvalidVolume.NotFound"
     })
@@ -104,7 +110,7 @@ class Ec2DestructiveDryRunTest {
 
         params.putSingle("DryRun", "true");
         Response missing = handler.handle(action, params, REGION);
-        assertEquals(400, missing.getStatus());
+        assertEquals("DryRunOperation".equals(missingCode) ? 412 : 400, missing.getStatus());
         assertThat(missing.getEntity().toString(), containsString("<Code>" + missingCode + "</Code>"));
     }
 }

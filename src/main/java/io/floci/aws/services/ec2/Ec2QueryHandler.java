@@ -1041,7 +1041,7 @@ public class Ec2QueryHandler {
         // shape whenever private_ip or associate_public_ip_address is set. A spec with another device
         // index is a secondary interface, whose groups are not the instance's.
         Ec2LaunchTemplateInputs.validateInstanceGroups(!getList(p, "SecurityGroupId").isEmpty(),
-                networkInterfaceDeviceIndex == 0 && !getList(p, "NetworkInterface.1.SecurityGroupId").isEmpty());
+                Ec2LaunchTemplateInputs.suppliesInterfaces(p));
         List<String> sgIds = Ec2LaunchTemplateInputs.requestSecurityGroupIds(p);
 
         // UserData is base64-encoded in the wire format
@@ -1742,6 +1742,7 @@ public class Ec2QueryHandler {
 
     private Response handleStopInstances(MultivaluedMap<String, String> p, String region) {
         List<String> ids = getList(p, "InstanceId");
+        Ec2Service.requireWellFormedInstanceIds(ids);
         List<Map<String, String>> changes = service.stopInstances(region, ids, dryRun(p));
         return xmlResponse(buildInstanceStateChangeXml("StopInstancesResponse", changes));
     }
@@ -1959,7 +1960,13 @@ public class Ec2QueryHandler {
             throw new AwsException("InvalidParameterCombination", "You can specify only one attribute at a time.",
                     400);
         }
+        // A dry run naming an instance is answered before the instance is looked up, as AWS answers one naming an
+        // instance that doesn't exist, or changing the type of a running one (measured). One naming no instance, or
+        // changing block device mappings, still runs the checks first (not measured).
         boolean dryRun = dryRun(p);
+        if (dryRun && instanceId != null && !instanceId.isBlank() && blockDeviceMappings.isEmpty()) {
+            throw Ec2Service.dryRunOperation();
+        }
         if (dryRun || !blockDeviceMappings.isEmpty()) {
             service.checkInstanceAttributeChange(region, instanceId, userDataEncoded != null, attrName, groupIds);
             if (!blockDeviceMappings.isEmpty()) {
@@ -4314,8 +4321,8 @@ public class Ec2QueryHandler {
         List<IpPermission> perms = parseIpPermissions(p, "IpPermissions");
         List<String> ruleIds = getList(p, "SecurityGroupRuleId");
         boolean dryRun = dryRun(p);
-        // A dry run naming rule ids is answered once they are checked: the permissions' revoke refuses only a
-        // group that doesn't exist, which the ids' check refuses first.
+        // A dry run is answered once the group exists, before its rules are matched, as AWS answers one revoking a
+        // rule the group doesn't have (measured).
         if (!ruleIds.isEmpty()) {
             service.revokeSecurityGroupRulesByIds(region, groupId, ruleIds, false, dryRun);
         }
@@ -4330,7 +4337,8 @@ public class Ec2QueryHandler {
         List<IpPermission> perms = parseIpPermissions(p, "IpPermissions");
         List<String> ruleIds = getList(p, "SecurityGroupRuleId");
         boolean dryRun = dryRun(p);
-        // As for RevokeSecurityGroupIngress, a dry run naming rule ids is answered once they are checked.
+        // A dry run is answered before the group is looked up, as AWS answers one naming a group that doesn't exist
+        // (measured).
         if (!ruleIds.isEmpty()) {
             service.revokeSecurityGroupRulesByIds(region, groupId, ruleIds, true, dryRun);
         }
@@ -7746,6 +7754,7 @@ public class Ec2QueryHandler {
         String snapshotId = inputs.snapshotId();
 
         requireVolumeSize(inputs.sizeParameter(), size, snapshotId, volumeType, iops, throughput);
+        Ec2Service.requireVolumeZone(region, inputs.availabilityZone());
         List<Tag> volumeTags = parseTagsForResource(p, "volume");
         // An authorization serving it as a dry run is told the volume once its parameters are checked, before its
         // snapshot's state is, which refuses it after its check.

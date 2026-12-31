@@ -155,6 +155,25 @@ class DynamoDbPointInTimeRecoveryIntegrationTest {
                 .body(PITR + ".PointInTimeRecoveryStatus", equalTo("DISABLED"));
     }
 
+    /** More changes than a block of the history takes. */
+    @Test
+    void restoreTableToPointInTimeReadsALongHistory() {
+        String table = "PitrIT-long";
+        createTable(table);
+        updateContinuousBackups(table, "true").statusCode(200);
+        String text = "0123456789abcdef".repeat(1000);
+        for (int i = 0; i < 6; i++) {
+            putItem(table, "k1", i + text);
+        }
+        BigDecimal t1 = pause();
+        for (int i = 6; i < 12; i++) {
+            putItem(table, "k1", i + text);
+        }
+
+        restoreToTime(table, "PitrIT-long-t1", t1).statusCode(200);
+        assertEquals(List.of("k1=5" + text), items("PitrIT-long-t1"));
+    }
+
     @Test
     void restoreSummaryNamesTheRequestedTime() throws Exception {
         String table = "PitrIT-summary";

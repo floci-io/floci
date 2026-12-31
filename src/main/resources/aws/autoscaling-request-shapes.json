@@ -13,6 +13,7 @@
     "ExecutePolicy": "ExecutePolicyType",
     "GetPredictiveScalingForecast": "GetPredictiveScalingForecastType",
     "LaunchInstances": "LaunchInstancesRequest",
+    "PutAccountSetting": "PutAccountSettingType",
     "PutNotificationConfiguration": "PutNotificationConfigurationType",
     "PutScalingPolicy": "PutScalingPolicyType",
     "RollbackInstanceRefresh": "RollbackInstanceRefreshType"
@@ -448,6 +449,17 @@
     "PredictiveScalingSchedulingBufferTime": {
       "type": "integer",
       "min": 0
+    },
+    "PutAccountSettingType": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "Value"
+      ],
+      "members": {
+        "Name": "AsciiStringMaxLen255",
+        "Value": "AsciiStringMaxLen255"
+      }
     },
     "PutNotificationConfigurationType": {
       "type": "structure",

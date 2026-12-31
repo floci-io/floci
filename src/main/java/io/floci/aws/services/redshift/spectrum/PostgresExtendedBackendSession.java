@@ -90,6 +90,10 @@ public final class PostgresExtendedBackendSession implements BackendSql {
         failedUntilSync = true;
     }
 
+    public boolean isFailedUntilSync() {
+        return failedUntilSync;
+    }
+
     public void onSync() {
         failedUntilSync = false;
     }

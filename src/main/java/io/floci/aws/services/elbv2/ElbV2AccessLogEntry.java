@@ -26,6 +26,7 @@ final class ElbV2AccessLogEntry {
 
     private static final int MAX_USER_AGENT_LENGTH = 8 * 1024;
     private static final long NOT_YET = -1;
+    private static final int CLIENT_CLOSED_CONNECTION = 460;
 
     private final HttpServerRequest request;
     private final String client;
@@ -53,6 +54,7 @@ final class ElbV2AccessLogEntry {
     private long tunnelReceivedBytes;
     private long tunnelSentBytes;
     private boolean finished;
+    private boolean cancelled;
 
     /**
      * @param request         the request, before the load balancer changed any of its headers
@@ -132,6 +134,22 @@ final class ElbV2AccessLogEntry {
         errorReason = reason;
     }
 
+    /**
+     * The client's HTTP/2 stream closed. Unless the response had ended, the client cancelled its request, which is
+     * recorded with the 460 the guide gives a client that closes its connection early, or with the status of the
+     * response if that had started, and with no target if none had been sent the request.
+     */
+    void clientCancelled() {
+        if (finished) {
+            return;
+        }
+        cancelled = true;
+        if (dispatchedNanos == NOT_YET) {
+            target = null;
+        }
+        finish();
+    }
+
     /** {@code bytes} more crossed an upgraded connection, from the client when {@code fromClient}. */
     void tunnelled(boolean fromClient, int bytes) {
         if (fromClient) {
@@ -165,11 +183,14 @@ final class ElbV2AccessLogEntry {
         boolean secure = request.isSSL();
         SSLSession session = secure ? request.sslSession() : null;
         String location = "redirect".equals(action) ? response.headers().get("Location") : null;
+        boolean unanswered = cancelled && !response.headWritten();
+        int status = unanswered ? CLIENT_CLOSED_CONNECTION : response.getStatusCode();
+        long responseHeadBytes = unanswered ? 0 : HttpMessageSize.headOf(response);
         return new ElbV2AccessLogRecord(type(secure), Instant.now(), loadBalancerId, client, target,
                 seconds(startNanos, dispatchedNanos), seconds(dispatchedNanos, targetRespondedNanos),
-                seconds(targetRespondedNanos, responseStartedNanos), response.getStatusCode(), targetStatus,
+                seconds(targetRespondedNanos, responseStartedNanos), status, targetStatus,
                 requestHeaderBytes + request.bytesRead() + tunnelReceivedBytes,
-                HttpMessageSize.headOf(response) + response.bytesWritten() + tunnelSentBytes, requestLine(secure),
+                responseHeadBytes + response.bytesWritten() + tunnelSentBytes, requestLine(secure),
                 userAgent(), session == null ? null : TlsCipherSuiteNames.openSsl(session.getCipherSuite()),
                 session == null ? null : session.getProtocol(), targetGroupArn,
                 request.getHeader(ElbV2TraceHeader.NAME), SniHostNames.requested(session),
