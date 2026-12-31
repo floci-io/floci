@@ -4159,10 +4159,7 @@ public class RedshiftService implements ManagedSecretRotator {
                 .filter(s -> scheduleIdentifier == null || scheduleIdentifier.isBlank()
                         || scheduleIdentifier.equals(s.getScheduleIdentifier()))
                 .filter(s -> byCluster == null || byCluster.equals(s.getScheduleIdentifier()))
-                .filter(s -> tagKeys == null || tagKeys.isEmpty()
-                        || tagKeys.stream().anyMatch(s.getTags()::containsKey))
-                .filter(s -> tagValues == null || tagValues.isEmpty()
-                        || tagValues.stream().anyMatch(s.getTags()::containsValue))
+                .filter(s -> RedshiftTags.hasAnyTag(s.getTags(), tagKeys, tagValues))
                 .toList();
         return Pagination.paginate(matching, SnapshotSchedule::getScheduleIdentifier, maxRecords, marker,
                 SNAPSHOT_SCHEDULE_PAGE_MAX, SNAPSHOT_SCHEDULE_PAGE_MAX, "InvalidParameterValue", "Marker");

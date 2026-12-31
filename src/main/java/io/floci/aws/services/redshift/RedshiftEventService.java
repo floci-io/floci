@@ -402,20 +402,13 @@ public class RedshiftEventService {
         if (blankToNull(name) != null) {
             matching = List.of(requireSubscription(name));
         } else {
-            boolean filterByTag = tagKeys != null && !tagKeys.isEmpty() || tagValues != null && !tagValues.isEmpty();
-            BiPredicate<String, String> tagFilter = RedshiftTags.filter(tagKeys, tagValues);
             matching = subscriptions.scan(this::inRegion).stream()
-                    .filter(subscription -> !filterByTag || hasAnyTag(subscription, tagFilter))
+                    .filter(subscription -> RedshiftTags.hasAnyTag(subscription.getTags(), tagKeys, tagValues))
                     .sorted(Comparator.comparing(EventSubscription::getCustSubscriptionId))
                     .toList();
         }
         return Pagination.paginate(matching, EventSubscription::getCustSubscriptionId, pageSize, marker,
                 RedshiftPaging.MAX_MAX_RECORDS, RedshiftPaging.MAX_MAX_RECORDS, "InvalidParameterValue", "Marker");
-    }
-
-    private static boolean hasAnyTag(EventSubscription subscription, BiPredicate<String, String> tagFilter) {
-        return subscription.getTags().entrySet().stream()
-                .anyMatch(tag -> tagFilter.test(tag.getKey(), tag.getValue()));
     }
 
     /** The tags of the subscription {@code name} in an account's Region, read in place; null for none. */

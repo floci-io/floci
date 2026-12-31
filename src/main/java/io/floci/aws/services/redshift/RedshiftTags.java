@@ -26,6 +26,18 @@ final class RedshiftTags {
                 && (values == null || values.isEmpty() || values.contains(value));
     }
 
+    /** Without filters even an untagged resource matches. Otherwise one tag must satisfy all supplied filters. */
+    static boolean hasAnyTag(Map<String, String> tags, List<String> keys, List<String> values) {
+        if ((keys == null || keys.isEmpty()) && (values == null || values.isEmpty())) {
+            return true;
+        }
+        if (tags == null || tags.isEmpty()) {
+            return false;
+        }
+        BiPredicate<String, String> tagFilter = filter(keys, values);
+        return tags.entrySet().stream().anyMatch(tag -> tagFilter.test(tag.getKey(), tag.getValue()));
+    }
+
     static void validate(Map<String, String> tags) {
         if (tags == null) {
             return;

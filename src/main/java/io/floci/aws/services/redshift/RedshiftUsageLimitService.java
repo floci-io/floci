@@ -127,8 +127,8 @@ public class RedshiftUsageLimitService implements Resettable, RedshiftService.Ta
     /**
      * Lists the limits of the request's Region that match every member given, all of which are optional.
      * An unknown {@code usageLimitId} yields an empty list, as the model lists no such fault for this
-     * operation, and an unknown cluster is ClusterNotFound. A limit matches {@code tagKeys} when it has
-     * any of them, and {@code tagValues} likewise.
+     * operation, and an unknown cluster is ClusterNotFound. When both {@code tagKeys} and {@code tagValues}
+     * are supplied, the same tag must have one of the requested keys and one of the requested values.
      */
     public synchronized PaginatedResult<UsageLimit> describeUsageLimits(
             String usageLimitId, String clusterIdentifier, String featureType,
@@ -145,10 +145,7 @@ public class RedshiftUsageLimitService implements Resettable, RedshiftService.Ta
                 .filter(candidate -> !given(clusterIdentifier)
                         || clusterIdentifier.equals(candidate.getClusterIdentifier()))
                 .filter(candidate -> !given(featureType) || featureType.equals(candidate.getFeatureType()))
-                .filter(candidate -> tagKeys.isEmpty()
-                        || tagKeys.stream().anyMatch(candidate.getTags()::containsKey))
-                .filter(candidate -> tagValues.isEmpty()
-                        || tagValues.stream().anyMatch(candidate.getTags()::containsValue))
+                .filter(candidate -> RedshiftTags.hasAnyTag(candidate.getTags(), tagKeys, tagValues))
                 .map(UsageLimit::new)
                 .toList();
         return Pagination.paginate(matching, UsageLimit::getUsageLimitId, limit, marker,

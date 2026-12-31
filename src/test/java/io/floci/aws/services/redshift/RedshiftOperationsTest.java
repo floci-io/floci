@@ -1403,7 +1403,10 @@ public class RedshiftOperationsTest {
         assertEquals(List.of("sched-1"), describeSchedules("TagValues.TagValue.1", "data")
                 .getList("SnapshotSchedule.ScheduleIdentifier"));
         assertEquals(0, describeSchedules("TagValues.TagValue.1", "").getList("SnapshotSchedule").size());
-        assertEquals(List.of("sched-1"), describeSchedules("TagValues.TagValue.1", "other", "TagValues.TagValue.2", " ")
+        assertEquals(0, describeSchedules("TagKeys.TagKey.1", "team", "TagValues.TagValue.1", " ")
+                .getList("SnapshotSchedule").size());
+        assertEquals(List.of("sched-1"), describeSchedules("TagKeys.TagKey.1", "env",
+                "TagValues.TagValue.1", "other", "TagValues.TagValue.2", " ")
                 .getList("SnapshotSchedule.ScheduleIdentifier"));
 
         assertEquals(200, redshift("ModifyClusterSnapshotSchedule", "ClusterIdentifier", "cluster-sched",
