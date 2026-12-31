@@ -5,11 +5,14 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ConnectToNetworkCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
+import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.ContainerNetworkSettings;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.aws.core.common.docker.StateDirectoryId;
 import io.floci.core.docker.LabelAliases;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -31,6 +34,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 /**
  * Gives every VPC a real Docker network, so an EC2 instance's private address is an address
@@ -267,6 +271,9 @@ public class VpcNetworkManager {
         }
         vpc.effective = effective;
         vpc.substituted = rejection != null;
+        if (effective != null) {
+            vpc.ofOtherStates.addAll(addressesOfOtherStates(vpc.networkName));
+        }
     }
 
     /**
@@ -313,7 +320,7 @@ public class VpcNetworkManager {
         List<Cidr4> siblings = vpc.subnets.values().stream().map(s -> s.effective).filter(c -> c != null).toList();
 
         if (vpc.effective == null) {
-            return new SubnetBinding(subnetId, declared.orElse(null), null, true, vpc.held);
+            return new SubnetBinding(subnetId, declared.orElse(null), null, true, vpc);
         }
         // The common, quiet path: the VPC kept its declared CIDR and the subnet sits inside it.
         if (!vpc.substituted && declared.isPresent()
@@ -328,7 +335,7 @@ public class VpcNetworkManager {
             LOG.warnv("Subnet {0} in VPC {1}: no free /{2} slice remains inside {3}; instances in this "
                             + "subnet fall back to synthesised private addresses.",
                     subnetId, vpc.vpcId, String.valueOf(desiredPrefix), vpc.effective);
-            return new SubnetBinding(subnetId, declared.orElse(null), null, true, vpc.held);
+            return new SubnetBinding(subnetId, declared.orElse(null), null, true, vpc);
         }
         LOG.warnv("Subnet {0} in VPC {1}: declared CIDR {2} cannot be used ({3}). Substituting {4}: "
                         + "reported private IPs for this subnet will NOT match the declared CIDR.",
@@ -355,9 +362,9 @@ public class VpcNetworkManager {
                             + "broadcast address are already spoken for). Instances in this subnet fall "
                             + "back to synthesised private addresses.",
                     subnetId, vpc.vpcId, effective, String.valueOf(effective.size()));
-            return new SubnetBinding(subnetId, declared, null, true, vpc.held);
+            return new SubnetBinding(subnetId, declared, null, true, vpc);
         }
-        return new SubnetBinding(subnetId, declared, effective, substituted, vpc.held);
+        return new SubnetBinding(subnetId, declared, effective, substituted, vpc);
     }
 
     /**
@@ -528,7 +535,8 @@ public class VpcNetworkManager {
             return false;
         }
         synchronized (subnet) {
-            if (subnet.held.contains(address) || !subnet.leased.add(address)) {
+            if (subnet.held.contains(address) || !restoring && subnet.ofOtherStates.contains(address)
+                    || !subnet.leased.add(address)) {
                 if (restoring) {
                     LOG.warnv("Address {0} in subnet {1} is claimed by more than one instance; the later "
                             + "claim is ignored.", address, subnetId);
@@ -536,8 +544,10 @@ public class VpcNetworkManager {
                 return false;
             }
             long offset = parsed.get().network() - subnet.effective.network();
-            if (restoring && offset >= subnet.nextOffset) {
-                subnet.nextOffset = offset + 1;
+            if (restoring) {
+                // Its recorded holder is this Floci's, whatever state directory made the container.
+                subnet.ofOtherStates.remove(address);
+                subnet.nextOffset = Math.max(subnet.nextOffset, offset + 1);
             }
             return true;
         }
@@ -668,6 +678,7 @@ public class VpcNetworkManager {
      */
     private static Optional<String> unleasedAddress(VpcBinding vpc, Set<String> attached) {
         Set<String> leased = new HashSet<>(vpc.held);
+        leased.addAll(vpc.ofOtherStates);
         vpc.subnets.values().forEach(subnet -> leased.addAll(subnet.leased));
         for (long offset = MIN_HOST_OFFSET; offset < vpc.effective.size() - 1; offset++) {
             String address = Cidr4.format(vpc.effective.network() + offset);
@@ -1366,7 +1377,7 @@ public class VpcNetworkManager {
                             .add(network.getName());
                     continue;
                 }
-                if (!reap) {
+                if (!reap || holdsInstanceOfAnotherState(network)) {
                     continue;
                 }
                 disconnectAll(network);
@@ -1385,6 +1396,47 @@ public class VpcNetworkManager {
         if (removed > 0) {
             LOG.infov("Removed {0} orphaned VPC network(s)", String.valueOf(removed));
         }
+    }
+
+    /**
+     * Whether a container is on the network, running or not, that {@link StateDirectoryId#keptByAnotherState another
+     * data directory keeps}, such as a stopped instance: Docker does not start a container again whose network is gone.
+     * Without one the network goes, as the other Floci makes it again when it needs it, and its range is free.
+     */
+    private boolean holdsInstanceOfAnotherState(Network network) {
+        return dockerClient.listContainersCmd().withShowAll(true).withNetworkFilter(List.of(network.getId())).exec()
+                .stream().anyMatch(container -> StateDirectoryId.keptByAnotherState(config, container.getLabels()));
+    }
+
+    /**
+     * The addresses on the network {@code networkName} of the containers there that were created on another data
+     * directory, none when there is no such network or Docker can't say. The default VPC's network has one name for every
+     * data directory, so this Floci's instances join it beside them. Docker refuses an address that a running container
+     * has, such as a stopped instance's network helper, and starts no container whose address another one has by then.
+     * That one the network's own inspection leaves out while it is stopped, so the containers are asked.
+     */
+    private Set<String> addressesOfOtherStates(String networkName) {
+        Set<String> addresses = new HashSet<>();
+        try {
+            for (Container container : dockerClient.listContainersCmd().withShowAll(true)
+                    .withNetworkFilter(List.of(networkName)).exec()) {
+                if (!StateDirectoryId.ofAnotherState(config, container.getLabels())) {
+                    continue;
+                }
+                ContainerNetworkSettings settings = container.getNetworkSettings();
+                ContainerNetwork endpoint = settings == null || settings.getNetworks() == null
+                        ? null : settings.getNetworks().get(networkName);
+                if (endpoint != null) {
+                    Stream.of(Optional.ofNullable(endpoint.getIpamConfig()).map(ContainerNetwork.Ipam::getIpv4Address),
+                                    Optional.ofNullable(endpoint.getIpAddress()))
+                            .flatMap(Optional::stream).filter(address -> !address.isBlank()).forEach(addresses::add);
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.debugv("Could not list the containers of other data directories on Docker network {0}: {1}",
+                    networkName, e.getMessage());
+        }
+        return addresses;
     }
 
     /**
@@ -1554,6 +1606,11 @@ public class VpcNetworkManager {
          * no subnet hands out, a subnet planned later included, until {@link #releaseAddress}.
          */
         final Set<String> held = ConcurrentHashMap.newKeySet();
+        /**
+         * The {@link #addressesOfOtherStates}, which nothing new gets. A data directory whose ID is a new one finds its
+         * own containers' among them, so {@link #reservePrivateIp} gives a recorded holder its address all the same.
+         */
+        final Set<String> ofOtherStates = ConcurrentHashMap.newKeySet();
         volatile boolean planned;
         volatile boolean created;
         volatile String flociContainerId;
@@ -1576,13 +1633,16 @@ public class VpcNetworkManager {
         final Set<String> leased = ConcurrentHashMap.newKeySet();
         /** Its VPC's {@link VpcBinding#held}. */
         final Set<String> held;
+        /** Its VPC's {@link VpcBinding#ofOtherStates}. */
+        final Set<String> ofOtherStates;
         /** Scaled to the block: a /29 cannot spare the ten addresses a /24 hands over freely. */
         final long firstOffset;
         long nextOffset;
 
-        SubnetBinding(String subnetId, Cidr4 declared, Cidr4 effective, boolean substituted, Set<String> held) {
+        SubnetBinding(String subnetId, Cidr4 declared, Cidr4 effective, boolean substituted, VpcBinding vpc) {
             this.subnetId = subnetId;
-            this.held = held;
+            this.held = vpc.held;
+            this.ofOtherStates = vpc.ofOtherStates;
             this.declared = declared;
             this.effective = effective;
             this.substituted = substituted;
@@ -1590,9 +1650,9 @@ public class VpcNetworkManager {
             this.nextOffset = this.firstOffset;
         }
 
-        /** Whether the subnet must not hand out {@code address}: leased, or held by a container of its VPC. */
+        /** Whether the subnet must not hand out {@code address}: leased, or a container of its VPC's network has it. */
         boolean taken(String address) {
-            return leased.contains(address) || held.contains(address);
+            return leased.contains(address) || held.contains(address) || ofOtherStates.contains(address);
         }
     }
 }

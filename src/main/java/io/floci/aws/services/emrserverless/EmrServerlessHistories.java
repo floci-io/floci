@@ -8,6 +8,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.StateDirectoryId;
 import io.floci.core.docker.ContainerExec;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -235,7 +236,8 @@ public class EmrServerlessHistories {
             List<InspectVolumeResponse> volumes = response != null && response.getVolumes() != null
                     ? response.getVolumes() : List.of();
             for (InspectVolumeResponse volume : volumes) {
-                if (!kept.test(runIdOf(volume.getLabels()))) {
+                if (!kept.test(runIdOf(volume.getLabels()))
+                        && !StateDirectoryId.keptByAnotherState(config, volume.getLabels())) {
                     lifecycleManager.removeVolume(volume.getName());
                 }
             }
