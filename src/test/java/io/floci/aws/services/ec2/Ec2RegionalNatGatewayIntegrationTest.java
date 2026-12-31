@@ -177,6 +177,18 @@ class Ec2RegionalNatGatewayIntegrationTest {
     }
 
     @Test
+    void aDryRunCreatesNothingAndDoesNotReportWhatWouldFailTheGateway() {
+        String vpcId = vpc();
+
+        assertEquals("DryRunOperation", send("CreateNatGateway",
+                Map.of("VpcId", vpcId, "AvailabilityMode", "regional", "DryRun", "true"))
+                .then().statusCode(412).extract().xmlPath().getString("Response.Errors.Error.Code"));
+
+        assertEquals("", call("DescribeNatGateways", Map.of("Filter.1.Name", "vpc-id", "Filter.1.Value.1", vpcId))
+                .getString("DescribeNatGatewaysResponse.natGatewaySet"));
+    }
+
+    @Test
     void aRepeatedClientTokenReturnsTheFirstGateway() {
         Network network = network();
         Map<String, String> request = Map.of("VpcId", network.vpcId(), "AvailabilityMode", "regional",
@@ -216,6 +228,8 @@ class Ec2RegionalNatGatewayIntegrationTest {
             Map<String, String> request = new HashMap<>(extra);
             request.put("VpcId", network.vpcId());
             request.put("AvailabilityMode", "regional");
+            refused("CreateNatGateway", request, code);
+            request.put("DryRun", "true");
             refused("CreateNatGateway", request, code);
         });
         refused("CreateNatGateway", Map.of("AvailabilityMode", "regional"), "MissingParameter");

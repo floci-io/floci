@@ -18288,7 +18288,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      *
      * <p>A VPC with no internet gateway and an Elastic IP already in use do not fail the call: the gateway is
      * created in state failed and holds nothing. With no public address free for one of the zones the call fails.
-     * {@code clientToken} and {@code dryRun} mean what they mean to {@link #createNatGateway}.
+     * {@code clientToken} means what it means to {@link #createNatGateway}. With {@code dryRun} the request is
+     * checked as without it, the VPC and every Elastic IP it names included, then answered with DryRunOperation, and
+     * nothing is created. What would leave the gateway failed, or a zone without an address, is not reported.
      */
     public NatGateway createRegionalNatGateway(String region, String vpcId, List<NatGatewayZoneAddress> zoneAddresses,
                                                List<Tag> natGatewayTags, String clientToken, boolean dryRun) {
@@ -18352,7 +18354,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     natGateway.setFailureMessage("Elastic IP address " + takenEip.get() + " is already associated");
                 } else {
                     natGateway.setRouteTableId("rtb-" + randomHex(17));
-                    eipsByZone.forEach((zone, eips) -> eips.forEach(id -> addZoneAddress(natGateway, zone, id)));
+                    eipsByZone.forEach((zone, eips) -> eips.forEach(id ->
+                            natGateway.getNatGatewayAddresses().add(zoneAddress(region, zone, id))));
                     if (natGateway.isAutoProvisionZones()) {
                         try {
                             matchSubnetZones(natGateway, false);
@@ -18424,8 +18427,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         routeTables.put(key(region, table.getRouteTableId()), table);
     }
 
-    private void addZoneAddress(NatGateway natGateway, String zone, String allocationId) {
-        String region = natGateway.getRegion();
+    /** A regional gateway's address in {@code zone}, its Elastic IP marked as held. */
+    private NatGatewayAddress zoneAddress(String region, String zone, String allocationId) {
         NatGatewayAddress address = new NatGatewayAddress();
         address.setAllocationId(allocationId);
         address.setAssociationId("eipassoc-" + randomHex(17));
@@ -18433,8 +18436,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         address.setAvailabilityZone(zone);
         address.setAvailabilityZoneId(AvailabilityZoneIds.forZoneName(region, zone));
         address.setPrimary(false);
-        natGateway.getNatGatewayAddresses().add(address);
         holdNatGatewayEip(region, address);
+        return address;
     }
 
     /**
@@ -18442,7 +18445,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * of the other zones. With {@code expanding}, a zone no public address is free for is left out and logged, until
      * a subnet of the VPC is next created or deleted: AWS too expands the gateway after the call that made the
      * subnet, which must not fail for it. Callers must hold {@link #attachmentTopologyLock} and
-     * {@link #privateIpAllocationLock}, and store the gateway.
+     * {@link #privateIpAllocationLock}, and store the gateway. The gateway gets a new list once it is complete,
+     * never a change to the one it has, which a describe reads without either lock.
      */
     private void matchSubnetZones(NatGateway natGateway, boolean expanding) {
         String region = natGateway.getRegion();
@@ -18450,28 +18454,32 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(subnet -> natGateway.getVpcId().equals(subnet.getVpcId()))
                 .map(Subnet::getAvailabilityZone)
                 .collect(Collectors.toCollection(TreeSet::new));
-        List<NatGatewayAddress> kept = new ArrayList<>();
+        List<NatGatewayAddress> matched = new ArrayList<>();
         for (NatGatewayAddress address : natGateway.getNatGatewayAddresses()) {
             if (zones.remove(address.getAvailabilityZone())) {
-                kept.add(address);
+                matched.add(address);
             } else {
                 addresses.delete(key(region, address.getAllocationId()));
             }
         }
-        natGateway.setNatGatewayAddresses(kept);
-        for (String zone : zones) {
-            try {
-                Address eip = allocateAddress(region);
-                eip.setServiceManaged("rnat");
-                addresses.put(key(region, eip.getAllocationId()), eip);
-                addZoneAddress(natGateway, zone, eip.getAllocationId());
-            } catch (AwsException e) {
-                if (!expanding || !"AddressLimitExceeded".equals(e.getErrorCode())) {
-                    throw e;
+        try {
+            for (String zone : zones) {
+                try {
+                    Address eip = allocateAddress(region);
+                    eip.setServiceManaged("rnat");
+                    addresses.put(key(region, eip.getAllocationId()), eip);
+                    matched.add(zoneAddress(region, zone, eip.getAllocationId()));
+                } catch (AwsException e) {
+                    if (!expanding || !"AddressLimitExceeded".equals(e.getErrorCode())) {
+                        throw e;
+                    }
+                    LOG.warnv("NAT gateway {0} has no address in {1}: {2}", natGateway.getNatGatewayId(), zone,
+                            e.getMessage());
                 }
-                LOG.warnv("NAT gateway {0} has no address in {1}: {2}", natGateway.getNatGatewayId(), zone,
-                        e.getMessage());
             }
+        } finally {
+            // On a failure too: the caller gives back the addresses the gateway got so far.
+            natGateway.setNatGatewayAddresses(matched);
         }
     }
 
