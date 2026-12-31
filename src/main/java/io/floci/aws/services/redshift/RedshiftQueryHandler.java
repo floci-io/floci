@@ -17,6 +17,7 @@ import io.floci.aws.services.redshift.model.EventSubscription;
 import io.floci.aws.services.redshift.model.Integration;
 import io.floci.aws.services.redshift.model.Parameter;
 import io.floci.aws.services.redshift.model.RedshiftEvent;
+import io.floci.aws.services.redshift.model.ResizeStatus;
 import io.floci.aws.services.redshift.model.ScheduledAction;
 import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.model.SnapshotCopyGrant;
@@ -117,6 +118,16 @@ public class RedshiftQueryHandler {
             Integer automatedRetention = parseOptionalInteger(params, "AutomatedSnapshotRetentionPeriod");
             String parameterGroupName = params.getFirst("ClusterParameterGroupName");
             boolean hasParameterGroup = parameterGroupName != null && !parameterGroupName.isBlank();
+            String clusterType = params.getFirst("ClusterType");
+            Integer numberOfNodes = parseOptionalInteger(params, "NumberOfNodes");
+            String normalizedClusterType = RedshiftService.validateClusterTopology(
+                    clusterType, numberOfNodes, "InvalidParameterValue");
+            if (RedshiftService.CLUSTER_TYPE_MULTI_NODE.equals(normalizedClusterType) && numberOfNodes == null) {
+                throw new AwsException("InvalidParameterValue",
+                        "NumberOfNodes is required when ClusterType is multi-node", 400);
+            }
+            Integer resolvedNodes = RedshiftService.CLUSTER_TYPE_SINGLE_NODE.equals(normalizedClusterType)
+                    ? Integer.valueOf(1) : numberOfNodes;
             if (hasParameterGroup) {
                 // Refused before the cluster is created, as Redshift refuses a CreateCluster naming no group.
                 service.describeClusterParameterGroups(parameterGroupName);
@@ -126,10 +137,10 @@ public class RedshiftQueryHandler {
                     ? service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
                             clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
                             params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn,
-                            automatedRetention, tags)
+                            automatedRetention, tags, resolvedNodes)
                     : service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
                             clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn,
-                            automatedRetention, tags);
+                            automatedRetention, tags, resolvedNodes);
             String multiAz = params.getFirst("MultiAZ");
             if (hasParameterGroup || multiAz != null) {
                 try {
@@ -332,8 +343,9 @@ public class RedshiftQueryHandler {
             RestoredSnapshot snapshot = resolveSnapshot(snapshotIdentifier,
                     params.getFirst("SnapshotClusterIdentifier"), snapshotArn, authorizationHeader);
             String ownerAccount = snapshot.owner() != null ? snapshot.owner() : params.getFirst("OwnerAccount");
+            Integer numberOfNodes = parseOptionalInteger(params, "NumberOfNodes");
             Cluster cluster = service.restoreFromClusterSnapshot(clusterIdentifier, snapshot.name(),
-                    snapshot.cluster(), nodeType, ownerAccount);
+                    snapshot.cluster(), nodeType, ownerAccount, numberOfNodes);
             String xml = new XmlBuilder()
                     .start("RestoreFromClusterSnapshotResponse")
                       .start("RestoreFromClusterSnapshotResult")
@@ -1038,6 +1050,7 @@ public class RedshiftQueryHandler {
             if (clusterIdentifier == null || clusterIdentifier.isBlank()) {
                 throw new AwsException("InvalidParameterValue", "ClusterIdentifier is required", 400);
             }
+            String clusterType = params.getFirst("ClusterType");
             String nodeType = params.getFirst("NodeType");
             Integer numberOfNodes = parseOptionalInteger(params, "NumberOfNodes");
             String masterUserPassword = params.getFirst("MasterUserPassword");
@@ -1045,13 +1058,10 @@ public class RedshiftQueryHandler {
             List<String> vpcSecurityGroupIds = memberList(params, "VpcSecurityGroupIds");
             String multiAz = params.getFirst("MultiAZ");
             Integer automatedRetention = parseOptionalInteger(params, "AutomatedSnapshotRetentionPeriod");
-            Cluster cluster = automatedRetention == null
-                    ? service.modifyCluster(clusterIdentifier, nodeType, numberOfNodes,
-                            masterUserPassword, clusterParameterGroupName, vpcSecurityGroupIds,
-                            multiAz == null ? null : Boolean.parseBoolean(multiAz))
-                    : service.modifyCluster(clusterIdentifier, nodeType, numberOfNodes,
-                            masterUserPassword, clusterParameterGroupName, vpcSecurityGroupIds,
-                            multiAz == null ? null : Boolean.parseBoolean(multiAz), automatedRetention);
+            Boolean parsedMultiAz = multiAz == null ? null : Boolean.parseBoolean(multiAz);
+            Cluster cluster = service.modifyCluster(clusterIdentifier, nodeType, numberOfNodes,
+                    masterUserPassword, clusterParameterGroupName, vpcSecurityGroupIds,
+                    parsedMultiAz, automatedRetention, clusterType);
             String xml = new XmlBuilder()
                     .start("ModifyClusterResponse")
                       .start("ModifyClusterResult")
@@ -1150,6 +1160,41 @@ public class RedshiftQueryHandler {
         case "DisableLogging" -> {
             String clusterIdentifier = requireParam(params, "ClusterIdentifier");
             return loggingStatusResponse(action, service.disableLogging(clusterIdentifier));
+        }
+        case "ResizeCluster" -> {
+            String clusterIdentifier = requireParam(params, "ClusterIdentifier");
+            String clusterType = params.getFirst("ClusterType");
+            String nodeType = params.getFirst("NodeType");
+            Integer numberOfNodes = parseOptionalInteger(params, "NumberOfNodes");
+            Boolean classic = booleanParam(params, "Classic");
+            Cluster cluster = service.resizeCluster(clusterIdentifier, clusterType, nodeType, numberOfNodes, classic);
+            String xml = new XmlBuilder()
+                    .start("ResizeClusterResponse", AwsNamespaces.REDSHIFT)
+                      .start("ResizeClusterResult")
+                        .raw(buildClusterXml(cluster))
+                      .end("ResizeClusterResult")
+                      .start("ResponseMetadata")
+                        .elem("RequestId", "test-req-id")
+                      .end("ResponseMetadata")
+                    .end("ResizeClusterResponse")
+                    .build();
+            return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
+        }
+        case "DescribeResize", "CancelResize" -> {
+            String clusterIdentifier = requireParam(params, "ClusterIdentifier");
+            ResizeStatus resize = "DescribeResize".equals(action)
+                    ? service.describeResize(clusterIdentifier) : service.cancelResize(clusterIdentifier);
+            String xml = new XmlBuilder()
+                    .start(action + "Response", AwsNamespaces.REDSHIFT)
+                      .start(action + "Result")
+                        .raw(buildResizeProgressXml(resize))
+                      .end(action + "Result")
+                      .start("ResponseMetadata")
+                        .elem("RequestId", "test-req-id")
+                      .end("ResponseMetadata")
+                    .end(action + "Response")
+                    .build();
+            return Response.ok(xml).type(MediaType.APPLICATION_XML).build();
         }
         case "PauseCluster", "ResumeCluster" -> {
             String clusterIdentifier = requireParam(params, "ClusterIdentifier");
@@ -1304,6 +1349,7 @@ public class RedshiftQueryHandler {
             .start("Cluster")
             .elem("ClusterIdentifier", cluster.getClusterIdentifier())
             .elem("NodeType", cluster.getNodeType())
+            .elem("NumberOfNodes", String.valueOf(cluster.getNumberOfNodes()))
             .elem("MasterUsername", cluster.getMasterUsername())
             .elem("ClusterStatus", cluster.getClusterStatus())
             .elem("AutomatedSnapshotRetentionPeriod", String.valueOf(cluster.getAutomatedSnapshotRetentionPeriod()))
@@ -1366,6 +1412,13 @@ public class RedshiftQueryHandler {
                 .elem("SnapshotScheduleState", "ACTIVE");
         }
 
+        if (cluster.getLastResize() != null && "IN_PROGRESS".equals(cluster.getLastResize().getStatus())) {
+            builder.start("ResizeInfo")
+                .elem("ResizeType", cluster.getLastResize().getResizeType())
+                .elem("AllowCancelResize", String.valueOf(cluster.getLastResize().isAllowCancelResize()))
+                .end("ResizeInfo");
+        }
+
         if (cluster.getEndpoint() != null) {
             builder.start("Endpoint")
                 .elem("Address", cluster.getEndpoint().getAddress())
@@ -1374,6 +1427,28 @@ public class RedshiftQueryHandler {
         }
 
         return builder.end("Cluster").build();
+    }
+
+    private String buildResizeProgressXml(ResizeStatus resize) {
+        XmlBuilder builder = new XmlBuilder()
+            .elem("TargetNodeType", resize.getTargetNodeType())
+            .elem("TargetNumberOfNodes", String.valueOf(resize.getTargetNumberOfNodes()))
+            .elem("TargetClusterType", resize.getTargetClusterType())
+            .elem("Status", resize.getStatus())
+            .start("ImportTablesCompleted").end("ImportTablesCompleted")
+            .start("ImportTablesInProgress").end("ImportTablesInProgress")
+            .start("ImportTablesNotStarted").end("ImportTablesNotStarted")
+            .elem("AvgResizeRateInMegaBytesPerSecond", String.valueOf(resize.getAvgResizeRateInMegaBytesPerSecond()))
+            .elem("TotalResizeDataInMegaBytes", String.valueOf(resize.getTotalResizeDataInMegaBytes()))
+            .elem("ProgressInMegaBytes", String.valueOf(resize.getProgressInMegaBytes()))
+            .elem("ElapsedTimeInSeconds", String.valueOf(resize.getElapsedTimeInSeconds()))
+            .elem("EstimatedTimeToCompletionInSeconds", String.valueOf(resize.getEstimatedTimeToCompletionInSeconds()))
+            .elem("ResizeType", resize.getResizeType());
+        if (resize.getMessage() != null) {
+            builder.elem("Message", resize.getMessage());
+        }
+        builder.elem("DataTransferProgressPercent", String.valueOf(resize.getDataTransferProgressPercent()));
+        return builder.build();
     }
 
     // Terraform's AWS provider polls ClusterAvailabilityStatus during create and validates it on

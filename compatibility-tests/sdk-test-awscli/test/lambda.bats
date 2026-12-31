@@ -13,7 +13,7 @@ teardown() {
 }
 
 _role="arn:aws:iam::000000000000:role/lambda-role"
-_image_uri="000000000000.dkr.ecr.us-east-1.amazonaws.com/fake-repo:latest"
+_image_uri="123456789012.dkr.ecr.${AWS_DEFAULT_REGION:-us-east-1}.amazonaws.com/fake-repo:latest"
 
 @test "Lambda: ImageConfig.WorkingDirectory is returned in CreateFunction response" {
     FUNC_NAME="bats-imgwd-create-$(unique_name)"

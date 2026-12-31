@@ -93,8 +93,7 @@ class RedshiftDataCopyJobIntegrationTest {
             ObjectNode description = service.describeStatement(idOf(id));
             assertEquals("FINISHED", description.path("Status").asString(), description.toString());
         }
-        ObjectNode request = req("unused");
-        request.putArray("Sqls").add("COPY JOB DROP data_api_job");
+        ObjectNode request = RedshiftDataRequests.batch(req("unused"), "COPY JOB DROP data_api_job");
         String batchId = service.batchExecuteStatement(request, REGION).path("Id").asString();
         ObjectNode batch = service.describeStatement(idOf(batchId));
         assertEquals("FAILED", batch.path("Status").asString());

@@ -825,6 +825,10 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (code != null) {
             String imageUri = (String) code.get("ImageUri");
             if (imageUri != null) {
+                AwsException refusal = checkSourceImage(region, imageUri);
+                if (refusal != null) {
+                    throw refusal;
+                }
                 fn.setImageUri(imageUri);
                 fn.setResolvedImageUri(resolveImageUri(imageUri));
             }
@@ -1140,14 +1144,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // the nested acquisitions further down, and publishVersion's own when Publish is set, are
         // no-ops rather than a second lock.
         // The registry lookup can take seconds, so it runs before the lock rather than holding other updaters.
-        // A dry run changes nothing, so it never reaches the registry.
+        // A dry run changes nothing, so it resolves no digest, but AWS still validates its image.
         String imageUri = (String) request.get("ImageUri");
-        String resolvedImageUri = imageUri == null || booleanMember(request, "DryRun")
-                ? null : resolveImageUri(imageUri);
+        // Thrown inside the lock after the revision check, so a stale RevisionId still wins over a bad image.
+        AwsException imageRefusal = imageUri != null ? checkSourceImage(region, imageUri) : null;
+        String resolvedImageUri = imageUri != null && imageRefusal == null && !booleanMember(request, "DryRun")
+                ? resolveImageUri(imageUri) : null;
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
             // Read again under the lock: a DeleteFunction during the lookup must not be undone by saving the old object.
             return updateFunctionCodeLocked(region, getFunction(region, functionName), request, resolvedImageUri,
-                    codeAccount);
+                    codeAccount, imageRefusal);
         }
     }
 
@@ -1183,9 +1189,39 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         return uri + "@" + digest;
     }
 
+    /**
+     * Judges an image function's source image the way AWS does: an image of another Region's registry is "not
+     * valid", and one Floci's ECR holds nothing for (no repository, or no such tag or digest) "does not exist".
+     * An image outside ECR, in another account's registry, built on the Docker daemon, or that Floci's ECR
+     * cannot be asked about (disabled, or no Docker) shows nothing and is let through. Returns the refusal to
+     * throw, or null; UpdateFunctionCode asks before its lock and throws it inside.
+     */
+    private AwsException checkSourceImage(String region, String imageUri) {
+        Optional<EcrRegistryManager.EcrImage> image = EcrRegistryManager.ecrImage(imageUri);
+        if (image.isEmpty()) {
+            return null;
+        }
+        EcrRegistryManager.EcrImage ref = image.get();
+        if (!region.equals(ref.region())) {
+            return new AwsException("InvalidParameterValueException",
+                    "Source image " + imageUri + " is not valid. Provide a valid source image.", 400);
+        }
+        if (ecrService == null || ecrService.isDisabled()
+                || !regionResolver.getAccountId().equals(ref.registryId())) {
+            return null;
+        }
+        // Only a registry that answered "absent" refuses; one that cannot say (no Docker, an error) lets it through.
+        // A daemon-built image is asked first: holdsImage starts the registry container, which that image never needs.
+        if (ecrService.isLocallyBuilt(imageUri) || ecrService.holdsImage(ref).orElse(true)) {
+            return null;
+        }
+        return new AwsException("InvalidParameterValueException",
+                "Source image " + imageUri + " does not exist. Provide a valid source image.", 400);
+    }
+
     private LambdaFunction updateFunctionCodeLocked(String region, LambdaFunction fn,
                                                     Map<String, Object> request, String resolvedImageUri,
-                                                    String codeAccount) {
+                                                    String codeAccount, AwsException imageRefusal) {
         String functionName = fn.getFunctionName();
         List<String> architectures = validateArchitectures(request.get("Architectures"));
 
@@ -1196,6 +1232,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         validateS3CodeLocation(s3Bucket, s3Key);
 
         requireMatchingRevisionId(fn, request);
+        if (imageRefusal != null) {
+            throw imageRefusal;
+        }
         if (booleanMember(request, "DryRun")) {
             // A dry run changes nothing and publishes no version; AWS looks the function up first (measured in
             // us-east-1). The code it names must still be one the update could take, short of unpacking it.

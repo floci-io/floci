@@ -12,6 +12,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.sagemaker.SageMakerTrainingRunner.InterruptedContainer;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
@@ -585,6 +586,7 @@ public class SageMakerService {
     }
 
     /**
+     * Training workers do not survive a restart. Finish interrupted jobs before returning so waiters can exit.
      * Brings the persisted endpoints back after Floci restarts. Shutdown stops their containers
      * ({@link SageMakerEndpointManager#stopManagedContainers}), so an endpoint stored {@code InService}, or still
      * {@code Creating}, has nothing behind it. Each goes back to {@code Creating} and is started again from its
@@ -594,6 +596,11 @@ public class SageMakerService {
      * container. Every endpoint is tried, and the ones that could not be restored are thrown together at the end.
      */
     public synchronized void restorePersistedRuntime() {
+        try {
+            finishInterruptedTrainingJobs();
+        } catch (RuntimeException e) {
+            LOG.error("Failed to restore persisted SageMaker training jobs at startup", e);
+        }
         if (endpointStore instanceof AccountAwareStorageBackend<EndpointResource> aware) {
             // Records from before stores were account-scoped belong to the default account; move them there, so the
             // restore writes and deletes the records the store reads.
@@ -617,6 +624,55 @@ public class SageMakerService {
         }
         if (failure != null) {
             throw failure;
+        }
+    }
+
+    private void finishInterruptedTrainingJobs() {
+        if (trainingJobStore instanceof AccountAwareStorageBackend<TrainingJobResource> aware) {
+            aware.moveLegacyEntriesToTheDefaultAccount();
+        }
+        List<InterruptedContainer> pending = new ArrayList<>();
+        for (AccountEntry<TrainingJobResource> entry : AccountAwareStorageBackend.entriesInEveryAccount(
+                trainingJobStore, regionResolver.getDefaultAccountId(), key -> true)) {
+            TrainingJobResource job = entry.value();
+            boolean stopping = "Stopping".equals(job.trainingJobStatus);
+            if (stopping || "InProgress".equals(job.trainingJobStatus)) {
+                job.trainingJobStatus = stopping ? "Stopped" : "Failed";
+                job.secondaryStatus = job.trainingJobStatus;
+                if (!stopping) {
+                    job.failureReason = "Floci restarted before the training job finished.";
+                }
+                job.trainingEndTime = nowMillis();
+                job.restartCleanupPending = job.containerId != null;
+                try {
+                    putInAccount(trainingJobStore, entry.accountId(), entry.key(), job);
+                } catch (RuntimeException e) {
+                    LOG.errorv(e, "Could not save interrupted training job {0} in account {1}",
+                            entry.key(), entry.accountId());
+                    continue;
+                }
+            }
+            if (job.restartCleanupPending && job.containerId != null) {
+                pending.add(new InterruptedContainer(entry.accountId(), entry.key(), job.containerId));
+            }
+        }
+        if (!pending.isEmpty()) {
+            trainingRunner.cleanupAfterRestart(pending, this);
+        }
+    }
+
+    synchronized void confirmTrainingCleanup(InterruptedContainer container) {
+        // A reset may have removed the job or replaced it while Docker was stopping its container.
+        try {
+            TrainingJobResource job = getInAccount(trainingJobStore, container.accountId(), container.key()).orElse(null);
+            if (job != null && job.restartCleanupPending && container.id().equals(job.containerId)) {
+                job.containerId = null;
+                job.restartCleanupPending = false;
+                putInAccount(trainingJobStore, container.accountId(), container.key(), job);
+            }
+        } catch (RuntimeException e) {
+            LOG.errorv(e, "Could not record container removal for training job {0} in account {1}",
+                    container.key(), container.accountId());
         }
     }
 

@@ -27,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 
 import java.io.IOException;
@@ -40,6 +41,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -56,6 +58,8 @@ import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsFo
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -89,6 +93,7 @@ class EcrServiceTest {
         // The mock never talks to Docker; report the backing registry as available so the
         // data-plane operations run. Registry-unavailable behaviour has its own tests below.
         when(registryManager.tryEnsureStarted()).thenReturn(true);
+        when(registryManager.isCatalogReconciled()).thenReturn(true);
 
         EmulatorConfig config = Mockito.mock(EmulatorConfig.class);
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
@@ -101,6 +106,69 @@ class EcrServiceTest {
                 registryManager,
                 config,
                 regionResolver);
+    }
+
+    // ------------------------------------------------------------
+    // holdsImage
+    // ------------------------------------------------------------
+
+    private static EcrRegistryManager.EcrImage ecrImage(String repo, String tag, String digest) {
+        return new EcrRegistryManager.EcrImage(ACCOUNT, REGION, repo, tag, digest);
+    }
+
+    @Test
+    void holdsImage_answersOnlyWhatTheRegistryAnswered() throws Exception {
+        RegistryHttpClient http = Mockito.mock(RegistryHttpClient.class);
+        when(registryManager.httpClient()).thenReturn(http);
+        service.createRepository(REPO, null, null, null, null, null, null, REGION);
+        when(http.headManifestDigestStrict(anyString(), eq("v1"), any())).thenReturn(DELETE_DIGEST);
+        when(http.headManifestDigestStrict(anyString(), eq("gone"), any())).thenReturn(null);
+        when(http.headManifestDigestStrict(anyString(), eq("flaky"), any())).thenThrow(new IOException("HTTP 500"));
+
+        assertEquals(Optional.of(true), service.holdsImage(ecrImage(REPO, "v1", null)));
+        assertEquals(Optional.of(false), service.holdsImage(ecrImage(REPO, "gone", null)));
+        assertEquals(Optional.empty(), service.holdsImage(ecrImage(REPO, "flaky", null)));
+        assertEquals(Optional.of(false), service.holdsImage(ecrImage("norepo", "v1", null)));
+    }
+
+    @Test
+    void holdsImage_readsTheDigestAndNotTheTagWhenAUriHasBoth() throws Exception {
+        RegistryHttpClient http = Mockito.mock(RegistryHttpClient.class);
+        when(registryManager.httpClient()).thenReturn(http);
+        service.createRepository(REPO, null, null, null, null, null, null, REGION);
+        when(http.headManifestDigestStrict(anyString(), eq(DELETE_DIGEST), any())).thenReturn(DELETE_DIGEST);
+
+        assertEquals(Optional.of(true), service.holdsImage(ecrImage(REPO, "oldtag", DELETE_DIGEST)));
+        verify(http, never()).headManifestDigestStrict(anyString(), eq("oldtag"), any());
+    }
+
+    @Test
+    void holdsImage_saysNothingWhileTheCatalogIsUnreadAndWhenItCannotBeRead() throws Exception {
+        RegistryHttpClient http = Mockito.mock(RegistryHttpClient.class);
+        when(registryManager.httpClient()).thenReturn(http);
+        service.createRepository(REPO, null, null, null, null, null, null, REGION);
+
+        // Metadata lost on a restart: a missing repository is not an absence until the catalog has been read.
+        when(registryManager.isCatalogReconciled()).thenReturn(false);
+        assertEquals(Optional.empty(), service.holdsImage(ecrImage("legacy", "v1", null)));
+        verify(registryManager, atLeastOnce()).ensureCatalogReconciled();
+
+        // A catalog read that fails must not fall back to a namespaced name and HEAD the wrong path.
+        when(registryManager.isCatalogReconciled()).thenReturn(true);
+        when(http.catalogStrict()).thenThrow(new IOException("HTTP 500"));
+        assertEquals(Optional.empty(), service.holdsImage(ecrImage(REPO, "v1", null)));
+        verify(http, never()).headManifestDigestStrict(anyString(), anyString(), any());
+    }
+
+    @Test
+    void holdsImage_startsTheRegistryBeforeTheRepositoryLookupAndSaysNothingWithoutDocker() {
+        // A repository missing from metadata is no proof of absence until the registry's catalog is reconciled.
+        InOrder order = Mockito.inOrder(registryManager);
+        assertEquals(Optional.of(false), service.holdsImage(ecrImage("norepo", "v1", null)));
+        order.verify(registryManager).tryEnsureStarted();
+
+        when(registryManager.tryEnsureStarted()).thenReturn(false);
+        assertEquals(Optional.empty(), service.holdsImage(ecrImage("norepo", "v1", null)));
     }
 
     // ------------------------------------------------------------

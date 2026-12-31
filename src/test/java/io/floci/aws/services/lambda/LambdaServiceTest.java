@@ -7,6 +7,8 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ecr.EcrService;
+import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
@@ -61,6 +63,7 @@ import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import static io.floci.aws.services.lambda.LambdaImageRequests.imageRequest;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -83,6 +86,10 @@ class LambdaServiceTest {
     }
 
     private static LambdaService serviceOver(WarmPool warmPool) {
+        return serviceOver(warmPool, null);
+    }
+
+    private static LambdaService serviceOver(WarmPool warmPool, EcrService ecr) {
         LambdaFunctionStore store = new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>());
         CodeStore codeStore = new CodeStore(Path.of("target/test-data/lambda-code"));
         ZipExtractor zipExtractor = new ZipExtractor();
@@ -90,7 +97,8 @@ class LambdaServiceTest {
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
-        return new LambdaService(store, warmPool, codeStore, zipExtractor, null, regionResolver, storageFactory);
+        return new LambdaService(store, warmPool, codeStore, zipExtractor, null, regionResolver, storageFactory,
+                null, ecr);
     }
 
     private Map<String, Object> baseRequest(String name) {
@@ -764,6 +772,146 @@ class LambdaServiceTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> service.deleteFunction(REGION, "ghost"));
         assertEquals("ResourceNotFoundException", ex.getErrorCode());
+    }
+
+    private static final String ECR_HOST = "000000000000.dkr.ecr.us-east-1.amazonaws.com/";
+
+    private EcrService ecr;
+
+    /** A Floci ECR holding repository "app" with only tag "v1"; every other image it answers for is absent. */
+    private void ecrHoldingAppV1() {
+        ecr = mock(EcrService.class);
+        when(ecr.holdsImage(any())).thenAnswer(inv -> {
+            EcrRegistryManager.EcrImage image = inv.getArgument(0);
+            return Optional.of("app".equals(image.repository()) && "v1".equals(image.tag()));
+        });
+        service = serviceOver(new WarmPool(), ecr);
+    }
+
+    @Test
+    void createImageFunctionRefusesAnImageFlociEcrHoldsNothingFor() {
+        ecrHoldingAppV1();
+        for (String uri : List.of(ECR_HOST + "app:absent", ECR_HOST + "app@sha256:" + "0".repeat(64),
+                ECR_HOST + "norepo:v1")) {
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> service.createFunction(REGION, imageRequest("img-missing", uri)));
+            assertEquals("InvalidParameterValueException", ex.getErrorCode());
+            assertEquals(400, ex.getHttpStatus());
+            assertEquals("Source image " + uri + " does not exist. Provide a valid source image.", ex.getMessage());
+        }
+        assertTrue(service.listFunctions(REGION).isEmpty());
+    }
+
+    @Test
+    void createImageFunctionRefusesAnImageOfAnotherRegionsRegistry() {
+        ecrHoldingAppV1();
+        String uri = ECR_HOST.replace("us-east-1", "us-west-2") + "app:v1";
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.createFunction(REGION, imageRequest("img-xregion", uri)));
+        assertEquals("InvalidParameterValueException", ex.getErrorCode());
+        assertEquals("Source image " + uri + " is not valid. Provide a valid source image.", ex.getMessage());
+        assertTrue(service.listFunctions(REGION).isEmpty());
+    }
+
+    @Test
+    void createImageFunctionRefusesAnImageOfAnotherRegionsRegistryWhenEcrIsDisabled() {
+        ecrHoldingAppV1();
+        when(ecr.isDisabled()).thenReturn(true);
+        String uri = ECR_HOST.replace("us-east-1", "us-west-2") + "app:v1";
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.createFunction(REGION, imageRequest("img-xregion-off", uri)));
+        assertEquals("Source image " + uri + " is not valid. Provide a valid source image.", ex.getMessage());
+    }
+
+    @Test
+    void createImageFunctionAcceptsAPushedImageAndOneItCannotCheck() {
+        ecrHoldingAppV1();
+        service.createFunction(REGION, imageRequest("img-pushed", ECR_HOST + "app:v1"));
+        assertEquals(ECR_HOST + "app:v1", service.getFunction(REGION, "img-pushed").getImageUri());
+
+        // No Docker behind Floci's ECR: the registry cannot say, so nothing is refused.
+        doReturn(Optional.empty()).when(ecr).holdsImage(any());
+        service.createFunction(REGION, imageRequest("img-unchecked", ECR_HOST + "app:v9"));
+        assertNotNull(service.getFunction(REGION, "img-unchecked"));
+    }
+
+    @Test
+    void createImageFunctionAcceptsAnOwnAccountEcrImageWhenEcrIsDisabled() {
+        ecrHoldingAppV1();
+        when(ecr.isDisabled()).thenReturn(true);
+        service.createFunction(REGION, imageRequest("img-ecr-off", ECR_HOST + "norepo:v1"));
+        assertEquals(ECR_HOST + "norepo:v1", service.getFunction(REGION, "img-ecr-off").getImageUri());
+    }
+
+    @Test
+    void createImageFunctionAcceptsAnImageBuiltOnTheDockerDaemonUnderItsEcrUri() {
+        ecrHoldingAppV1();
+        when(ecr.isLocallyBuilt(ECR_HOST + "built:dev")).thenReturn(true);
+        service.createFunction(REGION, imageRequest("img-built", ECR_HOST + "built:dev"));
+        assertEquals(ECR_HOST + "built:dev", service.getFunction(REGION, "img-built").getImageUri());
+    }
+
+    @Test
+    void createImageFunctionDoesNotStartTheRegistryForAnImageBuiltOnTheDockerDaemon() {
+        ecrHoldingAppV1();
+        when(ecr.isLocallyBuilt(ECR_HOST + "built:dev")).thenReturn(true);
+        service.createFunction(REGION, imageRequest("img-built-cold", ECR_HOST + "built:dev"));
+        verify(ecr, never()).holdsImage(any());
+    }
+
+    @Test
+    void updateFunctionCodeRefusesAMissingTagAndKeepsTheDeployedImage() {
+        ecrHoldingAppV1();
+        service.createFunction(REGION, imageRequest("img-update", ECR_HOST + "app:v1"));
+        String revisionId = service.getFunction(REGION, "img-update").getRevisionId();
+        String missing = ECR_HOST + "app:absent";
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.updateFunctionCode(REGION, "img-update", Map.of("ImageUri", missing)));
+
+        assertEquals("InvalidParameterValueException", ex.getErrorCode());
+        assertEquals("Source image " + missing + " does not exist. Provide a valid source image.", ex.getMessage());
+        LambdaFunction kept = service.getFunction(REGION, "img-update");
+        assertEquals(ECR_HOST + "app:v1", kept.getImageUri());
+        assertEquals(revisionId, kept.getRevisionId());
+    }
+
+    @Test
+    void updateFunctionCodeResolvesNoDigestForAnImageItRefuses() {
+        ecrHoldingAppV1();
+        service.createFunction(REGION, imageRequest("img-refused", ECR_HOST + "app:v1"));
+        clearInvocations(ecr);
+        assertThrows(AwsException.class, () -> service.updateFunctionCode(REGION, "img-refused",
+                Map.of("ImageUri", ECR_HOST + "app:absent")));
+        verify(ecr, never()).ownImageDigest(any(), any());
+    }
+
+    @Test
+    void createImageFunctionReadsAnImageWithNoTagAsLatest() {
+        ecrHoldingAppV1();
+        doAnswer(inv -> Optional.of("latest".equals(((EcrRegistryManager.EcrImage) inv.getArgument(0)).tag())))
+                .when(ecr).holdsImage(any());
+        service.createFunction(REGION, imageRequest("img-tagless", ECR_HOST + "app"));
+        assertEquals(ECR_HOST + "app", service.getFunction(REGION, "img-tagless").getImageUri());
+    }
+
+    @Test
+    void updateFunctionCodeDryRunRefusesAMissingImageToo() {
+        ecrHoldingAppV1();
+        service.createFunction(REGION, imageRequest("img-dry", ECR_HOST + "app:v1"));
+        String missing = ECR_HOST + "app:absent";
+        AwsException ex = assertThrows(AwsException.class, () -> service.updateFunctionCode(REGION, "img-dry",
+                Map.of("ImageUri", missing, "DryRun", true)));
+        assertEquals("Source image " + missing + " does not exist. Provide a valid source image.", ex.getMessage());
+    }
+
+    @Test
+    void updateFunctionCodeReportsAStaleRevisionIdAheadOfAMissingImage() {
+        ecrHoldingAppV1();
+        service.createFunction(REGION, imageRequest("img-stale", ECR_HOST + "app:v1"));
+        AwsException ex = assertThrows(AwsException.class, () -> service.updateFunctionCode(REGION, "img-stale",
+                Map.of("ImageUri", ECR_HOST + "app:absent", "RevisionId", "stale")));
+        assertEquals("PreconditionFailedException", ex.getErrorCode());
     }
 
     @Test
