@@ -2435,27 +2435,38 @@ public class NativeDynamoDbJsonHandler {
             return updatedGlobalTable(tableName, region, () -> dynamoDbService.disassociateReplica(tableName, region));
         }
 
+        TableDefinition before = dynamoDbService.findTable(tableName, region).orElse(null);
+        // An Update of the home Region changes the table itself, and is all that the request may hold.
+        DynamoDbReplicaSettings home = before == null ? null : replicaSettings.stream()
+                .filter(replica -> replica.region().equals(before.getGlobalTableHomeRegion())).findFirst().orElse(null);
+        if (home != null) {
+            throughput = home.limits().throughput();
+            gsiThroughputUpdates.addAll(home.indexUpdates());
+            settings = home.tableSettings();
+        }
+
         UpdateTableRequest update = new UpdateTableRequest(tableName, throughput, newAttrDefs, gsiCreates, gsiDeletes,
                 gsiThroughputUpdates, vectorCreates, vectorDeletes, addRegions, removeRegions, updateRegions,
                 replicaSettings, settings, parseWarmThroughput(request.path("WarmThroughput")), true,
                 new ConsistencyChange(DynamoDbUpdateTableChecks.isStrong(request),
                         DynamoDbUpdateTableChecks.witnessRegion(request, "Create"),
                         DynamoDbUpdateTableChecks.witnessRegion(request, "Delete")));
-        TableDefinition before = dynamoDbService.findTable(tableName, region).orElse(null);
         boolean startsWindow = before != null && changesTableState(before, throughput, settings);
         ObjectNode tableNode;
         // The windows' timers take this lock too, so none can end a window before the answer is built.
         synchronized (dynamoDbService.tableControlLock(tableName, region)) {
             requireIndexUpdatesToFitTable(update, region);
-            List<Consumer<TableDefinition>> replacedSettings = !fromApi ? List.of()
+            List<Consumer<TableDefinition>> overrideChanges = !fromApi ? List.of()
                     : dynamoDbService.findTable(tableName, region)
                             .filter(current -> current.getGlobalTableHomeRegion() != null)
-                            .map(current -> DynamoDbReplicaSettings.replacedBy(update, current)).orElse(List.of());
+                            .map(current -> home != null ? List.<Consumer<TableDefinition>>of(
+                                    home.valuesOf(current)::fillReplicas)
+                                    : DynamoDbReplicaSettings.replacedBy(update, current)).orElse(List.of());
             try {
                 TableDefinition table = tableService.updateTable(update, region);
-                if (!replacedSettings.isEmpty()) {
+                if (!overrideChanges.isEmpty()) {
                     table = dynamoDbService.updateReplicaSettings(tableName, region,
-                            stored -> replacedSettings.forEach(change -> change.accept(stored)));
+                            stored -> overrideChanges.forEach(change -> change.accept(stored)));
                 }
                 if (startsWindow) {
                     table = dynamoDbService.startUpdatingWindow(table, region);
@@ -2524,8 +2535,7 @@ public class NativeDynamoDbJsonHandler {
                         + " Index: " + indexName, 400);
             }
             if (onDemand && !gsiUpdate.fitsOnDemandTable()) {
-                throw invalidParameterValues("The only Updates for index: " + indexName + " when "
-                        + "TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput");
+                throw DynamoDbUpdateTableChecks.indexThroughputOnDemand(indexName);
             }
         }
     }

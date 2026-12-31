@@ -25,6 +25,7 @@ class DynamoDbReplicaSettingsTest {
     @Test
     void describeTableShowsTheSettingsOfAReplica() {
         createProvisionedTable();
+        encryptWithKms();
         updateReplica("Create", "us-east-1", """
                 "TableClassOverride":"STANDARD_INFREQUENT_ACCESS","KMSMasterKeyId":"alias/mine",
                 "ProvisionedThroughputOverride":{"ReadCapacityUnits":7},
@@ -103,7 +104,7 @@ class DynamoDbReplicaSettingsTest {
     @Test
     void aTableWithoutKmsDropsTheKeyOfAReplica() {
         createProvisionedTable();
-        updateTable("\"SSESpecification\":{\"Enabled\":true}");
+        encryptWithKms();
         updateReplica("Create", "us-east-1", "\"KMSMasterKeyId\":\"alias/mine\"");
         updateTable("\"SSESpecification\":{\"Enabled\":false}");
 
@@ -124,22 +125,64 @@ class DynamoDbReplicaSettingsTest {
     @Test
     void anUpdateOfTheHomeRegionLeavesTheOtherReplicas() {
         createProvisionedTable();
+        encryptWithKms();
         updateReplica("Create", "us-east-1", "\"KMSMasterKeyId\":\"alias/mine\"");
         updateReplica("Update", "eu-west-1", """
-                "TableClassOverride":"STANDARD_INFREQUENT_ACCESS","ProvisionedThroughputOverride":{"ReadCapacityUnits":7}""");
+                "TableClassOverride":"STANDARD_INFREQUENT_ACCESS","KMSMasterKeyId":"alias/home",
+                "ProvisionedThroughputOverride":{"ReadCapacityUnits":7},
+                "GlobalSecondaryIndexes":[{"IndexName":"byA","ProvisionedThroughputOverride":{"ReadCapacityUnits":8}}]""");
 
         assertReplicas("""
                 {"RegionName":"us-east-1","ReplicaStatus":"ACTIVE","KMSMasterKeyId":"alias/mine",
                  "ProvisionedThroughputOverride":{"ReadCapacityUnits":1},
+                 "GlobalSecondaryIndexes":[{"IndexName":"byA","ProvisionedThroughputOverride":{"ReadCapacityUnits":1}}],
                  "ReplicaTableClassSummary":{"TableClass":"STANDARD"}}""");
         JsonNode table = describedTable();
         assertEquals(7, table.get("ProvisionedThroughput").get("ReadCapacityUnits").asInt());
+        assertEquals(1, table.get("ProvisionedThroughput").get("WriteCapacityUnits").asInt());
+        assertEquals(8, table.get("GlobalSecondaryIndexes").get(0).get("ProvisionedThroughput")
+                .get("ReadCapacityUnits").asInt());
         assertEquals("STANDARD_INFREQUENT_ACCESS", table.get("TableClassSummary").get("TableClass").asString());
+        assertEquals("alias/home", table.get("SSEDescription").get("KMSMasterKeyArn").asString());
+    }
+
+    @Test
+    void anUpdateOfTheHomeRegionKeepsToTheAccountQuota() {
+        createProvisionedTable();
+        updateTable("""
+                "AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],
+                "GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"second","Projection":{"ProjectionType":"ALL"},
+                    "KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],
+                    "ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}]""");
+        updateReplica("Create", "us-east-1", "\"TableClassOverride\":\"STANDARD\"");
+
+        AwsException refused = assertThrows(AwsException.class, () -> updateReplica("Update", "eu-west-1", """
+                "ProvisionedThroughputOverride":{"ReadCapacityUnits":40000},
+                "GlobalSecondaryIndexes":[{"IndexName":"byA","ProvisionedThroughputOverride":{"ReadCapacityUnits":40000}}]"""));
+
+        assertEquals("LimitExceededException", refused.getErrorCode());
+        assertEquals(1, describedTable().get("ProvisionedThroughput").get("ReadCapacityUnits").asInt());
+    }
+
+    @Test
+    void aTableTurnedProvisionedDropsTheReadLimitsOfAReplica() {
+        createOnDemandTable();
+        updateReplica("Create", "us-east-1", """
+                "OnDemandThroughputOverride":{"MaxReadRequestUnits":7},
+                "GlobalSecondaryIndexes":[{"IndexName":"byA","OnDemandThroughputOverride":{"MaxReadRequestUnits":3}}]""");
+        updateTable("""
+                "BillingMode":"PROVISIONED","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},
+                "GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"byA",
+                    "ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}}]""");
+
+        assertReplicas("""
+                {"RegionName":"us-east-1","ReplicaStatus":"ACTIVE"}""");
     }
 
     @Test
     void aReplicaAddedAgainStartsWithoutSettings() {
         createProvisionedTable();
+        encryptWithKms();
         updateReplica("Create", "us-east-1", """
                 "TableClassOverride":"STANDARD_INFREQUENT_ACCESS","KMSMasterKeyId":"alias/mine",
                 "GlobalSecondaryIndexes":[{"IndexName":"byA","ProvisionedThroughputOverride":{"ReadCapacityUnits":8}}]""");
@@ -154,18 +197,38 @@ class DynamoDbReplicaSettingsTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
-            "OnDemandThroughputOverride":{"MaxReadRequestUnits":1},"GlobalSecondaryIndexes":[{"IndexName":"other","OnDemandThroughputOverride":{"MaxReadRequestUnits":1}}] | The table does not have the specified index: other
+            "OnDemandThroughputOverride":{"MaxReadRequestUnits":1},"GlobalSecondaryIndexes":[{"IndexName":"other","OnDemandThroughputOverride":{"MaxReadRequestUnits":1}}] | Requested resource not found: Index other for table Tbl
             "ProvisionedThroughputOverride":{"ReadCapacityUnits":1} | One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits can be specified when BillingMode is PAY_PER_REQUEST
-            "GlobalSecondaryIndexes":[{"IndexName":"byA","ProvisionedThroughputOverride":{"ReadCapacityUnits":1}}] | One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits can be specified when BillingMode is PAY_PER_REQUEST
+            "GlobalSecondaryIndexes":[{"IndexName":"byA","ProvisionedThroughputOverride":{"ReadCapacityUnits":1}}] | One or more parameter values were invalid: The only Updates for index: byA when TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput
+            "KMSMasterKeyId":"alias/mine" | KMSMasterKeyId of a replica can only be specified when the table uses KMS encryption.
             """)
-    void aSettingTheTableCannotHaveAddsNoReplica(String settings, String message) {
+    void aSettingAnOnDemandTableCannotHaveAddsNoReplica(String settings, String message) {
         createOnDemandTable();
 
+        assertAddsNoReplica(settings, message);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            "OnDemandThroughputOverride":{"MaxReadRequestUnits":1} | One or more parameter values were invalid: MaxReadRequestUnits for OnDemandThroughput cannot be specified when the table BillingMode is PROVISIONED
+            "GlobalSecondaryIndexes":[{"IndexName":"byA","OnDemandThroughputOverride":{"MaxReadRequestUnits":1}}] | One or more parameter values were invalid: MaxReadRequestUnits for OnDemandThroughput for index : byA cannot be specified when table BillingMode is PROVISIONED
+            """)
+    void aReadLimitOfAProvisionedTableAddsNoReplica(String settings, String message) {
+        createProvisionedTable();
+
+        assertAddsNoReplica(settings, message);
+    }
+
+    private void assertAddsNoReplica(String settings, String message) {
         AwsException refused = assertThrows(AwsException.class,
                 () -> updateReplica("Create", "us-east-1", settings));
 
         assertEquals(message, refused.getMessage());
         assertEquals(false, describedTable().has("Replicas"));
+    }
+
+    private void encryptWithKms() {
+        updateTable("\"SSESpecification\":{\"Enabled\":true}");
     }
 
     private void createProvisionedTable() {

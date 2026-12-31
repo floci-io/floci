@@ -1,9 +1,9 @@
 package io.floci.aws.services.dynamodb;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.GsiThroughputUpdate;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.OnDemandThroughput;
+import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.TableSettings;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.Throughput;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.UpdateTableRequest;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
@@ -36,6 +36,19 @@ record DynamoDbReplicaSettings(String region, String tableClass, String kmsMaste
                     provisioned.isNumber() ? DynamoDbCapacityQuotas.capacityUnits(provisioned, 0) : null,
                     onDemand != null ? onDemand.maxReadRequestUnits() : null);
         }
+
+        Throughput throughput() {
+            return provisioned == null ? null : new Throughput(provisioned, null);
+        }
+
+        OnDemandThroughput onDemandThroughput() {
+            return onDemand == null ? null : new OnDemandThroughput(onDemand, null);
+        }
+
+        ReadLimits valuesOf(ProvisionedThroughput throughput, Integer maxReadRequestUnits) {
+            return new ReadLimits(provisioned == null ? null : throughput.getReadCapacityUnits(),
+                    onDemand == null ? null : maxReadRequestUnits);
+        }
     }
 
     record IndexLimits(String indexName, ReadLimits limits) {}
@@ -54,53 +67,80 @@ record DynamoDbReplicaSettings(String region, String tableClass, String kmsMaste
         return new DynamoDbReplicaSettings(region, tableClass, kmsMasterKeyArn, limits, indexes);
     }
 
+    TableSettings tableSettings() {
+        boolean key = kmsMasterKeyId != null;
+        return new TableSettings(null, null, tableClass, limits.onDemandThroughput(), null, null,
+                key ? true : null, key ? NativeDynamoDbTableService.SSE_TYPE_KMS : null, kmsMasterKeyId);
+    }
+
+    List<GsiThroughputUpdate> indexUpdates() {
+        return indexes.stream()
+                .filter(index -> index.limits().provisioned() != null || index.limits().onDemand() != null)
+                .map(index -> new GsiThroughputUpdate(index.indexName(), index.limits().throughput(),
+                        index.limits().onDemandThroughput(), null)).toList();
+    }
+
     void requireToFit(TableDefinition table) {
-        NativeDynamoDbTableService.requireNoThroughputOnDemand(table.getBillingMode(), limits.provisioned() != null
-                || indexes.stream().anyMatch(index -> index.limits().provisioned() != null));
+        boolean onDemand = "PAY_PER_REQUEST".equals(table.getBillingMode());
+        NativeDynamoDbTableService.requireNoThroughputOnDemand(table.getBillingMode(), limits.provisioned() != null);
+        if (!onDemand && limits.onDemand() != null) {
+            throw DynamoDbUpdateTableChecks.readLimitOnProvisionedTable();
+        }
         DynamoDbCapacityQuotas.requireWithinTableQuota(limits.provisioned(), null, region);
         for (IndexLimits index : indexes) {
-            if (table.findGsi(index.indexName()).isEmpty()) {
-                throw new AwsException("ValidationException",
-                        "The table does not have the specified index: " + index.indexName(), 400);
+            String indexName = index.indexName();
+            if (table.findGsi(indexName).isEmpty()) {
+                throw DynamoDbService.missingGsi(indexName, table.getTableName());
             }
-            DynamoDbCapacityQuotas.requireWithinIndexQuota(index.indexName(), index.limits().provisioned(), null,
-                    region);
+            if (onDemand && index.limits().provisioned() != null) {
+                throw DynamoDbUpdateTableChecks.indexThroughputOnDemand(indexName);
+            }
+            if (!onDemand && index.limits().onDemand() != null) {
+                throw DynamoDbUpdateTableChecks.readLimitOnProvisionedTable(indexName);
+            }
+            DynamoDbCapacityQuotas.requireWithinIndexQuota(indexName, index.limits().provisioned(), null, region);
+        }
+        if (kmsMasterKeyId != null && !table.isSseEnabled()) {
+            throw DynamoDbUpdateTableChecks.replicaKeyWithoutKms();
         }
     }
 
-    void applyTo(TableDefinition table, Consumer<String> homeKey) {
-        apply(table, table.getReplicaTableClasses(), "", tableClass, ownClass(table), table::setTableClass);
-        apply(table, table.getReplicaKmsKeys(), "", kmsMasterKeyId, null, homeKey);
-        apply(table, table.getReplicaReadCapacity(), "", limits.provisioned(),
-                table.getProvisionedThroughput().getReadCapacityUnits(),
-                table.getProvisionedThroughput()::setReadCapacityUnits);
-        apply(table, table.getReplicaOnDemandReadLimits(), "", limits.onDemand(),
-                table.getOnDemandMaxReadRequestUnits(), table::setOnDemandMaxReadRequestUnits);
+    /** The values that {@code table} has now for what these settings change. */
+    DynamoDbReplicaSettings valuesOf(TableDefinition table) {
+        List<IndexLimits> current = new ArrayList<>();
         for (IndexLimits index : indexes) {
-            GlobalSecondaryIndex gsi = table.findGsi(index.indexName()).orElseThrow();
-            String suffix = "/" + index.indexName();
-            apply(table, table.getReplicaIndexReadCapacity(), suffix, index.limits().provisioned(),
-                    gsi.getProvisionedThroughput().getReadCapacityUnits(),
-                    gsi.getProvisionedThroughput()::setReadCapacityUnits);
-            apply(table, table.getReplicaIndexOnDemandReadLimits(), suffix, index.limits().onDemand(),
-                    gsi.getOnDemandMaxReadRequestUnits(), gsi::setOnDemandMaxReadRequestUnits);
+            table.findGsi(index.indexName()).ifPresent(gsi -> current.add(new IndexLimits(index.indexName(),
+                    index.limits().valuesOf(gsi.getProvisionedThroughput(), gsi.getOnDemandMaxReadRequestUnits()))));
+        }
+        return new DynamoDbReplicaSettings(region, tableClass == null ? null : ownClass(table), null,
+                limits.valuesOf(table.getProvisionedThroughput(), table.getOnDemandMaxReadRequestUnits()), current);
+    }
+
+    /** Gives these settings to each replica that has none of its own. */
+    void fillReplicas(TableDefinition table) {
+        table.getReplicaRegions().forEach(replica -> store(table, replica, false));
+    }
+
+    void applyTo(TableDefinition table) {
+        store(table, region, true);
+    }
+
+    private void store(TableDefinition table, String replica, boolean replace) {
+        put(table.getReplicaTableClasses(), replica, tableClass, replace);
+        put(table.getReplicaKmsKeys(), replica, kmsMasterKeyId, replace);
+        put(table.getReplicaReadCapacity(), replica, limits.provisioned(), replace);
+        put(table.getReplicaOnDemandReadLimits(), replica, limits.onDemand(), replace);
+        for (IndexLimits index : indexes) {
+            String key = replica + "/" + index.indexName();
+            put(table.getReplicaIndexReadCapacity(), key, index.limits().provisioned(), replace);
+            put(table.getReplicaIndexOnDemandReadLimits(), key, index.limits().onDemand(), replace);
         }
     }
 
-    // A change of the home Region alone leaves the other replicas with the value they had.
-    private <V> void apply(TableDefinition table, Map<String, V> overrides, String suffix, V value, V ownValue,
-                           Consumer<V> setOwn) {
-        if (value == null) {
-            return;
+    private static <V> void put(Map<String, V> overrides, String key, V value, boolean replace) {
+        if (value != null && (replace || !overrides.containsKey(key))) {
+            overrides.put(key, value);
         }
-        if (!region.equals(table.getGlobalTableHomeRegion())) {
-            overrides.put(region + suffix, value);
-            return;
-        }
-        if (ownValue != null) {
-            table.getReplicaRegions().forEach(other -> overrides.putIfAbsent(other + suffix, ownValue));
-        }
-        setOwn.accept(value);
     }
 
     /** Drops each override whose setting {@code update} changes for the whole table. */
@@ -151,9 +191,11 @@ record DynamoDbReplicaSettings(String region, String tableClass, String kmsMaste
         overrides.keySet().removeIf(key -> key.endsWith("/" + indexName));
     }
 
-    static void forgetReadCapacity(TableDefinition table) {
+    static void forgetReadLimits(TableDefinition table) {
         table.getReplicaReadCapacity().clear();
         table.getReplicaIndexReadCapacity().clear();
+        table.getReplicaOnDemandReadLimits().clear();
+        table.getReplicaIndexOnDemandReadLimits().clear();
     }
 
     static void forgetReplica(TableDefinition table, String region) {

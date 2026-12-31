@@ -27,6 +27,9 @@ final class DynamoDbUpdateTableChecks {
     private static final List<String> NO_CHANGE_NEXT_TO_CONSISTENCY =
             List.of("GlobalTableSettingsReplicationMode", "DisassociationProtectionEnabled");
 
+    private static final String LIMIT_ON_PROVISIONED_TABLE =
+            " for OnDemandThroughput cannot be specified when the table BillingMode is PROVISIONED";
+
     private static final List<OnlyOperation> ONLY_OPERATIONS = List.of(
             new OnlyOperation("SSESpecification", "Server-Side Encryption"),
             new OnlyOperation("TableClass", "TableClass"),
@@ -76,7 +79,7 @@ final class DynamoDbUpdateTableChecks {
     static void requireThroughputToFitBilling(JsonNode request) {
         requireToFitBilling(JsonNodes.asText(request.path("BillingMode"), null), request,
                 "ProvisionedThroughput must be specified when BillingMode is PROVISIONED",
-                " for OnDemandThroughput cannot be specified when the table BillingMode is PROVISIONED",
+                LIMIT_ON_PROVISIONED_TABLE,
                 "ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST");
     }
 
@@ -156,10 +159,33 @@ final class DynamoDbUpdateTableChecks {
         String name = JsonNodes.asText(index.path("IndexName"));
         requireToFitBilling(JsonNodes.asText(request.path("BillingMode"), null), index,
                 "ProvisionedThroughput is not specified for index: " + name,
-                " for OnDemandThroughput for index : " + name
-                        + " cannot be specified when table BillingMode is PROVISIONED",
+                indexLimitOnProvisionedTable(name),
                 "ProvisionedThroughput " + refusal + " be specified for index: " + name
                         + " when BillingMode is PAY_PER_REQUEST");
+    }
+
+    private static String indexLimitOnProvisionedTable(String indexName) {
+        return " for OnDemandThroughput for index : " + indexName
+                + " cannot be specified when table BillingMode is PROVISIONED";
+    }
+
+    static AwsException readLimitOnProvisionedTable() {
+        return invalidParameter("MaxReadRequestUnits" + LIMIT_ON_PROVISIONED_TABLE);
+    }
+
+    static AwsException readLimitOnProvisionedTable(String indexName) {
+        return invalidParameter("MaxReadRequestUnits" + indexLimitOnProvisionedTable(indexName));
+    }
+
+    static AwsException indexThroughputOnDemand(String indexName) {
+        return invalidParameter("The only Updates for index: " + indexName + " when TableThroughputMode is "
+                + "PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput");
+    }
+
+    // AWS documents that the replicas share one type of key, but not this message.
+    static AwsException replicaKeyWithoutKms() {
+        return invalidReplicaUpdate(
+                "KMSMasterKeyId of a replica can only be specified when the table uses KMS encryption.");
     }
 
     static void requireSeparateGlobalTableChange(JsonNode request, boolean hasWitness) {

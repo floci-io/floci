@@ -44,7 +44,7 @@ import java.util.Set;
 public class NativeDynamoDbTableService {
 
     private static final String DEFAULT_ACCOUNT_ID = "000000000000";
-    private static final String SSE_TYPE_KMS = "KMS";
+    static final String SSE_TYPE_KMS = "KMS";
     // AWS says "enable" on Disable and Update too.
     private static final String DESTINATION_STATE = "Table is not in a valid state to enable Kinesis Streaming Destination: ";
     // The order AWS prints the enum constraint in.
@@ -640,8 +640,9 @@ public class NativeDynamoDbTableService {
         if (replicaUpdates) {
             table = dynamoDbService.applyReplicaUpdates(tableName, addRegions, removeRegions, updateRegions, region);
             if (!request.replicaSettings().isEmpty()) {
-                table = dynamoDbService.updateReplicaSettings(tableName, region, stored ->
-                        request.replicaSettings().forEach(replica -> applyReplicaSettings(replica, stored)));
+                table = dynamoDbService.updateReplicaSettings(tableName, region, stored -> request.replicaSettings()
+                        .stream().filter(replica -> !replica.region().equals(stored.getGlobalTableHomeRegion()))
+                        .forEach(replica -> applyReplicaSettings(replica, stored)));
             }
         }
         return table;
@@ -970,11 +971,7 @@ public class NativeDynamoDbTableService {
         String key = settings.kmsMasterKeyId();
         DynamoDbReplicaSettings resolved = key == null ? settings
                 : settings.withKey(namedKmsKeyArn(key, table.getTableArn(), settings.region()));
-        resolved.applyTo(table, homeKey -> {
-            table.setSseEnabled(true);
-            table.setSseType(SSE_TYPE_KMS);
-            table.setKmsMasterKeyArn(homeKey);
-        });
+        resolved.applyTo(table);
     }
 
     /** CreateTable's checks on the members of {@code SSESpecification}, in the order DynamoDB reports them. */
