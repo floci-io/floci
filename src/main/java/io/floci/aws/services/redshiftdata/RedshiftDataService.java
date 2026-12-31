@@ -425,6 +425,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         stored.accountId = arn.accountId();
         stored.region = region;
         stored.resourceArn = target.arn();
+        stored.targetWorkgroup = target.workgroupName();
         stored.withEvent = JsonNodes.asBoolean(request.path("WithEvent"), false);
         stored.expiresAt = store.expiresAt(stored.createdAt);
         if (stored.withEvent && requestContext != null && requestContext.getAccessKeyId() != null) {
@@ -1292,6 +1293,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     public ObjectNode listStatements(JsonNode request) {
         String nameFilter = textOrNull(request, "StatementName");
         String statusFilter = textOrNull(request, "Status");
+        String cluster = clusterIdentifierOrNull(request);
+        String workgroup = workgroupNameOrNull(request);
+        String database = textOrNull(request, "Database");
+        RedshiftDataResourceResolver.refuseClusterWithWorkgroup(cluster != null, workgroup != null);
         // AWS treats 0 or absent as the default and rejects anything above the documented
         // maximum of 100. Clamping 0 up also stops a follower looping on a static NextToken.
         int maxResults = JsonNodes.asInt(request.path("MaxResults"), 100);
@@ -1305,6 +1310,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         List<RedshiftDataStatementStore.StoredStatement> all = store.values().stream()
                 .filter(s -> nameFilter == null || nameFilter.equals(s.statementName))
                 .filter(s -> statusFilter == null || statusFilter.equalsIgnoreCase(s.status.name()))
+                .filter(s -> cluster == null || cluster.equals(s.clusterIdentifier))
+                .filter(s -> workgroup == null || workgroup.equals(s.workgroupName) || workgroup.equals(s.targetWorkgroup)
+                        || (s.clusterIdentifier == null && workgroup.equals(s.resourceArn)))
+                .filter(s -> database == null || database.equals(s.database))
                 .sorted(Comparator.comparing((RedshiftDataStatementStore.StoredStatement s) -> s.createdAt).reversed())
                 .toList();
 
