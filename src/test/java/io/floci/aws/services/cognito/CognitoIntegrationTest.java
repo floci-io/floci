@@ -711,7 +711,7 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        String confirmationCode = fetchLatestSesVerificationCode(signUpUsername);
+        String confirmationCode = CognitoCodes.latestMailedCode(signUpUsername);
 
         cognitoAction("ConfirmSignUp", """
                 {
@@ -745,17 +745,10 @@ class CognitoIntegrationTest {
 
         // The sender name stays in Source, the From header, while the return path, which the SMTP
         // relay uses as the envelope sender, is the bare address.
-        given()
-                .when()
-                .get("/_aws/ses")
-                .then()
-                .statusCode(200)
-                .body("messages.findAll { it.Destination?.ToAddresses?.contains('" + fromUsername + "') }",
-                        hasSize(1))
-                .body("messages.find { it.Destination?.ToAddresses?.contains('" + fromUsername + "') }.Source",
-                        equalTo("Repro App <noreply@repro.example>"))
-                .body("messages.find { it.Destination?.ToAddresses?.contains('" + fromUsername + "') }.ReturnPath",
-                        equalTo("noreply@repro.example"));
+        assertEquals(1, SesMailbox.messagesTo(fromUsername).size());
+        JsonNode email = CognitoCodes.latestEmail(fromUsername);
+        assertEquals("Repro App <noreply@repro.example>", email.path("Source").asString());
+        assertEquals("noreply@repro.example", email.path("ReturnPath").asString());
     }
 
     @Test
@@ -769,15 +762,9 @@ class CognitoIntegrationTest {
                 }
                 """.formatted(unverified, unverified));
 
-        given()
-                .when()
-                .get("/_aws/ses")
-                .then()
-                .statusCode(200)
-                .body("messages.findAll { it.Destination?.ToAddresses?.contains('" + fromUsername + "') }",
-                        hasSize(1))
-                .body("messages.find { it.Destination?.ToAddresses?.contains('" + fromUsername + "') }.Source",
-                        equalTo("no-reply@verificationemail.com"));
+        assertEquals(1, SesMailbox.messagesTo(fromUsername).size());
+        JsonNode email = CognitoCodes.latestEmail(fromUsername);
+        assertEquals("no-reply@verificationemail.com", email.path("Source").asString());
     }
 
     @ParameterizedTest
@@ -809,16 +796,10 @@ class CognitoIntegrationTest {
                 .statusCode(200)
                 .body("User.UserStatus", equalTo("FORCE_CHANGE_PASSWORD"));
 
-        String toInvitee = "messages.findAll { it.Destination?.ToAddresses?.contains('" + invitee + "') }";
-        String body = given()
-                .when()
-                .get("/_aws/ses")
-                .then()
-                .statusCode(200)
-                .body(toInvitee, hasSize(1))
-                .body(toInvitee + "[0].Subject", equalTo("Your temporary password"))
-                .extract()
-                .path(toInvitee + "[0].Body.text_part");
+        assertEquals(1, SesMailbox.messagesTo(invitee).size());
+        JsonNode email = CognitoCodes.latestEmail(invitee);
+        assertEquals("Your temporary password", email.path("Subject").asString());
+        String body = email.path("Body").path("text_part").asString();
         Matcher invitation = Pattern.compile("^Your username is (\\S+) and temporary password is (\\S+)\\.$")
                 .matcher(body);
         assertTrue(invitation.find(), body);
@@ -857,12 +838,7 @@ class CognitoIntegrationTest {
                 .statusCode(200)
                 .body("User.UserStatus", equalTo("FORCE_CHANGE_PASSWORD"));
 
-        given()
-                .when()
-                .get("/_aws/ses")
-                .then()
-                .statusCode(200)
-                .body("messages.findAll { it.Destination?.ToAddresses?.contains('" + invitee + "') }", hasSize(0));
+        assertEquals(0, SesMailbox.messagesTo(invitee).size());
     }
 
     @Test
@@ -1007,7 +983,7 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        String originalCode = fetchLatestSesVerificationCode(resendUsername);
+        String originalCode = CognitoCodes.latestMailedCode(resendUsername);
         given().delete("/_aws/ses").then().statusCode(200);
 
         Response resendResponse = cognitoAction("ResendConfirmationCode", """
@@ -1024,7 +1000,7 @@ class CognitoIntegrationTest {
         assertThat(resendResponse.jsonPath().getString("CodeDeliveryDetails.Destination"),
                 containsString("@"));
 
-        String replacementCode = fetchLatestSesVerificationCode(resendUsername);
+        String replacementCode = CognitoCodes.latestMailedCode(resendUsername);
         assertNotEquals(originalCode, replacementCode);
 
         cognitoAction("ConfirmSignUp", """
@@ -1098,7 +1074,7 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        JsonNode signupEmail = latestEmailTo(username);
+        JsonNode signupEmail = CognitoCodes.latestEmail(username);
         assertEquals("Confirm your account", signupEmail.path("Subject").asString());
         String signupText = signupEmail.path("Body").path("text_part").asString();
         assertThat(signupText, containsString("Welcome."));
@@ -1117,7 +1093,7 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        JsonNode resendEmail = latestEmailTo(username);
+        JsonNode resendEmail = CognitoCodes.latestEmail(username);
         assertEquals("Confirm your account", resendEmail.path("Subject").asString());
         String resendText = resendEmail.path("Body").path("text_part").asString();
         String resendHtml = resendEmail.path("Body").path("html_part").asString();
@@ -1164,7 +1140,7 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        JsonNode resetEmail = latestEmailTo(username);
+        JsonNode resetEmail = CognitoCodes.latestEmail(username);
         assertEquals("Code subject", resetEmail.path("Subject").asString());
         String resetText = resetEmail.path("Body").path("text_part").asString();
         assertThat(resetText, containsString("CODE "));
@@ -1211,13 +1187,13 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        JsonNode email = latestEmailTo(username);
+        JsonNode email = CognitoCodes.latestEmail(username);
         assertEquals("Code subject", email.path("Subject").asString());
         String text = email.path("Body").path("text_part").asString();
         assertThat(text, containsString("CODE "));
         assertFalse(text.contains("confirmUser"));
         assertTrue(email.path("Body").path("html_part").isNull());
-        String signupCode = fetchLatestSesVerificationCode(username);
+        String signupCode = CognitoCodes.latestMailedCode(username);
 
         given().delete("/_aws/ses").then().statusCode(200);
         cognitoAction("ResendConfirmationCode", """
@@ -1229,13 +1205,13 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        JsonNode resend = latestEmailTo(username);
+        JsonNode resend = CognitoCodes.latestEmail(username);
         assertEquals("Code subject", resend.path("Subject").asString());
         String resendText = resend.path("Body").path("text_part").asString();
         assertThat(resendText, containsString("CODE "));
         assertFalse(resendText.contains("confirmUser"));
         assertTrue(resend.path("Body").path("html_part").isNull());
-        String resendCode = fetchLatestSesVerificationCode(username);
+        String resendCode = CognitoCodes.latestMailedCode(username);
         assertNotEquals(signupCode, resendCode);
 
         cognitoAction("ConfirmSignUp", """
@@ -1289,7 +1265,7 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        JsonNode email = latestEmailTo(accountId, username);
+        JsonNode email = CognitoCodes.latestEmail(accountId, username);
         String link = confirmUserPath(email.path("Body").path("text_part").asString());
 
         given()
@@ -1615,7 +1591,7 @@ class CognitoIntegrationTest {
                 {"UserPoolId": "%s", "Username": "%s"}
                 """.formatted(pool, email)).then().statusCode(200);
 
-        String code = fetchLatestSesVerificationCode(email);
+        String code = CognitoCodes.latestMailedCode(email);
         cognitoAction("ConfirmForgotPassword", """
                 {"ClientId": "%s", "Username": "%s", "ConfirmationCode": "%s", "Password": "Replaced-Passw0rd-456!"}
                 """.formatted(client, email, code)).then().statusCode(200);
@@ -1693,6 +1669,7 @@ class CognitoIntegrationTest {
                   "UserPoolId": "%s",
                   "GroupName": "admin",
                   "Description": "Admin group",
+                  "RoleArn": "arn:aws:iam::000000000000:role/admin",
                   "Precedence": 1
                 }
                 """.formatted(poolId));
@@ -1791,6 +1768,11 @@ class CognitoIntegrationTest {
                 "JWT payload should contain cognito:groups claim");
         assertTrue(payload.path("cognito:groups").toString().contains("\"admin\""),
                 "JWT payload should contain admin group");
+
+        JsonNode idToken = decodeJwtPayload(authResponse.jsonPath().getString("AuthenticationResult.IdToken"));
+        assertEquals("[\"arn:aws:iam::000000000000:role/admin\"]", idToken.path("cognito:roles").toString());
+        assertEquals("arn:aws:iam::000000000000:role/admin", idToken.path("cognito:preferred_role").asString());
+        assertFalse(payload.has("cognito:roles"), "the role claims are the ID token's");
     }
 
     @Test
@@ -4584,21 +4566,6 @@ class CognitoIntegrationTest {
             Pattern.compile("https?://[^\\s\"<>]+(/cognito-idp/confirmUser\\?[^\\s\"<>]+)");
     private static final Pattern CONFIRMATION_CODE_PARAM = Pattern.compile("confirmation_code=(\\d+)");
 
-    private static JsonNode latestEmailTo(String recipient) {
-        return latestEmail(SesMailbox.messagesTo(recipient), "expected an email to " + recipient);
-    }
-
-    /** SES stores the message in the account that sent it, which a credential-free read cannot see. */
-    private static JsonNode latestEmailTo(String accountId, String recipient) {
-        return latestEmail(SesMailbox.messagesTo(accountId, recipient),
-                "expected an email to " + recipient + " in account " + accountId);
-    }
-
-    private static JsonNode latestEmail(JsonNode messages, String failure) {
-        assertTrue(messages.size() > 0, failure);
-        return messages.get(messages.size() - 1);
-    }
-
     private static void clearSes(String accountId) {
         given()
                 .header("Authorization", EnforcementFixtures.auth(accountId, "email"))
@@ -4627,11 +4594,6 @@ class CognitoIntegrationTest {
             }
         }
         return null;
-    }
-
-    private static String fetchLatestSesVerificationCode(String recipient) throws Exception {
-        return CognitoCodes.sixDigitCode(
-                SesMailbox.messagesTo(recipient).get(0).path("Body").path("text_part").asString());
     }
 
     private static String padBase64(String value) {

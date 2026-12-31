@@ -927,6 +927,7 @@ class DynamoDbTableStateWindowTest {
         when(config.services().dynamodb().tableDeletingMs()).thenReturn(WINDOW_MS);
         when(config.services().dynamodb().tableUpdatingMs()).thenReturn(WINDOW_MS);
         when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V1);
+        when(config.services().dynamodb().pointInTimeHistoryMb()).thenReturn(16);
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any(TypeReference.class)))
                 .thenAnswer(invocation -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));

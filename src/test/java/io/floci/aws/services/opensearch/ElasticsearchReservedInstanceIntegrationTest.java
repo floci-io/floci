@@ -2,13 +2,14 @@ package io.floci.aws.services.opensearch;
 
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
-import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.UUID;
 
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.services.opensearch.ElasticsearchRequests.es;
+import static io.floci.aws.services.opensearch.ElasticsearchRequests.get;
+import static io.floci.aws.services.opensearch.ElasticsearchRequests.post;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
@@ -35,17 +36,8 @@ class ElasticsearchReservedInstanceIntegrationTest {
             + " it.ElasticsearchInstanceType == 'm5.large.elasticsearch' && it.Duration == 31536000"
             + " && it.PaymentOption == 'PARTIAL_UPFRONT' }.ReservedElasticsearchInstanceOfferingId";
 
-    private static RequestSpecification es(String region) {
-        return given().contentType("application/json").header("Authorization",
-                "AWS4-HMAC-SHA256 Credential=AKID/20260101/" + region + "/es/aws4_request");
-    }
-
-    private static ValidatableResponse get(String region, String path) {
-        return es(region).when().get("/2015-01-01/es" + path).then();
-    }
-
     private static ValidatableResponse purchase(String region, String body) {
-        return es(region).body(body).when().post("/2015-01-01/es" + PURCHASE).then();
+        return post(region, PURCHASE, body);
     }
 
     private static String purchaseRequest(String offeringId, String name, int count) {

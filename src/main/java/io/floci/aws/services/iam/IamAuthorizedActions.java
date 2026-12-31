@@ -142,7 +142,8 @@ public final class IamAuthorizedActions {
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
                  Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
                  Map<String, List<Precondition>> preconditions, Map<String, List<ReturnedOnlyIf>> returnedOnlyIf,
-                 WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
+                 WebIdentityClaims webIdentityClaims, Map<String, List<String>> sharedOidcProviders,
+                 WebIdentitySession webIdentitySession,
                  Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, ExecuteApiInvocation executeApiInvocation,
                  Map<String, List<String>> eventSourceMappingRoleActions,
@@ -1064,9 +1065,10 @@ public final class IamAuthorizedActions {
     /**
      * A condition key a web identity token's {@code claim} is read as, under the issuer's host and path, and the claim
      * it is read from when that claim has no value, or null where the guide names none: "If no value is set for azp,
-     * the aud condition key maps to the aud claim".
+     * the aud condition key maps to the aud claim". {@code session} says whether the requests of the session the token
+     * opens carry the key too, the guide's "Available in session".
      */
-    public record ClaimKey(String key, String claim, String otherwise) {
+    public record ClaimKey(String key, String claim, String otherwise, boolean session) {
 
         /**
          * Whether the key reads the claims a token's audience is read from, in their order, as the guide's {@code aud}
@@ -2682,6 +2684,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The condition keys of which a role trusting {@code issuer} has to evaluate one, as the IAM User Guide lists them
+     * for each OIDC provider several organizations share; none for an issuer it does not list.
+     */
+    public static List<String> sharedOidcProviderKeys(String issuer) {
+        return Holder.TABLE.sharedOidcProviders().getOrDefault(issuer, List.of());
+    }
+
+    /**
      * The claims a web identity token names, limits and authorizes its session with. The file has to give them: the
      * model no longer requires RoleSessionName, so without the claims a request naming no session would go unrefused.
      */
@@ -2778,6 +2788,7 @@ public final class IamAuthorizedActions {
                 companions(document.path("companions")), perEntry(document.path("perEntry")),
                 preconditions(document.path("preconditions")), returnedOnlyIf(document.path("returnedOnlyIf")),
                 webIdentityClaims(document.path("webIdentityClaims")),
+                sharedOidcProviders(document.path("sharedOidcProviders")),
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")),
@@ -4509,6 +4520,20 @@ public final class IamAuthorizedActions {
         return new WebIdentitySession(naming, limiting, authorizing);
     }
 
+    /** The condition keys required of each shared issuer. */
+    private static Map<String, List<String>> sharedOidcProviders(JsonNode issuers) {
+        Map<String, List<String>> required = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> issuer : issuers.properties()) {
+            List<String> keys = issuer.getValue().valueStream().map(key -> JsonNodes.asText(key, "")).toList();
+            if (keys.isEmpty() || keys.stream().anyMatch(key -> key.lastIndexOf(':') < 1)) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives sharedOidcProviders " + issuer.getKey() + " "
+                        + issuer.getValue() + ", which are not condition keys");
+            }
+            required.put(issuer.getKey(), keys);
+        }
+        return Map.copyOf(required);
+    }
+
     /** The condition keys a web identity token's claims are read as, and the claims its audience is read from. */
     private static WebIdentityClaims webIdentityClaims(JsonNode claims) {
         if (claims.isMissingNode()) {
@@ -4525,7 +4550,7 @@ public final class IamAuthorizedActions {
                 throw new IllegalStateException(RESOURCE_NAME + " gives webIdentityClaims the key " + row
                         + ", which is not a key named once with the claim it is read from");
             }
-            keys.add(new ClaimKey(key, claim, otherwise));
+            keys.add(new ClaimKey(key, claim, otherwise, row.path("session").asBoolean(false)));
         }
         List<String> audience = claims.path("audience").valueStream().map(claim -> JsonNodes.asText(claim, ""))
                 .toList();

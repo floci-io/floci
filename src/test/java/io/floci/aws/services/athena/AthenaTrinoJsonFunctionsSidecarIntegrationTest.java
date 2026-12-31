@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The Trino JSON functions Athena queries call, answered by the real floci-duck sidecar through
+ * The Trino JSON functions, {@code cardinality} and {@code regexp_like} Athena queries call, answered by the real floci-duck sidecar through
  * {@link TrinoSqlCompatibility}, with the results Trino gives.
  */
 @QuarkusTest
@@ -160,5 +160,33 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
                     () -> row(duck, "SELECT cardinality(" + value + ") AS n"), value);
             assertTrue(refused.getMessage().contains("for function cardinality"), refused.getMessage());
         }
+    }
+
+    @Test
+    void regexpLikeFindsThePatternAnywhereInTheString() {
+        Map<String, Object> row = row(duck, "SELECT regexp_like('1a 2b 14m', '\\d+b') AS inside, "
+                + "regexp_like('plan', '^[a-z]+$') AS anchored, regexp_like('plan 9', '^[a-z]+$') AS not_whole, "
+                + "regexp_like('PLAN', 'plan') AS other_case, regexp_like('PLAN', '(?i)plan') AS any_case, "
+                + "regexp_like('plan', '') AS empty_pattern, regexp_like(NULL, 'a') AS null_string, "
+                + "regexp_like('a', NULL) AS null_pattern");
+
+        assertEquals(true, row.get("inside"));
+        assertEquals(true, row.get("anchored"));
+        assertEquals(false, row.get("not_whole"));
+        assertEquals(false, row.get("other_case"));
+        assertEquals(true, row.get("any_case"));
+        assertEquals(true, row.get("empty_pattern"));
+        assertNull(row.get("null_string"));
+        assertNull(row.get("null_pattern"));
+        assertEquals(List.of("boolean"), types(duck, "SELECT regexp_like('a', 'a') AS m"));
+    }
+
+    @Test
+    void regexpLikeFiltersRowsByAPatternFromAColumn() {
+        List<Map<String, Object>> rows = rows(duck, "SELECT name FROM (VALUES ('plan', '^p'), ('order', '^p'), "
+                + "('Trip', '(?i)^t'), (NULL, '^p'), ('none', NULL)) AS t(name, pattern) "
+                + "WHERE regexp_like(name, pattern) ORDER BY name");
+
+        assertEquals(List.of("Trip", "plan"), rows.stream().map(r -> r.get("name")).toList());
     }
 }

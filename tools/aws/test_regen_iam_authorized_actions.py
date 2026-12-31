@@ -1792,7 +1792,8 @@ CLAIM_KEYS = {
 
 def test_a_web_identity_token_s_claims_are_the_keys_the_guide_maps_them_to():
     assert r.web_identity_claims(CLAIM_KEYS) == {
-        "default": [{"key": "amr", "claim": "amr"}, {"key": "aud", "claim": "azp", "otherwise": "aud"},
+        "default": [{"key": "amr", "claim": "amr", "session": True},
+                    {"key": "aud", "claim": "azp", "otherwise": "aud", "session": True},
                     {"key": "oaud", "claim": "aud"}],
         "audience": ["azp", "aud"]}
     assert r.web_identity_claims(None) == {}
@@ -1803,6 +1804,8 @@ def test_a_web_identity_token_s_claims_are_the_keys_the_guide_maps_them_to():
     {"default": [{"key": "sub", "claim": "sub"}]},
     {"default": [{"key": "sub", "claim": "sub"}], "audience": ["aud", "aud"]},
     {"default": [{"key": "sub", "claim": "sub", "inSession": True}], "audience": ["azp", "aud"]},
+    {"default": [{"key": "sub", "claim": "sub", "session": False},
+                 {"key": "aud", "claim": "azp", "otherwise": "aud"}], "audience": ["azp", "aud"]},
     {"default": [{"key": "sub"}], "audience": ["azp", "aud"]},
     {"default": [{"key": "sub", "claim": "Sub"}], "audience": ["azp", "aud"]},
     {"default": [{"key": "sub", "claim": "sub"}, {"key": "sub", "claim": "aud"}], "audience": ["azp", "aud"]},
@@ -1821,6 +1824,22 @@ def test_the_built_document_carries_the_vendored_mapping_and_a_malformed_one_is_
     assert r.validate(document, []) == []
     assert ("webIdentityClaims is not each key with the claim it is read from, and the claims a token's audience is "
             "read from, which one key reads") in r.validate(dict(document, webIdentityClaims=broken), [])
+
+
+# --------------------------------------------------------------------------- #
+# sharedOidcProviders: the condition keys a role trusting a shared provider has to evaluate
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("broken", [{}, {"b.example": ["b.example:sub"], "a.example": ["a.example:sub"]},
+                                    {"a.example": []}, {"a.example": ["sub"]}, {"a.example": "a.example:sub"}])
+def test_each_shared_issuer_carries_the_keys_required_of_it_and_a_malformed_one_is_refused(broken):
+    source = {"providers": [{"required": {"b.example": ["b.example:sub", "b.example:ref"]}},
+                            {"required": {"a.example": ["sts:RoleSessionName"]}}]}
+    assert list(r.shared_oidc_providers(source).items()) == [
+        ("a.example", ["sts:RoleSessionName"]), ("b.example", ["b.example:sub", "b.example:ref"])]
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    assert document["sharedOidcProviders"] == r.shared_oidc_providers(r.load_shared_oidc_providers())
+    assert ("sharedOidcProviders is not each issuer, sorted, with the condition keys required of it"
+            in r.validate(dict(document, sharedOidcProviders=broken), []))
 
 
 # --------------------------------------------------------------------------- #
