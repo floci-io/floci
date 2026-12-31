@@ -293,17 +293,20 @@ class CodeDeployTest {
     void onPremisesInstanceNamesAreValidated() {
         assertThatThrownBy(() -> codedeploy.deregisterOnPremisesInstance(r -> r.instanceName("i-1234567890abcdef0")))
                 .isInstanceOf(InvalidInstanceNameException.class)
-                .hasMessageContaining("Host name cannot start with \"i-\"");
+                .hasMessage("Host name cannot start with \"i-\"");
         assertThatThrownBy(() -> codedeploy.getOnPremisesInstance(r -> r.instanceName("bad name")))
                 .isInstanceOf(InvalidInstanceNameException.class)
-                .hasMessageContaining("Instance name contains invalid characters.");
+                .hasMessage("Instance name contains invalid characters.");
         assertThatThrownBy(() -> codedeploy.batchGetOnPremisesInstances(r -> r.instanceNames(List.of())))
-                .isInstanceOf(InstanceNameRequiredException.class);
+                .isInstanceOf(InstanceNameRequiredException.class)
+                .hasMessage("Instance name is missing");
         Tag tag = Tag.builder().key("k").value("v").build();
         assertThatThrownBy(() -> codedeploy.addTagsToOnPremisesInstances(r -> r.instanceNames(List.of()).tags(tag)))
-                .isInstanceOf(InstanceNameRequiredException.class);
+                .isInstanceOf(InstanceNameRequiredException.class)
+                .hasMessage("Instance name is missing");
         assertThatThrownBy(() -> codedeploy.removeTagsFromOnPremisesInstances(r -> r.instanceNames(List.of()).tags(tag)))
-                .isInstanceOf(InstanceNameRequiredException.class);
+                .isInstanceOf(InstanceNameRequiredException.class)
+                .hasMessage("Instance name is missing");
     }
 
     // ---- Phase 2: Lambda deployment via CodeDeploy ----
