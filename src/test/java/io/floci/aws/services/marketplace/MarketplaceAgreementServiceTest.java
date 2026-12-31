@@ -8,12 +8,16 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MarketplaceAgreementServiceTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AccountAwareStorageBackend<JsonNode> agreements;
+    private AccountAwareStorageBackend<JsonNode> agreementRequests;
     private AccountAwareStorageBackend<JsonNode> cancellations;
     private AccountAwareStorageBackend<JsonNode> payments;
     private AccountAwareStorageBackend<JsonNode> billing;
@@ -23,6 +27,7 @@ class MarketplaceAgreementServiceTest {
     @BeforeEach
     void setUp() {
         agreements = AccountAwareStorageBackend.inMemory("000000000000");
+        agreementRequests = AccountAwareStorageBackend.inMemory("000000000000");
         cancellations = AccountAwareStorageBackend.inMemory("000000000000");
         payments = AccountAwareStorageBackend.inMemory("000000000000");
         billing = AccountAwareStorageBackend.inMemory("000000000000");
@@ -30,7 +35,7 @@ class MarketplaceAgreementServiceTest {
         service = new MarketplaceAgreementService(
                 mapper,
                 agreements,
-                AccountAwareStorageBackend.inMemory("000000000000"),
+                agreementRequests,
                 cancellations,
                 payments,
                 billing,
@@ -58,6 +63,23 @@ class MarketplaceAgreementServiceTest {
         assertEquals(agreementId, response.path("agreementViewSummaries").get(0).path("agreementId").asString());
         assertEquals("offer-1", response.path("agreementViewSummaries").get(0)
                 .path("proposalSummary").path("offerId").asString());
+    }
+
+    @Test
+    void acceptAgreementRequestRefusesStatusesThatCannotBeAccepted() throws Exception {
+        for (String status : List.of("PENDING_APPROVAL", "REJECTED", "CANCELLED")) {
+            agreementRequests.put("ar-1", mapper.readTree("""
+                    {"agreementRequestId":"ar-1","status":"%s","intent":"NEW","requestedTerms":[{"id":"term-1"}]}
+                    """.formatted(status)));
+
+            AwsException error = assertThrows(AwsException.class, () -> service.handle("AcceptAgreementRequest",
+                    mapper.createObjectNode().put("agreementRequestId", "ar-1"), "us-east-1"));
+
+            assertEquals("ConflictException", error.getErrorCode(), status);
+            assertEquals(409, error.getHttpStatus(), status);
+            assertEquals(status, agreementRequests.get("ar-1").orElseThrow().path("status").asString());
+            assertTrue(agreements.scan(key -> true).isEmpty(), status);
+        }
     }
 
     @Test
