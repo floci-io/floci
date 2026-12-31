@@ -6,6 +6,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
 import software.amazon.awssdk.services.codedeploy.model.AppSpecContent;
@@ -293,20 +294,25 @@ class CodeDeployTest {
     void onPremisesInstanceNamesAreValidated() {
         assertThatThrownBy(() -> codedeploy.deregisterOnPremisesInstance(r -> r.instanceName("i-1234567890abcdef0")))
                 .isInstanceOf(InvalidInstanceNameException.class)
-                .hasMessage("Host name cannot start with \"i-\"");
+                .satisfies(e -> assertThat(((AwsServiceException) e).awsErrorDetails().errorMessage())
+                        .isEqualTo("Host name cannot start with \"i-\""));
         assertThatThrownBy(() -> codedeploy.getOnPremisesInstance(r -> r.instanceName("bad name")))
                 .isInstanceOf(InvalidInstanceNameException.class)
-                .hasMessage("Instance name contains invalid characters.");
+                .satisfies(e -> assertThat(((AwsServiceException) e).awsErrorDetails().errorMessage())
+                        .isEqualTo("Instance name contains invalid characters."));
         assertThatThrownBy(() -> codedeploy.batchGetOnPremisesInstances(r -> r.instanceNames(List.of())))
                 .isInstanceOf(InstanceNameRequiredException.class)
-                .hasMessage("Instance name is missing");
+                .satisfies(e -> assertThat(((AwsServiceException) e).awsErrorDetails().errorMessage())
+                        .isEqualTo("Instance name is missing"));
         Tag tag = Tag.builder().key("k").value("v").build();
         assertThatThrownBy(() -> codedeploy.addTagsToOnPremisesInstances(r -> r.instanceNames(List.of()).tags(tag)))
                 .isInstanceOf(InstanceNameRequiredException.class)
-                .hasMessage("Instance name is missing");
+                .satisfies(e -> assertThat(((AwsServiceException) e).awsErrorDetails().errorMessage())
+                        .isEqualTo("Instance name is missing"));
         assertThatThrownBy(() -> codedeploy.removeTagsFromOnPremisesInstances(r -> r.instanceNames(List.of()).tags(tag)))
                 .isInstanceOf(InstanceNameRequiredException.class)
-                .hasMessage("Instance name is missing");
+                .satisfies(e -> assertThat(((AwsServiceException) e).awsErrorDetails().errorMessage())
+                        .isEqualTo("Instance name is missing"));
     }
 
     // ---- Phase 2: Lambda deployment via CodeDeploy ----
