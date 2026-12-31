@@ -1575,6 +1575,18 @@
     "required": ["RoleArn"],
     "types": {"Arn": "string", "Definition": "object", "DefinitionS3Location": "object", "DefinitionString": "string", "DefinitionSubstitutions": "object", "EncryptionConfiguration": "object", "LoggingConfiguration": "object", "Name": "string", "RoleArn": "string", "StateMachineName": "string", "StateMachineRevisionId": "string", "StateMachineType": "string", "Tags": "array", "TracingConfiguration": "object"}
   },
+  "AWS::StepFunctions::StateMachineAlias": {
+    "primaryIdentifier": ["Arn"],
+    "readOnly": ["Arn"],
+    "writeOnly": ["DeploymentPreference"],
+    "types": {"Arn": "string", "DeploymentPreference": "object", "Description": "string", "Name": "string", "RoutingConfiguration": "array", "StateMachineArn": "string"}
+  },
+  "AWS::StepFunctions::StateMachineVersion": {
+    "primaryIdentifier": ["Arn"],
+    "readOnly": ["Arn"],
+    "required": ["StateMachineArn"],
+    "types": {"Arn": "string", "Description": "string", "StateMachineArn": "string", "StateMachineRevisionId": "string"}
+  },
   "AWS::Transfer::Server": {
     "primaryIdentifier": ["Arn"],
     "readOnly": ["Arn", "As2ServiceManagedEgressIpAddresses", "ServerId", "State"],
