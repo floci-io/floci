@@ -118,13 +118,55 @@ class SqlParameterParserTest {
     }
 
     @Test
-    void redshiftAndMysqlLeaveQuestionOperatorsUntouched() {
-        for (Options options : List.of(Options.REDSHIFT, Options.RDS_MYSQL)) {
-            ParsedSql parsed = SqlParameterParser.parse("select data ? :key, data ?| :keys, data ?& :all", options);
+    void mysqlLeavesQuestionOperatorsUntouched() {
+        ParsedSql parsed = SqlParameterParser.parse(
+                "select data ? :key, data ?| :keys, data ?& :all", Options.RDS_MYSQL);
 
-            assertEquals("select data ? ?, data ?| ?, data ?& ?", parsed.sql());
-            assertEquals(List.of("key", "keys", "all"), parsed.parameterOrder());
-        }
+        assertEquals("select data ? ?, data ?| ?, data ?& ?", parsed.sql());
+        assertEquals(List.of("key", "keys", "all"), parsed.parameterOrder());
+    }
+
+    @Test
+    void redshiftEscapesQuestionOperatorsButNotNamedParameters() {
+        ParsedSql parsed = SqlParameterParser.parse(
+                "select point '(1,1)' ?- point '(2,1)', a ?# b, c ?| d, :id? "
+                        + "from t where id = :id and note = '?' and \"?\" = \"?\" "
+                        + "/* ? :ignored */ -- ? :ignored\n and marker = $tag$? :ignored$tag$",
+                Options.REDSHIFT);
+
+        assertEquals("select point '(1,1)' ??- point '(2,1)', a ??# b, c ??| d, ? ?? "
+                + "from t where id = ? and note = '?' and \"?\" = \"?\" "
+                + "/* ? :ignored */ -- ? :ignored\n and marker = $tag$? :ignored$tag$", parsed.sql());
+        assertEquals(List.of("id", "id"), parsed.parameterOrder());
+    }
+
+    @Test
+    void nonConformingStringsTreatABackslashAsAnEscapeInSingleQuotedStringsOnly() {
+        String sql = "select 'a\\'?b :ignored', \"c\\\" ?- :id";
+
+        ParsedSql nonConforming = SqlParameterParser.parse(sql, Options.REDSHIFT_NON_CONFORMING_STRINGS);
+        assertEquals("select 'a\\'?b :ignored', \"c\\\" ??- ?", nonConforming.sql());
+        assertEquals(List.of("id"), nonConforming.parameterOrder());
+
+        ParsedSql conforming = SqlParameterParser.parse("select 'a\\' ?- :id", Options.REDSHIFT);
+        assertEquals("select 'a\\' ??- ?", conforming.sql());
+        assertEquals(List.of("id"), conforming.parameterOrder());
+    }
+
+    @Test
+    void postgresLineCommentEndsAtACarriageReturnAndAMysqlOneOnlyAtALineFeed() {
+        String sql = "select 1 -- ? :ignored\r, a ?- :id";
+
+        ParsedSql redshift = SqlParameterParser.parse(sql, Options.REDSHIFT);
+        assertEquals("select 1 -- ? :ignored\r, a ??- ?", redshift.sql());
+        assertEquals(List.of("id"), redshift.parameterOrder());
+        assertEquals("select 1  \r, a", SqlParameterParser.stripComments("select 1 -- x\r, a", Options.REDSHIFT));
+        assertTrue(SqlParameterParser.isMultiStatement("select 1; -- x\r select 2", Options.REDSHIFT));
+
+        ParsedSql mysql = SqlParameterParser.parse(sql, Options.RDS_MYSQL);
+        assertEquals(sql, mysql.sql());
+        assertEquals(List.of(), mysql.parameterOrder());
+        assertFalse(SqlParameterParser.isMultiStatement("select 1; -- x\r select 2", Options.RDS_MYSQL));
     }
 
     @Test
@@ -267,7 +309,7 @@ class SqlParameterParserTest {
 
     @Test
     void mysqlCommentRulesAreIndependentOfQuotingAndParameterOptions() {
-        Options options = new Options(false, false, true, false, true, false);
+        Options options = new Options(false, false, true, false, true, false, false);
         assertFalse(SqlParameterParser.isMultiStatement("select 1; # ignored; select 2\n", options));
         assertTrue(SqlParameterParser.isMultiStatement("select 1--1; select 2", options));
         assertTrue(SqlParameterParser.isMultiStatement("select 1; /* outer /* inner */ select 2; */", options));
@@ -282,7 +324,7 @@ class SqlParameterParserTest {
 
     @Test
     void mysqlQuotingOptionsDoNotEnableMysqlComments() {
-        Options options = new Options(true, true, false, true, false, false);
+        Options options = new Options(true, true, false, true, false, false, false);
         assertTrue(SqlParameterParser.isMultiStatement("select 1; # not a comment", options));
         assertFalse(SqlParameterParser.isMultiStatement("select 1--1; select 2", options));
         assertFalse(SqlParameterParser.isMultiStatement("select 1; /* outer /* inner */ select 2; */", options));
