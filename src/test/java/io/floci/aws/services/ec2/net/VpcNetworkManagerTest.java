@@ -26,6 +26,7 @@ import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -204,25 +205,45 @@ class VpcNetworkManagerTest {
         existingNetwork("with-instance", "10.1.0.0/16", ourLabels("vpc-1", "4650"));
         existingNetwork("without-instance", "10.2.0.0/16", ourLabels("vpc-2", "4650"));
         existingNetwork("with-leftover", "10.3.0.0/16", ourLabels("vpc-3", "4650"));
-        ListContainersCmd none = mock(ListContainersCmd.class, RETURNS_SELF);
-        ListContainersCmd other = mock(ListContainersCmd.class, RETURNS_SELF);
-        ListContainersCmd own = mock(ListContainersCmd.class, RETURNS_SELF);
-        when(docker.listContainersCmd()).thenReturn(none);
-        when(none.exec()).thenReturn(List.of());
-        when(none.withNetworkFilter(List.of("with-instance"))).thenReturn(other);
-        when(none.withNetworkFilter(List.of("with-leftover"))).thenReturn(own);
-        Container instance = mock(Container.class);
-        when(instance.getLabels()).thenReturn(Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)));
-        when(other.exec()).thenReturn(List.of(instance));
-        Container leftover = mock(Container.class);
-        when(leftover.getLabels()).thenReturn(Map.of(ContainerStorageHelper.OWNER_LABEL, "4650"));
-        when(own.exec()).thenReturn(List.of(leftover));
+        stoppedOn(Map.of("with-instance", Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32)),
+                "with-leftover", Map.of(ContainerStorageHelper.OWNER_LABEL, "4650")));
 
         manager.reconcileOrphans((region, vpcId) -> Set.of());
 
         assertEquals(List.of("without-instance", "with-leftover"), removedNetworks);
-        // A stopped instance is on no list of the running containers.
-        verify(none, times(3)).withShowAll(true);
+    }
+
+    // Catches: one network whose containers Docker does not list ending the sweep for those after it.
+    @Test
+    void aNetworkWhoseContainersCannotBeListedStaysAndTheOthersGo() {
+        existingNetwork("unlisted", "10.1.0.0/16", ourLabels("vpc-1", "4650"));
+        existingNetwork("orphan", "10.2.0.0/16", ourLabels("vpc-2", "4650"));
+        ListContainersCmd failing = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(failing.exec()).thenThrow(new IllegalStateException("Docker is busy")).thenReturn(List.of());
+        when(docker.listContainersCmd()).thenReturn(failing);
+
+        manager.reconcileOrphans((region, vpcId) -> Set.of());
+
+        assertEquals(List.of("orphan"), removedNetworks);
+    }
+
+    // Catches: the default VPC, which has one network name for every data directory, taking the network from under an
+    // instance that another one keeps, as it makes the network on its own range or deletes the VPC.
+    @ParameterizedTest
+    @CsvSource({"10.217.0.0/16, true", "10.217.0.0/16, false", "10.9.0.0/16, true", "10.9.0.0/16, false"})
+    void theDefaultVpcsNetworkStaysWithTheStoppedInstanceOfAnotherDataDirectory(String range, boolean anothers) {
+        String network = manager.networkName(ACCOUNT, REGION, "vpc-default");
+        existingNetwork(network, range, ourLabels("vpc-default", "4650"));
+        stoppedOn(Map.of(network, anothers ? Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32))
+                : Map.of(ContainerStorageHelper.OWNER_LABEL, "4650")));
+        manager.declareVpc(ACCOUNT, REGION, "vpc-default", "10.217.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-default", "subnet-default", "10.217.1.0/24");
+        String address = manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-default").orElseThrow();
+
+        manager.attach(ACCOUNT, REGION, "vpc-default", "subnet-default", "container-1", address);
+        manager.deleteVpcNetwork(ACCOUNT, REGION, "vpc-default");
+
+        assertEquals(anothers, removedNetworks.isEmpty(), removedNetworks::toString);
     }
 
     // Catches: an instance, a router or a prefix that is given the address of a container another data directory made on
@@ -260,6 +281,42 @@ class VpcNetworkManagerTest {
                 manager.attachContainerHoldingAddress(ACCOUNT, REGION, "vpc-default", "router"));
     }
 
+    // Catches: an instance launched into a full subnet, whose address comes from the subnet's records alone, that takes
+    // the address of a stopped container of another data directory, so that one does not start again.
+    @Test
+    void anInstanceStaysOffTheNetworkRatherThanTakeAnAddressOfAnotherDataDirectory() {
+        String network = manager.networkName(ACCOUNT, REGION, "vpc-default");
+        existingNetwork(network, "10.223.0.0/16", ourLabels("vpc-default", "4650"));
+        listed(onNetwork(network, "10.223.1.10", "", Map.of(ContainerStorageHelper.STATE_LABEL, "0".repeat(32))));
+        manager.declareVpc(ACCOUNT, REGION, "vpc-default", "10.223.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-default", "subnet-default", "10.223.1.0/24");
+
+        assertEquals(Optional.empty(),
+                manager.attach(ACCOUNT, REGION, "vpc-default", "subnet-default", "container-1", "10.223.1.10"));
+        verify(docker, never()).connectToNetworkCmd();
+        assertEquals(Optional.of(network),
+                manager.attach(ACCOUNT, REGION, "vpc-default", "subnet-default", "container-1", "10.223.1.11"));
+    }
+
+    // Catches: a Docker that fails to list the containers, which nothing but a debug line tells.
+    @Test
+    void theLogWarnsWhenDockerDoesNotTellTheAddressesOfOtherDataDirectories() {
+        ListContainersCmd failing = mock(ListContainersCmd.class, RETURNS_SELF);
+        when(failing.exec()).thenThrow(new InternalServerErrorException("timeout"));
+        when(docker.listContainersCmd()).thenReturn(failing);
+        manager.declareVpc(ACCOUNT, REGION, "vpc-default", "10.224.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-default", "subnet-default", "10.224.1.0/24");
+        List<Optional<String>> allocated = new ArrayList<>();
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(VpcNetworkManager.class,
+                () -> allocated.add(manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-default"))));
+
+        assertEquals(List.of(Optional.of("10.224.1.10")), allocated);
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().contains(manager.networkName(ACCOUNT, REGION, "vpc-default")),
+                warnings.getFirst());
+    }
+
     // Catches: a data directory with a new ID, whose own containers have its former one, that loses the addresses of its
     // instances and nodes.
     @Test
@@ -276,6 +333,25 @@ class VpcNetworkManagerTest {
         assertEquals(Optional.of("10.222.1.12"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-default"));
         manager.releasePrivateIp(ACCOUNT, REGION, "subnet-default", "10.222.1.10");
         assertTrue(manager.claimPrivateIp(ACCOUNT, REGION, "subnet-default", "10.222.1.10"));
+    }
+
+    /** Docker lists a stopped container with these labels on each of the networks, and no other container. */
+    private void stoppedOn(Map<String, Map<String, String>> labelsByNetwork) {
+        when(docker.listContainersCmd()).thenAnswer(listing -> {
+            ListContainersCmd running = mock(ListContainersCmd.class, RETURNS_SELF);
+            when(running.exec()).thenReturn(List.of());
+            ListContainersCmd all = mock(ListContainersCmd.class, RETURNS_SELF);
+            when(all.exec()).thenReturn(List.of());
+            when(running.withShowAll(true)).thenReturn(all);
+            labelsByNetwork.forEach((network, labels) ->
+                    when(all.withNetworkFilter(List.of(network))).thenAnswer(asked -> {
+                        Container container = mock(Container.class);
+                        when(container.getLabels()).thenReturn(labels);
+                        when(all.exec()).thenReturn(List.of(container));
+                        return all;
+                    }));
+            return running;
+        });
     }
 
     private void listed(Container... containers) {

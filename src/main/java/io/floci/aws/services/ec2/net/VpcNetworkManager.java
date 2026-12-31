@@ -782,11 +782,13 @@ public class VpcNetworkManager {
         }
         // Only attach an address this manager actually planned. A synthesised address from
         // Ec2Service's fallback would be outside the network's IPAM pool, and Docker would
-        // reject it, noisily, and after the container is already up.
+        // reject it, noisily, and after the container is already up. Or, with the subnet full, it
+        // is one a stopped container of another data directory needs to start again.
         SubnetBinding subnet = subnetBinding(accountId, region, subnetId);
         Optional<Cidr4> parsed = Cidr4.parse(address + "/32");
         if (subnet == null || subnet.effective == null || parsed.isEmpty()
-                || !subnet.effective.containsAddress(parsed.get().network())) {
+                || !subnet.effective.containsAddress(parsed.get().network())
+                || subnet.ofOtherStates.contains(address)) {
             return Optional.empty();
         }
         String networkName = materialise(vpc);
@@ -1167,6 +1169,12 @@ public class VpcNetworkManager {
     private boolean removeStaleNetwork(Network existing, VpcBinding vpc) {
         String id = existing.getId() == null ? vpc.networkName : existing.getId();
         try {
+            if (holdsInstanceOfAnotherState(id)) {
+                LOG.warnv("Docker network {0} of VPC {1} has another range, and stays for the instances of another data"
+                                + " directory there. Instances in this VPC stay on the shared bridge.",
+                        vpc.networkName, vpc.vpcId);
+                return false;
+            }
             disconnectAll(existing);
             dockerClient.removeNetworkCmd(id).exec();
             return true;
@@ -1280,6 +1288,10 @@ public class VpcNetworkManager {
             currentContainerNetworkResolver.membershipChanged();
         }
         try {
+            if (holdsInstanceOfAnotherState(networkName)) {
+                LOG.infov("Kept Docker network {0} for the instances of another data directory there", networkName);
+                return;
+            }
             dockerClient.removeNetworkCmd(networkName).exec();
             LOG.infov("Removed Docker network {0}", networkName);
         } catch (NotFoundException alreadyGone) {
@@ -1377,11 +1389,15 @@ public class VpcNetworkManager {
                             .add(network.getName());
                     continue;
                 }
-                if (!reap || holdsInstanceOfAnotherState(network)) {
+                if (!reap) {
                     continue;
                 }
-                disconnectAll(network);
                 try {
+                    // Within the try: a network whose containers cannot be listed stays, and the others still go.
+                    if (holdsInstanceOfAnotherState(network.getId())) {
+                        continue;
+                    }
+                    disconnectAll(network);
                     dockerClient.removeNetworkCmd(network.getId()).exec();
                     removed++;
                     LOG.infov("Reconciled orphaned VPC network {0} (vpc {1}) left by a previous run",
@@ -1403,9 +1419,9 @@ public class VpcNetworkManager {
      * data directory keeps}, such as a stopped instance: Docker does not start a container again whose network is gone.
      * Without one the network goes, as the other Floci makes it again when it needs it, and its range is free.
      */
-    private boolean holdsInstanceOfAnotherState(Network network) {
-        return dockerClient.listContainersCmd().withShowAll(true).withNetworkFilter(List.of(network.getId())).exec()
-                .stream().anyMatch(container -> StateDirectoryId.keptByAnotherState(config, container.getLabels()));
+    private boolean holdsInstanceOfAnotherState(String network) {
+        return dockerClient.listContainersCmd().withShowAll(true).withNetworkFilter(List.of(network)).exec().stream()
+                .anyMatch(container -> StateDirectoryId.keptByAnotherState(config, container.getLabels()));
     }
 
     /**
@@ -1433,7 +1449,8 @@ public class VpcNetworkManager {
                 }
             }
         } catch (RuntimeException e) {
-            LOG.debugv("Could not list the containers of other data directories on Docker network {0}: {1}",
+            LOG.warnv("Could not list the containers of other data directories on Docker network {0}: {1}. An"
+                    + " instance of this Floci can take the address of a stopped one of theirs, which then does not start.",
                     networkName, e.getMessage());
         }
         return addresses;

@@ -385,7 +385,7 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown {
         labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
         labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
         // A commit adds no label of its own, as creating a container, a volume or a network does.
-        StateDirectoryId.of(config).ifPresent(id -> labels.put(ContainerStorageHelper.STATE_LABEL, id));
+        ContainerStorageHelper.putStateLabel(config, labels);
         return labels;
     }
 

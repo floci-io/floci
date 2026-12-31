@@ -230,8 +230,13 @@ public final class ContainerStorageHelper {
             }
         }
         labels.putAll(FlociLabels.defaultLabels(CLOUD, resourceNamespace(config)));
-        StateDirectoryId.of(config).ifPresent(id -> labels.put(STATE_LABEL, id));
+        putStateLabel(config, labels);
         return labels;
+    }
+
+    /** Adds {@link #STATE_LABEL} to {@code labels} when the data directory has an ID. */
+    public static void putStateLabel(EmulatorConfig config, Map<String, String> labels) {
+        StateDirectoryId.of(config).ifPresent(id -> labels.put(STATE_LABEL, id));
     }
 
     /**
