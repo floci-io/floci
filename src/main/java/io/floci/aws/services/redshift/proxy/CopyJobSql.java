@@ -10,7 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/** Rewrites COPY JOB SQL to the cluster catalog, without executing or validating the stored COPY options. */
+/** Rewrites COPY JOB statements and COPY option errors to calls on the cluster catalog. */
 public final class CopyJobSql {
     private static final String SYS_COPY_JOB = "SELECT * FROM pg_catalog.sys_copy_job";
 
@@ -59,12 +59,23 @@ public final class CopyJobSql {
         for (String statement : statements) {
             List<Token> tokens = RedshiftAuditSql.tokens(statement);
             int job = jobClause(tokens);
-            String replacement = job < 0 ? statement
+            String replacement = job < 0 ? rejectIncompatibleCopy(statement, tokens)
                     : rewriteStatement(statement, tokens, job, inTransaction || statements.size() > 1);
             rewritten.add(replacement);
             changed |= !replacement.equals(statement);
         }
         return changed ? String.join("; ", rewritten.stream().map(String::stripLeading).toList()) : sql;
+    }
+
+    private static String rejectIncompatibleCopy(String sql, List<Token> tokens) {
+        if (!tokens.isEmpty() && tokens.getFirst().keyword("COPY")) {
+            try {
+                CopyStatementParser.parseWithOptionErrors(sql, null);
+            } catch (CopyStatementParser.UnsupportedCopyOptions e) {
+                return reject("0A000", e.getMessage());
+            }
+        }
+        return sql;
     }
 
     private static int jobClause(List<Token> tokens) {

@@ -776,6 +776,14 @@ class CopyStatementParserTest {
     }
 
     @Test
+    void parseCopy_rejectsNullAsWithJson() {
+        String copy = "COPY t (id, name) FROM 's3://b/data.json' ";
+        assertNull(CopyStatementParser.parse(copy + "FORMAT AS JSON 'auto' NULL AS 'N/A'"));
+        assertNull(CopyStatementParser.parse(copy + "NULL AS '' FORMAT AS JSON 'auto ignorecase'"));
+        assertEquals("N/A", copyFrom(copy + "CSV NULL AS 'N/A'").nullAs());
+    }
+
+    @Test
     void parseCopy_manifest_gzip() {
         CopyStatementParser.S3CopyFrom c = copyFrom("COPY sales FROM 's3://mybucket/manifest.json' "
                 + "IAM_ROLE 'arn:aws:iam::123456789012:role/RedshiftRole' "

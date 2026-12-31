@@ -419,7 +419,7 @@ For operation-level compatibility, see the [Services Overview](https://floci.io/
 | AWS Amplify Backend | In-process | Backend environments shared with AWS Amplify, jobs, Amplify Studio config and challenge codes; AWS refuses the other changes through its API, and so does Floci |
 | AWS Amplify Gen 3 | In-process, Docker for builds, servers and backends | Apps with their production, preview and custom environments, deployments from uploads and Git, gradual rollouts, custom domains, access control, network connectors and integrations; backends with a PostgreSQL database, migrations, Data API and user sign-in |
 | AWS Amplify UI Builder | In-process, Docker for code generation | Components, forms and themes with their exports, React code generation, feature flags and tags |
-| IAM Roles Anywhere | In-process | Control plane for trust anchors, profiles, attribute mappings, CRLs, subjects, notification settings, and tags; `CreateSession` data plane is out of scope |
+| IAM Roles Anywhere | In-process | Trust anchors, profiles, attribute mappings, CRLs, subjects, notification settings, and tags; `CreateSession` checks X.509 signatures, certificate chains, and imported CRLs, and returns working role credentials |
 | AWS Account Management | In-process | Contacts, phone number verification, account name, Regions, primary email updates and multi-party approval configuration |
 | IAM Access Analyzer | In-process | Analyzers, archive rules, tags and policy validation; no findings are produced |
 | IAM Identity Center | In-process | Permission sets that create real IAM roles, account assignments, applications, OIDC tokens, access portal credentials and SCIM |

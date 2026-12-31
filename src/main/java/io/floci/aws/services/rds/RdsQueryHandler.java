@@ -63,6 +63,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1798,12 +1799,18 @@ public class RdsQueryHandler {
             MultivaluedMap<String, String> params, String region) {
         String filterName = params.getFirst("DBParameterGroupName");
         try {
-            Collection<DbParameterGroup> result = service.listDbParameterGroups(filterName, region);
+            int limit = recordPageLimit(params);
+            int offset = parseMarker(params.getFirst("Marker"));
+            PaginatedResult<DbParameterGroup> page = recordPage(
+                    List.copyOf(service.listDbParameterGroups(filterName, region)), offset, limit);
             XmlBuilder xml = new XmlBuilder().start("DBParameterGroups");
-            for (DbParameterGroup g : result) {
+            for (DbParameterGroup g : page.items()) {
                 xml.start("DBParameterGroup").raw(paramGroupInnerXml(g)).end("DBParameterGroup");
             }
             xml.end("DBParameterGroups");
+            if (page.nextToken() != null) {
+                xml.elem("Marker", page.nextToken());
+            }
             return Response.ok(AwsQueryResponse.envelope("DescribeDBParameterGroups", AwsNamespaces.RDS, xml.build())).build();
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.RDS, e.getHttpStatus());
@@ -3893,8 +3900,16 @@ public class RdsQueryHandler {
             return name;
         }
 
-        String engine = instanceEngine(instance);
-        return "default." + (engine.isEmpty() ? "unknown" : engine) + dbEngineMajorVersion(instance, engine);
+        // older state records name SQL Server without an edition; the catalogue runs Standard
+        String engine = instanceEngine(instance).equals("sqlserver") ? "sqlserver-se" : instanceEngine(instance);
+        String version = dbEngineMajorVersion(instance, engine);
+        // AWS writes the Oracle, SQL Server and Db2 families with a hyphen: oracle-ee-19, sqlserver-se-15.0
+        boolean hyphenated = !version.isEmpty() && isHyphenatedFamilyEngine(engine);
+        return "default." + (engine.isEmpty() ? "unknown" : engine) + (hyphenated ? "-" : "") + version;
+    }
+
+    private static boolean isHyphenatedFamilyEngine(String engine) {
+        return engine.matches("(?:custom-)?(?:oracle|sqlserver|db2)-.*");
     }
 
     /**
@@ -3919,15 +3934,34 @@ public class RdsQueryHandler {
         if (end == 0) {
             return "";
         }
-        boolean majorMinor = engine.contains("mysql") || engine.equals("mariadb");
+        boolean mysqlFamily = engine.contains("mysql") || engine.equals("mariadb");
+        boolean majorMinor = mysqlFamily || (isHyphenatedFamilyEngine(engine) && !engine.contains("oracle-"));
         if (!majorMinor || end >= trimmed.length() || trimmed.charAt(end) != '.') {
-            return trimmed.substring(0, end);
+            // a bare major (EngineVersion=8) has no family of its own: report the catalogue's, which resolves
+            return mysqlFamily ? catalogueMajorMinor(engine, trimmed.substring(0, end)) : trimmed.substring(0, end);
         }
         int minorEnd = end + 1;
         while (minorEnd < trimmed.length() && Character.isDigit(trimmed.charAt(minorEnd))) {
             minorEnd++;
         }
-        return minorEnd == end + 1 ? trimmed.substring(0, end) : trimmed.substring(0, minorEnd);
+        if (minorEnd == end + 1) {
+            return trimmed.substring(0, end);
+        }
+        String minor = trimmed.substring(end + 1, minorEnd);
+        // SQL Server writes its minor as 00; the family is sqlserver-se-15.0
+        return engine.contains("sqlserver-")
+                ? trimmed.substring(0, end) + "." + minor.replaceFirst("^0+(?=\\d)", "")
+                : trimmed.substring(0, minorEnd);
+    }
+
+    /** The major.minor the catalogue lists for a bare major, its default one first; the major when none. */
+    private static String catalogueMajorMinor(String engine, String major) {
+        String catalogued = engine.equals("aurora") ? "aurora-mysql" : engine;
+        return RdsEngineCatalog.VERSIONS.stream()
+                .filter(v -> v.engine().equals(catalogued) && RdsEngineCatalog.versionMatches(v.version(), major))
+                .min(Comparator.comparing(v -> !v.isDefault()))
+                .map(RdsEngineCatalog.EngineVersion::majorVersion)
+                .orElse(major);
     }
 
     private static void writeTags(XmlBuilder xml, Map<String, String> tags) {
@@ -4344,7 +4378,8 @@ public class RdsQueryHandler {
         return engines;
     }
 
-    private static String clusterEngine(DbCluster c) {
+    /** The Engine DescribeDBClusters reports of a DB cluster. */
+    static String clusterEngine(DbCluster c) {
         String engine = c.getEngineIdentifier() != null
                 ? c.getEngineIdentifier()
                 : c.getEngine() != null ? c.getEngine().name() : "";

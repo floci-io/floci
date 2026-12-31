@@ -99,6 +99,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -191,6 +192,27 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             managedOptionGroup("postgres", "16"),
             managedOptionGroup("postgres", "17"),
             managedOptionGroup("postgres", "18"));
+
+    /**
+     * An engine plus version, the shape of a DB parameter group family AWS provides a default group
+     * for: the engines the service publishes. Engines named with a hyphen take the version after
+     * one ({@code oracle-ee-19}); the three Db2 editions are also families without a version.
+     */
+    private static final Pattern DEFAULT_PARAMETER_GROUP_FAMILY = Pattern.compile(
+            "(?:(?:aurora-mysql|mysql|mariadb|docdb)\\d+\\.\\d+)"
+                    + "|(?:(?:aurora-postgresql|postgres)(?:9\\.\\d+|\\d+))"
+                    + "|(?:neptune\\d+(?:\\.\\d+)?)"
+                    + "|(?:(?:custom-)?oracle-(?:ee|se2)(?:-cdb)?-\\d+)"
+                    + "|(?:(?:custom-sqlserver-(?:dev|ee|se|web)|sqlserver-(?:dev-ee|dev-se|ee|ex|se|web)"
+                    + "|db2-(?:ae|ce|se))-\\d+\\.\\d+)"
+                    + "|db2-(?:ae|ce|se)");
+
+    /**
+     * The families listed as {@code default.<family>} DB parameter groups: every family the engine
+     * catalogue uses, the managed cluster families (DocumentDB's are cluster-only), and MySQL 5.7,
+     * which instances still name though the catalogue does not run it.
+     */
+    private static final List<String> LISTED_DEFAULT_PARAMETER_GROUP_FAMILIES = defaultParameterGroupFamilies();
 
     private final StorageBackend<String, DbInstance> instances;
     private final StorageBackend<String, DbCluster> clusters;
@@ -2008,11 +2030,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 .orElseThrow(() -> new AwsException("DBSnapshotNotFound", "DBSnapshot data for " + snapshotId + " not found.", 404));
         // Use the parameters from the snapshot: its Provisioned IOPS too, where the request gives none and keeps its
         // storage type ("If this parameter isn't specified, the IOPS value is taken from the backup.").
-        SnapshotSource source = new SnapshotSource(snapshot.getEngine().name().toLowerCase(Locale.ROOT),
-                snapshot.getEngineVersion(), snapshot.getMasterUsername(), snapshot.getMasterPassword(),
-                snapshot.getDbName(), snapshot.getDbInstanceClass(), snapshot.getAllocatedStorage(),
-                snapshot.getStorageType(), snapshot.getIops(), snapshot.isStorageEncrypted(), snapshot.getKmsKeyId(),
-                snapshot.getPort(), sqlDump);
+        SnapshotSource source = dbSnapshotSource(snapshot, sqlDump);
         return restoreFromSnapshot(instanceId, source, dbInstanceClass, availabilityZone, multiAz, dbSubnetGroupName,
                 vpcSecurityGroupIds, tags, effectiveRegion, requestedPort, iamEnabled, storageType,
                 caCertificateIdentifier, iops, engine);
@@ -2045,10 +2063,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidDBSnapshotState", "DB cluster snapshot " + snapshotId + " is in "
                     + snapshot.getStatus() + " state but must be available to be restored from.", 400);
         }
-        SnapshotSource source = new SnapshotSource(snapshot.getEngineIdentifier(), snapshot.getEngineVersion(),
-                snapshot.getMasterUsername(), snapshot.getMasterPassword(), snapshot.getDatabaseName(),
-                snapshot.getDbClusterInstanceClass(), snapshot.getAllocatedStorage(), snapshot.getStorageType(), null,
-                snapshot.isStorageEncrypted(), snapshot.getKmsKeyId(), snapshot.getPort(),
+        SnapshotSource source = clusterSnapshotSource(snapshot,
                 requireClusterSnapshotData(effectiveRegion, resolvedSnapshotId));
         return restoreFromSnapshot(instanceId, source, dbInstanceClass, availabilityZone, multiAz, dbSubnetGroupName,
                 vpcSecurityGroupIds, tags, effectiveRegion, requestedPort, iamEnabled, storageType,
@@ -2056,12 +2071,31 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
-     * What a snapshot holds of the instance or cluster it was taken of, as an instance restored from it takes it: the
-     * Provisioned IOPS it gives where the request names none and keeps its storage type, none for a cluster snapshot.
+     * What a snapshot holds of the instance or cluster it was taken of, as an instance or cluster restored from it
+     * takes it: the Provisioned IOPS it gives where the request names none and keeps its storage type, none for a
+     * cluster snapshot; {@code family} is the database product its data loads into.
      */
-    private record SnapshotSource(String engine, String engineVersion, String masterUsername, String masterPassword,
-                                  String dbName, String instanceClass, int allocatedStorage, String storageType,
-                                  Integer iops, boolean encrypted, String kmsKeyId, Integer port, String sqlDump) {
+    private record SnapshotSource(DatabaseEngine family, String engine, String engineVersion, String engineMode,
+                                  String masterUsername, String masterPassword, String dbName, String instanceClass,
+                                  int allocatedStorage, String storageType, Integer iops, boolean encrypted,
+                                  String kmsKeyId, Integer port, String sqlDump) {
+    }
+
+    private static SnapshotSource dbSnapshotSource(DbSnapshot snapshot, String sqlDump) {
+        return new SnapshotSource(snapshot.getEngine(), snapshot.getEngine().name().toLowerCase(Locale.ROOT),
+                snapshot.getEngineVersion(), null, snapshot.getMasterUsername(), snapshot.getMasterPassword(),
+                snapshot.getDbName(), snapshot.getDbInstanceClass(), snapshot.getAllocatedStorage(),
+                snapshot.getStorageType(), snapshot.getIops(), snapshot.isStorageEncrypted(), snapshot.getKmsKeyId(),
+                snapshot.getPort(), sqlDump);
+    }
+
+    // A cluster snapshot keeps no IOPS of its cluster (DescribeDBClusterSnapshots reports none), only its storage.
+    private static SnapshotSource clusterSnapshotSource(DbClusterSnapshot snapshot, String sqlDump) {
+        return new SnapshotSource(snapshot.getEngine(), snapshot.getEngineIdentifier(), snapshot.getEngineVersion(),
+                snapshot.getEngineMode(), snapshot.getMasterUsername(), snapshot.getMasterPassword(),
+                snapshot.getDatabaseName(), snapshot.getDbClusterInstanceClass(), snapshot.getAllocatedStorage(),
+                snapshot.getStorageType(), null, snapshot.isStorageEncrypted(), snapshot.getKmsKeyId(),
+                snapshot.getPort(), sqlDump);
     }
 
     /** Creates the instance a snapshot restore names from what its snapshot holds and the request gives. */
@@ -3335,9 +3369,14 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
-     * Creates a new cluster from a cluster snapshot: the snapshot's engine, credentials and
-     * database, the request's overrides where AWS allows them, and then the snapshot's data
-     * restored into the new cluster's database.
+     * Creates a new cluster from a DB cluster snapshot or a DB snapshot ("The identifier for the DB snapshot or DB
+     * cluster snapshot to restore from. You can use either the name or the Amazon Resource Name (ARN) to specify a DB
+     * cluster snapshot. However, you can use only the ARN to specify a DB snapshot."): the snapshot's credentials and
+     * database, the request's overrides where AWS allows them, and then the snapshot's data restored into the new
+     * cluster's database. The engine is one of the snapshot's database product ("Must be compatible with the engine of
+     * the source"), and a restore to another engine of it runs that engine's default version ("If you don't specify an
+     * engine version, the default version for the database engine in the Amazon Web Services Region is used"), as
+     * AWS's emulator restores one; one to the snapshot's own engine keeps the snapshot's version.
      */
     public DbCluster restoreDbClusterFromSnapshot(String clusterId, String snapshotId, String engine,
                                                   String engineVersion, Integer port, String databaseName,
@@ -3347,35 +3386,38 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                   String region) {
         String effectiveRegion = effectiveRegion(region);
         String accountId = currentAccountId();
-        // SnapshotIdentifier takes the snapshot's name or its ARN (API reference).
-        String resolvedSnapshotId = clusterSnapshotIdentifierFromArnOrName(snapshotId, effectiveRegion);
-        DbClusterSnapshot snapshot = requireClusterSnapshot(accountId, effectiveRegion, resolvedSnapshotId);
-        requireClusterSnapshotAvailable(snapshot, "restore from");
+        AwsArnUtils.Arn dbSnapshotArn = dbSnapshotArn(snapshotId);
+        boolean fromDbSnapshot = dbSnapshotArn != null;
+        SnapshotSource source = fromDbSnapshot
+                ? restorableDbSnapshot(dbSnapshotArn, effectiveRegion, accountId)
+                : restorableClusterSnapshot(snapshotId, effectiveRegion, accountId);
         if (engine == null || engine.isBlank()) {
             throw new AwsException("InvalidParameterValue", "Engine is required.", 400);
         }
-        if (resolveEngine(engine) != snapshot.getEngine()) {
-            throw new AwsException("InvalidParameterValue",
-                    "The snapshot's engine is " + snapshot.getEngineIdentifier() + "; cannot restore it as " + engine + ".", 400);
+        if (resolveEngine(engine) != source.family()) {
+            throw new AwsException("InvalidParameterCombination", "Invalid value " + engine
+                    + " for Engine: it isn't compatible with engine " + source.engine() + " of snapshot " + snapshotId
+                    + ".", 400);
         }
-        String sqlDump = requireClusterSnapshotData(effectiveRegion, resolvedSnapshotId);
         List<String> zones = requireRegionAvailabilityZones(effectiveRegion, availabilityZones);
         Collection<String> groupZones = zones.isEmpty() ? List.of()
                 : resolvePlacement(dbSubnetGroupName, null, false, effectiveRegion).subnetAvailabilityZones().values();
         String writerZone = zones.stream().filter(groupZones::contains).findFirst().orElse(null);
 
-        String restoredMode = engineMode != null && !engineMode.isBlank() ? engineMode : snapshot.getEngineMode();
+        String restoredMode = engineMode != null && !engineMode.isBlank() ? engineMode : source.engineMode();
+        String restoredVersion = engine.equalsIgnoreCase(source.engine())
+                ? (!isBlank(engineVersion) ? engineVersion : source.engineVersion())
+                : versionRestoredAs(engine, engineVersion, source, snapshotId);
         // Where its instances serve the port in its VPC, the API reference's default: "The same port as the original
         // DB cluster". A cluster on the proxy endpoint keeps a free proxy port, as the original may still hold its own.
         Integer restoredPort = namesResolveToInstances(engine, restoredMode)
-                ? portFromSource(port, snapshot.getPort()) : port;
-        DbCluster cluster = createDbClusterWithPort(clusterId, engine,
-                engineVersion != null && !engineVersion.isBlank() ? engineVersion : snapshot.getEngineVersion(),
-                snapshot.getMasterUsername(), snapshot.getMasterPassword(),
-                databaseName != null && !databaseName.isBlank() ? databaseName : snapshot.getDatabaseName(),
+                ? portFromSource(port, source.port()) : port;
+        DbCluster cluster = createDbClusterWithPort(clusterId, engine, restoredVersion,
+                source.masterUsername(), source.masterPassword(),
+                databaseName != null && !databaseName.isBlank() ? databaseName : source.dbName(),
                 Boolean.TRUE.equals(iamEnabled),
                 parameterGroupName, dbSubnetGroupName, writerZone, false,
-                effectiveRegion, null, null, null, false, null, restoredMode, snapshot.isStorageEncrypted(),
+                effectiveRegion, null, null, null, false, null, restoredMode, source.encrypted(),
                 restoredPort, deletionProtection);
         boolean hasTags = tags != null && !tags.isEmpty();
         if (hasTags) {
@@ -3384,27 +3426,141 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (!zones.isEmpty()) {
             cluster.setAvailabilityZones(zones);
         }
-        // A snapshot keeps no IOPS of its cluster (DescribeDBClusterSnapshots reports none), only its storage.
-        boolean multiAzStorage = snapshot.getDbClusterInstanceClass() != null || snapshot.getStorageType() != null;
-        if (multiAzStorage) {
-            takeMultiAzClusterInstances(cluster, snapshot.getDbClusterInstanceClass(), snapshot.getAllocatedStorage(),
-                    snapshot.getStorageType(), null);
+        // KmsKeyId: "If the DB snapshot or DB cluster snapshot in SnapshotIdentifier is encrypted, then the restored DB
+        // cluster is encrypted using the KMS key that was used to encrypt the DB snapshot or DB cluster snapshot."
+        boolean snapshotKey = source.encrypted() && source.kmsKeyId() != null;
+        if (snapshotKey) {
+            cluster.setKmsKeyId(source.kmsKeyId());
         }
-        if (hasTags || !zones.isEmpty() || multiAzStorage) {
+        // A DB snapshot's class is the class of one instance, and its storage type one of an instance's, so a cluster
+        // restored from it takes neither, only its storage and Provisioned IOPS, as AWS's emulator restores one.
+        boolean multiAzStorage = fromDbSnapshot || source.instanceClass() != null || source.storageType() != null;
+        if (multiAzStorage) {
+            takeMultiAzClusterInstances(cluster, fromDbSnapshot ? null : source.instanceClass(),
+                    source.allocatedStorage(), fromDbSnapshot ? null : source.storageType(), source.iops());
+        }
+        if (hasTags || !zones.isEmpty() || snapshotKey || multiAzStorage) {
             putClusterForScope(accountId, effectiveRegion, clusterId, cluster);
         }
         if (!config.services().rds().mock()) {
             try {
-                containerManager.restorePostgresSnapshot(cluster.getContainerId(), cluster.getMasterUsername(), sqlDump);
+                if (cluster.getEngine() == DatabaseEngine.POSTGRES) {
+                    containerManager.restorePostgresSnapshot(cluster.getContainerId(), cluster.getMasterUsername(),
+                            source.sqlDump());
+                } else {
+                    containerManager.restoreMysqlSnapshot(cluster.getEngine(), cluster.getContainerId(),
+                            cluster.getMasterUsername(), cluster.getMasterPassword(), source.sqlDump());
+                }
             } catch (Exception e) {
                 discardCreatedCluster(effectiveRegion, clusterId, deletionProtection, e);
-                AwsException awsEx = new AwsException("InvalidDBClusterSnapshotStateFault",
+                AwsException awsEx = new AwsException(
+                        fromDbSnapshot ? "InvalidDBSnapshotState" : "InvalidDBClusterSnapshotStateFault",
                         "Failed to restore snapshot: " + e.getMessage(), 400);
                 awsEx.initCause(e);
                 throw awsEx;
             }
         }
         return cluster;
+    }
+
+    /** The DB snapshot ARN a restore's {@code SnapshotIdentifier} is, the one form "you can use" for a DB snapshot. */
+    private static AwsArnUtils.Arn dbSnapshotArn(String snapshotId) {
+        if (!AwsArnUtils.looksLikeArn(snapshotId)) {
+            return null;
+        }
+        try {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(snapshotId);
+            return "rds".equals(arn.service()) && arn.resource().startsWith("snapshot:") ? arn : null;
+        } catch (IllegalArgumentException malformed) {
+            return null;
+        }
+    }
+
+    /**
+     * The version a cluster restored as another engine of its snapshot's product runs: the version the request names,
+     * else that engine's default ("If you don't specify an engine version, the default version for the database
+     * engine in the Amazon Web Services Region is used"), each of the snapshot's major version. The Aurora user guide
+     * migrates an RDS for PostgreSQL snapshot to an Aurora PostgreSQL version of its own major ("the RDS for
+     * PostgreSQL snapshot must use the same or a lower minor version as the Aurora PostgreSQL"), and an RDS for MySQL
+     * one from "a MySQL version that's compatible with Aurora MySQL". The catalogue keeps one representative version
+     * of a major, so where its default is of another major, the engine's version of the snapshot's major is the one
+     * it runs, and a snapshot of a major the engine has none of is refused.
+     */
+    private static String versionRestoredAs(String engine, String requested, SnapshotSource source,
+                                            String snapshotId) {
+        String sourceMajor = majorVersionOf(source.engine(), source.engineVersion());
+        if (!isBlank(requested)) {
+            if (sourceMajor != null && !sourceMajor.equals(majorVersionOf(engine, requested))) {
+                throw incompatibleVersion(engine, requested, source, snapshotId);
+            }
+            return requested;
+        }
+        String defaultVersion = RdsEngineCatalog.defaultVersion(engine);
+        if (sourceMajor == null || sourceMajor.equals(majorVersionOf(engine, defaultVersion))) {
+            return defaultVersion;
+        }
+        return RdsEngineCatalog.VERSIONS.stream()
+                .filter(v -> v.engine().equalsIgnoreCase(engine) && v.majorVersion().equals(sourceMajor))
+                .map(RdsEngineCatalog.EngineVersion::version)
+                .max(RdsEngineCatalog::compareVersions)
+                .orElseThrow(() -> incompatibleVersion(engine, null, source, snapshotId));
+    }
+
+    /** The major version the catalogue gives {@code version} of {@code engine}, or null where it knows none. */
+    private static String majorVersionOf(String engine, String version) {
+        if (isBlank(version)) {
+            return null;
+        }
+        return RdsEngineCatalog.VERSIONS.stream()
+                .filter(v -> v.engine().equalsIgnoreCase(engine))
+                .filter(v -> RdsEngineCatalog.versionMatches(v.version(), version)
+                        || RdsEngineCatalog.versionMatches(version, v.majorVersion()))
+                .map(RdsEngineCatalog.EngineVersion::majorVersion)
+                .findFirst()
+                .orElse(null);
+    }
+
+    private static AwsException incompatibleVersion(String engine, String requested, SnapshotSource source,
+                                                    String snapshotId) {
+        return new AwsException("InvalidParameterCombination", "Snapshot " + snapshotId + " of "
+                + source.engine() + " " + source.engineVersion() + " can't be restored as " + engine
+                + (requested != null ? " " + requested : "") + ": no version of its major version.", 400);
+    }
+
+    private SnapshotSource restorableClusterSnapshot(String snapshotId, String region, String accountId) {
+        // SnapshotIdentifier takes the snapshot's name or its ARN (API reference).
+        String resolvedSnapshotId = clusterSnapshotIdentifierFromArnOrName(snapshotId, region);
+        DbClusterSnapshot snapshot = requireClusterSnapshot(accountId, region, resolvedSnapshotId);
+        requireClusterSnapshotAvailable(snapshot, "restore from");
+        return clusterSnapshotSource(snapshot, requireClusterSnapshotData(region, resolvedSnapshotId));
+    }
+
+    private SnapshotSource restorableDbSnapshot(AwsArnUtils.Arn arn, String region, String accountId) {
+        DbSnapshot snapshot = scopedDbSnapshot(arn, region, accountId);
+        if (!"available".equalsIgnoreCase(snapshot.getStatus())) {
+            throw new AwsException("InvalidDBSnapshotState", "DB snapshot " + arn + " is in "
+                    + snapshot.getStatus() + " state but must be available to be restored from.", 400);
+        }
+        return dbSnapshotSource(snapshot,
+                requireDbSnapshotData(accountId, region, snapshot.getDbSnapshotIdentifier()));
+    }
+
+    /** The DB snapshot an RDS DB snapshot ARN names in this account and Region; another's names none here. */
+    private DbSnapshot scopedDbSnapshot(AwsArnUtils.Arn arn, String region, String accountId) {
+        String snapshotId = arn.resource().substring("snapshot:".length());
+        DbSnapshot snapshot = regionResolver.partitionForRegion(region).equals(arn.partition())
+                && region.equals(arn.region()) && accountId.equals(arn.accountId())
+                ? findSnapshotForScope(accountId, region, snapshotId) : null;
+        if (snapshot == null) {
+            throw new AwsException("DBSnapshotNotFound", "DBSnapshot " + snapshotId + " not found.", 404);
+        }
+        return snapshot;
+    }
+
+    private String requireDbSnapshotData(String accountId, String region, String snapshotId) {
+        return getSnapshotDataForScope(accountId, region, snapshotId)
+                .orElseThrow(() -> new AwsException("DBSnapshotNotFound",
+                        "DBSnapshot data for " + snapshotId + " not found.", 404));
     }
 
     /**
@@ -3872,14 +4028,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     snapshot.getMasterUsername(), snapshot.getMasterPassword(),
                     snapshot.getSnapshotCreateTime(), sqlDump);
         }
-        DbSnapshot snapshot = ours ? findSnapshotForScope(accountId, effectiveRegion, snapshotId) : null;
-        if (snapshot == null) {
-            throw new AwsException("DBSnapshotNotFound", "DBSnapshot " + snapshotId + " not found.", 404);
-        }
+        DbSnapshot snapshot = scopedDbSnapshot(arn, effectiveRegion, accountId);
         requireExportable(snapshot.getStatus(), snapshot.getEngine(), sourceArn);
-        String sqlDump = getSnapshotDataForScope(accountId, effectiveRegion, snapshotId)
-                .orElseThrow(() -> new AwsException("DBSnapshotNotFound",
-                        "DBSnapshot data for " + snapshotId + " not found.", 404));
+        String sqlDump = requireDbSnapshotData(accountId, effectiveRegion, snapshotId);
         return new SnapshotExportSource(snapshot.getDbSnapshotArn(),
                 imageForEngine(snapshot.getEngine(), snapshot.getEngineVersion()),
                 snapshot.getMasterUsername(), snapshot.getMasterPassword(),
@@ -3954,8 +4105,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (!AwsArnUtils.isArnFor(clusterArn, "rds", "cluster")) {
             return List.of();
         }
-        String id = AwsArnUtils.parse(clusterArn).resourceId();
-        Optional<DbCluster> stored = readTagResource(clusters, clusterArn, id, DbCluster::getDbClusterArn);
+        Optional<DbCluster> stored = storedCluster(clusterArn);
         if (stored.isEmpty()) {
             return List.of();
         }
@@ -3963,6 +4113,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         synchronized (cluster) {
             return List.copyOf(cluster.getDbClusterMembers());
         }
+    }
+
+    /** The DB cluster {@code clusterArn} names, read by exact ARN without creating or migrating a record. */
+    public Optional<DbCluster> storedCluster(String clusterArn) {
+        return readTagResource(clusters, clusterArn, AwsArnUtils.parse(clusterArn).resourceId(),
+                DbCluster::getDbClusterArn);
     }
 
     /** The DB instance {@code instanceArn} names, read by exact ARN without creating or migrating a record. */
@@ -3975,6 +4131,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public Optional<DbClusterSnapshot> storedClusterSnapshot(String snapshotArn) {
         return readTagResource(clusterSnapshots, snapshotArn, AwsArnUtils.parse(snapshotArn).resourceId(),
                 DbClusterSnapshot::getDbClusterSnapshotArn);
+    }
+
+    /**
+     * The blue/green deployment {@code deploymentArn} names, read by exact ARN without creating or migrating a record.
+     */
+    public Optional<BlueGreenDeployment> storedBlueGreenDeployment(String deploymentArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(deploymentArn);
+        return readTagResource(blueGreenDeployments, deploymentArn, arn.resourceId(),
+                BlueGreenDeployment::getBlueGreenDeploymentArn, blueGreenDeploymentKey(arn.region(), arn.resourceId()));
     }
 
     /** The DB snapshot {@code snapshotArn} names, read by exact ARN without creating or migrating a record. */
@@ -4089,6 +4254,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     ? readScopedResource(proxyTargetGroups, account, effectiveRegion, names.getFirst())
                             .filter(group -> names.size() == 1 || names.get(1).equals(group.getTargetGroupName()))
                             .map(DbProxyTargetGroup::getTargetGroupArn) : Optional.empty();
+            // The automated backup of the DB instance or the DB cluster whose resource ID the request gives, compared
+            // whatever its case, as their deletes and describes compare it.
+            case "auto-backup" -> names.size() == 1
+                    ? instanceBackupArnByResourceId(names.getFirst(), effectiveRegion) : Optional.empty();
+            case "cluster-auto-backup" -> names.size() == 1
+                    ? clusterBackupArnByResourceId(names.getFirst(), effectiveRegion) : Optional.empty();
             default -> Optional.empty();
         };
         return found.filter(value -> AwsArnUtils.isArnFor(value, "rds"))
@@ -4097,6 +4268,25 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     return account.equals(arn.accountId()) && effectiveRegion.equals(arn.region())
                             && regionResolver.partitionForRegion(effectiveRegion).equals(arn.partition());
                 });
+    }
+
+    /** The ARN of the one automated backup the Region lists of the DB instance of {@code resourceId}. */
+    private synchronized Optional<String> instanceBackupArnByResourceId(String resourceId, String region) {
+        return onlyArn(instanceBackupsIn(region).stream()
+                .filter(backup -> holdsResourceId(backup.getInstance(), resourceId))
+                .map(DbInstanceAutomatedBackup::getDbInstanceAutomatedBackupsArn).toList());
+    }
+
+    /** The ARN of the one retained automated backup the Region holds of the DB cluster of {@code resourceId}. */
+    private synchronized Optional<String> clusterBackupArnByResourceId(String resourceId, String region) {
+        return onlyArn(clusterBackupsIn(region).stream()
+                .filter(backup -> resourceId.equalsIgnoreCase(backup.getCluster().getDbClusterResourceId()))
+                .map(DbClusterAutomatedBackup::getDbClusterAutomatedBackupsArn).toList());
+    }
+
+    /** The one ARN of {@code arns}; none for none, or for more than one. */
+    private static Optional<String> onlyArn(List<String> arns) {
+        return arns.size() == 1 ? Optional.ofNullable(arns.getFirst()) : Optional.empty();
     }
 
     private <T> Optional<T> readScopedResource(StorageBackend<String, T> store, String account,
@@ -4444,7 +4634,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             case "pg" -> {
                 DbParameterGroup group = readTagResource(parameterGroups, targetArn, resourceId,
                         DbParameterGroup::getDbParameterGroupArn)
-                        .orElseGet(() -> storedOnly ? null : getDbParameterGroup(resourceId, effectiveRegion));
+                        .orElseGet(() -> storedOnly ? null : getStoredDbParameterGroup(resourceId, effectiveRegion));
                 if (group == null) {
                     yield null;
                 }
@@ -5127,8 +5317,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         boolean changesParameterGroup = dbParameterGroupName != null && !dbParameterGroupName.isBlank();
         if (changesParameterGroup) {
+            // a request that moves the engine to a new version names a group of that version's family
             validateInstanceParameterGroup(dbParameterGroupName, engineName(instance),
-                    instance.getEngineVersion(), effectiveRegion);
+                    isBlank(resolvedScaling.engineVersion()) ? instance.getEngineVersion()
+                            : resolvedScaling.engineVersion(), effectiveRegion);
         }
         // A new subnet group can move the instance to another VPC, so the groups are checked against that VPC.
         DbSubnetGroup newSubnetGroup = isBlank(dbSubnetGroupName)
@@ -5152,6 +5344,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         instance.setStatus(DbInstanceStatus.AVAILABLE);
         if (changesParameterGroup) {
             instance.setParameterGroupName(dbParameterGroupName);
+        } else if (!isBlank(resolvedScaling.engineVersion())
+                && isDefaultParameterGroupName(instance.getParameterGroupName())) {
+            // an instance on a default group follows it to the default of the version the request names
+            instance.setParameterGroupName(null);
         }
         if (optionGroupName != null && !optionGroupName.isBlank()) {
             validateInstanceOptionGroup(optionGroupName,
@@ -9781,6 +9977,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public DbParameterGroup createDbParameterGroup(
             String name, String family, String description, String region) {
         String effectiveRegion = effectiveRegion(region);
+        requireParameterGroupIdentifier(name);
         if (findParameterGroupForRegion(name, effectiveRegion) != null
                 || scopedKeyExists(parameterGroups, currentAccountId(),
                 dbResourceKey(effectiveRegion, name))) {
@@ -9801,10 +9998,24 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public DbParameterGroup getDbParameterGroup(String name, String region) {
         DbParameterGroup group = findParameterGroupForRegion(name, effectiveRegion(region));
         if (group == null) {
-            throw new AwsException("DBParameterGroupNotFound",
-                    "DBParameterGroupName doesn't refer to an existing DB parameter group.", 404);
+            group = managedParameterGroup(name, effectiveRegion(region));
+        }
+        if (group == null) {
+            throw parameterGroupNotFound(name);
         }
         return group;
+    }
+
+    private static AwsException parameterGroupNotFound(String name) {
+        return new AwsException("DBParameterGroupNotFound", "DBParameterGroup not found: " + name, 404);
+    }
+
+    /** A parameter group the account holds; a default group is not one, so it cannot carry tags. */
+    private DbParameterGroup getStoredDbParameterGroup(String name, String region) {
+        if (isDefaultParameterGroupName(name)) {
+            throw parameterGroupNotFound(name);
+        }
+        return getDbParameterGroup(name, region);
     }
 
     public Collection<DbParameterGroup> listDbParameterGroups(String filterName) {
@@ -9818,6 +10029,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         String effectiveRegion = effectiveRegion(region);
         Map<String, DbParameterGroup> unique = new LinkedHashMap<>();
+        for (String family : LISTED_DEFAULT_PARAMETER_GROUP_FAMILIES) {
+            DbParameterGroup managed = managedParameterGroup("default." + family, effectiveRegion);
+            unique.put(managed.getDbParameterGroupName(), managed);
+        }
         List<DbParameterGroup> storedGroups;
         if (parameterGroups instanceof AccountAwareStorageBackend<DbParameterGroup> aware) {
             storedGroups = new ArrayList<>(aware.scanForAccount(currentAccountId(), k -> true));
@@ -9837,7 +10052,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 }
             }
         }
-        return unique.values();
+        return unique.values().stream()
+                .sorted(Comparator.comparing(DbParameterGroup::getDbParameterGroupName)).toList();
     }
 
     public void deleteDbParameterGroup(String name) {
@@ -9846,9 +10062,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     public void deleteDbParameterGroup(String name, String region) {
         String effectiveRegion = effectiveRegion(region);
+        refuseDefaultParameterGroupDelete(name);
         if (findParameterGroupForRegion(name, effectiveRegion) == null) {
-            throw new AwsException("DBParameterGroupNotFound",
-                    "DBParameterGroupName doesn't refer to an existing DB parameter group.", 404);
+            throw parameterGroupNotFound(name);
         }
         deleteParameterGroupForRegion(name, effectiveRegion);
     }
@@ -9862,6 +10078,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public DbParameterGroup modifyDbParameterGroup(
             String name, Map<String, String> parameters, Map<String, String> applyMethods, String region) {
         String effectiveRegion = effectiveRegion(region);
+        refuseDefaultParameterGroupChange(name);
         DbParameterGroup group = getDbParameterGroup(name, effectiveRegion);
         if (parameters != null) {
             group.getParameters().putAll(parameters);
@@ -9870,6 +10087,55 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         putParameterGroupForRegion(name, effectiveRegion, group);
         return group;
+    }
+
+    private static List<String> defaultParameterGroupFamilies() {
+        Set<String> families = new TreeSet<>();
+        RdsEngineCatalog.VERSIONS.forEach(v -> families.add(v.family()));
+        MANAGED_CLUSTER_PARAMETER_GROUPS.stream().map(ManagedClusterParameterGroup::family)
+                .filter(f -> !f.startsWith("docdb")).forEach(families::add);
+        families.add("mysql5.7");
+        // the catalogue's bare sqlserver15 is not a family AWS publishes; its editions' families are
+        if (families.remove("sqlserver15")) {
+            List.of("ee", "ex", "se", "web").forEach(edition -> families.add("sqlserver-" + edition + "-15.0"));
+        }
+        families.removeIf(f -> !DEFAULT_PARAMETER_GROUP_FAMILY.matcher(f).matches());
+        return List.copyOf(families);
+    }
+
+    /** Every {@code default.*} name is AWS's, whether or not its family is one Floci lists. */
+    private static boolean isDefaultParameterGroupName(String name) {
+        return name != null && name.toLowerCase(Locale.ROOT).startsWith("default.");
+    }
+
+    /** The default group {@code name} resolves to, or null when it does not name an engine version family. */
+    private DbParameterGroup managedParameterGroup(String name, String region) {
+        if (!isDefaultParameterGroupName(name)) {
+            return null;
+        }
+        String family = name.substring("default.".length()).toLowerCase(Locale.ROOT);
+        if (!DEFAULT_PARAMETER_GROUP_FAMILY.matcher(family).matches()) {
+            return null;
+        }
+        String groupName = "default." + family;
+        DbParameterGroup group = new DbParameterGroup(groupName, family, "Default parameter group for " + family);
+        group.setRegion(region);
+        group.setDbParameterGroupArn(regionResolver.buildArn("rds", region, "pg:" + groupName));
+        return group;
+    }
+
+    /** AWS refuses a delete of a default group with its own sentence; checked before any lookup. */
+    private static void refuseDefaultParameterGroupDelete(String name) {
+        if (isDefaultParameterGroupName(name)) {
+            throw new AwsException("InvalidDBParameterGroupState",
+                    "Default DBParameterGroup cannot be deleted: " + name, 400);
+        }
+    }
+
+    private static void refuseDefaultParameterGroupChange(String name) {
+        if (isDefaultParameterGroupName(name)) {
+            throw new AwsException("InvalidParameterValue", "Cannot modify a default parameter group.", 400);
+        }
     }
 
     /**
@@ -9900,6 +10166,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public DbParameterGroup resetDbParameterGroup(
             String name, boolean resetAllParameters, List<String> parameterNames, String region) {
         String effectiveRegion = effectiveRegion(region);
+        requireResetScope(resetAllParameters, parameterNames);
+        if (parameterNames != null && parameterNames.size() > 20) {
+            throw new AwsException("InvalidParameterValue", "Parameters carries " + parameterNames.size()
+                    + " entries: a maximum of 20 parameters can be reset in a single request", 400);
+        }
+        refuseDefaultParameterGroupChange(name);
         DbParameterGroup group = getDbParameterGroup(name, effectiveRegion);
         resetParameters(group.getParameters(), resetAllParameters, parameterNames);
         resetParameters(group.getApplyMethods(), resetAllParameters, parameterNames);
@@ -9913,7 +10185,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * default group cannot be copied.
      */
     private static void requireParameterGroupIdentifier(String name) {
-        if (name == null || !name.matches("[A-Za-z](?:[A-Za-z0-9]|-(?!-))*") || name.endsWith("-")) {
+        if (name == null || name.length() > 255
+                || !name.matches("[A-Za-z](?:[A-Za-z0-9]|-(?!-))*") || name.endsWith("-")) {
             throw new AwsException("InvalidParameterValue",
                     "The parameter DBParameterGroupName is not a valid identifier. Identifiers must begin with a "
                             + "letter; must contain only ASCII letters, digits, and hyphens; and must not end with "
@@ -9932,14 +10205,18 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return identifier;
     }
 
-    private static void resetParameters(Map<String, String> overrides, boolean resetAllParameters,
-                                        List<String> parameterNames) {
+    /** The scope checks a reset makes before it looks at the group, so a default group gets them too. */
+    private static void requireResetScope(boolean resetAllParameters, List<String> parameterNames) {
         boolean namesGiven = parameterNames != null && !parameterNames.isEmpty();
         if (resetAllParameters && namesGiven) {
             throw new AwsException("InvalidParameterCombination",
                     "You can't specify Parameters when ResetAllParameters is enabled.", 400);
         }
-        if (namesGiven) {
+    }
+
+    private static void resetParameters(Map<String, String> overrides, boolean resetAllParameters,
+                                        List<String> parameterNames) {
+        if (parameterNames != null && !parameterNames.isEmpty()) {
             parameterNames.forEach(overrides::remove);
         } else {
             overrides.clear();
@@ -10229,6 +10506,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "The default DB cluster parameter group cannot be modified.", 400);
         }
         DbClusterParameterGroup group = getDbClusterParameterGroup(name, effectiveRegion);
+        requireResetScope(resetAllParameters, parameterNames);
         resetParameters(group.getParameters(), resetAllParameters, parameterNames);
         resetParameters(group.getApplyMethods(), resetAllParameters, parameterNames);
         putClusterParameterGroupForRegion(name, effectiveRegion, group);
@@ -10668,6 +10946,39 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (!normalizedFamily.startsWith(expectedPrefix)) {
             throw new AwsException("InvalidParameterCombination", invalidParameterCombinationMessage(), 400);
         }
+        // SQL Server is skipped: create computes sqlserver15 where AWS uses sqlserver-se-15.0.
+        if (isDefaultParameterGroupName(groupName) && !expectedPrefix.equals("sqlserver")) {
+            String expected = expectedDefaultFamily(engineParam, engineVersion, normalizedFamily, expectedPrefix);
+            if (expected != null) {
+                throw new AwsException("InvalidParameterCombination", "The parameter group " + groupName
+                        + " with DBParameterGroupFamily " + normalizedFamily + " can't be used for this instance. "
+                        + "Use a parameter group with DBParameterGroupFamily " + expected + ".", 400);
+            }
+        }
+    }
+
+    /**
+     * The instance's own family when a default group's family is not it, else null. Never answers
+     * for a version this cannot read, bar a major-only one whose major the group's family does not
+     * share, or one the group's own version prefixes (postgres 9.6.x), so the check refuses nothing
+     * that was accepted before it.
+     */
+    private String expectedDefaultFamily(String engineParam, String engineVersion, String groupFamily,
+                                         String enginePrefix) {
+        String expected;
+        try {
+            expected = expectedClusterParameterGroupFamily(engineParam, engineVersion);
+        } catch (AwsException unreadableVersion) {
+            // shortcut: a major-only MySQL-family version maps to <major>.0, though 8 has 8.0 and 8.4; upgrade when a refusal needs the catalogue's minor
+            String major = engineVersion == null ? "" : engineVersion.trim();
+            boolean otherMajor = major.matches("\\d+")
+                    && !groupFamily.substring(enginePrefix.length()).split("\\.")[0].equals(major);
+            return otherMajor ? enginePrefix + major + ".0" : null;
+        }
+        String groupVersion = groupFamily.substring(enginePrefix.length());
+        String version = engineVersion == null ? "" : engineVersion.trim();
+        boolean prefixes = version.equals(groupVersion) || version.startsWith(groupVersion + ".");
+        return groupFamily.equals(expected) || prefixes ? null : expected;
     }
 
     private String expectedFamilyPrefix(String engineParam) {

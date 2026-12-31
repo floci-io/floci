@@ -26187,6 +26187,10 @@
     "rds:CreateDBCluster": {
       "rds:Vpc": "true"
     },
+    "rds:CreateDBClusterGroup": {
+      "rds:BackupRetentionPeriod": "7",
+      "rds:DeletionProtection": "false"
+    },
     "rds:CreateDBInstance": {
       "rds:MultiAz": "false",
       "rds:Piops": "0",
@@ -26194,6 +26198,7 @@
       "rds:Vpc": "true"
     },
     "rds:CreateDBInstanceReadReplica": {
+      "rds:MultiAz": "false",
       "rds:Vpc": "true"
     },
     "rds:CreateDBSnapshot": {
@@ -26277,13 +26282,21 @@
     "rds:RemoveTagsFromResource": {
       "rds:Vpc": "true"
     },
+    "rds:RestoreDBClusterGroupFromSnapshot": {
+      "rds:DeletionProtection": "false"
+    },
+    "rds:RestoreDBClusterGroupToPointInTime": {
+      "rds:DeletionProtection": "false"
+    },
     "rds:RestoreDBInstanceFromDBSnapshot": {
+      "rds:MultiAz": "false",
       "rds:Vpc": "true"
     },
     "rds:RestoreDBInstanceFromS3": {
       "rds:Vpc": "true"
     },
     "rds:RestoreDBInstanceToPointInTime": {
+      "rds:MultiAz": "false",
       "rds:Vpc": "true"
     },
     "rds:StartActivityStream": {
@@ -28271,6 +28284,93 @@
     }
   },
   "sourceMembers": {
+    "rds:CreateBlueGreenDeployment": {
+      "rds:DatabaseClass": {
+        "member": "DBInstanceClass",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:DatabaseEngine": {
+        "member": "Engine",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:DatabaseName": {
+        "member": "DBName",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:MultiAz": {
+        "member": "MultiAZ",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:Piops": {
+        "member": "Iops",
+        "unset": "0",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:StorageEncrypted": {
+        "member": "StorageEncrypted",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      },
+      "rds:StorageSize": {
+        "member": "AllocatedStorage",
+        "sources": [
+          {
+            "types": [
+              "cluster",
+              "db"
+            ],
+            "arn": "Source"
+          }
+        ]
+      }
+    },
     "rds:CreateDBInstanceReadReplica": {
       "rds:DatabaseClass": {
         "member": "DBInstanceClass",
@@ -28279,6 +28379,149 @@
             "type": "db",
             "fill": {
               "DbInstanceName": "SourceDBInstanceIdentifier"
+            }
+          },
+          {
+            "types": [
+              "db"
+            ],
+            "arn": "SourceDBInstanceIdentifier"
+          }
+        ]
+      },
+      "rds:Piops": {
+        "member": "Iops",
+        "unset": "0",
+        "sources": [
+          {
+            "type": "cluster",
+            "fill": {
+              "DbClusterInstanceName": "SourceDBClusterIdentifier"
+            }
+          },
+          {
+            "type": "db",
+            "fill": {
+              "DbInstanceName": "SourceDBInstanceIdentifier"
+            }
+          },
+          {
+            "types": [
+              "db"
+            ],
+            "arn": "SourceDBInstanceIdentifier"
+          }
+        ]
+      },
+      "rds:StorageSize": {
+        "member": "AllocatedStorage",
+        "sources": [
+          {
+            "type": "cluster",
+            "fill": {
+              "DbClusterInstanceName": "SourceDBClusterIdentifier"
+            }
+          },
+          {
+            "type": "db",
+            "fill": {
+              "DbInstanceName": "SourceDBInstanceIdentifier"
+            }
+          },
+          {
+            "types": [
+              "db"
+            ],
+            "arn": "SourceDBInstanceIdentifier"
+          }
+        ]
+      }
+    },
+    "rds:RestoreDBClusterFromSnapshot": {
+      "rds:DatabaseClass": {
+        "member": "DBClusterInstanceClass",
+        "sources": [
+          {
+            "type": "cluster-snapshot",
+            "fill": {
+              "ClusterSnapshotName": "SnapshotIdentifier"
+            }
+          },
+          {
+            "types": [
+              "snapshot"
+            ],
+            "arn": "SnapshotIdentifier"
+          }
+        ]
+      },
+      "rds:Piops": {
+        "member": "Iops",
+        "unset": "0",
+        "sources": [
+          {
+            "type": "cluster-snapshot",
+            "fill": {
+              "ClusterSnapshotName": "SnapshotIdentifier"
+            }
+          },
+          {
+            "types": [
+              "snapshot"
+            ],
+            "arn": "SnapshotIdentifier"
+          }
+        ]
+      },
+      "rds:StorageSize": {
+        "member": "AllocatedStorage",
+        "sources": [
+          {
+            "type": "cluster-snapshot",
+            "fill": {
+              "ClusterSnapshotName": "SnapshotIdentifier"
+            }
+          },
+          {
+            "types": [
+              "snapshot"
+            ],
+            "arn": "SnapshotIdentifier"
+          }
+        ]
+      }
+    },
+    "rds:RestoreDBClusterToPointInTime": {
+      "rds:DatabaseClass": {
+        "member": "DBClusterInstanceClass",
+        "sources": [
+          {
+            "type": "cluster",
+            "fill": {
+              "DbClusterInstanceName": "SourceDBClusterIdentifier"
+            }
+          }
+        ]
+      },
+      "rds:Piops": {
+        "member": "Iops",
+        "unset": "0",
+        "sources": [
+          {
+            "type": "cluster",
+            "fill": {
+              "DbClusterInstanceName": "SourceDBClusterIdentifier"
+            }
+          }
+        ]
+      },
+      "rds:StorageSize": {
+        "member": "AllocatedStorage",
+        "sources": [
+          {
+            "type": "cluster",
+            "fill": {
+              "DbClusterInstanceName": "SourceDBClusterIdentifier"
             }
           }
         ]
@@ -28319,9 +28562,43 @@
           }
         ]
       },
+      "rds:DatabaseName": {
+        "member": "DBName",
+        "sources": [
+          {
+            "type": "cluster-snapshot",
+            "fill": {
+              "ClusterSnapshotName": "DBClusterSnapshotIdentifier"
+            }
+          },
+          {
+            "type": "snapshot",
+            "fill": {
+              "SnapshotName": "DBSnapshotIdentifier"
+            }
+          }
+        ]
+      },
       "rds:Piops": {
         "member": "Iops",
         "unset": "0",
+        "sources": [
+          {
+            "type": "cluster-snapshot",
+            "fill": {
+              "ClusterSnapshotName": "DBClusterSnapshotIdentifier"
+            }
+          },
+          {
+            "type": "snapshot",
+            "fill": {
+              "SnapshotName": "DBSnapshotIdentifier"
+            }
+          }
+        ]
+      },
+      "rds:StorageSize": {
+        "member": "AllocatedStorage",
         "sources": [
           {
             "type": "cluster-snapshot",
@@ -28375,6 +28652,109 @@
       },
       "rds:DatabaseEngine": {
         "member": "Engine",
+        "sources": [
+          {
+            "types": [
+              "auto-backup",
+              "db",
+              "db-capacity-reservation",
+              "og",
+              "pg",
+              "subgrp"
+            ],
+            "arn": "SourceDBInstanceAutomatedBackupsArn"
+          },
+          {
+            "type": "db",
+            "fill": {
+              "DbInstanceName": "SourceDBInstanceIdentifier"
+            }
+          },
+          {
+            "fill": {},
+            "find": [
+              "SourceDbiResourceId"
+            ],
+            "type": "db",
+            "when": {
+              "SourceDBInstanceIdentifier": [
+                null
+              ]
+            }
+          }
+        ]
+      },
+      "rds:DatabaseName": {
+        "member": "DBName",
+        "sources": [
+          {
+            "types": [
+              "auto-backup",
+              "db",
+              "db-capacity-reservation",
+              "og",
+              "pg",
+              "subgrp"
+            ],
+            "arn": "SourceDBInstanceAutomatedBackupsArn"
+          },
+          {
+            "type": "db",
+            "fill": {
+              "DbInstanceName": "SourceDBInstanceIdentifier"
+            }
+          },
+          {
+            "fill": {},
+            "find": [
+              "SourceDbiResourceId"
+            ],
+            "type": "db",
+            "when": {
+              "SourceDBInstanceIdentifier": [
+                null
+              ]
+            }
+          }
+        ]
+      },
+      "rds:Piops": {
+        "member": "Iops",
+        "unset": "0",
+        "sources": [
+          {
+            "types": [
+              "auto-backup",
+              "db",
+              "db-capacity-reservation",
+              "og",
+              "pg",
+              "subgrp"
+            ],
+            "arn": "SourceDBInstanceAutomatedBackupsArn"
+          },
+          {
+            "type": "db",
+            "fill": {
+              "DbInstanceName": "SourceDBInstanceIdentifier"
+            }
+          },
+          {
+            "fill": {},
+            "find": [
+              "SourceDbiResourceId"
+            ],
+            "type": "db",
+            "when": {
+              "SourceDBInstanceIdentifier": [
+                null
+              ]
+            }
+          }
+        ]
+      },
+      "rds:StorageSize": {
+        "member": "AllocatedStorage",
         "sources": [
           {
             "types": [

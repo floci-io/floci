@@ -25,6 +25,7 @@ import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.eks.model.UpdateAddonRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
+import io.floci.aws.services.eks.model.UpdateClusterVersionRequest;
 import io.floci.aws.services.eks.model.UpdatePodIdentityAssociationRequest;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -528,6 +529,25 @@ public class EksController {
             case "serviceIpv4Cidr" -> JsonNodes.asText(value).equals(current.getServiceIpv4Cidr());
             default -> false;
         };
+    }
+
+    @POST
+    @Path("/clusters/{name}/updates")
+    public Response updateClusterVersion(@PathParam("name") String name, JsonNode body) {
+        UpdateClusterVersionRequest request = null;
+        if (body != null) {
+            EksRequestShapes.check("UpdateClusterVersion", body);
+            if (body.has("rollbackConfig")) {
+                throw new AwsException("InvalidParameterException",
+                        "Floci does not support rollbackConfig through UpdateClusterVersion yet", 400);
+            }
+            try {
+                request = objectMapper.treeToValue(body, UpdateClusterVersionRequest.class);
+            } catch (JacksonException e) {
+                throw new AwsException("SerializationException", e.getOriginalMessage(), 400);
+            }
+        }
+        return Response.ok(Map.of("update", eksService.updateClusterVersion(name, request))).build();
     }
 
     @GET

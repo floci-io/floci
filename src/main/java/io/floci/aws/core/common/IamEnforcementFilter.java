@@ -774,14 +774,19 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 .orElse(false);
         for (Companion companion : companions) {
             if (companion.held() != null) {
-                if (companion.member() != null && !companion.setTo(IamConditionContextResolver.requestValues(
-                        credentialScope, companion.member(), ctx))) {
+                List<String> given = companion.member() == null ? List.of()
+                        : IamConditionContextResolver.requestValues(credentialScope, companion.member(), ctx);
+                if (companion.member() != null && (companion.values().isEmpty() ? given.isEmpty()
+                        : !companion.setTo(given))) {
                     continue;
                 }
                 List<String> heldOn = heldBy(companion, checkedOn, arnBuilder::storedResourceArns);
-                if (!heldOn.isEmpty() && abortIfDenied(ctx, caller, principal, companion.action(), action,
-                        credentialScope, heldOn, withCompanionKeys(targetContexts, companion, credentialScope, ctx,
-                                region), region, accountId, akid)) {
+                if (!heldOn.isEmpty() && (companion.anyResource()
+                        ? abortIfAnywhereDenied(ctx, caller, principal, callerArns.orElse(null), companion, action,
+                                credentialScope, region, accountId, akid)
+                        : abortIfDenied(ctx, caller, principal, companion.action(), action, credentialScope, heldOn,
+                                withCompanionKeys(targetContexts, companion, credentialScope, ctx, region), region,
+                                accountId, akid))) {
                     return;
                 }
                 continue;

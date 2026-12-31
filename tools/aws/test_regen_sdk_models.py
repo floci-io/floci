@@ -256,6 +256,24 @@ def test_a_copy_request_of_s3_also_takes_the_new_names_of_the_sdk():
         "CopySource": {"shape": "string"}}
 
 
+def test_an_operation_carries_its_sdk_name_where_it_is_not_the_models():
+    operations = r.reduce(model({"PutDBThing": operation(), "PutThing": operation()}, {}))["operations"]
+
+    assert operations == {"putDBThing": {"sdkName": "PutDbThing"}, "putThing": {}}
+
+
+def test_a_streamed_member_and_a_document_are_marked():
+    shapes = {"In": {"type": "structure", "members": {
+        "Body": {"shape": "Bytes", "streaming": True}, "Stream": {"shape": "Streamed"}, "Any": {"shape": "Any"}}},
+        "Bytes": {"type": "blob"}, "Streamed": {"type": "blob", "streaming": True},
+        "Any": {"type": "structure", "members": {}, "document": True}}
+
+    kept = r.reduce(model({"Put": operation("In")}, shapes))["shapes"]
+    assert kept["In"]["members"] == {"Body": {"shape": "blob", "streaming": True},
+                                     "Stream": {"shape": "blob", "streaming": True}, "Any": {"shape": "Any"}}
+    assert kept["Any"] == {"type": "structure", "members": {}, "document": True}
+
+
 def test_a_model_is_kept_when_floci_serves_the_scope_its_requests_are_signed_with():
     models = {"byPrefix": model({}, {}, endpointPrefix="a"),
               "bySigningName": model({}, {}, endpointPrefix="api.b", signingName="b"),

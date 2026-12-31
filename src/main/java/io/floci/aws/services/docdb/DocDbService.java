@@ -1547,14 +1547,24 @@ public class DocDbService {
                 DocDbInstance::getDbInstanceArn);
     }
 
+    /** The DB cluster {@code clusterArn} names, read by exact ARN without creating or migrating a record. */
+    public Optional<DocDbCluster> storedCluster(String clusterArn) {
+        return readTagResource(clusters, clusterArn, AwsArnUtils.parse(clusterArn).resourceId(),
+                DocDbCluster::getDbClusterArn);
+    }
+
+    /** The DB cluster snapshot {@code snapshotArn} names, read by exact ARN without creating or migrating a record. */
+    public Optional<DocDbClusterSnapshot> storedClusterSnapshot(String snapshotArn) {
+        return readTagResource(snapshots, snapshotArn, AwsArnUtils.parse(snapshotArn).resourceId(),
+                DocDbClusterSnapshot::getDbClusterSnapshotArn);
+    }
+
     /** Whether the stored cluster of {@code instance} is encrypted, as its instances are; false for one gone. */
     public boolean storageEncrypted(DocDbInstance instance) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(instance.getDbInstanceArn());
-        String clusterId = instance.getDbClusterIdentifier();
         String clusterArn = new AwsArnUtils.Arn(arn.partition(), arn.service(), arn.region(), arn.accountId(),
-                "cluster:" + clusterId).toString();
-        return readTagResource(clusters, clusterArn, clusterId, DocDbCluster::getDbClusterArn)
-                .map(DocDbCluster::isStorageEncrypted).orElse(false);
+                "cluster:" + instance.getDbClusterIdentifier()).toString();
+        return storedCluster(clusterArn).map(DocDbCluster::isStorageEncrypted).orElse(false);
     }
 
     private <T> Optional<T> readTagResource(StorageBackend<String, T> store, String resourceArn,

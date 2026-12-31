@@ -6,7 +6,7 @@
   "testRequestAuthorizationPolicies": {"method": "POST", "uri": "/authorization-details/{authorizationId}/test", "input": "TestRequestAuthorizationPoliciesInput"}
  },
  "shapes": {
-  "Document": {"type": "structure", "members": {}},
+  "Document": {"type": "structure", "members": {}, "document": true},
   "GetRequestAuthorizationDetailsInput": {"type": "structure", "members": {"authorizationId": {"shape": "string", "location": "uri", "locationName": "authorizationId", "sdkName": "AuthorizationId"}, "nextToken": {"shape": "string", "location": "querystring", "locationName": "nextToken", "sdkName": "NextToken"}}},
   "GetRequestAuthorizationPolicyInput": {"type": "structure", "members": {"authorizationId": {"shape": "string", "location": "uri", "locationName": "authorizationId", "sdkName": "AuthorizationId"}, "policyUri": {"shape": "string", "location": "querystring", "locationName": "policyUri", "sdkName": "PolicyUri"}}},
   "PolicyOverride": {"type": "structure", "members": {"policyUri": {"shape": "string", "sdkName": "PolicyUri"}, "policyDocument": {"shape": "Document", "sdkName": "PolicyDocument"}}},

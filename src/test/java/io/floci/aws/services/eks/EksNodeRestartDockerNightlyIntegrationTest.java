@@ -86,18 +86,7 @@ class EksNodeRestartDockerNightlyIntegrationTest {
                 LOG.debugv("Ignoring delete volume error during test cleanup: {0}", e.getMessage());
             }
         }
-        if (cluster != null) {
-            try {
-                eksService.deleteClusterForAccount(ACCOUNT, cluster.getName());
-            } catch (Exception e) {
-                LOG.warnv("Failed to delete the test cluster: {0}", e.getMessage());
-            }
-            try {
-                eksClusterManager.stopCluster(cluster);
-            } catch (Exception e) {
-                LOG.warnv("Failed to stop test cluster: {0}", e.getMessage());
-            }
-        }
+        EksTestNode.delete(eksService::deleteClusterForAccount, eksClusterManager, cluster);
     }
 
     @Test

@@ -130,7 +130,7 @@ class EventBridgeV2LambdaDeliveryTest {
                     + "account (000000000000)",
             "arn:aws:kinesis:us-east-1:000000000000:stream/s|Floci delivers EventBridge V2 events only to Amazon SQS "
                     + "queues, Amazon SNS topics, AWS Lambda functions, EventBridge V2 event buses, EventBridge event "
-                    + "buses and the universal target aws-sdk:sqs:sendMessage; arn:aws:kinesis:us-east-1:000000000000:stream/s is not one.",
+                    + "buses and universal targets; arn:aws:kinesis:us-east-1:000000000000:stream/s is not one.",
             "arn:aws:sns:us-east-1:000000000000:a:b|InvokeConfiguration.TargetArn: TargetArn resource must be of the "
                     + "form {topicName}",
             "arn:aws:sns:us-east-1:000000000000:a/b|InvokeConfiguration.TargetArn: TargetArn resource must be of the "
