@@ -157,6 +157,7 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
 
         // provision() is the update path too. A same-id cluster already on file is reconciled;
         // a derived id that differs from the prior physical id is a replacement handled via ReplacementCleanup.
+        Integer requestedNodes = numberOfNodes(props, ctx);
         Cluster cluster;
         if (ctx.reusesPriorEntity(id)) {
             String passwordToApply = null;
@@ -169,16 +170,21 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
 
-            cluster = redshiftService.modifyCluster(id, nodeType, numberOfNodes(props, ctx),
+            cluster = redshiftService.modifyCluster(id, nodeType, requestedNodes,
                     passwordToApply, ctx.resolveOptional(props, "ClusterParameterGroupName"),
                     securityGroups);
         } else if (snapshotIdentifier != null) {
-            cluster = redshiftService.restoreFromClusterSnapshot(id, snapshotIdentifier, nodeType, subnetGroup,
-                    manageMasterPassword, ctx.resolveOptional(props, "MasterPasswordSecretKmsKeyId"), ctx.region());
+            cluster = requestedNodes == null
+                    ? redshiftService.restoreFromClusterSnapshot(id, snapshotIdentifier, nodeType, subnetGroup,
+                            manageMasterPassword, ctx.resolveOptional(props, "MasterPasswordSecretKmsKeyId"),
+                            ctx.region())
+                    : redshiftService.restoreFromClusterSnapshot(id, snapshotIdentifier, nodeType, subnetGroup,
+                            manageMasterPassword, ctx.resolveOptional(props, "MasterPasswordSecretKmsKeyId"),
+                            ctx.region(), requestedNodes);
             String parameterGroup = ctx.resolveOptional(props, "ClusterParameterGroupName");
             if (parameterGroup != null || !securityGroups.isEmpty()) {
                 try {
-                    cluster = redshiftService.modifyCluster(id, nodeType, numberOfNodes(props, ctx),
+                    cluster = redshiftService.modifyCluster(id, nodeType, requestedNodes,
                             null, parameterGroup, securityGroups);
                 } catch (RuntimeException failure) {
                     cleanupRestoredCluster(id, failure);
@@ -187,11 +193,18 @@ public class RedshiftClusterCfnProvisioner implements CfnResourceProvisioner {
             }
         } else if (manageMasterPassword) {
             String kmsKeyId = JsonNodes.asText(props.path("MasterPasswordSecretKmsKeyId"), null);
-            cluster = redshiftService.createClusterWithManagedMasterPassword(id, nodeType, masterUsername,
-                    subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region());
+            cluster = requestedNodes == null
+                    ? redshiftService.createClusterWithManagedMasterPassword(id, nodeType, masterUsername,
+                            subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region())
+                    : redshiftService.createClusterWithManagedMasterPassword(id, nodeType, masterUsername,
+                            subnetGroup, securityGroups, List.of(), kmsKeyId, ctx.region(), null, null, null,
+                            requestedNodes);
         } else {
-            cluster = redshiftService.createCluster(id, nodeType, masterUsername, masterUserPassword,
-                    subnetGroup, securityGroups);
+            cluster = requestedNodes == null
+                    ? redshiftService.createCluster(id, nodeType, masterUsername, masterUserPassword,
+                            subnetGroup, securityGroups)
+                    : redshiftService.createCluster(id, nodeType, masterUsername, masterUserPassword,
+                            subnetGroup, securityGroups, List.of(), null, null, null, requestedNodes);
         }
 
         Map<String, String> tags = ctx.resolveTags(props, "Tags");

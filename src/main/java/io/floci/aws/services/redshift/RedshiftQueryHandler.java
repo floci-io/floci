@@ -120,23 +120,14 @@ public class RedshiftQueryHandler {
             boolean hasParameterGroup = parameterGroupName != null && !parameterGroupName.isBlank();
             String clusterType = params.getFirst("ClusterType");
             Integer numberOfNodes = parseOptionalInteger(params, "NumberOfNodes");
-            if (clusterType != null && !clusterType.isBlank()
-                    && !"single-node".equals(clusterType) && !"multi-node".equals(clusterType)) {
-                throw new AwsException("InvalidParameterValue", "Invalid ClusterType: " + clusterType, 400);
-            }
-            if (numberOfNodes != null && numberOfNodes < 1) {
-                throw new AwsException("InvalidParameterValue", "NumberOfNodes must be at least 1", 400);
-            }
-            if ("single-node".equals(clusterType) && numberOfNodes != null && numberOfNodes != 1) {
+            String normalizedClusterType = RedshiftService.validateClusterTopology(
+                    clusterType, numberOfNodes, "InvalidParameterValue");
+            if (RedshiftService.CLUSTER_TYPE_MULTI_NODE.equals(normalizedClusterType) && numberOfNodes == null) {
                 throw new AwsException("InvalidParameterValue",
-                        "A single-node cluster must have exactly 1 node", 400);
+                        "NumberOfNodes is required when ClusterType is multi-node", 400);
             }
-            if ("multi-node".equals(clusterType) && numberOfNodes != null && numberOfNodes < 2) {
-                throw new AwsException("InvalidParameterValue",
-                        "A multi-node cluster must have at least 2 nodes", 400);
-            }
-            Integer resolvedNodes = "multi-node".equals(clusterType) && numberOfNodes == null
-                    ? Integer.valueOf(2) : numberOfNodes;
+            Integer resolvedNodes = RedshiftService.CLUSTER_TYPE_SINGLE_NODE.equals(normalizedClusterType)
+                    ? Integer.valueOf(1) : numberOfNodes;
             if (hasParameterGroup) {
                 // Refused before the cluster is created, as Redshift refuses a CreateCluster naming no group.
                 service.describeClusterParameterGroups(parameterGroupName);
@@ -146,14 +137,14 @@ public class RedshiftQueryHandler {
                     ? service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
                             clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
                             params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn,
-                            automatedRetention, tags)
+                            automatedRetention, tags, resolvedNodes)
                     : service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
                             clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn,
-                            automatedRetention, tags);
+                            automatedRetention, tags, resolvedNodes);
             String multiAz = params.getFirst("MultiAZ");
-            if (hasParameterGroup || multiAz != null || resolvedNodes != null) {
+            if (hasParameterGroup || multiAz != null) {
                 try {
-                    cluster = service.modifyCluster(identifier, null, resolvedNodes, null, parameterGroupName, null,
+                    cluster = service.modifyCluster(identifier, null, null, null, parameterGroupName, null,
                             multiAz == null ? null : Boolean.parseBoolean(multiAz));
                 } catch (AwsException refused) {
                     // The group was deleted after the check above: the create fails as a whole, leaving no cluster.
@@ -352,8 +343,9 @@ public class RedshiftQueryHandler {
             RestoredSnapshot snapshot = resolveSnapshot(snapshotIdentifier,
                     params.getFirst("SnapshotClusterIdentifier"), snapshotArn, authorizationHeader);
             String ownerAccount = snapshot.owner() != null ? snapshot.owner() : params.getFirst("OwnerAccount");
+            Integer numberOfNodes = parseOptionalInteger(params, "NumberOfNodes");
             Cluster cluster = service.restoreFromClusterSnapshot(clusterIdentifier, snapshot.name(),
-                    snapshot.cluster(), nodeType, ownerAccount);
+                    snapshot.cluster(), nodeType, ownerAccount, numberOfNodes);
             String xml = new XmlBuilder()
                     .start("RestoreFromClusterSnapshotResponse")
                       .start("RestoreFromClusterSnapshotResult")
@@ -1059,6 +1051,7 @@ public class RedshiftQueryHandler {
             if (clusterIdentifier == null || clusterIdentifier.isBlank()) {
                 throw new AwsException("InvalidParameterValue", "ClusterIdentifier is required", 400);
             }
+            String clusterType = params.getFirst("ClusterType");
             String nodeType = params.getFirst("NodeType");
             Integer numberOfNodes = parseOptionalInteger(params, "NumberOfNodes");
             String masterUserPassword = params.getFirst("MasterUserPassword");
@@ -1066,13 +1059,10 @@ public class RedshiftQueryHandler {
             List<String> vpcSecurityGroupIds = memberList(params, "VpcSecurityGroupIds");
             String multiAz = params.getFirst("MultiAZ");
             Integer automatedRetention = parseOptionalInteger(params, "AutomatedSnapshotRetentionPeriod");
-            Cluster cluster = automatedRetention == null
-                    ? service.modifyCluster(clusterIdentifier, nodeType, numberOfNodes,
-                            masterUserPassword, clusterParameterGroupName, vpcSecurityGroupIds,
-                            multiAz == null ? null : Boolean.parseBoolean(multiAz))
-                    : service.modifyCluster(clusterIdentifier, nodeType, numberOfNodes,
-                            masterUserPassword, clusterParameterGroupName, vpcSecurityGroupIds,
-                            multiAz == null ? null : Boolean.parseBoolean(multiAz), automatedRetention);
+            Boolean parsedMultiAz = multiAz == null ? null : Boolean.parseBoolean(multiAz);
+            Cluster cluster = service.modifyCluster(clusterIdentifier, nodeType, numberOfNodes,
+                    masterUserPassword, clusterParameterGroupName, vpcSecurityGroupIds,
+                    parsedMultiAz, automatedRetention, clusterType);
             String xml = new XmlBuilder()
                     .start("ModifyClusterResponse")
                       .start("ModifyClusterResult")

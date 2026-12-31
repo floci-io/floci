@@ -210,7 +210,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `DisableLogging` | Clear a cluster's audit-logging configuration |
 | `ResizeCluster` | Update a cluster's node type and node count metadata synchronously (elastic by default, or classic with `Classic=true`) |
 | `DescribeResize` | Return the latest resize target, type, and progress status for a cluster |
-| `CancelResize` | Cancel an in-progress resize when allowed, or return `InvalidClusterState` if no resize is running |
+| `CancelResize` | Cancel an in-progress resize when allowed, or return `ResizeNotFound` or `InvalidClusterState` if no resize is running |
 | `PauseCluster` | Stop a provisioned cluster and its auth proxy while retaining the container and data |
 | `ResumeCluster` | Restart a paused cluster and restore its auth proxy on the same endpoint |
 | `RebootCluster` | Restart a cluster's container |

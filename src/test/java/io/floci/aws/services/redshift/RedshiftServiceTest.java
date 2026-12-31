@@ -252,7 +252,7 @@ class RedshiftServiceTest {
 
         nonCancelable.setAllowCancelResize(true);
         ResizeStatus cancelled = service.cancelResize("warehouse");
-        assertEquals("CANCELLED", cancelled.getStatus());
+        assertEquals("CANCELLING", cancelled.getStatus());
         assertEquals("available", cluster.getClusterStatus());
         assertFalse(cancelled.isAllowCancelResize());
         verify(clusterBackend).put("warehouse", cluster);
@@ -265,10 +265,58 @@ class RedshiftServiceTest {
 
         Cluster modified = service.modifyCluster("warehouse", null, 3, null, null, null, null);
         assertEquals(3, modified.getNumberOfNodes());
+        ResizeStatus resize = modified.getLastResize();
+        assertNotNull(resize);
+        assertEquals("SUCCEEDED", resize.getStatus());
+        assertEquals("ClassicResize", resize.getResizeType());
+        assertEquals(3, resize.getTargetNumberOfNodes());
+        assertEquals("multi-node", resize.getTargetClusterType());
+
         assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
                 () -> service.modifyCluster("warehouse", null, 0, "NewPass123", null, null, null)).getErrorCode());
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> service.modifyCluster("warehouse", null, 2, "NewPass123", null, null, null, null,
+                        "single-node")).getErrorCode());
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> service.modifyCluster("warehouse", null, 1, "NewPass123", null, null, null, null,
+                        "multi-node")).getErrorCode());
         assertEquals("Secret123", cluster.getMasterPassword());
         verify(cm, never()).alterUserPassword(anyString(), anyString(), anyString(), anyString());
+
+        Cluster single = service.modifyCluster("warehouse", null, null, null, null, null, null, null, "single-node");
+        assertEquals(1, single.getNumberOfNodes());
+        assertEquals("single-node", single.getLastResize().getTargetClusterType());
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> service.modifyCluster("warehouse", null, null, null, null, null, null, null,
+                        "multi-node")).getErrorCode());
+    }
+
+    @Test
+    void snapshotCreateAndRestorePreserveAndOverrideNumberOfNodes() {
+        Cluster cluster = lifecycleCluster("available");
+        cluster.setNumberOfNodes(4);
+        when(snapshotBackend.get("snap-4")).thenReturn(Optional.empty());
+        doNothing().when(cm).takeSnapshot(eq("111111111111"), eq("warehouse"), eq("admin"), any(Path.class));
+
+        Snapshot snapshot = service.createSnapshot("snap-4", "warehouse");
+        assertEquals(4, snapshot.getNumberOfNodes());
+
+        when(clusterBackend.get("restored-default")).thenReturn(Optional.empty());
+        when(clusterBackend.get("restored-override")).thenReturn(Optional.empty());
+        when(snapshotBackend.get("snap-4")).thenReturn(Optional.of(snapshot));
+        when(cm.start(eq("111111111111"), anyString(), eq("admin"), eq("Secret123")))
+                .thenReturn(new RedshiftContainerHandle("c-r", "restored", "localhost", 5432));
+
+        Cluster restoredDefault = service.restoreFromClusterSnapshot("restored-default", "snap-4");
+        assertEquals(4, restoredDefault.getNumberOfNodes());
+
+        Cluster restoredOverride = service.restoreFromClusterSnapshot(
+                "restored-override", "snap-4", null, "ra3.4xlarge", null, 2);
+        assertEquals(2, restoredOverride.getNumberOfNodes());
+
+        assertEquals("InvalidParameterValue", assertThrows(AwsException.class,
+                () -> service.restoreFromClusterSnapshot("restored-bad", "snap-4", null, null, null, 0))
+                .getErrorCode());
     }
 
     @Test

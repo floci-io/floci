@@ -497,17 +497,61 @@ public class RedshiftService implements ManagedSecretRotator {
                 vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn, automatedRetention, null);
     }
 
+    static final String CLUSTER_TYPE_SINGLE_NODE = "single-node";
+    static final String CLUSTER_TYPE_MULTI_NODE = "multi-node";
+
+    static String validateClusterTopology(String clusterType, Integer numberOfNodes, String errorCode) {
+        String normalizedClusterType = clusterType == null || clusterType.isBlank() ? null : clusterType;
+        if (normalizedClusterType != null
+                && !CLUSTER_TYPE_SINGLE_NODE.equals(normalizedClusterType)
+                && !CLUSTER_TYPE_MULTI_NODE.equals(normalizedClusterType)) {
+            throw new AwsException(errorCode, "Unsupported cluster type: " + normalizedClusterType, 400);
+        }
+        if (numberOfNodes != null && numberOfNodes < 1) {
+            throw new AwsException(errorCode, "NumberOfNodes must be at least 1", 400);
+        }
+        if (CLUSTER_TYPE_SINGLE_NODE.equals(normalizedClusterType) && numberOfNodes != null && numberOfNodes != 1) {
+            throw new AwsException(errorCode, "A single-node cluster must have exactly 1 node", 400);
+        }
+        if (CLUSTER_TYPE_MULTI_NODE.equals(normalizedClusterType) && numberOfNodes != null && numberOfNodes < 2) {
+            throw new AwsException(errorCode, "A multi-node cluster must have at least 2 nodes", 400);
+        }
+        return normalizedClusterType;
+    }
+
+    private static ResizeStatus completedResize(String targetNodeType, int targetNodes, String resizeType) {
+        ResizeStatus resize = new ResizeStatus();
+        resize.setTargetNodeType(targetNodeType);
+        resize.setTargetNumberOfNodes(targetNodes);
+        resize.setTargetClusterType(targetNodes == 1 ? CLUSTER_TYPE_SINGLE_NODE : CLUSTER_TYPE_MULTI_NODE);
+        resize.setStatus("SUCCEEDED");
+        resize.setResizeType(resizeType);
+        resize.setMessage("Resize completed.");
+        resize.setAllowCancelResize(false);
+        resize.setDataTransferProgressPercent(100.0);
+        return resize;
+    }
+
     public Cluster createCluster(String identifier, String nodeType, String username, String password,
                                  String clusterSubnetGroupName, List<String> vpcSecurityGroupIds,
                                  List<String> iamRoleArns, String defaultIamRoleArn, Integer automatedRetention,
                                  Map<String, String> tags) {
+        return createCluster(identifier, nodeType, username, password, clusterSubnetGroupName,
+                vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn, automatedRetention, tags, null);
+    }
+
+    public Cluster createCluster(String identifier, String nodeType, String username, String password,
+                                 String clusterSubnetGroupName, List<String> vpcSecurityGroupIds,
+                                 List<String> iamRoleArns, String defaultIamRoleArn, Integer automatedRetention,
+                                 Map<String, String> tags, Integer numberOfNodes) {
         validateAutomatedRetention(nodeType, automatedRetention == null ? 1 : automatedRetention);
+        validateClusterTopology(null, numberOfNodes, "InvalidParameterValue");
         RedshiftTags.validate(tags);
         // The event is recorded under the cluster lock so a queued delete or reboot cannot log first.
         return mutateCluster(identifier, () -> {
             Cluster cluster = createClusterLocked(identifier, nodeType, username, password,
                     clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn,
-                    automatedRetention, tags);
+                    automatedRetention, tags, numberOfNodes);
             emitClusterCreated(identifier);
             return cluster;
         });
@@ -521,7 +565,8 @@ public class RedshiftService implements ManagedSecretRotator {
     private Cluster createClusterLocked(String identifier, String nodeType, String username, String password,
                                                String clusterSubnetGroupName, List<String> vpcSecurityGroupIds,
                                                List<String> iamRoleArns, String defaultIamRoleArn,
-                                               Integer automatedRetention, Map<String, String> tags) {
+                                               Integer automatedRetention, Map<String, String> tags,
+                                               Integer numberOfNodes) {
         if (clusters.get(identifier).isPresent()) {
             throw new AwsException("ClusterAlreadyExists", "Cluster " + identifier + " already exists", 400);
         }
@@ -534,6 +579,7 @@ public class RedshiftService implements ManagedSecretRotator {
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier(identifier);
         cluster.setNodeType(nodeType);
+        cluster.setNumberOfNodes(numberOfNodes != null ? numberOfNodes : 1);
         cluster.setAutomatedSnapshotRetentionPeriod(automatedRetention);
         cluster.setAutomatedSnapshotAnchor(Instant.now());
         cluster.setSnapshotGeneration(UUID.randomUUID().toString());
@@ -636,24 +682,35 @@ public class RedshiftService implements ManagedSecretRotator {
             List<String> vpcSecurityGroupIds, List<String> iamRoleArns,
             String kmsKeyId, String region, String defaultIamRoleArn, Integer automatedRetention,
             Map<String, String> tags) {
+        return createClusterWithManagedMasterPassword(identifier, nodeType, username, clusterSubnetGroupName,
+                vpcSecurityGroupIds, iamRoleArns, kmsKeyId, region, defaultIamRoleArn, automatedRetention,
+                tags, null);
+    }
+
+    public Cluster createClusterWithManagedMasterPassword(
+            String identifier, String nodeType, String username, String clusterSubnetGroupName,
+            List<String> vpcSecurityGroupIds, List<String> iamRoleArns,
+            String kmsKeyId, String region, String defaultIamRoleArn, Integer automatedRetention,
+            Map<String, String> tags, Integer numberOfNodes) {
         validateAutomatedRetention(nodeType, automatedRetention == null ? 1 : automatedRetention);
+        validateClusterTopology(null, numberOfNodes, "InvalidParameterValue");
         RedshiftTags.validate(tags);
         return mutateCluster(identifier, () -> createClusterWithManagedMasterPasswordLocked(identifier,
                 nodeType, username, clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, kmsKeyId, region,
-                defaultIamRoleArn, automatedRetention, tags));
+                defaultIamRoleArn, automatedRetention, tags, numberOfNodes));
     }
 
     private Cluster createClusterWithManagedMasterPasswordLocked(
             String identifier, String nodeType, String username, String clusterSubnetGroupName,
             List<String> vpcSecurityGroupIds, List<String> iamRoleArns,
             String kmsKeyId, String region, String defaultIamRoleArn, Integer automatedRetention,
-            Map<String, String> tags) {
+            Map<String, String> tags, Integer numberOfNodes) {
         requireSecretsManager();
         String password = RandomPasswordGenerator.generate(objectMapper.createObjectNode());
         // Runs under the cluster lock taken by the caller, which also covers the event recorded below.
         Cluster cluster = createClusterLocked(identifier, nodeType, username, password,
                 clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn,
-                automatedRetention, tags);
+                automatedRetention, tags, numberOfNodes);
         if (region != null) {
             cluster.setSnapshotRegion(region);
         }
@@ -1478,10 +1535,18 @@ public class RedshiftService implements ManagedSecretRotator {
     public Cluster modifyCluster(String clusterIdentifier, String nodeType, Integer numberOfNodes,
                                  String masterUserPassword, String clusterParameterGroupName,
                                  List<String> vpcSecurityGroupIds, Boolean multiAZ, Integer automatedRetention) {
+        return modifyCluster(clusterIdentifier, nodeType, numberOfNodes, masterUserPassword,
+                clusterParameterGroupName, vpcSecurityGroupIds, multiAZ, automatedRetention, null);
+    }
+
+    public Cluster modifyCluster(String clusterIdentifier, String nodeType, Integer numberOfNodes,
+                                 String masterUserPassword, String clusterParameterGroupName,
+                                 List<String> vpcSecurityGroupIds, Boolean multiAZ, Integer automatedRetention,
+                                 String clusterType) {
         return withResourceLock("cluster", clusterIdentifier, () -> {
             Cluster cluster = mutate(() -> modifyClusterLocked(clusterIdentifier, nodeType,
                     numberOfNodes, masterUserPassword, clusterParameterGroupName, vpcSecurityGroupIds, multiAZ,
-                    automatedRetention));
+                    automatedRetention, clusterType));
             if (automatedRetention != null) {
                 expireAutomatedSnapshots(clusters.accountId(), clusterIdentifier, cluster, Instant.now());
             }
@@ -1492,11 +1557,24 @@ public class RedshiftService implements ManagedSecretRotator {
     private Cluster modifyClusterLocked(String clusterIdentifier, String nodeType, Integer numberOfNodes,
                                                String masterUserPassword, String clusterParameterGroupName,
                                                List<String> vpcSecurityGroupIds, Boolean multiAZ,
-                                               Integer automatedRetention) {
+                                               Integer automatedRetention, String clusterType) {
         Cluster cluster = requireCluster(clusterIdentifier);
         rejectPausedCluster(cluster);
-        if (numberOfNodes != null && numberOfNodes < 1) {
-            throw new AwsException("InvalidParameterValue", "NumberOfNodes must be at least 1", 400);
+        String normalizedClusterType = validateClusterTopology(clusterType, numberOfNodes, "InvalidParameterValue");
+        Integer targetNodes;
+        if (CLUSTER_TYPE_SINGLE_NODE.equals(normalizedClusterType)) {
+            targetNodes = 1;
+        } else if (CLUSTER_TYPE_MULTI_NODE.equals(normalizedClusterType)) {
+            if (numberOfNodes != null) {
+                targetNodes = numberOfNodes;
+            } else if (cluster.getNumberOfNodes() >= 2) {
+                targetNodes = cluster.getNumberOfNodes();
+            } else {
+                throw new AwsException("InvalidParameterValue",
+                        "NumberOfNodes is required when modifying to a multi-node cluster", 400);
+            }
+        } else {
+            targetNodes = numberOfNodes;
         }
         validateAutomatedRetention(nodeType == null ? cluster.getNodeType() : nodeType,
                 automatedRetention == null ? cluster.getAutomatedSnapshotRetentionPeriod() : automatedRetention);
@@ -1520,11 +1598,18 @@ public class RedshiftService implements ManagedSecretRotator {
         }
 
         // NodeType and NumberOfNodes only update metadata: they do not resize the underlying Postgres container.
+        String previousNodeType = cluster.getNodeType();
+        int previousNodes = cluster.getNumberOfNodes();
         if (nodeType != null && !nodeType.isBlank()) {
             cluster.setNodeType(nodeType);
         }
-        if (numberOfNodes != null) {
-            cluster.setNumberOfNodes(numberOfNodes);
+        if (targetNodes != null) {
+            cluster.setNumberOfNodes(targetNodes);
+        }
+        if (!Objects.equals(cluster.getNodeType(), previousNodeType)
+                || cluster.getNumberOfNodes() != previousNodes) {
+            cluster.setLastResize(completedResize(cluster.getNodeType(), cluster.getNumberOfNodes(),
+                    "ClassicResize"));
         }
         if (parameterGroupChanged) {
             cluster.setClusterParameterGroupName(clusterParameterGroupName);
@@ -1892,27 +1977,10 @@ public class RedshiftService implements ManagedSecretRotator {
                                  Integer numberOfNodes, Boolean classic) {
         return mutateCluster(clusterIdentifier, () -> {
             Cluster cluster = clusterInState(clusterIdentifier, "available");
-            String normalizedClusterType = clusterType == null || clusterType.isBlank() ? null : clusterType;
+            String normalizedClusterType = validateClusterTopology(
+                    clusterType, numberOfNodes, "UnsupportedOptionFault");
             String normalizedNodeType = nodeType == null || nodeType.isBlank() ? null : nodeType;
 
-            if (normalizedClusterType != null
-                    && !"single-node".equals(normalizedClusterType)
-                    && !"multi-node".equals(normalizedClusterType)) {
-                throw new AwsException("UnsupportedOptionFault",
-                        "Unsupported cluster type: " + normalizedClusterType, 400);
-            }
-            if (numberOfNodes != null && numberOfNodes < 1) {
-                throw new AwsException("UnsupportedOptionFault",
-                        "NumberOfNodes must be at least 1", 400);
-            }
-            if ("single-node".equals(normalizedClusterType) && numberOfNodes != null && numberOfNodes != 1) {
-                throw new AwsException("UnsupportedOptionFault",
-                        "A single-node cluster must have exactly 1 node", 400);
-            }
-            if ("multi-node".equals(normalizedClusterType) && numberOfNodes != null && numberOfNodes < 2) {
-                throw new AwsException("UnsupportedOptionFault",
-                        "A multi-node cluster must have at least 2 nodes", 400);
-            }
             if (normalizedClusterType == null && normalizedNodeType == null && numberOfNodes == null) {
                 throw new AwsException("UnsupportedOptionFault",
                         "At least one of ClusterType, NodeType, or NumberOfNodes must be specified", 400);
@@ -1920,9 +1988,9 @@ public class RedshiftService implements ManagedSecretRotator {
 
             int currentNodes = cluster.getNumberOfNodes();
             int targetNodes;
-            if ("single-node".equals(normalizedClusterType)) {
+            if (CLUSTER_TYPE_SINGLE_NODE.equals(normalizedClusterType)) {
                 targetNodes = 1;
-            } else if ("multi-node".equals(normalizedClusterType)) {
+            } else if (CLUSTER_TYPE_MULTI_NODE.equals(normalizedClusterType)) {
                 if (numberOfNodes != null) {
                     targetNodes = numberOfNodes;
                 } else if (currentNodes >= 2) {
@@ -1936,22 +2004,14 @@ public class RedshiftService implements ManagedSecretRotator {
             }
 
             String targetNodeType = normalizedNodeType != null ? normalizedNodeType : cluster.getNodeType();
-            String targetClusterType = targetNodes == 1 ? "single-node" : "multi-node";
             if (Objects.equals(targetNodeType, cluster.getNodeType()) && targetNodes == currentNodes) {
                 throw new AwsException("UnsupportedOptionFault",
                         "Requested cluster configuration matches current cluster configuration", 400);
             }
             validateAutomatedRetention(targetNodeType, cluster.getAutomatedSnapshotRetentionPeriod());
 
-            ResizeStatus resize = new ResizeStatus();
-            resize.setTargetNodeType(targetNodeType);
-            resize.setTargetNumberOfNodes(targetNodes);
-            resize.setTargetClusterType(targetClusterType);
-            resize.setStatus("SUCCEEDED");
-            resize.setResizeType(Boolean.TRUE.equals(classic) ? "ClassicResize" : "ElasticResize");
-            resize.setMessage("Resize completed.");
-            resize.setAllowCancelResize(false);
-            resize.setDataTransferProgressPercent(100.0);
+            ResizeStatus resize = completedResize(targetNodeType, targetNodes,
+                    Boolean.TRUE.equals(classic) ? "ClassicResize" : "ElasticResize");
 
             cluster.setNodeType(targetNodeType);
             cluster.setNumberOfNodes(targetNodes);
@@ -1988,9 +2048,9 @@ public class RedshiftService implements ManagedSecretRotator {
                 throw new AwsException("UnsupportedOperation",
                         "Resize cannot be canceled for cluster " + clusterIdentifier, 400);
             }
-            resize.setStatus("CANCELLED");
+            resize.setStatus("CANCELLING");
             resize.setAllowCancelResize(false);
-            resize.setMessage("Resize cancelled.");
+            resize.setMessage("Resize cancelling.");
             cluster.setClusterStatus("available");
             clusters.put(clusterIdentifier, cluster);
             clusters.flush();
@@ -2301,6 +2361,7 @@ public class RedshiftService implements ManagedSecretRotator {
         snapshot.setSnapshotIdentifier(snapshotIdentifier);
         snapshot.setClusterIdentifier(clusterIdentifier);
         snapshot.setStatus("available");
+        snapshot.setNumberOfNodes(cluster.getNumberOfNodes());
         snapshot.setMasterUsername(cluster.getMasterUsername());
         snapshot.setMasterPassword(cluster.getMasterPassword());
         snapshot.setSnapshotArn(scheduledTime == null ? snapshotArn(clusterIdentifier, snapshotIdentifier)
@@ -2947,29 +3008,45 @@ public class RedshiftService implements ManagedSecretRotator {
     public Cluster restoreFromClusterSnapshot(String clusterIdentifier, String snapshotIdentifier,
                                               String snapshotClusterIdentifier, String nodeType,
                                               String ownerAccount) {
+        return restoreFromClusterSnapshot(clusterIdentifier, snapshotIdentifier, snapshotClusterIdentifier, nodeType,
+                ownerAccount, null);
+    }
+
+    public Cluster restoreFromClusterSnapshot(String clusterIdentifier, String snapshotIdentifier,
+                                              String snapshotClusterIdentifier, String nodeType,
+                                              String ownerAccount, Integer numberOfNodes) {
         if (ownerAccount != null && !ownerAccount.isBlank() && !ownerAccount.matches("[0-9]{12}")) {
             throw new AwsException("InvalidParameterValue", "OwnerAccount must be a 12 digit account id", 400);
         }
+        validateClusterTopology(null, numberOfNodes, "InvalidParameterValue");
         String snapshotOwner = isOtherAccount(ownerAccount) ? ownerAccount : clusters.accountId();
         return withResourceLock("cluster", clusterIdentifier, () -> {
             ensureNoManagedRotation(clusters.accountId(), clusterIdentifier);
             return withResourceLock(snapshotOwner, "snapshot", snapshotIdentifier, () -> mutate(
                     () -> restoreSnapshot(clusterIdentifier, snapshotIdentifier, snapshotClusterIdentifier, nodeType,
-                            snapshotOwner)));
+                            snapshotOwner, numberOfNodes)));
         });
     }
 
     public Cluster restoreFromClusterSnapshot(String clusterIdentifier, String snapshotIdentifier, String nodeType,
                                              String clusterSubnetGroupName, boolean manageMasterPassword,
                                              String kmsKeyId, String region) {
+        return restoreFromClusterSnapshot(clusterIdentifier, snapshotIdentifier, nodeType,
+                clusterSubnetGroupName, manageMasterPassword, kmsKeyId, region, null);
+    }
+
+    public Cluster restoreFromClusterSnapshot(String clusterIdentifier, String snapshotIdentifier, String nodeType,
+                                             String clusterSubnetGroupName, boolean manageMasterPassword,
+                                             String kmsKeyId, String region, Integer numberOfNodes) {
         if (manageMasterPassword) {
             requireSecretsManager();
         }
+        validateClusterTopology(null, numberOfNodes, "InvalidParameterValue");
         return withResourceLock("cluster", clusterIdentifier, () -> withResourceLock("snapshot", snapshotIdentifier,
                 () -> {
                     ensureNoManagedRotation(clusters.accountId(), clusterIdentifier);
                     Cluster cluster = restoreSnapshot(clusterIdentifier, snapshotIdentifier, null, nodeType,
-                            clusters.accountId());
+                            clusters.accountId(), numberOfNodes);
                     try {
                         // Under the lock the subnet group's delete takes, so the group is either refused here or
                         // seen by the delete's in-use check once the cluster is stored with it.
@@ -3022,7 +3099,8 @@ public class RedshiftService implements ManagedSecretRotator {
     }
 
     private Cluster restoreSnapshot(String clusterIdentifier, String snapshotIdentifier,
-                                    String snapshotClusterIdentifier, String nodeType, String snapshotOwner) {
+                                    String snapshotClusterIdentifier, String nodeType, String snapshotOwner,
+                                    Integer numberOfNodes) {
         if (clusters.get(clusterIdentifier).isPresent()) {
             throw new AwsException("ClusterAlreadyExists", "Cluster " + clusterIdentifier + " already exists", 400);
         }
@@ -3066,6 +3144,7 @@ public class RedshiftService implements ManagedSecretRotator {
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier(clusterIdentifier);
         cluster.setNodeType(effectiveNodeType);
+        cluster.setNumberOfNodes(numberOfNodes != null ? numberOfNodes : snapshot.getNumberOfNodes());
         cluster.setAutomatedSnapshotAnchor(Instant.now());
         cluster.setSnapshotGeneration(UUID.randomUUID().toString());
         cluster.setSnapshotRegion(regionResolver.getRegion());

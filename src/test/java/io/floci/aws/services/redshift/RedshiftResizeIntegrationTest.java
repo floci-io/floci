@@ -112,8 +112,25 @@ class RedshiftResizeIntegrationTest {
                                 .nodeType("dc2.8xlarge"))).statusCode());
 
                 client.resumeCluster(request -> request.clusterIdentifier(identifier));
+                Cluster modified = client.modifyCluster(request -> request
+                        .clusterIdentifier(identifier)
+                        .clusterType("multi-node")
+                        .numberOfNodes(3)).cluster();
+                assertEquals(3, modified.numberOfNodes());
+                DescribeResizeResponse modifiedStatus = client.describeResize(
+                        request -> request.clusterIdentifier(identifier));
+                assertEquals("SUCCEEDED", modifiedStatus.status());
+                assertEquals("ClassicResize", modifiedStatus.resizeType());
+                assertEquals(3, modifiedStatus.targetNumberOfNodes());
+                assertEquals("multi-node", modifiedStatus.targetClusterType());
+
                 assertEquals(400, assertThrows(UnsupportedOptionException.class,
                         () -> client.resizeCluster(request -> request
+                                .clusterIdentifier(identifier)
+                                .clusterType("single-node")
+                                .numberOfNodes(2))).statusCode());
+                assertEquals(400, assertThrows(RedshiftException.class,
+                        () -> client.modifyCluster(request -> request
                                 .clusterIdentifier(identifier)
                                 .clusterType("single-node")
                                 .numberOfNodes(2))).statusCode());
@@ -154,19 +171,13 @@ class RedshiftResizeIntegrationTest {
                             .masterUsername("admin")
                             .masterUserPassword("Secret123"))).statusCode());
 
-            String defaultMultiId = identifier + "-multi";
-            Cluster defaultMulti = client.createCluster(request -> request
-                    .clusterIdentifier(defaultMultiId)
-                    .clusterType("multi-node")
-                    .nodeType("dc2.large")
-                    .masterUsername("admin")
-                    .masterUserPassword("Secret123")).cluster();
-            try {
-                assertEquals(2, defaultMulti.numberOfNodes());
-            } finally {
-                client.deleteCluster(request -> request.clusterIdentifier(defaultMultiId)
-                        .skipFinalClusterSnapshot(true));
-            }
+            assertEquals(400, assertThrows(RedshiftException.class,
+                    () -> client.createCluster(request -> request
+                            .clusterIdentifier(identifier + "-multi")
+                            .clusterType("multi-node")
+                            .nodeType("dc2.large")
+                            .masterUsername("admin")
+                            .masterUserPassword("Secret123"))).statusCode());
         }
     }
 
