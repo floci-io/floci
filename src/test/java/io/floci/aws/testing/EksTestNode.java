@@ -4,9 +4,11 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.services.eks.EksClusterManager;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.core.docker.ContainerExec;
+import org.jboss.logging.Logger;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.function.BiConsumer;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -18,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  */
 public final class EksTestNode {
 
+    private static final Logger LOG = Logger.getLogger(EksTestNode.class);
     private static final Duration POLL_INTERVAL = Duration.ofSeconds(2);
 
     private final DockerClient dockerClient;
@@ -60,6 +63,28 @@ public final class EksTestNode {
     /** The node of {@code cluster}, which was started some other way, such as through the EKS API. */
     public static EksTestNode of(DockerClient dockerClient, EksClusterManager eksClusterManager, Cluster cluster) {
         return new EksTestNode(dockerClient, eksClusterManager, cluster);
+    }
+
+    /**
+     * Deletes {@code cluster}, stored with EksService, through {@code deleteCluster}, which takes its account and name,
+     * then stops its node, which may never have started. A step that fails is logged and doesn't keep the other from
+     * running. {@code cluster} is null when the test made none.
+     */
+    public static void delete(BiConsumer<String, String> deleteCluster, EksClusterManager eksClusterManager,
+                              Cluster cluster) {
+        if (cluster == null) {
+            return;
+        }
+        try {
+            deleteCluster.accept(cluster.getAccountId(), cluster.getName());
+        } catch (Exception e) {
+            LOG.warnv("Failed to delete the test cluster: {0}", e.getMessage());
+        }
+        try {
+            eksClusterManager.stopCluster(cluster);
+        } catch (Exception e) {
+            LOG.warnv("Failed to stop test cluster: {0}", e.getMessage());
+        }
     }
 
     /** The node's container, as the cluster names it now. */
