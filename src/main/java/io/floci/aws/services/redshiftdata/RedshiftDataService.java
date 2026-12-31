@@ -1296,9 +1296,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         String cluster = clusterIdentifierOrNull(request);
         String workgroup = workgroupNameOrNull(request);
         String database = textOrNull(request, "Database");
-        if (cluster != null && workgroup != null) {
-            throw new AwsException("ValidationException", "ClusterIdentifier and WorkgroupName cannot both be specified.", 400);
-        }
+        RedshiftDataResourceResolver.refuseClusterWithWorkgroup(cluster != null, workgroup != null);
         // AWS treats 0 or absent as the default and rejects anything above the documented
         // maximum of 100. Clamping 0 up also stops a follower looping on a static NextToken.
         int maxResults = JsonNodes.asInt(request.path("MaxResults"), 100);
