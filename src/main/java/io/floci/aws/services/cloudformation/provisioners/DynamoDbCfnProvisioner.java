@@ -436,6 +436,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 table = dynamoDb.tables().disableStream(scope, tableName);
             }
 
+            if (!plainTable && !REGIONAL.equals(tableType)) {
+                table = leaveStrongGroup(scope, tableName, table, desiredReplicas);
+            }
+
             // TimeToLiveSpecification is reconciled like the stream: declaring it enabled turns TTL on
             // for the attribute, and Enabled false or a block removed on an update turns it off.
             if (ttlManaged && currentTtl != null) {
@@ -801,14 +805,17 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static ReplicaGroup declaredReplicaGroup(JsonNode props, ProvisionContext ctx) {
+        if (props != null) {
+            requireScalar(props, CONSISTENCY, "String", ctx);
+        }
         String consistency = ctx.resolveOptionalWritten(props, CONSISTENCY);
         if (consistency != null && !CONSISTENCY_MODES.contains(consistency)) {
             throw CfnPropertyTypes.modelValidation("#/" + CONSISTENCY + ": " + consistency
                     + " is not a valid enum value)");
         }
         boolean strong = STRONG.equals(consistency);
-        String witnessRegion = declaredWitness(props, ctx);
-        if (witnessRegion != null && !strong) {
+        JsonNode witness = declaredWitness(props, ctx);
+        if (witness != null && !strong) {
             throw new AwsException("InvalidRequest",
                     "Witnesses are not supported for global tables with MultiRegionConsistency set to EVENTUAL", 400);
         }
@@ -817,10 +824,15 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("InvalidRequest", "You cannot specify the MultiRegionConsistency property for a "
                     + "GlobalTable resource with only one region", 400);
         }
+        String witnessRegion = witness != null ? ctx.resolveOptionalWritten(witness, "Region") : null;
+        if (witness != null && witnessRegion == null) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notNull("globalTableWitnessUpdates.1.member.create.regionName"));
+        }
         return new ReplicaGroup(regions, strong, witnessRegion);
     }
 
-    private static String declaredWitness(JsonNode props, ProvisionContext ctx) {
+    private static JsonNode declaredWitness(JsonNode props, ProvisionContext ctx) {
         JsonNode witnesses = props != null ? ctx.engine().resolvePropertyShape(props.get(WITNESSES)) : null;
         if (witnesses == null || witnesses.isNull()) {
             return null;
@@ -830,7 +842,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             throw CfnPropertyTypes.modelValidation("#/" + WITNESSES + ": expected "
                     + (witnesses.isEmpty() ? "minimum" : "maximum") + " item count: 1, found: " + witnesses.size() + ")");
         }
-        return ctx.resolveOptionalWritten(ctx.engine().resolvePropertyShape(witnesses.get(0)), "Region");
+        JsonNode witness = ctx.engine().resolvePropertyShape(witnesses.get(0));
+        CfnPropertyTypes.requireType("0", witness, JsonNodeType.OBJECT);
+        requireScalar(witness, "Region", "String", ctx);
+        return witness;
     }
 
     private static String declaredTableType(JsonNode props, ReplicaGroup desiredReplicas, ProvisionContext ctx) {
@@ -1164,6 +1179,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         Scope scope = new Scope(JsonNodes.asText(snapshot.path("accountId")), JsonNodes.asText(snapshot.path("region")));
         String tableName = JsonNodes.asText(snapshot.path("tableName"));
         TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
+        ReplicaGroup priorReplicas = snapshot.has("replicaRegions") ? snapshotReplicaGroup(snapshot) : null;
+        if (priorReplicas != null) {
+            table = leaveStrongGroup(scope, tableName, table, priorReplicas);
+        }
         ReplicaGroup currentReplicas = ReplicaGroup.of(table);
 
         Map<String, String> tags = new LinkedHashMap<>();
@@ -1235,14 +1254,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("InvalidRequest", "Table " + tableName + " was disassociated from its global table "
                     + "and cannot be restored as a replica", 400);
         }
-        if (snapshot.has("replicaRegions")) {
-            List<String> priorReplicas = new ArrayList<>();
-            for (JsonNode replicaRegion : snapshot.path("replicaRegions")) {
-                priorReplicas.add(JsonNodes.asText(replicaRegion));
-            }
-            reconcileReplicaGroup(scope, tableName, currentReplicas, new ReplicaGroup(priorReplicas,
-                    JsonNodes.asBoolean(snapshot.path("stronglyConsistent"), false),
-                    snapshot.path("witnessRegion").stringValue(null)));
+        if (priorReplicas != null) {
+            reconcileReplicaGroup(scope, tableName, currentReplicas, priorReplicas);
         }
         if (snapshot.has(DISASSOCIATION_PROTECTION)) {
             boolean priorProtection = JsonNodes.asBoolean(snapshot.path(DISASSOCIATION_PROTECTION), true);
@@ -1330,12 +1343,30 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         return declared;
     }
 
-    /** A strongly consistent group is added or removed as a whole, and a global table keeps its consistency mode. */
+    private static ReplicaGroup snapshotReplicaGroup(JsonNode snapshot) {
+        List<String> regions = new ArrayList<>();
+        for (JsonNode replicaRegion : snapshot.path("replicaRegions")) {
+            regions.add(JsonNodes.asText(replicaRegion));
+        }
+        return new ReplicaGroup(regions, JsonNodes.asBoolean(snapshot.path("stronglyConsistent"), false),
+                snapshot.path("witnessRegion").stringValue(null));
+    }
+
+    /** Runs before TTL is turned on, which a strongly consistent table refuses. */
+    private TableDefinition leaveStrongGroup(Scope scope, String tableName, TableDefinition table,
+                                             ReplicaGroup desired) {
+        return table.isStronglyConsistent() && desired.regions().isEmpty()
+                ? dynamoDb.tables().removeStrongReplicas(scope, tableName)
+                : table;
+    }
+
+    /**
+     * A strongly consistent group is added as a whole, and a global table keeps its consistency mode.
+     * {@link #leaveStrongGroup} removes one.
+     */
     private void reconcileReplicaGroup(Scope scope, String tableName, ReplicaGroup existing, ReplicaGroup desired) {
         if (!existing.strong() && !desired.strong()) {
             reconcileReplicaRegions(scope, tableName, existing.regions(), desired.regions());
-        } else if (desired.regions().isEmpty()) {
-            dynamoDb.tables().removeStrongReplicas(scope, tableName);
         } else if (!existing.regions().isEmpty() && existing.strong() != desired.strong()) {
             throw new AwsException("InvalidRequest",
                     "MultiRegionConsistency of a global table cannot be changed after its creation", 400);
