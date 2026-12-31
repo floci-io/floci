@@ -620,6 +620,16 @@ class CloudFormationTemplateEngineTest {
         assertEquals(expected, blocks.get(index).asString());
     }
 
+    /** Floci does not refuse a block too small for the count, in either family: the results run past its end. */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            '["10.0.0.0/24", 2, 8]', '["10.0.0.0/24", "10.0.1.0/24"]'
+            '["2001:db8:1234:1a00::/64", 2, 64]', '["2001:db8:1234:1a00:0:0:0:0/64", "2001:db8:1234:1a01:0:0:0:0/64"]'
+            """)
+    void cidrOfABlockTooSmallForTheCountRunsPastItsEnd(String arguments, String expected) {
+        assertEquals(json(expected), engine().resolveNode(json("{\"Fn::Cidr\": " + arguments + "}")));
+    }
+
     @Test
     void selectFromCidrSplitsTheIpv6BlockOfAVpc() {
         CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
