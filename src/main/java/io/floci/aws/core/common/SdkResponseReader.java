@@ -11,12 +11,15 @@ import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 /**
  * Reads a service's answer to an SDK action as AWS gives it to a Step Functions task: the members the model has, under
  * the names of the AWS SDK for Java and in the order of those names, a timestamp as ISO-8601 text and a blob as its text.
- * A member the SDK streams comes after the others.
+ * A member the SDK streams comes after the others, and an id it shortens has no path: {@code /hostedzone/Z1} is
+ * {@code Z1}.
  */
 final class SdkResponseReader {
 
@@ -24,17 +27,20 @@ final class SdkResponseReader {
 
     private final JsonNode shapes;
     private final boolean wireNamed;
+    private final Set<String> shortIds;
 
-    private SdkResponseReader(JsonNode model) {
+    private SdkResponseReader(JsonNode model, String action) {
         this.shapes = model.path("shapes");
         this.wireNamed = "rest-json".equals(model.path("metadata").path("protocol").stringValue(null));
+        this.shortIds = model.path("operations").path(action).path("shortIds").valueStream()
+                .map(JsonNode::stringValue).collect(Collectors.toSet());
     }
 
     static JsonNode read(JsonNode model, String action, JsonNode answer) {
         String output = SdkModels.outputName(model, action);
         return output == null || !answer.isObject()
                 ? NODES.objectNode()
-                : new SdkResponseReader(model).value(output, answer);
+                : new SdkResponseReader(model, action).value(output, answer);
     }
 
     private JsonNode value(String shapeName, JsonNode value) {
@@ -44,7 +50,7 @@ final class SdkResponseReader {
         JsonNode shape = shapes.path(shapeName);
         return switch (shape.path("type").stringValue(shapeName)) {
             case "structure" -> value.isObject() && !shape.path("document").asBoolean(false)
-                    ? structure(shape, value) : value;
+                    ? structure(shapeName, shape, value) : value;
             case "list" -> list(shape, value);
             case "map" -> map(shape, value);
             case "timestamp" -> timestamp(value);
@@ -56,7 +62,7 @@ final class SdkResponseReader {
         };
     }
 
-    private JsonNode structure(JsonNode shape, JsonNode value) {
+    private JsonNode structure(String shapeName, JsonNode shape, JsonNode value) {
         Map<String, JsonNode> members = new TreeMap<>();
         Map<String, JsonNode> streamed = new TreeMap<>();
         for (Map.Entry<String, JsonNode> member : shape.path("members").properties()) {
@@ -69,6 +75,8 @@ final class SdkResponseReader {
             String name = reference.path("sdkName").stringValue(member.getKey());
             if (reference.has("streaming")) {
                 streamed.put(name, streamedText(name, given));
+            } else if (shortIds.contains(shapeName + "." + member.getKey())) {
+                members.put(name, NODES.stringNode(shortId(given.stringValue())));
             } else {
                 members.put(name, value(reference.path("shape").stringValue(), given));
             }
@@ -77,6 +85,11 @@ final class SdkResponseReader {
         members.forEach(read::set);
         streamed.forEach(read::set);
         return read;
+    }
+
+    private static String shortId(String id) {
+        int slash = id.lastIndexOf('/');
+        return 0 < slash ? id.substring(slash + 1) : id;
     }
 
     private static JsonNode streamedText(String member, JsonNode value) {

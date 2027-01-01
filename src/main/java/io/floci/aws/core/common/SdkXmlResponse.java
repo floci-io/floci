@@ -6,10 +6,11 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 /**
- * Rewrites the XML answer of an AWS Query or EC2 service as a JSON protocol would write it, which is what
+ * Rewrites the XML answer of an AWS Query, EC2 or REST XML service as a JSON protocol would write it, which is what
  * {@link SdkResponseReader} reads: the members under the names of the model, numbers and booleans as such.
  */
 final class SdkXmlResponse {
@@ -30,10 +31,7 @@ final class SdkXmlResponse {
         if (output == null) {
             return NODES.objectNode();
         }
-        XmlElement answer = XmlParser.parseDocumentElementTree(xml);
-        if (answer == null) {
-            throw SdkActionCaller.unreadable(action, "it is not well-formed XML");
-        }
+        XmlElement answer = parse(action, xml);
         boolean ec2 = "ec2".equals(model.path("metadata").path("protocol").stringValue(null));
         XmlElement result = ec2 ? answer : answer.child(SdkModels.operationName(action) + "Result");
         try {
@@ -42,6 +40,36 @@ final class SdkXmlResponse {
         } catch (NumberFormatException e) {
             throw SdkActionCaller.unreadable(action, e.getMessage());
         }
+    }
+
+    /**
+     * Reads the body of a REST XML service, whose document element is {@code shape}.
+     *
+     * @throws AwsException when it does not read as the shape
+     */
+    static JsonNode body(JsonNode model, String action, String shape, byte[] body) {
+        XmlElement root = parse(action, new String(body, StandardCharsets.UTF_8));
+        SdkXmlResponse reader = new SdkXmlResponse(model.path("shapes"), false);
+        try {
+            // S3 answers GetBucketLocation with the member itself as the document element.
+            for (Map.Entry<String, JsonNode> member : reader.shapes.path(shape).path("members").properties()) {
+                if (root.children().isEmpty() && root.name().equals(reader.wireName(member.getKey(), member.getValue()))) {
+                    return NODES.objectNode().set(member.getKey(),
+                            reader.value(member.getValue().path("shape").stringValue(), root));
+                }
+            }
+            return reader.value(shape, root);
+        } catch (NumberFormatException e) {
+            throw SdkActionCaller.unreadable(action, e.getMessage());
+        }
+    }
+
+    private static XmlElement parse(String action, String xml) {
+        XmlElement root = XmlParser.parseDocumentElementTree(xml);
+        if (root == null) {
+            throw SdkActionCaller.unreadable(action, "it is not well-formed XML");
+        }
+        return root;
     }
 
     private JsonNode value(String shapeName, XmlElement element) {
@@ -58,9 +86,18 @@ final class SdkXmlResponse {
     private JsonNode structure(JsonNode shape, XmlElement element) {
         ObjectNode members = NODES.objectNode();
         for (Map.Entry<String, JsonNode> member : shape.path("members").properties()) {
-            XmlElement given = element.child(wireName(member.getKey(), member.getValue()));
-            if (given != null) {
-                members.set(member.getKey(), value(member.getValue().path("shape").stringValue(), given));
+            JsonNode reference = member.getValue();
+            String name = wireName(member.getKey(), reference);
+            String shapeName = reference.path("shape").stringValue();
+            XmlElement given = element.child(name);
+            if (reference.has("xmlAttribute")) {
+                String attribute = element.attributes().get(name.substring(name.indexOf(':') + 1));
+                if (attribute != null) {
+                    members.set(member.getKey(), scalar(shapeName, attribute));
+                }
+            } else if (given != null) {
+                members.set(member.getKey(), reference.has("flattened")
+                        ? items(shapes.path(shapeName), name, element) : value(shapeName, given));
             }
         }
         return members;
@@ -73,7 +110,10 @@ final class SdkXmlResponse {
     }
 
     private JsonNode list(JsonNode shape, XmlElement element) {
-        String itemName = shape.path("memberName").stringValue(ec2 ? "item" : "member");
+        return items(shape, shape.path("memberName").stringValue(ec2 ? "item" : "member"), element);
+    }
+
+    private JsonNode items(JsonNode shape, String itemName, XmlElement element) {
         String member = shape.path("member").stringValue();
         ArrayNode items = NODES.arrayNode();
         for (XmlElement child : element.children()) {
