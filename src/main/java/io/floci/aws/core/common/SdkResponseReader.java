@@ -45,7 +45,8 @@ final class SdkResponseReader {
             case "map" -> map(shape, value);
             case "timestamp" -> timestamp(value);
             case "blob" -> value.isString() ? text(value.stringValue()) : value;
-            case "double", "float" -> value.isNumber() ? NODES.numberNode(value.doubleValue()) : value;
+            case "double" -> value.isNumber() ? NODES.numberNode(value.doubleValue()) : value;
+            case "float" -> value.isNumber() ? singlePrecision(value.doubleValue()) : value;
             default -> value;
         };
     }
@@ -87,6 +88,11 @@ final class SdkResponseReader {
         } catch (DateTimeParseException notIso) {
             return value;
         }
+    }
+
+    /** A double with the digits of the float, so that later arithmetic starts from the number AWS writes. */
+    private static JsonNode singlePrecision(double value) {
+        return NODES.numberNode(Double.parseDouble(Float.toString((float) value)));
     }
 
     private static JsonNode text(String base64) {

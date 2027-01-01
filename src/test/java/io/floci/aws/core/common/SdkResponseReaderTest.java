@@ -39,6 +39,13 @@ class SdkResponseReaderTest {
                 read("kms", "describeKey", "{\"KeyMetadata\":{\"CreationDate\":" + wire + "}}"));
     }
 
+    @ParameterizedTest
+    @CsvSource({"0.5343855023384094, 0.5343855", "0.0005427136202342808, 5.427136E-4", "1, 1.0"})
+    void aFloat_hasTheDigitsOfSinglePrecision(String wire, String expected) {
+        assertEquals("{\"SentimentScore\":{\"Mixed\":" + expected + "}}",
+                read("comprehend", "detectSentiment", "{\"SentimentScore\":{\"Mixed\":" + wire + "}}"));
+    }
+
     @Test
     void aBlob_isItsText() {
         assertEquals("{\"Plaintext\":\"hi\uFFFD\"}", read("kms", "generateRandom", "{\"Plaintext\":\"aGn/\"}"));
