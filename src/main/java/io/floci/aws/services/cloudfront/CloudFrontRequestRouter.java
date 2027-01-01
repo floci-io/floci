@@ -345,29 +345,6 @@ public final class CloudFrontRequestRouter {
         return host.indexOf('.') < 0 ? host : null;
     }
 
-    /**
-     * Resolves the {@code .} and {@code ..} segments of a path, never climbing above its root. Unlike
-     * {@link #normalizePath}, it keeps repeated slashes, which are part of an S3 object key.
-     */
-    static String resolveDotSegments(String rawPath) {
-        String[] segments = (rawPath.startsWith("/") ? rawPath.substring(1) : rawPath).split("/", -1);
-        Deque<String> out = new ArrayDeque<>();
-        for (int i = 0; i < segments.length; i++) {
-            boolean parent = segments[i].equals("..");
-            if (!parent && !segments[i].equals(".")) {
-                out.addLast(segments[i]);
-                continue;
-            }
-            if (parent && !out.isEmpty()) {
-                out.removeLast();
-            }
-            if (i == segments.length - 1) {
-                out.addLast("");
-            }
-        }
-        return "/" + String.join("/", out);
-    }
-
     private static boolean supportedS3Endpoint(String endpoint) {
         return AWS_S3_ENDPOINT.matcher(endpoint).matches()
                 || LOCAL_S3_ENDPOINT.matcher(endpoint).matches();

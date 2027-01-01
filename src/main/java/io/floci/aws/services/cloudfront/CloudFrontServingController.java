@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestSourceAddress;
+import io.floci.aws.core.common.UriPaths;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
 import io.floci.aws.services.apigateway.ApiGatewayService;
@@ -1290,7 +1291,7 @@ public class CloudFrontServingController {
             return OriginResponse.error(e.getHttpStatus(), e.getMessage());
         }
         // Repeated slashes stay, as they are part of the object's key.
-        String path = confinedOriginPath(origin, rawPath(forwardUri), CloudFrontRequestRouter::resolveDotSegments);
+        String path = confinedOriginPath(origin, rawPath(forwardUri), UriPaths::withoutDotSegments);
         if (S3VirtualHostFilter.isReservedPath(path)) {
             return OriginResponse.error(404, "The specified key does not exist.");
         }

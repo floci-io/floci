@@ -33,17 +33,6 @@ class CloudFrontRequestRouterTest {
         assertEquals("/a/b?x=1&y=2", CloudFrontRequestRouter.normalizePath("/a/b?x=1&y=2"));
     }
 
-    @Test
-    void resolveDotSegmentsKeepsRepeatedSlashes() {
-        assertEquals("/", CloudFrontRequestRouter.resolveDotSegments("/"));
-        assertEquals("//a//b/", CloudFrontRequestRouter.resolveDotSegments("//a//b/"));
-        assertEquals("/a//c", CloudFrontRequestRouter.resolveDotSegments("/a//b/../c"));
-        assertEquals("/a/", CloudFrontRequestRouter.resolveDotSegments("/a/b/.."));
-        assertEquals("/a/", CloudFrontRequestRouter.resolveDotSegments("/a/."));
-        assertEquals("/b", CloudFrontRequestRouter.resolveDotSegments("/../../b"));
-        assertEquals("/", CloudFrontRequestRouter.resolveDotSegments("/.."));
-    }
-
     // ── Path pattern matching: * / ? , case-sensitive, leading slash optional ─────
 
     @Test
