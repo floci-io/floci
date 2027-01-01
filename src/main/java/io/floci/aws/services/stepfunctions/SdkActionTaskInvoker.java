@@ -36,11 +36,15 @@ public class SdkActionTaskInvoker {
                     new SdkActionCaller.Caller(roleArn, UUID.randomUUID().toString().replace("-", "")), timeout);
         } catch (SdkActionCaller.TimedOutException e) {
             throw e;
-        } catch (SdkActionCaller.ServiceException e) {
-            throw new AslExecutor.FailStateException(e.exceptionName(), e.sdkMessage());
         } catch (AwsException e) {
-            throw new AslExecutor.FailStateException("States.TaskFailed", e.getMessage());
+            throw failure(e);
         }
+    }
+
+    static AslExecutor.FailStateException failure(AwsException e) {
+        return e instanceof SdkActionCaller.ServiceException answered
+                ? new AslExecutor.FailStateException(answered.exceptionName(), answered.sdkMessage())
+                : new AslExecutor.FailStateException("States.TaskFailed", e.getMessage());
     }
 
     private static JsonNode request(StatesIntegration integration, JsonNode input) {
