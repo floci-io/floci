@@ -17,13 +17,13 @@ record SdkQueryRequest(Map<String, List<String>> headers, byte[] body, String si
     private static final Set<String> PROTOCOLS = Set.of("query", "ec2");
 
     static boolean writes(JsonNode model, String action) {
-        return PROTOCOLS.contains(model.path("metadata").path("protocol").stringValue(""))
+        return PROTOCOLS.contains(SdkModels.protocol(model))
                 && model.path("operations").has(action);
     }
 
     static SdkQueryRequest of(JsonNode model, String action, JsonNode request) {
         JsonNode metadata = model.path("metadata");
-        Form form = new Form(model.path("shapes"), "ec2".equals(metadata.path("protocol").stringValue()),
+        Form form = new Form(model.path("shapes"), "ec2".equals(SdkModels.protocol(model)),
                 new ArrayList<>());
         form.add("Action", SdkModels.operationName(action));
         form.add("Version", metadata.path("apiVersion").stringValue());

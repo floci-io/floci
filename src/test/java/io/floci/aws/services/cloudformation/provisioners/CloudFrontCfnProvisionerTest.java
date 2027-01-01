@@ -23,16 +23,20 @@ import io.floci.aws.services.cloudfront.model.PublicKey;
 import io.floci.aws.services.cloudfront.model.ResponseHeadersPolicy;
 import io.floci.aws.services.cloudfront.model.TenantCustomizations;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -463,6 +467,52 @@ class CloudFrontCfnProvisionerTest {
         assertEquals("AWS::CloudFront::Distribution cache behavior DefaultTTL must be an integer, but was 'a day'",
                 e.getMessage());
         verify(cloudFront, never()).createDistribution(any(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ErrorCode, missing", "ErrorCachingMinTTL, soon"})
+    void aNonNumericCustomErrorResponseMemberFailsTheStackOnCreateAndUpdate(String member, String value) {
+        for (String priorId : Arrays.asList(null, "E1PRIORDIST")) {
+            ObjectNode errorResponse = mapper.createObjectNode().put("ErrorCode", "404").put(member, value);
+
+            AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource(DISTRIBUTION),
+                    customErrorResponseProps(errorResponse), distributionCtx(priorId)));
+
+            assertEquals("ValidationError", e.getErrorCode());
+            assertEquals("AWS::CloudFront::Distribution custom error response " + member
+                    + " must be an integer, but was '" + value + "'", e.getMessage());
+        }
+        verify(cloudFront, never()).createDistribution(any(), any());
+        verify(cloudFront, never()).updateDistribution(any(), any(), any());
+    }
+
+    @Test
+    void copiesTheCustomErrorResponseNumbersTheTemplateDeclares() throws Exception {
+        ArgumentCaptor<Distribution> sent = ArgumentCaptor.forClass(Distribution.class);
+        when(cloudFront.createDistribution(sent.capture(), any())).thenAnswer(inv -> inv.getArgument(0));
+
+        provisioner.provision(resource(DISTRIBUTION), customErrorResponseProps(json("""
+                {"ErrorCode": 404, "ErrorCachingMinTTL": 3000000000}
+                """)), distributionCtx(null));
+        provisioner.provision(resource(DISTRIBUTION), customErrorResponseProps(json("""
+                {"ErrorCode": "404"}
+                """)), distributionCtx(null));
+
+        assertEquals(List.of(
+                        List.of(Map.of("ErrorCode", "404", "ErrorCachingMinTTL", "3000000000")),
+                        List.of(Map.of("ErrorCode", "404"))),
+                sent.getAllValues().stream().map(d -> d.getConfig().getCustomErrorResponses()).toList());
+    }
+
+    private JsonNode customErrorResponseProps(JsonNode errorResponse) throws Exception {
+        ObjectNode props = (ObjectNode) json("""
+                {"DistributionConfig": {
+                   "Origins": [{"Id": "o1", "DomainName": "origin.example.com"}],
+                   "DefaultCacheBehavior": {"TargetOriginId": "o1", "ViewerProtocolPolicy": "redirect-to-https"}
+                }}
+                """);
+        ((ObjectNode) props.get("DistributionConfig")).putArray("CustomErrorResponses").add(errorResponse);
+        return props;
     }
 
     @Test

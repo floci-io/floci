@@ -186,6 +186,36 @@ class StepFunctionsSdkActionIntegrationTest {
     }
 
     @Test
+    void aRestXmlAnswer_hasTheNamesAndTypesOfTheSdk() throws Exception {
+        String bucket = "sdk-action-" + UUID.randomUUID();
+        output("s3:createBucket", "{'Bucket':'" + bucket + "'}");
+        callAfterwards("s3:deleteBucket", "{'Bucket':'" + bucket + "'}");
+        output("s3:putObject", "{'Bucket':'" + bucket + "','Key':'k','Body':{'a':1}}");
+        callAfterwards("s3:deleteObject", "{'Bucket':'" + bucket + "','Key':'k'}");
+        JsonNode listed = output("s3:listObjectsV2", "{'Bucket':'" + bucket + "'}").path("Contents").path(0);
+        JsonNode object = output("s3:getObject", "{'Bucket':'" + bucket + "','Key':'k'}");
+        Response missing = run("s3:headObject", "{'Bucket':'" + bucket + "','Key':'none'}", "{}");
+
+        assertEquals("k", listed.path("Key").stringValue());
+        assertEquals(7, listed.path("Size").intValue());
+        assertEquals("{\"a\":1}", object.path("Body").stringValue());
+        assertTrue(object.path("LastModified").stringValue("").matches(TIMESTAMP), object.toString());
+        assertEquals("S3.NoSuchKeyException", missing.jsonPath().getString("error"));
+        assertTrue(missing.jsonPath().getString("cause").startsWith("(Service: S3, Status Code: 404, Request ID: "),
+                missing.asString());
+    }
+
+    @Test
+    void anIdOfARoute53Answer_isTakenByTheNextTask() throws Exception {
+        String id = output("route53:createHostedZone", "{'Name':'sdk-action.example.com','CallerReference':'"
+                + UUID.randomUUID() + "'}").path("HostedZone").path("Id").stringValue();
+        callAfterwards("route53:deleteHostedZone", "{'Id':'" + id + "'}");
+
+        assertEquals("sdk-action.example.com.", output("route53:getHostedZone", "{'Id':'" + id + "'}")
+                .path("HostedZone").path("Name").stringValue());
+    }
+
+    @Test
     void aCloudFormationAnswer_hasTheNamesAndTypesOfTheSdk() throws Exception {
         String name = "sdk-action-" + UUID.randomUUID();
         output("cloudformation:createStack", "{'StackName':'" + name + "','Tags':[{'Key':'team','Value':'data'}],"
@@ -201,6 +231,8 @@ class StepFunctionsSdkActionIntegrationTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '\0', value = {
+            "route53:getHostedZone|{'Id':'ZNONE'}|Route53.NoSuchHostedZoneException|Route53|404",
+            "s3:getObject|{'Bucket':'sdk-action-none','Key':'k'}|S3.NoSuchBucketException|S3|404",
             "lambda:invoke|{'FunctionName':'none','InvocationType':'DryRun'}|Lambda.ResourceNotFoundException|Lambda|404",
             "scheduler:getSchedule|{'Name':'none'}|Scheduler.ResourceNotFoundException|Scheduler|404",
             "iam:getRole|{'RoleName':'none'}|Iam.NoSuchEntityException|Iam|404",
@@ -215,7 +247,8 @@ class StepFunctionsSdkActionIntegrationTest {
 
         assertEquals(error, completed.jsonPath().getString("error"), completed.asString());
         assertTrue(completed.jsonPath().getString("cause").matches(".+ \\(Service: " + service + ", Status Code: "
-                + statusCode + ", Request ID: [\\w-]+\\) \\(SDK Attempt Count: 1\\)"), completed.asString());
+                + statusCode + ", Request ID: [\\w-]{8,}(, Extended Request ID: \\S+)?\\) \\(SDK Attempt Count: 1\\)"),
+                completed.asString());
     }
 
     @Test

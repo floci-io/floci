@@ -7,6 +7,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -32,6 +33,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * combines {@code s3_with_dependsOn}, {@code s3_filter} and {@code s3_existing_lambda_notification_configuration}, and
  * is {@code s3_with_condition}, {@code error_s3_*} and {@code error_function_invalid_s3_event}; several events in one
  * list and a missing property follow the translator's {@code S3} class.
+ *
+ * <p>{@code AlexaSkill}, {@code IoTRule} and {@code Cognito} events are {@code alexa_skill},
+ * {@code alexa_skill_with_skill_id}, {@code iot_rule}, {@code cognito_userpool_with_event} and the
+ * {@code error_cognito_*} errors; what these do not record follows the translator's classes of those names.
  */
 class SamEventPermissionTransformTest {
 
@@ -417,6 +422,147 @@ class SamEventPermissionTransformTest {
         assertEquals(message, assertThrows(AwsException.class, () -> expandScheduleV2(eventProperties)).getMessage());
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "{\"Type\":\"AlexaSkill\"} | {}",
+        "{\"Type\":\"AlexaSkill\",\"Properties\":{\"SkillId\":\"amzn1.ask.skill.1\"}}"
+                + " | {\"EventSourceToken\":\"amzn1.ask.skill.1\"}",
+        "{\"Type\":\"AlexaSkill\",\"Properties\":{\"SkillId\":{\"Ref\":\"Skill\"}}}"
+                + " | {\"EventSourceToken\":{\"Ref\":\"Skill\"}}",
+    })
+    void anAlexaSkillEventLetsTheSkillInvokeTheFunction(String event, String token) {
+        ObjectNode permission = (ObjectNode) mapper.readTree("""
+                {"Action":"lambda:InvokeFunction","Principal":"alexa-appkit.amazon.com","FunctionName":{"Ref":"Fn"}}
+                """);
+        permission.setAll((ObjectNode) mapper.readTree(token));
+
+        assertEquals(permission,
+                expand(",\"Events\":{\"Ask\":" + event + "}", "").at("/FnAskPermission/Properties"));
+    }
+
+    @Test
+    void anIotRuleEventMakesATopicRuleThatMayInvokeTheFunction() {
+        JsonNode resources = expand(",\"Events\":{\"Telemetry\":{\"Type\":\"IoTRule\",\"Properties\":{"
+                + "\"Sql\":\"SELECT * FROM 'topic/test'\",\"AwsIotSqlVersion\":\"beta\"}}}", "");
+
+        assertEquals(mapper.readTree("""
+                {"Type":"AWS::IoT::TopicRule","Properties":{"TopicRulePayload":{"Sql":"SELECT * FROM 'topic/test'",
+                  "RuleDisabled":false,"Actions":[{"Lambda":{"FunctionArn":{"Fn::GetAtt":["Fn","Arn"]}}}],
+                  "AwsIotSqlVersion":"beta"}}}
+                """), resources.path("FnTelemetry"));
+        assertEquals(mapper.readTree("""
+                {"Type":"AWS::Lambda::Permission","Properties":{"Action":"lambda:InvokeFunction",
+                  "Principal":"iot.amazonaws.com","SourceAccount":{"Fn::Sub":"${AWS::AccountId}"},
+                  "SourceArn":{"Fn::Sub":["arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${RuleName}",
+                    {"RuleName":{"Ref":"FnTelemetry"}}]},"FunctionName":{"Ref":"Fn"}}}
+                """), resources.path("FnTelemetryPermission"));
+    }
+
+    private static final String POOL = ",\"Pool\":{\"Type\":\"AWS::Cognito::UserPool\"}";
+
+    private static String cognitoEvent(String name, String pool, String trigger) {
+        return "\"" + name + "\":{\"Type\":\"Cognito\",\"Properties\":{\"UserPool\":{\"Ref\":" + pool + "},\"Trigger\":"
+                + trigger + "}}";
+    }
+
+    @Test
+    void cognitoEventsAreTriggersOfTheirUserPoolThatMayInvokeTheFunction() {
+        JsonNode resources = expand(",\"Events\":{" + cognitoEvent("One", "\"Pool\"", "\"PreSignUp\"") + ","
+                + cognitoEvent("Two", "\"Pool\"", "[\"DefineAuthChallenge\",\"VerifyAuthChallengeResponse\"]") + "}",
+                ",\"Pool\":{\"Type\":\"AWS::Cognito::UserPool\",\"Properties\":{\"UserPoolName\":\"members\","
+                        + "\"LambdaConfig\":{\"PostConfirmation\":\"given\"}}}");
+
+        assertEquals(mapper.readTree("""
+                {"UserPoolName":"members","LambdaConfig":{"PostConfirmation":"given",
+                  "PreSignUp":{"Fn::GetAtt":["Fn","Arn"]},"DefineAuthChallenge":{"Fn::GetAtt":["Fn","Arn"]},
+                  "VerifyAuthChallengeResponse":{"Fn::GetAtt":["Fn","Arn"]}}}
+                """), resources.at("/Pool/Properties"));
+        assertEquals(mapper.readTree("""
+                {"Type":"AWS::Lambda::Permission","Properties":{"Action":"lambda:InvokeFunction",
+                  "Principal":"cognito-idp.amazonaws.com","SourceArn":{"Fn::GetAtt":["Pool","Arn"]},
+                  "FunctionName":{"Ref":"Fn"}}}
+                """), resources.path("FnCognitoPermission"));
+    }
+
+    @Test
+    void cognitoEventsOfTwoUserPoolsKeepThePermissionOfTheLastByName() {
+        JsonNode resources = expand(",\"Events\":{" + cognitoEvent("Zeta", "\"Pool\"", "\"PreSignUp\"") + ","
+                + cognitoEvent("Alpha", "\"Other\"", "\"PreSignUp\"") + "}",
+                POOL + ",\"Other\":{\"Type\":\"AWS::Cognito::UserPool\"}");
+
+        JsonNode function = mapper.readTree("{\"Fn::GetAtt\":[\"Fn\",\"Arn\"]}");
+        assertEquals(function, resources.at("/Pool/Properties/LambdaConfig/PreSignUp"));
+        assertEquals(function, resources.at("/Other/Properties/LambdaConfig/PreSignUp"));
+        assertEquals(mapper.readTree("{\"Fn::GetAtt\":[\"Pool\",\"Arn\"]}"),
+                resources.at("/FnCognitoPermission/Properties/SourceArn"));
+    }
+
+    @Test
+    void iotRuleAndCognitoEventsOfAFunctionWithAnAliasReachTheAlias() {
+        JsonNode resources = expand(",\"AutoPublishAlias\":\"live\",\"Events\":{"
+                + cognitoEvent("One", "\"Pool\"", "\"PreSignUp\"")
+                + ",\"Telemetry\":{\"Type\":\"IoTRule\",\"Properties\":{\"Sql\":\"SELECT 1\"}}}", POOL);
+
+        JsonNode alias = mapper.readTree("{\"Ref\":\"FnAliasLive\"}");
+        assertEquals(alias, resources.at("/Pool/Properties/LambdaConfig/PreSignUp"));
+        assertEquals(alias, resources.at("/FnCognitoPermission/Properties/FunctionName"));
+        assertEquals(alias,
+                resources.at("/FnTelemetry/Properties/TopicRulePayload/Actions/0/Lambda/FunctionArn"));
+        assertEquals(alias, resources.at("/FnTelemetryPermission/Properties/FunctionName"));
+    }
+
+    @Test
+    void aCognitoEventDoesNotReplaceAPermissionOfTheTemplate() {
+        assertEquals("Transforming resource with id [Fn] attempts to create a new resource with id "
+                + "[FnCognitoPermission] and type \"AWS::Lambda::Permission\". A resource with that id already exists "
+                + "within this template. Please use a different id for that resource.",
+                assertThrows(AwsException.class, () -> expand(",\"Events\":{"
+                        + cognitoEvent("One", "\"Pool\"", "\"PreSignUp\"") + "}",
+                        POOL + ",\"FnCognitoPermission\":{\"Type\":\"AWS::Lambda::Permission\"}")).getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "\"Pool\" | [\"PreSignUp\",\"PreSignUp\"] | Resource with id [Fn] is invalid. Event with id [One] is invalid."
+                + " Cognito trigger \"['PreSignUp', 'PreSignUp']\" defined multiple times.",
+        "\"Given\" | \"PreSignUp\" | Resource with id [Fn] is invalid. Event with id [One] is invalid."
+                + " Cognito trigger \"PreSignUp\" defined multiple times.",
+        "\"Pool\" | {\"Fn::Join\":[\"\",[\"Pre\",\"SignUp\"]]} | Resource with id [FnOne] is invalid."
+                + " Type of property 'Trigger' is invalid.",
+        "\"Pool\" | null | Resource with id [FnOne] is invalid. Missing required property 'Trigger'.",
+        "[\"NotAString\"] | \"PreSignUp\" | Resource with id [Fn] is invalid. Event with id [FnOne] is invalid."
+                + " Ref in Userpool is not a string.",
+        "\"Absent\" | \"PreSignUp\" | Resource with id [Fn] is invalid. Event with id [One] is invalid."
+                + " Cognito events must reference a Cognito UserPool in the same template.",
+        "\"Broken\" | \"PreSignUp\" | Resource with id [Broken] is invalid. Property 'LambdaConfig' should be a map.",
+        "\"Topic\" | \"PreSignUp\" | Resource with id [Topic] is invalid. Resource has incorrect Type; expected"
+                + " 'AWS::Cognito::UserPool', got 'AWS::SNS::Topic'",
+    })
+    void aCognitoEventIsRefusedAsSamRefusesIt(String pool, String trigger, String message) {
+        String others = POOL + ",\"Topic\":{\"Type\":\"AWS::SNS::Topic\"}"
+                + ",\"Given\":{\"Type\":\"AWS::Cognito::UserPool\",\"Properties\":{\"LambdaConfig\":{"
+                + "\"PreSignUp\":\"a\"}}}"
+                + ",\"Broken\":{\"Type\":\"AWS::Cognito::UserPool\",\"Properties\":{\"LambdaConfig\":[]}}";
+
+        assertEquals(message, assertThrows(AwsException.class,
+                () -> expand(",\"Events\":{" + cognitoEvent("One", pool, trigger) + "}", others)).getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "IoTRule | {} | Missing required property 'Sql'.",
+        "IoTRule | {\"Sql\":[\"SELECT 1\"]} | Property 'Sql' should be a string.",
+        "IoTRule | {\"Sql\":\"SELECT 1\",\"AwsIotSqlVersion\":1} | Property 'AwsIotSqlVersion' should be a string.",
+        "Cognito | {\"Trigger\":\"PreSignUp\"} | Missing required property 'UserPool'.",
+        "Cognito | {\"UserPool\":[\"Pool\"],\"Trigger\":\"PreSignUp\"} | Property 'UserPool' should be a string.",
+        "Cognito | {\"UserPool\":1,\"Trigger\":\"PreSignUp\"} | Property 'UserPool' should be a string.",
+        "AlexaSkill | {\"SkillId\":1} | Property 'SkillId' should be a string.",
+    })
+    void anEventsPropertiesAreRefusedAsSamRefusesThem(String type, String eventProperties, String message) {
+        assertEquals("Resource with id [FnOne] is invalid. " + message, refused(",\"Events\":{\"One\":{\"Type\":\""
+                + type + "\",\"Properties\":" + eventProperties + "}}").getMessage());
+    }
+
     @Test
     void aRuleEventsDeadLetterQueueOfSamIsAQueueTheRuleMaySendTo() {
         JsonNode resources = expand(",\"Events\":{\"Nightly\":{\"Type\":\"EventBridgeRule\",\"Properties\":{"
@@ -535,6 +681,10 @@ class SamEventPermissionTransformTest {
                   {"RuleName":{"Ref":"FnRule"}}]}
                 """), iot.path("SourceArn"));
         assertEquals(mapper.readTree("{\"Fn::Sub\":\"${AWS::AccountId}\"}"), iot.path("SourceAccount"));
+        assertFalse(SamPolicies.eventPermission("AlexaSkill", "FnSkill", mapper.readTree("{\"SkillId\":null}"))
+                .has("EventSourceToken"));
+        assertThrows(IllegalStateException.class,
+                () -> SamPolicies.eventPermission("AlexaSkill", "FnSkill", mapper.readTree("{}")));
         assertThrows(IllegalStateException.class, () -> SamPolicies.eventPermission("Cognito", "FnPool", properties));
         assertThrows(IllegalStateException.class, () -> SamPolicies.eventPermission("Api", "FnGet", properties));
     }

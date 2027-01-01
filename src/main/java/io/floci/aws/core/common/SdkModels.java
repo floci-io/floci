@@ -28,6 +28,10 @@ public final class SdkModels {
         return SERVICES.computeIfAbsent(service, SdkModels::read);
     }
 
+    static String protocol(JsonNode model) {
+        return model.path("metadata").path("protocol").stringValue("");
+    }
+
     /** The service name of the credential scope a request to the service of {@code model} is signed with. */
     static String signingName(JsonNode model) {
         JsonNode metadata = model.path("metadata");

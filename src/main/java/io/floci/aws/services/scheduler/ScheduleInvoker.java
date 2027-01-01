@@ -381,7 +381,7 @@ public class ScheduleInvoker {
             if (AwsArnUtils.isArnFor(arn, "ecs") && target.getEcsParameters() != null) {
                 return ECS_RUN_TASK;
             }
-            if (isStateMachineArn(arn)) {
+            if (AwsArnUtils.isArnFor(arn, "states", "stateMachine")) {
                 return STEP_FUNCTIONS;
             }
             if (isEventBridgePutEventsArn(arn)) {
@@ -984,15 +984,6 @@ public class ScheduleInvoker {
 
     private static boolean isEventBridgePutEventsArn(String arn) {
         return AwsArnUtils.isArnFor(arn, "events", "event-bus");
-    }
-
-    private static boolean isStateMachineArn(String arn) {
-        if (!AwsArnUtils.isArnFor(arn, "states")) {
-            return false;
-        }
-        String resource = AwsArnUtils.parse(arn).resource();
-        String prefix = "stateMachine:";
-        return resource.startsWith(prefix) && resource.indexOf(':', prefix.length()) < 0;
     }
 
     private void deliverToEventBridge(Target target, String payload, String region) {

@@ -13,10 +13,12 @@ import tools.jackson.databind.cfg.JsonNodeFeature;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.BooleanNode;
 import tools.jackson.databind.node.IntNode;
+import tools.jackson.databind.node.NullNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -38,6 +40,7 @@ class SamTransformProcessor {
 
     private static final Logger LOG = Logger.getLogger(SamTransformProcessor.class);
     private static final String SAM_TRANSFORM = "AWS::Serverless-2016-10-31";
+    private static final String USER_POOL = "AWS::Cognito::UserPool";
 
     /**
      * Matches a valid {@code s3://bucket/key} URI, optionally suffixed with a
@@ -1367,12 +1370,9 @@ class SamTransformProcessor {
         JsonNode events = properties.path("Events");
         if (events.isObject()) {
             EventTarget target = new EventTarget(logicalId, aliasLogicalId, hasExplicitRole ? null : roleLogicalId,
-                    passthrough, template, parameterValues, resources);
-            Iterator<Map.Entry<String, JsonNode>> eventFields = events.properties().iterator();
-            while (eventFields.hasNext()) {
-                Map.Entry<String, JsonNode> entry = eventFields.next();
-                expandFunctionEvent(target, entry.getKey(), entry.getValue());
-            }
+                    passthrough, template, parameterValues, resources, new HashSet<>());
+            events.properties().stream().sorted(Map.Entry.comparingByKey())
+                    .forEach(entry -> expandFunctionEvent(target, entry.getKey(), entry.getValue()));
         }
         return aliasLogicalId;
     }
@@ -2300,11 +2300,12 @@ class SamTransformProcessor {
 
     /**
      * What a function's events are expanded against: SAM links them to the function's alias where it publishes one,
-     * and gives every resource it makes for them the function's passthrough attributes.
+     * and gives every resource it makes for them the function's passthrough attributes. {@code made} holds the logical
+     * ids of those resources.
      */
     private record EventTarget(String functionLogicalId, String aliasLogicalId, String roleLogicalId,
                                ObjectNode passthrough, JsonNode template, Map<String, String> parameterValues,
-                               ObjectNode resources) {
+                               ObjectNode resources, Set<String> made) {
     }
 
     /** The AWS managed policies SAM adds to the role it created for the function for a pull event of {@code type}. */
@@ -2337,6 +2338,9 @@ class SamTransformProcessor {
             case "EventBridgeRule", "CloudWatchEvent", "Schedule" ->
                     expandRuleEvent(target, eventName, eventType, eventProps);
             case "ScheduleV2" -> expandSchedulerEvent(target, eventName, eventProps);
+            case "AlexaSkill" -> expandAlexaSkillEvent(target, eventName, eventProps);
+            case "IoTRule" -> expandIotRuleEvent(target, eventName, eventProps);
+            case "Cognito" -> expandCognitoEvent(target, eventName, eventProps);
             case "Api" ->
                     LOG.debugv("SAM Api event for {0}.{1} — handled by Api resource",
                             functionLogicalId, eventName);
@@ -2344,8 +2348,8 @@ class SamTransformProcessor {
                     LOG.debugv("SAM HttpApi event for {0}.{1} — handled by HttpApi resource",
                             functionLogicalId, eventName);
             default ->
-                    LOG.debugv("SAM event type {0} for {1}.{2} not expanded",
-                            eventType, functionLogicalId, eventName);
+                    LOG.warnv("Unsupported SAM event type {0} for {1}.{2}: not expanded, so it does not invoke the "
+                            + "function.", eventType, functionLogicalId, eventName);
         }
     }
 
@@ -2365,6 +2369,7 @@ class SamTransformProcessor {
         resource.put("Type", type);
         resource.setAll(target.passthrough().deepCopy());
         target.resources().set(logicalId, resource);
+        target.made().add(logicalId);
         return resource.putObject("Properties");
     }
 
@@ -2475,15 +2480,11 @@ class SamTransformProcessor {
      */
     private void expandS3Event(EventTarget target, String eventName, JsonNode eventProps) {
         String eventLogicalId = target.functionLogicalId() + eventName;
-        for (String property : List.of("Bucket", "Events")) {
-            if (!isPropertyPresent(eventProps.path(property))) {
-                throw invalidResource(eventLogicalId, "Missing required property '" + property + "'.");
-            }
+        if (!isPropertyPresent(eventProps.path("Bucket"))) {
+            throw invalidResource(eventLogicalId, "Missing required property 'Bucket'.");
         }
+        requireTextOrTexts(eventLogicalId, eventProps, "Events");
         JsonNode events = eventProps.path("Events");
-        if (!events.isString() && !(events.isArray() && events.valueStream().allMatch(JsonNode::isString))) {
-            throw invalidResource(eventLogicalId, "Type of property 'Events' is invalid.");
-        }
         JsonNode bucketRef = eventProps.path("Bucket").path("Ref");
         if (!bucketRef.isMissingNode() && !bucketRef.isString()) {
             throw invalidEvent(target.functionLogicalId(), eventName,
@@ -2709,6 +2710,122 @@ class SamTransformProcessor {
             policy.putArray("Queues").add(ref(queue.madeLogicalId()));
         }
         return queue.arn();
+    }
+
+    /** An {@code AlexaSkill} event as SAM's translator expands it: the permission it gives the skill, or any skill. */
+    private void expandAlexaSkillEvent(EventTarget target, String eventName, JsonNode eventProps) {
+        String eventLogicalId = target.functionLogicalId() + eventName;
+        requireEventText(eventLogicalId, eventProps, "SkillId", false);
+        ObjectNode permissionProps = objectMapper.createObjectNode();
+        permissionProps.set("SkillId", isPropertyPresent(eventProps.path("SkillId"))
+                ? eventProps.path("SkillId").deepCopy() : NullNode.getInstance());
+        addEventPermission(target, eventLogicalId, "AlexaSkill", permissionProps);
+    }
+
+    /**
+     * An {@code IoTRule} event as SAM's translator expands it: a topic rule whose action is the function, and the
+     * permission it gives AWS IoT on it.
+     */
+    private void expandIotRuleEvent(EventTarget target, String eventName, JsonNode eventProps) {
+        String eventLogicalId = target.functionLogicalId() + eventName;
+        requireEventText(eventLogicalId, eventProps, "Sql", true);
+        requireEventText(eventLogicalId, eventProps, "AwsIotSqlVersion", false);
+        ObjectNode payload = eventResource(target, eventLogicalId, "AWS::IoT::TopicRule")
+                .putObject("TopicRulePayload");
+        copyIfPresent(eventProps, "Sql", payload);
+        payload.put("RuleDisabled", false);
+        payload.putArray("Actions").addObject().putObject("Lambda").set("FunctionArn", eventFunctionArn(target));
+        if (isTruthy(eventProps.path("AwsIotSqlVersion"))) {
+            copyIfPresent(eventProps, "AwsIotSqlVersion", payload);
+        }
+        addEventPermission(target, eventLogicalId, "IoTRule", eventProps);
+    }
+
+    /**
+     * A {@code Cognito} event as SAM's translator expands it: the function as each {@code Trigger} of the template's
+     * user pool, and the permission it gives Cognito on it. SAM names that permission by the function alone, so the
+     * events of a function share one, for the user pool of the last by name.
+     */
+    private void expandCognitoEvent(EventTarget target, String eventName, JsonNode eventProps) {
+        String functionLogicalId = target.functionLogicalId();
+        String eventLogicalId = functionLogicalId + eventName;
+        JsonNode trigger = eventProps.path("Trigger");
+        requireEventText(eventLogicalId, eventProps, "UserPool", true);
+        requireTextOrTexts(eventLogicalId, eventProps, "Trigger");
+        String userPoolId = eventUserPool(target, eventName, eventProps.path("UserPool"));
+
+        String permissionPrefix = functionLogicalId + "Cognito";
+        if (target.made().contains(permissionPrefix + "Permission")) {
+            target.resources().remove(permissionPrefix + "Permission");
+        }
+        addEventPermission(target, permissionPrefix, "Cognito",
+                objectMapper.createObjectNode().put("userpool_id", userPoolId));
+
+        ObjectNode lambdaConfig = userPoolLambdaConfig(target, userPoolId);
+        Iterable<JsonNode> triggers = trigger.isArray() ? trigger : List.of(trigger);
+        for (JsonNode name : triggers) {
+            String triggerName = JsonNodes.asText(name);
+            if (lambdaConfig.has(triggerName)) {
+                throw invalidEvent(functionLogicalId, eventName,
+                        "Cognito trigger \"" + pythonRepr(trigger) + "\" defined multiple times.");
+            }
+            lambdaConfig.set(triggerName, eventFunctionArn(target));
+        }
+    }
+
+    /** The logical id of the user pool a {@code Cognito} event names, which SAM takes only by {@code Ref}. */
+    private String eventUserPool(EventTarget target, String eventName, JsonNode userPool) {
+        if (userPool.isObject() && userPool.has("Ref")) {
+            JsonNode ref = userPool.path("Ref");
+            if (!ref.isString()) {
+                throw invalidEvent(target.functionLogicalId(), target.functionLogicalId() + eventName,
+                        "Ref in Userpool is not a string.");
+            }
+            String userPoolId = JsonNodes.asText(ref);
+            if (target.resources().has(userPoolId)) {
+                return userPoolId;
+            }
+        }
+        throw invalidEvent(target.functionLogicalId(), eventName,
+                "Cognito events must reference a Cognito UserPool in the same template.");
+    }
+
+    /** The {@code LambdaConfig} of the template's user pool, made where it has none. */
+    private ObjectNode userPoolLambdaConfig(EventTarget target, String userPoolId) {
+        JsonNode userPool = target.resources().path(userPoolId);
+        String type = JsonNodes.asText(userPool.path("Type"), "");
+        if (!USER_POOL.equals(type)) {
+            throw invalidResource(userPoolId, "Resource has incorrect Type; expected '" + USER_POOL + "', got '"
+                    + type + "'");
+        }
+        ObjectNode properties = mapOf((ObjectNode) userPool, "Properties", userPoolId,
+                "Properties of a resource must be an object.");
+        return mapOf(properties, "LambdaConfig", userPoolId, "Property 'LambdaConfig' should be a map.");
+    }
+
+    /** Checks an event's property as SAM does a string's: an intrinsic function is left to CloudFormation. */
+    private void requireEventText(String eventLogicalId, JsonNode eventProps, String name, boolean required) {
+        JsonNode value = eventProps.path(name);
+        if (!isPropertyPresent(value)) {
+            if (required) {
+                throw invalidResource(eventLogicalId, "Missing required property '" + name + "'.");
+            }
+            return;
+        }
+        if (!value.isString() && !isIntrinsicObject(value)) {
+            throw invalidResource(eventLogicalId, "Property '" + name + "' should be a string.");
+        }
+    }
+
+    /** Checks an event's property as SAM does a string's or a list of strings'. */
+    private void requireTextOrTexts(String eventLogicalId, JsonNode eventProps, String name) {
+        JsonNode value = eventProps.path(name);
+        if (!isPropertyPresent(value)) {
+            throw invalidResource(eventLogicalId, "Missing required property '" + name + "'.");
+        }
+        if (!value.isString() && !(value.isArray() && value.valueStream().allMatch(JsonNode::isString))) {
+            throw invalidResource(eventLogicalId, "Type of property '" + name + "' is invalid.");
+        }
     }
 
     /** An event's dead-letter queue. {@code madeLogicalId} is that of a queue SAM makes, null for one it is given. */

@@ -666,6 +666,11 @@ to EC2. You can inspect the attached EBS volumes with `DescribeInstances` and
 attachment in place. Other mapping changes, such as a new `VolumeSize`, replace the
 instance. EC2 uses the old attachments' flags to delete or retain their volumes.
 
+A change set reports any change to `BlockDeviceMappings` as `Replacement: Conditional` with
+`RequiresRecreation: Conditionally`, as AWS does for a changed `VolumeSize`, whether or not the
+update then replaces the instance. Resources that read the instance are listed too, with a
+`Dynamic` evaluation.
+
 ## EC2 instance user data
 
 An update that changes the `UserData` of a running `AWS::EC2::Instance` stops the instance, writes the
@@ -750,7 +755,8 @@ value the stack never recorded (a stack persisted before digests were kept) give
 the old value: its `Replacement` follows the template text, while the update still converges the
 stack and records the digests. A resource whose create-only property reads an attribute that changes
 in place gets `Replacement: Conditional`, as on AWS, and `ExecuteChangeSet` replaces it only if
-the resolved value changed. A property that cannot be resolved is logged at `WARN` with its
+the resolved value changed. A create-only property that reads a resource which may itself be replaced
+gets `Conditional` too. A property that cannot be resolved is logged at `WARN` with its
 logical id, and the preview falls back to the template text.
 
 A `CreateChangeSet` for such an update is created `FAILED`, `UNAVAILABLE`, with `The submitted
@@ -798,7 +804,7 @@ As in SAM, each `Api` or `HttpApi` event of a function creates an `AWS::Lambda::
 method and path of its route on every stage of the API, a path parameter as `*`. The one for an implicit API's Lambda
 authorizer names the API's authorizers.
 
-## SAM SNS, EventBridge and Scheduler events
+## SAM function events
 
 As in SAM, an `SNS` event subscribes the function to its `Topic` and creates an `AWS::Lambda::Permission` letting
 `sns.amazonaws.com` invoke it from that topic. With `SqsSubscription: true` the topic is subscribed instead to a queue
@@ -810,9 +816,20 @@ rule's `ScheduleExpression`. The `DeadLetterConfig` of these events names a queu
 create one, with a queue policy letting the rule send to it. A `ScheduleV2` event creates an `AWS::Scheduler::Schedule`
 and, unless it has a `RoleArn`, the role EventBridge Scheduler invokes the function as, which may also send to the
 event's dead-letter queue. The schedule is named after the function and the event, or by CloudFormation with
-`OmitName: true`, which deploying one template as several stacks needs. The events of a function with
-`AutoPublishAlias` reach its alias. The principals, source ARNs and policies are the ones SAM's translator writes, read
-from its source.
+`OmitName: true`, which deploying one template as several stacks needs.
+
+An `IoTRule` event creates an `AWS::IoT::TopicRule` of its `Sql` whose action is the function, and a permission letting
+`iot.amazonaws.com` invoke it from that rule. A `Cognito` event makes the function each `Trigger` in the `LambdaConfig`
+of the template's `AWS::Cognito::UserPool` it names by `Ref`, and lets `cognito-idp.amazonaws.com` invoke it from that
+user pool; as in SAM, the `Cognito` events of a function share one permission, for the user pool of the last by name. An
+`AlexaSkill` event creates only the permission letting `alexa-appkit.amazon.com` invoke the function, for its `SkillId`
+where it has one.
+
+The events of a function with `AutoPublishAlias` reach its alias. The principals, source ARNs and policies are the ones
+SAM's translator writes, read from its source.
+
+`CloudWatchLogs`, `MSK`, `MQ`, `SelfManagedKafka` and `DocumentDB` events are not expanded: the function is created
+without them, and Floci logs a warning that names the event.
 
 ## SAM S3 events
 

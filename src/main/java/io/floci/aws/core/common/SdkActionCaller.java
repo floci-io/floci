@@ -7,6 +7,7 @@ import io.quarkus.vertx.http.HttpServer;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.Response;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -41,10 +42,18 @@ public class SdkActionCaller {
         private final String service;
         private final String requestId;
         private final String extendedRequestId;
+        private final boolean head;
 
         public ServiceException(String service, String errorCode, String message, int httpStatus, String requestId,
                                 String extendedRequestId) {
+            this(service, errorCode, message, httpStatus, requestId, extendedRequestId, false);
+        }
+
+        /** @param head whether the request was a HEAD request, whose answer has no body to give the error */
+        ServiceException(String service, String errorCode, String message, int httpStatus, String requestId,
+                         String extendedRequestId, boolean head) {
             super(errorCode, message, httpStatus);
+            this.head = head;
             this.service = service;
             this.requestId = requestId;
             this.extendedRequestId = extendedRequestId;
@@ -69,11 +78,19 @@ public class SdkActionCaller {
 
         /** The message of the exception the AWS SDK for Java throws for the error. */
         public String sdkMessage() {
-            String message = getMessage().isEmpty() ? "Service returned error code " + getErrorCode() : getMessage();
             String extended = extendedRequestId != null && AwsSdkActions.hasExtendedRequestId(service)
                     ? ", Extended Request ID: " + extendedRequestId : "";
-            return message + " (Service: " + AwsSdkActions.sdkName(service) + ", Status Code: " + getHttpStatus()
-                    + ", Request ID: " + requestId + extended + ") (SDK Attempt Count: 1)";
+            String details = "(Service: " + AwsSdkActions.sdkName(service) + ", Status Code: " + getHttpStatus()
+                    + ", Request ID: " + requestId + extended + ")";
+            String attempted = details + " (SDK Attempt Count: 1)";
+            if (head) {
+                return (getMessage().isEmpty() ? attempted : getMessage()) + " " + details;
+            }
+            if (!getMessage().isEmpty()) {
+                return getMessage() + " " + attempted;
+            }
+            return UNKNOWN_ERROR.equals(getErrorCode()) ? attempted
+                    : "Service returned error code " + getErrorCode() + " " + attempted;
         }
     }
 
@@ -93,6 +110,7 @@ public class SdkActionCaller {
         }
     }
 
+    private static final String UNKNOWN_ERROR = "UnknownError";
     private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     private final IamService iam;
@@ -204,7 +222,9 @@ public class SdkActionCaller {
                     call.signingName(), caller, timeout);
         }
         if (response.statusCode() >= 300) {
-            throw error(service, response, readError(response));
+            throw "HEAD".equals(response.request().method())
+                    ? headError(service, response, model.path("operations").path(action))
+                    : error(service, response, readError(response));
         }
         return response;
     }
@@ -217,7 +237,7 @@ public class SdkActionCaller {
      */
     public static JsonNode readXml(String service, String action, int status, String xml) {
         if (status >= 300) {
-            throw new ServiceException(service, XmlParser.extractFirst(xml, "Code", "UnknownError"),
+            throw new ServiceException(service, XmlParser.extractFirst(xml, "Code", UNKNOWN_ERROR),
                     XmlParser.extractFirst(xml, "Message", ""), status, XmlParser.extractFirst(xml, "RequestId", null),
                     null);
         }
@@ -272,13 +292,22 @@ public class SdkActionCaller {
 
     private JsonNode xmlError(byte[] body) {
         String xml = new String(body, StandardCharsets.UTF_8);
-        return mapper.createObjectNode().put("code", XmlParser.extractFirst(xml, "Code", "UnknownError"))
+        return mapper.createObjectNode().put("code", XmlParser.extractFirst(xml, "Code", UNKNOWN_ERROR))
                 .put("message", XmlParser.extractFirst(xml, "Message", ""));
+    }
+
+    private static ServiceException headError(String service, HttpResponse<byte[]> response, JsonNode operation) {
+        int status = response.statusCode();
+        boolean missing = status == 404 && operation.has("notFound");
+        Response.Status reason = Response.Status.fromStatusCode(status);
+        return new ServiceException(service, missing ? operation.path("notFound").stringValue() : UNKNOWN_ERROR,
+                missing || reason == null ? "" : reason.getReasonPhrase(), status,
+                header(response, "x-amzn-requestid"), header(response, "x-amz-id-2"), true);
     }
 
     private static ServiceException error(String service, HttpResponse<byte[]> response, JsonNode answer) {
         String header = response.headers().firstValue("x-amzn-errortype").map(type -> type.split(":", 2)[0])
-                .orElse("UnknownError");
+                .orElse(UNKNOWN_ERROR);
         String type = answer.path("__type").stringValue(answer.path("code").stringValue(header));
         String code = type.substring(type.indexOf('#') + 1);
         String message = answer.path("message").stringValue(answer.path("Message").stringValue(""));

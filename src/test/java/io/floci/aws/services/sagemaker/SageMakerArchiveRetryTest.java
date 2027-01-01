@@ -84,6 +84,7 @@ class SageMakerArchiveRetryTest {
         job.trainingJobName = "retry-training";
         job.trainingJobArn = "arn:aws:sagemaker:us-east-1:000000000000:training-job/retry-training";
         job.region = "us-east-1";
+        job.accountId = "000000000000";
         job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
         job.hyperParameters = Map.of("epochs", "3");
         job.inputDataConfig = List.of(Map.of("ChannelName", "train", "DataSource",
@@ -108,7 +109,7 @@ class SageMakerArchiveRetryTest {
     void modelUploadRetriesWithTheCompleteArchive(int consumed) throws Exception {
         failTransport(consumed);
 
-        manager.copyModelData("container", "s3://bucket/model.bin", 0);
+        manager.copyModelData(new EndpointResource(), "container", "s3://bucket/model.bin", 0);
 
         assertRetried();
         assertArchive(Map.of("opt/ml/model/model.bin", payload));
@@ -147,7 +148,7 @@ class SageMakerArchiveRetryTest {
                 .thenReturn(new S3Object("bucket", "model.tar.gz", out.toByteArray(), "application/gzip"));
         failTransport(73);
 
-        manager.copyModelData("container", "s3://bucket/model.tar.gz", 0);
+        manager.copyModelData(new EndpointResource(), "container", "s3://bucket/model.tar.gz", 0);
 
         assertRetried();
         assertArchive(Map.of("opt/ml/model/nested/model.bin", payload));
@@ -213,6 +214,7 @@ class SageMakerArchiveRetryTest {
         EndpointResource endpoint = new EndpointResource();
         endpoint.endpointName = "retry-endpoint";
         endpoint.region = "us-east-1";
+        endpoint.accountId = "000000000000";
         ModelResource model = new ModelResource();
         model.primaryContainer = Map.of("Image", "busybox:stable", "ModelDataUrl", "s3://bucket/model.bin");
         when(service.modelForEndpoint(endpoint)).thenReturn(model);
@@ -252,7 +254,7 @@ class SageMakerArchiveRetryTest {
         if (training) {
             runner.copyTrainingInput("container", job, 0);
         } else {
-            manager.copyModelData("container", "s3://bucket/model.bin", 0);
+            manager.copyModelData(new EndpointResource(), "container", "s3://bucket/model.bin", 0);
         }
     }
 

@@ -57,7 +57,9 @@ class SdkActionCallerTest {
         assertTrue(SdkActionCaller.answers("ec2", "describeVpcs"));
         assertTrue(SdkActionCaller.answers("lambda", "invoke"));
         assertFalse(SdkActionCaller.answers("lambda", "invokeWithResponseStream"));
-        assertFalse(SdkActionCaller.answers("route53", "listHostedZones"));
+        assertTrue(SdkActionCaller.answers("route53", "listHostedZones"));
+        assertFalse(SdkActionCaller.answers("s3", "selectObjectContent"));
+        assertFalse(SdkActionCaller.answers("eventbridgev2", "putEvents"));
     }
 
     @Test

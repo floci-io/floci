@@ -68,8 +68,8 @@ fires again at that time. Past dates, post-dispatch updates and re-enable timing
 have not been verified against live AWS. Fixed-anchor recurrence is not implemented.
 
 Supported target types: SQS, Lambda, SNS, ECS `RunTask`, EventBridge
-`PutEvents`, EventBridge V2 custom event buses, Kinesis streams, Firehose streams, and unqualified Step Functions
-state machine ARNs. Templated
+`PutEvents`, EventBridge V2 custom event buses, Kinesis streams, Firehose streams, and Step Functions
+state machines, named by their own ARN or by that of a version or an alias. Templated
 targets receive the schedule target's `Input`. When `Input` is absent, Floci
 delivers the default notification AWS sends: an EventBridge-style event with
 `detail-type` `Scheduled Event`, `source` `aws.scheduler`, the schedule's

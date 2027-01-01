@@ -220,9 +220,9 @@ def test_a_json_model_keeps_the_outputs_and_names_the_errors_an_operation_gives(
 
 def test_a_model_of_a_protocol_whose_responses_are_not_read_has_no_outputs():
     get = {**operation(), "output": {"shape": "Answer"}, "errors": [{"shape": "Answer"}]}
-    reduced = r.reduce(model({"GetThing": get}, {"Answer": {"type": "structure"}}, protocol="rest-xml"))
+    reduced = r.reduce(model({"GetThing": get}, {"Answer": {"type": "structure"}}, protocol="smithy-rpc-v2-cbor"))
 
-    assert reduced["operations"] == {"getThing": {"method": "POST", "uri": "/"}}
+    assert reduced["operations"] == {"getThing": {}}
     assert "errors" not in reduced
 
 
@@ -376,3 +376,22 @@ def test_an_action_that_answers_with_an_event_stream_is_marked_and_has_no_output
 
     assert reduced["operations"] == {"getThing": {"eventStream": True}}
     assert reduced["shapes"] == {}
+
+
+def test_a_head_request_names_the_error_it_gives():
+    shapes = {"NoSuchThing": {"type": "structure", "exception": True}}
+    head = {"http": {"method": "HEAD", "requestUri": "/"}, "errors": [{"shape": "NoSuchThing"}]}
+    reduced = r.reduce(model({"HeadThing": head, "HeadOther": {**head, "errors": []}}, shapes, protocol="rest-xml"))
+
+    assert reduced["operations"] == {"headThing": {"method": "HEAD", "uri": "/", "notFound": "NoSuchThing"},
+                                     "headOther": {"method": "HEAD", "uri": "/"}}
+
+
+def test_an_operation_names_the_ids_the_sdk_shortens():
+    shapes = {"Answer": {"type": "structure", "members": {"HostedZone": {"shape": "HostedZone"}}},
+              "HostedZone": {"type": "structure", "members": {"Id": {"shape": "Text"}}}, "Text": {"type": "string"}}
+    get = {**operation(), "output": {"shape": "Answer"}}
+    route53 = model({"GetHostedZone": get, "ListHostedZonesByName": get}, shapes, serviceId="Route 53")
+
+    assert {name: call.get("shortIds") for name, call in r.reduce(route53)["operations"].items()} == {
+        "getHostedZone": ["HostedZone.Id"], "listHostedZonesByName": None}
