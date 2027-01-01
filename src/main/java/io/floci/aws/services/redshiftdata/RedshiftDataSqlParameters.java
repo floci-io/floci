@@ -3,8 +3,10 @@ package io.floci.aws.services.redshiftdata;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SqlParameterParser;
 import io.floci.aws.core.common.SqlParameterParser.ParsedSql;
+import org.postgresql.core.BaseConnection;
 import tools.jackson.databind.JsonNode;
 
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.LinkedHashMap;
@@ -37,9 +39,36 @@ final class RedshiftDataSqlParameters {
      * {@code ::} casts, dollar-quoted strings, and {@code struct<name:type>} column
      * types so a colon inside any of those is left untouched. Backslash is not treated as a string-literal escape
      * (the PostgreSQL default with {@code standard_conforming_strings} on).
+     * A literal {@code ?} is not a Data API placeholder, so each one is written
+     * as pgjdbc's {@code ??} escape and reaches the engine as the caller wrote it.
+     * pgjdbc undoes the escape in a {@code PreparedStatement} and, in its default
+     * query mode, in a plain {@code Statement} too, which is how the Spectrum
+     * preparation runs a statement that binds nothing.
      */
     static ParsedSql parse(String sql) {
-        return SqlParameterParser.parse(sql, SqlParameterParser.Options.REDSHIFT);
+        return parse(sql, true);
+    }
+
+    /**
+     * {@link #parse(String)} for the session a statement runs in. One that turned
+     * {@code standard_conforming_strings} off reads a backslash in an ordinary string
+     * literal as an escape, and pgjdbc scans the statement the same way, so the literal
+     * ends where both of them say and a {@code ?} inside it is left as written.
+     */
+    static ParsedSql parse(String sql, boolean standardConformingStrings) {
+        return SqlParameterParser.parse(sql, standardConformingStrings
+                ? SqlParameterParser.Options.REDSHIFT
+                : SqlParameterParser.Options.REDSHIFT_NON_CONFORMING_STRINGS);
+    }
+
+    /**
+     * Whether the session behind {@code connection} reports {@code standard_conforming_strings}
+     * on, which is what pgjdbc scans a statement with. A connection that is not pgjdbc's has
+     * no such setting to report and counts as on, the PostgreSQL default.
+     */
+    static boolean standardConformingStrings(Connection connection) throws SQLException {
+        return !connection.isWrapperFor(BaseConnection.class)
+                || connection.unwrap(BaseConnection.class).getStandardConformingStrings();
     }
 
     /**

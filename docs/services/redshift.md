@@ -448,13 +448,24 @@ Navigation runs in lax mode: missing keys, out-of-bounds or negative array subsc
 return SQL `NULL`. Scalar casts on navigated or bare `SUPER` expressions (`::varchar`, `::int`, `::bigint`, `::numeric`, `::boolean`, `::date`,
 `::timestamp`, `CAST(... AS ...)`) unquote strings, map JSON `null` to SQL `NULL`, and return SQL `NULL` when the value cannot be cast.
 
+A `SUPER` array in `FROM` is unnested into one row per element. `AT` names the element's index, which starts at 0:
+
+```sql
+SELECT o.id, i.sku::varchar, idx, t::int
+FROM orders o, o.items AS i AT idx, i.tags AS t;
+```
+
+The path starts at a `SUPER` column written with its table or alias (`o.items`, `o.doc.items[0].subs`), or at the element of an earlier
+unnest, and needs an alias. It also works in `CROSS JOIN`, `[INNER] JOIN` and `LEFT JOIN`, where `ON` can be left out, and in a subquery
+that reads an outer query's row. A value that is not an array, or is `NULL`, gives no rows.
+
 Floci keeps both as PostgreSQL domains, `varbyte` over `bytea` and `super` over `jsonb`, so some things differ from Amazon Redshift:
 
 - The length of `VARBYTE(n)` is not enforced.
 - A `SUPER` object's keys are in `jsonb` order, shorter keys first and then by bytes, not in the order the JSON gave them.
 - A `VARBYTE` column read as it is comes back in PostgreSQL's `bytea` form (`\x6162`), not as `6162`. Read it with `FROM_VARBYTE(value, 'hex')`.
 - A `VARCHAR` or an integer does not cast to `VARBYTE`: use `TO_VARBYTE`.
-- `FROM` array unnesting (`FROM orders o, o.items i`), object unpivoting, `JSON_SIZE`, `IS_OBJECT`, `IS_ARRAY`, untyped dynamic comparisons without casts, and the other `SUPER` functions are not supported.
+- `UNNEST(o.items)` in `FROM`, object unpivoting (`UNPIVOT`), `JSON_SIZE`, `IS_OBJECT`, `IS_ARRAY`, untyped dynamic comparisons without casts, and the other `SUPER` functions are not supported.
 - `JSON_TYPEOF` of an untyped literal is ambiguous with PostgreSQL's own `json_typeof`: give it a `JSON_PARSE` result or a `::super` cast.
 
 See AWS's [SUPER type](https://docs.aws.amazon.com/redshift/latest/dg/r_SUPER_type.html),
@@ -1090,7 +1101,7 @@ Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire pro
 - PartiQL navigation into a `SUPER` value, such as `doc.a[0].b`, and casts of the result are rewritten as [SUPER and VARBYTE](#super-and-varbyte) describes.
 - `QUALIFY` is rewritten into a derived table that PostgreSQL filters with `WHERE`, without adding columns to the result. It can use window functions and select-list aliases, and works in subqueries, common table expressions, `CREATE TABLE AS`, `INSERT ... SELECT`, views, and procedure and function bodies. Its limitations are:
     - `SELECT *` over `NATURAL JOIN` or `JOIN ... USING`, or over a relation whose columns the proxy cannot work out from the statement, is not rewritten, so PostgreSQL rejects the `QUALIFY`. An ordinary table is fine.
-    - When a table has a column with the same name as a select-list alias, `QUALIFY` uses the column, as Redshift does. It uses the alias instead when the alias is a constant, a window function, or an aggregate, when the query has `GROUP BY` or `HAVING`, or when `FROM` uses `JOIN ... USING`. Even then, the column still wins if the alias's own expression references it, or (without `JOIN ... USING`) when a subquery or CTE in `FROM` has a column with that name. For example, `SELECT grp, SUM(amt) AS amt FROM t GROUP BY grp QUALIFY RANK() OVER (ORDER BY amt DESC) = 1` keeps the ungrouped `amt` column and PostgreSQL rejects it; repeat `SUM(amt)` in `QUALIFY` as a workaround.
+    - When a table has a column with the same name as a select-list alias, `QUALIFY` uses the column, as Redshift does. It uses the alias instead when the alias is a constant, a window function, or an aggregate, when the query has `GROUP BY` or `HAVING`, or when `FROM` uses `NATURAL JOIN` or `JOIN ... USING`. Even then, the column still wins if the alias's own expression references it, or (without `NATURAL JOIN` or `JOIN ... USING`) when a subquery or CTE in `FROM` has a column with that name. For example, `SELECT grp, SUM(amt) AS amt FROM t GROUP BY grp QUALIFY RANK() OVER (ORDER BY amt DESC) = 1` keeps the ungrouped `amt` column and PostgreSQL rejects it; repeat `SUM(amt)` in `QUALIFY` as a workaround.
     - Checking for such a column can make PostgreSQL read every column of the `FROM` tables, so a user with only column-level `SELECT` grants can get a permission error when `QUALIFY` references an alias.
     - The proxy does not read the query of an `UNLOAD` or a string that a procedure runs with `EXECUTE`, so `QUALIFY` fails there.
 - A query that reads `pg_attrdef` has its `adsrc` column, which Redshift keeps and PostgreSQL 12 removed, read as `pg_get_expr(adbin, adrelid)`. The Spark Redshift connector looks up identity columns this way before a write.

@@ -11,6 +11,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SdkActionCaller;
+import io.floci.aws.core.common.SdkRequestReader;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -882,9 +883,10 @@ public class ScheduleInvoker {
                     "Scheduler: unsupported universal target action: " + serviceAction);
         }
         try {
-            sdkActions.call(service, action, params, region, new SdkActionCaller.Caller(
+            ObjectNode request = SdkRequestReader.read(SdkRequestReader.Reader.SCHEDULER, service, action, params);
+            sdkActions.call(service, action, request, region, new SdkActionCaller.Caller(
                     schedule.getTarget().getRoleArn(), UUID.randomUUID().toString().replace("-", "")));
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | SdkRequestReader.UnreadableException e) {
             LOG.debugv(e, "Scheduler could not write the request of {0}", serviceAction);
             // The status keeps the delivery from being retried, as on AWS.
             throw new AwsException(ScheduleDispatcher.DEFAULT_ERROR_CODE,
