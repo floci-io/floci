@@ -1391,6 +1391,41 @@
       "shape": "Attempts"
     },
     {
+      "signingName": "ec2",
+      "operation": "CreateCustomerGateway",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DeleteCustomerGateway",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "CreateDhcpOptions",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DeleteDhcpOptions",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "CreateInstanceConnectEndpoint",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DeleteInstanceConnectEndpoint",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DescribeInstanceConnectEndpoints",
+      "shape": "Attempts"
+    },
+    {
       "signingName": "elasticfilesystem",
       "operation": "CreateMountTarget",
       "shape": "EnvelopeOnRefusedRequest"
