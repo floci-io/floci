@@ -294,6 +294,8 @@ With IAM enforcement enabled, its permission can be scoped to the selected origi
 | `DeleteFunction` | DELETE | `/2020-05-31/function/{Name}` |
 | `ListFunctions` | GET | `/2020-05-31/function` |
 
+`DeleteFunction` answers `FunctionInUse` while a cache behavior of any distribution still runs the function.
+
 ### Key Value Stores
 
 Control plane, served with the rest of CloudFront:

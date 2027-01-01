@@ -62,6 +62,49 @@ class CloudFrontManagementProtocolTest {
     }
 
     @Test
+    void functionRunByADistributionCannotBeDeleted() {
+        String name = "fn-" + UUID.randomUUID();
+        Response function = given().contentType("application/xml").body("""
+                <CreateFunctionRequest xmlns="http://cloudfront.amazonaws.com/doc/2020-05-31/">
+                  <Name>%s</Name>
+                  <FunctionConfig><Comment/><Runtime>cloudfront-js-2.0</Runtime></FunctionConfig>
+                  <FunctionCode>%s</FunctionCode>
+                </CreateFunctionRequest>
+                """.formatted(name, encodedFunctionCode())).when().post(API + "function");
+        function.then().statusCode(201);
+        Response distribution = given().contentType("application/xml").body("""
+                <DistributionConfig xmlns="http://cloudfront.amazonaws.com/doc/2020-05-31/">
+                  <CallerReference>%s</CallerReference>
+                  <Enabled>false</Enabled>
+                  <Origins><Quantity>1</Quantity><Items><Origin>
+                    <Id>origin</Id><DomainName>example.com</DomainName>
+                    <CustomOriginConfig>
+                      <HTTPPort>80</HTTPPort><HTTPSPort>443</HTTPSPort>
+                      <OriginProtocolPolicy>http-only</OriginProtocolPolicy>
+                    </CustomOriginConfig>
+                  </Origin></Items></Origins>
+                  <DefaultCacheBehavior>
+                    <TargetOriginId>origin</TargetOriginId>
+                    <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>
+                    <FunctionAssociations><Quantity>1</Quantity><Items><FunctionAssociation>
+                      <FunctionARN>%s</FunctionARN><EventType>viewer-request</EventType>
+                    </FunctionAssociation></Items></FunctionAssociations>
+                  </DefaultCacheBehavior>
+                </DistributionConfig>
+                """.formatted(UUID.randomUUID(), XmlParser.extractFirst(function.asString(), "FunctionARN", null)))
+                .when().post(API + "distribution");
+        distribution.then().statusCode(201);
+
+        given().header("If-Match", function.header("ETag")).when().delete(API + "function/" + name)
+                .then().statusCode(409).body(hasXPath("//*[local-name()='Code']/text()", equalTo("FunctionInUse")));
+        given().header("If-Match", distribution.header("ETag"))
+                .when().delete(API + "distribution/" + XmlParser.extractFirst(distribution.asString(), "Id", null))
+                .then().statusCode(204);
+        given().header("If-Match", function.header("ETag")).when().delete(API + "function/" + name)
+                .then().statusCode(204);
+    }
+
+    @Test
     void distributionCreatedWithTagsReturnsThemByArn() {
         String body = """
                 <DistributionConfigWithTags xmlns="http://cloudfront.amazonaws.com/doc/2020-05-31/">
