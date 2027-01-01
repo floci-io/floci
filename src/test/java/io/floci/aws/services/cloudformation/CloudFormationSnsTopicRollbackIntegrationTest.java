@@ -21,9 +21,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Reads topic and subscription settings through the AWS SDK after a failed CloudFormation update.
- * Covers failures in a later resource, partial updates refused by SNS, and explicit {@code RollbackStack}
- * after an update paused with {@code DisableRollback}.
+ * Checks that rollback restores the settings and subscribers of an {@code AWS::SNS::Topic} or
+ * {@code AWS::SNS::Subscription} after a failed CloudFormation update. {@code GetTopicAttributes} and
+ * {@code ListSubscriptionsByTopic} read back the topic state. {@code GetSubscriptionAttributes} reads back
+ * subscription settings when a later resource fails or SNS rejects one of the requested attributes.
+ * For an update paused with {@code DisableRollback}, the tests start rollback with {@code RollbackStack}.
  */
 @QuarkusTest
 class CloudFormationSnsTopicRollbackIntegrationTest {
@@ -82,6 +84,8 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
         assertEquals("true", attributes.get("RawMessageDelivery"));
     }
 
+    // Catches: a refused redrive policy leaves the new filter or raw delivery setting in place.
+    // Rollback must restore both settings and leave the subscription without a redrive policy.
     @Test
     void crossAccountDeadLetterQueueRollsBackSubscriptionAttributes() {
         SnsClient sns = stack.client(SnsClient.builder());
