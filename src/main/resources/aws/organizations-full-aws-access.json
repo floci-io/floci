@@ -1,13 +1,16 @@
 {
   "_source": {
     "pages": [
-      "https://raw.githubusercontent.com/boto/botocore/1.45.5/botocore/data/organizations/2016-11-28/examples-1.json",
+      "https://raw.githubusercontent.com/boto/botocore/1.45.9/botocore/data/organizations/2016-11-28/examples-1.json",
       "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_evaluation.html",
-      "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_syntax.html"
+      "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps_syntax.html",
+      "https://docs.aws.amazon.com/organizations/latest/APIReference/API_ListPolicies.html",
+      "https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps_evaluation.html",
+      "https://docs.aws.amazon.com/organizations/latest/userguide/disable-policy-type.html"
     ],
     "fetcher": "tools/aws/fetch_organizations_full_aws_access.py",
-    "retrieved": "2026-12-27",
-    "note": "The policy AWS manages in every organization: `policy`, as botocore's example of ListPolicies answers it, and `document`, the statement the guide prints for allowing all actions, which it says this policy does, with the version it gives every SCP."
+    "retrieved": "2026-12-31",
+    "note": "The policy AWS manages in every organization: `policy`, as botocore's example of ListPolicies answers it, and `document`, the statement the guide prints for allowing all actions, which it says this policy does, with the version it gives every SCP; `managed`, every policy AWS manages as the API Reference's examples of ListPolicies answer it; `attached_on_enable`, the ids of those the guide says the root, every OU and every account have when their type is enabled, and `not_detachable`, of those it says cannot be detached, whose document no page prints. The guide also says disabling a policy type detaches every policy of that type."
   },
   "policy": {
     "Arn": "arn:aws:organizations::aws:policy/service_control_policy/p-FullAWSAccess",
@@ -25,5 +28,28 @@
         "Resource": "*"
       }
     ]
-  }
+  },
+  "managed": [
+    {
+      "Arn": "arn:aws:organizations::aws:policy/service_control_policy/p-FullAWSAccess",
+      "Description": "Allows access to every operation",
+      "Id": "p-FullAWSAccess",
+      "Name": "FullAWSAccess",
+      "Type": "SERVICE_CONTROL_POLICY"
+    },
+    {
+      "Arn": "arn:aws:organizations::aws:policy/resource_control_policy/p-RCPFullAWSAccess",
+      "Description": "Allows access to every resource",
+      "Id": "p-RCPFullAWSAccess",
+      "Name": "RCPFullAWSAccess",
+      "Type": "RESOURCE_CONTROL_POLICY"
+    }
+  ],
+  "attached_on_enable": [
+    "p-FullAWSAccess",
+    "p-RCPFullAWSAccess"
+  ],
+  "not_detachable": [
+    "p-RCPFullAWSAccess"
+  ]
 }

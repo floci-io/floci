@@ -11,6 +11,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.s3vectors.model.TextSearchConfiguration;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorBucketLogging;
@@ -79,16 +80,27 @@ public class S3VectorsService implements StoredResourceArns {
     private final AccountAwareStorageBackend<VectorBucket> store;
     private final RegionResolver regionResolver;
     private final Clock clock;
+    /** Keeps the principals a bucket policy names by unique id; none outside a running emulator. */
+    private final IamService iamService;
     private final SignedMarkers queryMarkers = new SignedMarkers(MAX_QUERY_TOKEN);
     // Bounded, stable monitors also serialize deletion and recreation of the same bucket.
     private final Object[] bucketLocks = new Object[256];
 
     @Inject
+    public S3VectorsService(StorageFactory factory, RegionResolver regionResolver, IamService iamService) {
+        this(factory, regionResolver, Clock.systemUTC(), iamService);
+    }
+
     public S3VectorsService(StorageFactory factory, RegionResolver regionResolver) {
         this(factory, regionResolver, Clock.systemUTC());
     }
 
     S3VectorsService(StorageFactory factory, RegionResolver regionResolver, Clock clock) {
+        this(factory, regionResolver, clock, null);
+    }
+
+    S3VectorsService(StorageFactory factory, RegionResolver regionResolver, Clock clock, IamService iamService) {
+        this.iamService = iamService;
         this.store = factory.create("s3vectors", "s3vectors.json",
                 new TypeReference<Map<String, VectorBucket>>() {});
         this.regionResolver = regionResolver;
@@ -334,6 +346,7 @@ public class S3VectorsService implements StoredResourceArns {
         synchronized (lockFor(target.bucketName(), target.region())) {
             VectorBucket bucket = getVectorBucket(target.bucketName(), target.region());
             bucket.setPolicy(policy);
+            bucket.setPolicyPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(policy));
             store.put(buildStorageKey(target.region(), target.bucketName()), bucket);
             LOG.infov("Put policy on Vector Bucket: {0} in region {1}", target.bucketName(), target.region());
         }
@@ -343,12 +356,11 @@ public class S3VectorsService implements StoredResourceArns {
         ResolvedBucket target = resolvePolicyBucket(bucketName, bucketArn, region);
         synchronized (lockFor(target.bucketName(), target.region())) {
             VectorBucket bucket = getVectorBucket(target.bucketName(), target.region());
-            String policy = bucket.getPolicy();
-            if (policy == null) {
+            if (bucket.getPolicy() == null) {
                 throw new AwsException("NotFoundException",
                         "The vector bucket policy for " + target.bucketName() + " does not exist.", 404);
             }
-            return policy;
+            return policyAsKept(bucket);
         }
     }
 
@@ -358,6 +370,7 @@ public class S3VectorsService implements StoredResourceArns {
             VectorBucket bucket = getVectorBucket(target.bucketName(), target.region());
             if (bucket.getPolicy() != null) {
                 bucket.setPolicy(null);
+                bucket.setPolicyPrincipalIds(null);
                 store.put(buildStorageKey(target.region(), target.bucketName()), bucket);
             }
             LOG.infov("Deleted policy from Vector Bucket: {0} in region {1}", target.bucketName(), target.region());
@@ -694,7 +707,17 @@ public class S3VectorsService implements StoredResourceArns {
                 .filter(held -> segment < 0 ? arn.equals(held.getVectorBucketArn())
                         : Optional.ofNullable(held.getIndexes().get(path.substring(segment + INDEX_SEGMENT.length())))
                                 .filter(index -> arn.equals(index.getIndexArn())).isPresent())
-                .map(VectorBucket::getPolicy);
+                .filter(held -> held.getPolicy() != null)
+                .map(this::policyAsKept);
+    }
+
+    /**
+     * The policy of {@code bucket} as it is shown and decided, by the ids it keeps: a role or user deleted since by its
+     * unique id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    private String policyAsKept(VectorBucket bucket) {
+        return iamService == null ? bucket.getPolicy()
+                : iamService.resourcePolicyAsKept(bucket.getPolicy(), bucket.getPolicyPrincipalIds());
     }
 
     public Map<String, String> listTagsForResource(String resourceArn, String region) {

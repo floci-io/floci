@@ -36,6 +36,13 @@ public class IamRole {
      */
     @JsonInclude(JsonInclude.Include.NON_DEFAULT)
     private boolean identityCenterRole;
+    /**
+     * The unique id the trust policy keeps each role or user it names by, by the ARN it names it with, as
+     * {@code PolicyPrincipalIds#kept} reads them when the policy is saved. Left out of a stored record when empty, so a
+     * role naming none is stored as before.
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> assumeRolePolicyPrincipalIds;
 
     public IamRole() {}
 
@@ -63,6 +70,11 @@ public class IamRole {
 
     public String getAssumeRolePolicyDocument() { return assumeRolePolicyDocument; }
     public void setAssumeRolePolicyDocument(String assumeRolePolicyDocument) { this.assumeRolePolicyDocument = assumeRolePolicyDocument; }
+
+    public Map<String, String> getAssumeRolePolicyPrincipalIds() { return assumeRolePolicyPrincipalIds; }
+    public void setAssumeRolePolicyPrincipalIds(Map<String, String> assumeRolePolicyPrincipalIds) {
+        this.assumeRolePolicyPrincipalIds = assumeRolePolicyPrincipalIds;
+    }
 
     public String getDescription() { return description; }
     public void setDescription(String description) { this.description = description; }

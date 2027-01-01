@@ -80,8 +80,11 @@ class StsCloudTrailIntegrationTest {
         EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "assume", allowAll());
         String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "ct-sts-role-" + suffix,
                 trusting("arn:aws:iam::" + ACCOUNT + ":user/" + user), allowAll());
+        // IAM refuses a trust policy naming a user it does not hold, so the closed role trusts another user.
+        String nobody = "ct-sts-nobody-" + suffix;
+        EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), nobody);
         String closedRoleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
-                "ct-sts-closed-" + suffix, trusting("arn:aws:iam::" + ACCOUNT + ":user/nobody"), allowAll());
+                "ct-sts-closed-" + suffix, trusting("arn:aws:iam::" + ACCOUNT + ":user/" + nobody), allowAll());
 
         XmlPath assumed = sts(caller.accessKeyId(), "AssumeRole", "RoleArn", roleArn,
                 "RoleSessionName", "night-" + suffix, "DurationSeconds", "900",
@@ -272,8 +275,12 @@ class StsCloudTrailIntegrationTest {
         EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(OTHER_ACCOUNT, "iam"), user, "assume", allowAll());
         String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "ct-sts-x-" + suffix,
                 trusting("arn:aws:iam::" + OTHER_ACCOUNT + ":user/" + user), allowAll());
+        // IAM refuses a trust policy naming a user it does not hold, so the closed role trusts another user.
+        String nobody = "ct-sts-x-nobody-" + suffix;
+        EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(OTHER_ACCOUNT, "iam"), nobody);
         String closedRoleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
-                "ct-sts-x-closed-" + suffix, trusting("arn:aws:iam::" + OTHER_ACCOUNT + ":user/nobody"), allowAll());
+                "ct-sts-x-closed-" + suffix, trusting("arn:aws:iam::" + OTHER_ACCOUNT + ":user/" + nobody),
+                allowAll());
 
         String requestId = sts(caller.accessKeyId(), "AssumeRole", "RoleArn", roleArn,
                 "RoleSessionName", "cross-" + suffix).statusCode(200).extract().xmlPath()

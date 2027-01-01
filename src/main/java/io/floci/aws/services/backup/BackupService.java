@@ -18,6 +18,7 @@ import io.floci.aws.services.backup.model.BackupVault;
 import io.floci.aws.services.backup.model.BackupVaultNotifications;
 import io.floci.aws.services.backup.model.Lifecycle;
 import io.floci.aws.services.backup.model.RecoveryPoint;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.core.storage.StorageBackend;
@@ -64,10 +65,15 @@ public class BackupService {
     private final AccountAwareStorageBackend<BackupJob> jobStore;
     private final StorageBackend<String, RecoveryPoint>   recoveryStore;
     private final StorageBackend<String, String>          accessPolicyStore;
+    // The unique id an access policy keeps each role or user it names by, by the ARN it names it with, as IAM reads
+    // them when the policy is saved, under the access policy's key.
+    private final StorageBackend<String, Map<String, String>> accessPolicyPrincipalStore;
     private final StorageBackend<String, BackupVaultNotifications> notificationStore;
 
     private final RegionResolver regionResolver;
     private final SnsService snsService;
+    // Keeps the principals an access policy names by unique id; none outside a running emulator.
+    private IamService iamService;
     private final int jobCompletionDelaySeconds;
     private final ObjectMapper objectMapper;
     private final Clock vaultClock;
@@ -89,6 +95,12 @@ public class BackupService {
 
     @Inject
     public BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
+                         ObjectMapper objectMapper, SnsService snsService, IamService iamService) {
+        this(storageFactory, config, regionResolver, objectMapper, snsService, Clock.systemUTC());
+        this.iamService = iamService;
+    }
+
+    public BackupService(StorageFactory storageFactory, EmulatorConfig config, RegionResolver regionResolver,
                          ObjectMapper objectMapper, SnsService snsService) {
         this(storageFactory, config, regionResolver, objectMapper, snsService, Clock.systemUTC());
     }
@@ -103,6 +115,8 @@ public class BackupService {
         this.recoveryStore  = storageFactory.create("backup", "backup-recovery-points.json", new TypeReference<>() {});
         this.accessPolicyStore  = storageFactory.create("backup", "backup-vault-access-policies.json", new TypeReference<>() {});
         this.notificationStore  = storageFactory.create("backup", "backup-vault-notifications.json",   new TypeReference<>() {});
+        this.accessPolicyPrincipalStore = storageFactory.create("backup", "backup-vault-access-policy-principals.json",
+                new TypeReference<>() {});
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.snsService = snsService;
@@ -282,6 +296,7 @@ public class BackupService {
         // so these two deletes cannot reach a configuration belonging to a later vault that
         // has taken the same name -- which is what made the previous order lose data.
         accessPolicyStore.delete(subResourceKey(region, vault));
+        accessPolicyPrincipalStore.delete(subResourceKey(region, vault));
         notificationStore.delete(subResourceKey(region, vault));
         vaultStore.delete(vaultKey(region, vaultName));
     }
@@ -373,6 +388,7 @@ public class BackupService {
         BackupVault vault = describeBackupVault(vaultName, region);
         if (policy == null) {
             accessPolicyStore.delete(subResourceKey(region, vault));
+            accessPolicyPrincipalStore.delete(subResourceKey(region, vault));
             return;
         }
         if (policy.isBlank()) {
@@ -381,6 +397,25 @@ public class BackupService {
         }
         requireJsonObject(policy);
         accessPolicyStore.put(subResourceKey(region, vault), policy);
+        Map<String, String> kept = iamService == null ? Map.of() : iamService.keptPolicyPrincipals(policy);
+        if (kept.isEmpty()) {
+            accessPolicyPrincipalStore.delete(subResourceKey(region, vault));
+        } else {
+            accessPolicyPrincipalStore.put(subResourceKey(region, vault), kept);
+        }
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals an access policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * {@code policy} as it is shown and decided, by the ids it keeps: a role or user deleted since by its unique id, as
+     * the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    private String policyAsKept(String policy, Map<String, String> kept) {
+        return iamService == null ? policy : iamService.resourcePolicyAsKept(policy, kept);
     }
 
     /**
@@ -410,6 +445,8 @@ public class BackupService {
     public String getBackupVaultAccessPolicy(String vaultName, String region) {
         BackupVault vault = describeBackupVault(vaultName, region);
         return accessPolicyStore.get(subResourceKey(region, vault))
+                .map(policy -> policyAsKept(policy, accessPolicyPrincipalStore.get(subResourceKey(region, vault))
+                        .orElse(null)))
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "No access policy found for backup vault: " + vaultName, 400));
     }
@@ -423,6 +460,7 @@ public class BackupService {
     public void deleteBackupVaultAccessPolicy(String vaultName, String region) {
         BackupVault vault = describeBackupVault(vaultName, region);
         accessPolicyStore.delete(subResourceKey(region, vault));
+        accessPolicyPrincipalStore.delete(subResourceKey(region, vault));
     }
 
     public void putBackupVaultNotifications(String vaultName, String region,
@@ -1136,7 +1174,10 @@ public class BackupService {
                                     vaultKey(region, resource.substring("backup-vault:".length())))
                             .filter(vault -> arn.equals(vault.getBackupVaultArn()))
                             .flatMap(vault -> AccountAwareStorageBackend.readInAccount(accessPolicyStore,
-                                    parsed.accountId(), subResourceKey(region, vault)));
+                                    parsed.accountId(), subResourceKey(region, vault))
+                                    .map(policy -> policyAsKept(policy, AccountAwareStorageBackend.readInAccount(
+                                            accessPolicyPrincipalStore, parsed.accountId(),
+                                            subResourceKey(region, vault)).orElse(null))));
                 });
     }
 

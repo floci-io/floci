@@ -55,6 +55,7 @@ import io.floci.aws.services.apigateway.model.UsagePlanKey;
 import io.floci.aws.services.apigateway.model.VpcLink;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker.ClientIdentity;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
@@ -183,6 +184,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private final RegionResolver regionResolver;
     /** The v2 APIs an API mapping can point at; a custom domain is shared by both APIs. */
     private final ApiGatewayV2Service apiGatewayV2Service;
+    /** Keeps the principals a REST API's policy names by unique id; none outside a running emulator. */
+    private final IamService iamService;
 
     // Constants
     private static final String EPC_KEY = "endpointConfiguration";
@@ -236,11 +239,21 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 new ApiGatewayClientCertificateService(storageFactory, null, Clock.systemUTC()), Clock.systemUTC());
     }
 
-    @Inject
     public ApiGatewayService(StorageFactory storageFactory, EmulatorConfig config,
                              TlsCertificateManager certificateManager, RegionResolver regionResolver,
                              ApiGatewayV2Service apiGatewayV2Service,
                              ApiGatewayClientCertificateService clientCertificates, Clock clock) {
+        this(storageFactory, config, certificateManager, regionResolver, apiGatewayV2Service, clientCertificates, clock,
+                null);
+    }
+
+    @Inject
+    public ApiGatewayService(StorageFactory storageFactory, EmulatorConfig config,
+                             TlsCertificateManager certificateManager, RegionResolver regionResolver,
+                             ApiGatewayV2Service apiGatewayV2Service,
+                             ApiGatewayClientCertificateService clientCertificates, Clock clock,
+                             IamService iamService) {
+        this.iamService = iamService;
         this.certificateManager = certificateManager;
         this.config = config;
         this.regionResolver = regionResolver;
@@ -386,7 +399,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     .filter(String.class::isInstance).map(String.class::cast).toList());
         }
         if (request.get("policy") instanceof String policy && !policy.isEmpty()) {
-            api.setPolicy(policy);
+            setPolicy(api, policy);
         }
         if (request.get("apiKeySource") != null) {
             api.setApiKeySource(apiKeySource(request.get("apiKeySource")));
@@ -514,8 +527,24 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      */
     public Optional<String> findRestApiPolicy(String accountId, String region, String apiId) {
         return apiStore.getForAccount(accountId, apiKey(region, apiId))
-                .map(RestApi::getPolicy)
-                .filter(policy -> !policy.isBlank());
+                .filter(api -> api.getPolicy() != null && !api.getPolicy().isBlank())
+                .map(this::policyAsKept);
+    }
+
+    /**
+     * Sets the policy of {@code api}, keeping each role or user it names by the unique id IAM holds it under as it is
+     * saved, as AWS's evaluation suite records a REST API's policy showing a deleted role's id and refusing the role
+     * created again under its name.
+     */
+    private void setPolicy(RestApi api, String policy) {
+        api.setPolicy(policy);
+        api.setPolicyPrincipalIds(iamService == null ? null : iamService.keptPolicyPrincipals(policy));
+    }
+
+    /** The policy of {@code api} as it is shown and decided, by the ids it keeps. */
+    public String policyAsKept(RestApi api) {
+        return iamService == null ? api.getPolicy()
+                : iamService.resourcePolicyAsKept(api.getPolicy(), api.getPolicyPrincipalIds());
     }
 
     public boolean hasRestApi(String apiId) {
@@ -1314,6 +1343,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
         try {
             DeploymentExportSnapshot snapshot = JSON.readValue(deployment.exportSnapshot(), DeploymentExportSnapshot.class);
+            snapshot.api().setPolicy(policyAsKept(snapshot.api()));
             boolean all = selected.contains("apigateway");
             ObjectNode document = RestApiOpenApiExporter.export(snapshot, "swagger".equals(exportType),
                     all || selected.contains("integrations"), all || selected.contains("authorizers"), all);
@@ -4835,7 +4865,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 } else if ("/policy" .equals(path)) {
                     // aws_api_gateway_rest_api_policy writes the policy this way, and clears it by
                     // replacing it with an empty string.
-                    api.setPolicy(value == null || value.isEmpty() ? null : value);
+                    setPolicy(api, value == null || value.isEmpty() ? null : value);
                 } else if ("/apiKeySource" .equals(path)) {
                     // aws_api_gateway_rest_api sends this for a changed api_key_source.
                     api.setApiKeySource(apiKeySource(value));
@@ -6140,7 +6170,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             }
             Object policy = topExtensions.get("x-amazon-apigateway-policy");
             if (policy != null) {
-                api.setPolicy(JSON.valueToTree(policy).toString());
+                setPolicy(api, JSON.valueToTree(policy).toString());
             }
             Object keySource = topExtensions.get("x-amazon-apigateway-api-key-source");
             if (keySource != null) {

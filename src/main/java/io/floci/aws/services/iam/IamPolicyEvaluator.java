@@ -42,6 +42,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
@@ -254,6 +255,8 @@ public class IamPolicyEvaluator {
 
     private final ObjectMapper objectMapper;
     private final ConcurrentHashMap<String, CachedDocument> cachedDocuments = new ConcurrentHashMap<>();
+    /** The same, for documents read as identity-based policies, each incomplete ARN in them completed. */
+    private final ConcurrentHashMap<String, CachedDocument> completedDocuments = new ConcurrentHashMap<>();
 
     @Inject
     public IamPolicyEvaluator(ObjectMapper objectMapper) {
@@ -749,13 +752,25 @@ public class IamPolicyEvaluator {
         // action must be allowed at every level and explicitly denied at none, before the input
         // policies are consulted. explain and simulate both decide over this one parse and walk, so
         // a simulation cannot answer differently from the request it models.
+        // An identity-based policy completes an incomplete ARN it holds, a managed policy being one wherever it is
+        // read (IamIncompleteArns): the identity policies, the managed session policies and the boundary, which is a
+        // managed policy. The inline session policy is no identity-based policy, and keeps what it wrote.
+        boolean managed = IamIncompleteArns.managedPoliciesIdentityBased();
         return new SimulatedPolicies(
-                parseEach(caller.identityPolicies()),
-                caller.sessionPolicyDocuments().isEmpty()
-                        ? null : parseEach(caller.sessionPolicyDocuments()),
+                parseEach(caller.identityPolicies(), true),
+                caller.sessionPolicyDocuments().isEmpty() ? null : sessionDocuments(caller, managed),
                 caller.boundaryPolicyDocument() == null
-                        ? null : parseEach(List.of(caller.boundaryPolicyDocument())),
+                        ? null : parseEach(List.of(caller.boundaryPolicyDocument()), managed),
                 scpWalk(caller.scpLevels(), action, resource, ctx));
+    }
+
+    /** The session's managed policies, then its inline one, the order {@link CallerContext#sessionPolicyDocuments}. */
+    private List<CachedDocument> sessionDocuments(CallerContext caller, boolean managed) {
+        List<CachedDocument> documents = new ArrayList<>(parseEach(caller.managedSessionPolicyDocuments(), managed));
+        if (caller.sessionPolicyDocument() != null) {
+            documents.add(parseDocument(caller.sessionPolicyDocument(), false));
+        }
+        return documents;
     }
 
     /** Whether any statement of these documents denies (or allows) the request. */
@@ -2431,10 +2446,15 @@ public class IamPolicyEvaluator {
 
     /** Each document's parse, in order and position for position, so a statement can be located. */
     private List<CachedDocument> parseEach(List<String> documents) {
+        return parseEach(documents, false);
+    }
+
+    /** Each document parsed, as an identity-based policy reads it where {@code identityBased}. */
+    private List<CachedDocument> parseEach(List<String> documents, boolean identityBased) {
         List<CachedDocument> result = new ArrayList<>();
         if (documents != null) {
             for (String doc : documents) {
-                result.add(parseDocument(doc));
+                result.add(parseDocument(doc, identityBased));
             }
         }
         return result;
@@ -2466,19 +2486,51 @@ public class IamPolicyEvaluator {
     }
 
     private CachedDocument parseDocument(String document) {
+        return parseDocument(document, false);
+    }
+
+    /**
+     * The document's parse, as an identity-based policy reads it where {@code identityBased}: each incomplete ARN its
+     * statements name completed (IamIncompleteArns). That reading is made from the document's one parse, so a
+     * document read both ways, an administrator's policy that is also a service control policy, is parsed once.
+     */
+    private CachedDocument parseDocument(String document, boolean identityBased) {
         if (document == null) {
             return parseUncached(null);
         }
-        CachedDocument cached = cachedDocuments.get(document);
+        CachedDocument parsed = cached(cachedDocuments, document, this::parseUncached);
+        if (!identityBased || parsed.failed()) {
+            return parsed;
+        }
+        return cached(completedDocuments, document, ignored -> completed(parsed));
+    }
+
+    private static CachedDocument cached(ConcurrentHashMap<String, CachedDocument> cache, String document,
+                                         Function<String, CachedDocument> reading) {
+        CachedDocument cached = cache.get(document);
         if (cached != null) {
             return cached;
         }
-        CachedDocument parsed = parseUncached(document);
-        if (cachedDocuments.size() >= MAX_CACHED_DOCUMENTS) {
-            cachedDocuments.clear();
+        CachedDocument read = reading.apply(document);
+        if (cache.size() >= MAX_CACHED_DOCUMENTS) {
+            cache.clear();
         }
-        cachedDocuments.put(document, parsed);
-        return parsed;
+        cache.put(document, read);
+        return read;
+    }
+
+    /** {@code parsed} with each incomplete ARN in its resource elements completed, and nothing else changed. */
+    private static CachedDocument completed(CachedDocument parsed) {
+        List<PolicyStatement> statements = new ArrayList<>();
+        for (PolicyStatement statement : parsed.statements()) {
+            statements.add(statement.withResources(completed(statement.getResources()),
+                    completed(statement.getNotResources())));
+        }
+        return new CachedDocument(List.copyOf(statements), parsed.positions(), false);
+    }
+
+    private static List<String> completed(List<String> patterns) {
+        return patterns == null ? null : IamIncompleteArns.completed(patterns);
     }
 
     private CachedDocument parseUncached(String document) {
@@ -2633,20 +2685,7 @@ public class IamPolicyEvaluator {
      * or every resource there is. Naming no value leaves the statement matching neither instead.
      */
     private static List<String> patternValues(JsonNode node) {
-        List<String> values = new ArrayList<>();
-        if (node == null) {
-            return values;
-        }
-        if (node.isString()) {
-            values.add(JsonNodes.asText(node));
-        } else if (node.isArray()) {
-            for (JsonNode item : node) {
-                if (item.isString()) {
-                    values.add(JsonNodes.asText(item));
-                }
-            }
-        }
-        return values;
+        return JsonNodes.strings(node);
     }
 
     /**

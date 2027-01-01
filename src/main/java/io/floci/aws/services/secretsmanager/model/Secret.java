@@ -37,6 +37,12 @@ public class Secret {
     private String owningService;
     /** Resource-based policy JSON attached via PutResourcePolicy, or null when none is attached. */
     private String resourcePolicy;
+    /**
+     * The unique id the resource policy keeps each role or user it names by, by the ARN it names it with, as IAM reads
+     * them when the policy is saved. Left out of a stored record when empty.
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> resourcePolicyPrincipalIds;
     /** Replicas of this secret in other regions. Only a primary carries these. */
     private List<ReplicaStatus> replicationStatus;
     /**
@@ -270,6 +276,14 @@ public class Secret {
 
     public String getResourcePolicy() {
         return resourcePolicy;
+    }
+
+    public Map<String, String> getResourcePolicyPrincipalIds() {
+        return resourcePolicyPrincipalIds;
+    }
+
+    public void setResourcePolicyPrincipalIds(Map<String, String> resourcePolicyPrincipalIds) {
+        this.resourcePolicyPrincipalIds = resourcePolicyPrincipalIds;
     }
 
     public void setResourcePolicy(String resourcePolicy) {

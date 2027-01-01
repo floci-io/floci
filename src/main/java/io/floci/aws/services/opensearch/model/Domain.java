@@ -3,6 +3,7 @@ package io.floci.aws.services.opensearch.model;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -37,6 +38,14 @@ public class Domain {
 
     @JsonProperty("AccessPolicies")
     private String accessPolicies;
+
+    /**
+     * The unique id the access policy keeps each role or user it names by, by the ARN it names it with, as IAM reads
+     * them when the policy is saved. Left out of a stored record when empty.
+     */
+    @JsonProperty("AccessPolicyPrincipalIds")
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> accessPolicyPrincipalIds;
 
     @JsonProperty("Processing")
     private boolean processing = false;
@@ -247,6 +256,14 @@ public class Domain {
 
     public void setAccessPolicies(String accessPolicies) {
         this.accessPolicies = accessPolicies;
+    }
+
+    public Map<String, String> getAccessPolicyPrincipalIds() {
+        return accessPolicyPrincipalIds;
+    }
+
+    public void setAccessPolicyPrincipalIds(Map<String, String> accessPolicyPrincipalIds) {
+        this.accessPolicyPrincipalIds = accessPolicyPrincipalIds;
     }
 
     public boolean isProcessing() {

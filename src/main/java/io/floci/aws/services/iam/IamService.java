@@ -124,9 +124,18 @@ import java.util.stream.Stream;
 @ApplicationScoped
 public class IamService implements SessionAccountLookup, ResourceProvider, AccountPurgeable {
 
-    private static final int USER_INLINE_POLICY_SIZE_LIMIT = IamQuotas.inlinePolicySize("user");
-    private static final int GROUP_INLINE_POLICY_SIZE_LIMIT = IamQuotas.inlinePolicySize("group");
-    private static final int ROLE_INLINE_POLICY_SIZE_LIMIT = IamQuotas.inlinePolicySize("role");
+    /** The size quota on an entity's inline policies, and the operation that puts one, which answers past it. */
+    private record InlineQuota(String operation, int limit) {
+    }
+
+    private static final InlineQuota USER_INLINE_POLICY_QUOTA =
+            new InlineQuota("PutUserPolicy", IamQuotas.inlinePolicySize("user"));
+    private static final InlineQuota GROUP_INLINE_POLICY_QUOTA =
+            new InlineQuota("PutGroupPolicy", IamQuotas.inlinePolicySize("group"));
+    private static final InlineQuota ROLE_INLINE_POLICY_QUOTA =
+            new InlineQuota("PutRolePolicy", IamQuotas.inlinePolicySize("role"));
+    private static final int MAX_POLICY_VERSIONS = IamQuotas.accountQuota("Versions per managed policy");
+    private static final int MAX_GROUPS_PER_USER = IamQuotas.accountQuota("IAM groups per user");
     private static final Logger LOG = Logger.getLogger(IamService.class);
 
     private static final String SERVICE_ROLE_POLICY_NOT_ATTACHABLE_TO_ROLE =
@@ -169,14 +178,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** An AccessKeyId as IAM documents it: 16 to 128 characters matching {@code [\w]+}. */
     private static final Pattern ACCESS_KEY_ID_PATTERN = Pattern.compile("\\w{16,128}");
     private static final String ACCOUNT_ALIAS_KEY = "account-alias";
-    /** As AWS documents it: no leading or trailing dash, and no two dashes in a row. */
-    private static final Pattern ACCOUNT_ALIAS_PATTERN =
-            Pattern.compile("^[a-z0-9]([a-z0-9]|-(?!-)){1,61}[a-z0-9]$");
-    private static final int MAX_OIDC_CLIENT_IDS = 100;
-    private static final int MAX_OIDC_THUMBPRINTS = 5;
-    private static final int MAX_OIDC_URL_LENGTH = 255;
-    private static final Pattern CONTEXT_PROVIDER_KEY_PATTERN =
-            Pattern.compile("[A-Za-z0-9_.:/=+@#-]+(?: [A-Za-z0-9_.:/=+@#-]+)*");
+    /** The quotas of an OIDC provider's client IDs and thumbprints, as {@link IamQuotaRefusals} gives them. */
+    private static final String OIDC_CLIENT_IDS_QUOTA = "ClientIdsPerOpenIdConnectProvider";
+    /** The quota of an instance profile's roles, as {@link IamQuotaRefusals} gives it. */
+    private static final String INSTANCE_SESSIONS_QUOTA = "InstanceSessionsPerInstanceProfile";
+    private static final String OIDC_THUMBPRINTS_QUOTA = "ThumbprintsPerOpenIdConnectProvider";
+    private static final int MAX_OIDC_CLIENT_IDS = IamQuotaRefusals.limit(OIDC_CLIENT_IDS_QUOTA);
+    private static final int MAX_OIDC_THUMBPRINTS = IamQuotaRefusals.limit(OIDC_THUMBPRINTS_QUOTA);
+    private static final int MAX_OIDC_URL_LENGTH = IamRequestShapes.maximum("CreateOpenIDConnectProvider", "Url");
     private static final Pattern IDENTITY_CENTER_INSTANCE_ARN_PATTERN =
             Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::instance/(?:sso)?ins-[a-zA-Z0-9-.]{16}");
     private static final String ACCOUNT_PASSWORD_POLICY_KEY = "account-password-policy";
@@ -246,8 +255,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private final SecureRandom secureRandom = new SecureRandom();
 
     /** CustomSuffix as AWS constrains it: 1-64 characters of {@code [\w+=,.@-]}. */
-    private static final Pattern CUSTOM_SUFFIX_PATTERN = Pattern.compile("[\\w+=,.@-]{1,64}");
-    private static final int ROLE_DESCRIPTION_MAX_LENGTH = 1000;
+    private static final int ROLE_DESCRIPTION_MAX_LENGTH = IamRequestShapes.maximum("CreateRole", "Description");
     /**
      * roleDescriptionType's character set, which AWS writes as
      * {@code [\u0009\u000A\u000D\u0020-\u007E\u00A1-\u00FF]*}: tab, newline, carriage
@@ -258,7 +266,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** AWS's own spelling of that set, for the message, where the regex form would not be AWS's. */
     private static final String ROLE_DESCRIPTION_PATTERN_TEXT =
             "[\\u0009\\u000A\\u000D\\u0020-\\u007E\\u00A1-\\u00FF]*";
-    private static final int ROLE_NAME_MAX_LENGTH = 64;
+    private static final int ROLE_NAME_MAX_LENGTH = IamRequestShapes.maximum("CreateRole", "RoleName");
     /** roleNameType's character set. Excluding {@code :} is what reserves names such as {@code aws:ec2-instance} for AWS. */
     private static final Pattern ROLE_NAME_PATTERN = Pattern.compile("[\\w+=,.@-]+");
     /** groupNameType / instanceProfileNameType: 1-128 characters of {@code [\w+=,.@-]}. */
@@ -268,24 +276,25 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * back in the error message. AWS checks the format before it looks for the credential.
      */
     private static final Pattern SERVICE_CREDENTIAL_ID_PATTERN = Pattern.compile("[\\w]+");
-    private static final int SERVICE_CREDENTIAL_ID_MIN_LENGTH = 20;
-    private static final int SERVICE_CREDENTIAL_ID_MAX_LENGTH = 128;
+    private static final int SERVICE_CREDENTIAL_ID_MIN_LENGTH =
+            IamRequestShapes.minimum("ResetServiceSpecificCredential", "ServiceSpecificCredentialId");
+    private static final int SERVICE_CREDENTIAL_ID_MAX_LENGTH =
+            IamRequestShapes.maximum("ResetServiceSpecificCredential", "ServiceSpecificCredentialId");
     /** pathType: a bare slash, or a slash-delimited run of {@code !}-{@code ~}. */
     private static final Pattern IAM_PATH_PATTERN = Pattern.compile("(/)|(/[\\x21-\\x7E]+/)");
-    private static final int IAM_PATH_MAX_LENGTH = 512;
-    private static final int MAX_TAGS_PER_RESOURCE = 50;
+    private static final int IAM_PATH_MAX_LENGTH = IamRequestShapes.maximum("CreateRole", "Path");
+    /** The General Reference's table of IAM quotas: "Server certificates per account". */
+    private static final int MAX_SERVER_CERTIFICATES = IamQuotas.accountQuota("Server certificates per account");
+    /** The General Reference's table of IAM quotas: "Signing certificates per user". */
+    private static final int MAX_SIGNING_CERTIFICATES_PER_USER =
+            IamQuotas.accountQuota("Signing certificates per user");
     /**
-     * The IAM User Guide's quota table gives "Server certificates per account" as 20, with 20 as
-     * the maximum it can be raised to, so this is a real ceiling rather than a default.
+     * The quota of a user's service-specific credentials for one service, as AWS's evaluation suite records IAM naming
+     * it ({@link IamQuotaRefusals}): the IAM User Guide's "a maximum of two sets of service-specific credentials for
+     * each supported service per IAM user". Per service, so a user may hold two for each of them.
      */
-    private static final int MAX_SERVER_CERTIFICATES = 20;
-    /** IAM User Guide quota table, and GetAccountSummary's SigningCertificatesPerUserQuota. */
-    private static final int MAX_SIGNING_CERTIFICATES_PER_USER = 2;
-    /**
-     * IAM User Guide: "a maximum of two sets of service-specific credentials for each supported
-     * service per IAM user". Per service, so a user may hold two for each of them.
-     */
-    private static final int MAX_SERVICE_CREDENTIALS_PER_SERVICE = 2;
+    private static final String SERVICE_CREDENTIALS_QUOTA = "ContextSpecificCredentialsPerUserPerContext";
+    private static final int MAX_SERVICE_CREDENTIALS_PER_SERVICE = IamQuotaRefusals.limit(SERVICE_CREDENTIALS_QUOTA);
     /** The unique-ID prefix table gives ACCA for a context-specific credential. */
     private static final String SERVICE_CREDENTIAL_ID_PREFIX = "ACCA";
     private static final int SERVICE_CREDENTIAL_ID_SUFFIX_LENGTH = 16;
@@ -323,50 +332,56 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     LONG_TERM_API_KEY_SERVICES.stream(),
                     Stream.of(ServicePrincipals.of("codecommit"), ServicePrincipals.of("cassandra")))
             .collect(Collectors.toUnmodifiableSet());
-    /** credentialAgeDays is 1 to 36600, in the model and in the User Guide's own prose. */
-    private static final int MIN_CREDENTIAL_AGE_DAYS = 1;
-    private static final int MAX_CREDENTIAL_AGE_DAYS = 36600;
+    /** credentialAgeDays, as the model bounds it. */
+    private static final int MIN_CREDENTIAL_AGE_DAYS =
+            IamRequestShapes.minimum("CreateServiceSpecificCredential", "CredentialAgeDays");
+    private static final int MAX_CREDENTIAL_AGE_DAYS =
+            IamRequestShapes.maximum("CreateServiceSpecificCredential", "CredentialAgeDays");
     /** The creation half of a long-term API key's alias. */
     private static final DateTimeFormatter CREDENTIAL_ALIAS_DATE =
             DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
     /** The credential report's timestamps, as in the User Guide's example rows: 2014-10-15T16:31:25+00:00. */
     private static final DateTimeFormatter CREDENTIAL_REPORT_TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssxxx").withZone(ZoneOffset.UTC);
-    /** AWS General Reference, IAM service quotas: "SSH Public keys per user", not adjustable. */
-    private static final int MAX_SSH_PUBLIC_KEYS_PER_USER = 5;
+    /** The General Reference's table of IAM quotas: "SSH Public keys per user". */
+    private static final int MAX_SSH_PUBLIC_KEYS_PER_USER = IamQuotas.accountQuota("SSH Public keys per user");
     /** publicKeyIdType is 20 to 128 of [\w]+, and AWS's own examples use the APKA prefix. */
     private static final int SSH_PUBLIC_KEY_ID_SUFFIX_LENGTH = 16;
     private static final int MIN_SSH_PUBLIC_KEY_BITS = 2048;
-    private static final int MAX_SSH_PUBLIC_KEY_BODY_LENGTH = 16384;
-    /** GetSSHPublicKey's Encoding: "To retrieve the public key in ssh-rsa format, use SSH." */
-    private static final Set<String> SSH_PUBLIC_KEY_ENCODINGS = Set.of("SSH", "PEM");
+    private static final int MAX_SSH_PUBLIC_KEY_BODY_LENGTH =
+            IamRequestShapes.maximum("UploadSSHPublicKey", "SSHPublicKeyBody");
     /** certificateIdType is 24 to 128 of [\w]+, so a 32-character id sits inside that. */
     private static final int SIGNING_CERTIFICATE_ID_LENGTH = 32;
     /** Two of {@code statusType}'s values, which this service writes itself where the model reads the set. */
     private static final String CREDENTIAL_STATUS_ACTIVE = "Active";
     private static final String CREDENTIAL_STATUS_EXPIRED = "Expired";
-    /** {@code certificateBodyType} and {@code privateKeyType} are both 1 to 16384 characters. */
-    private static final int MAX_CERTIFICATE_BODY_LENGTH = 16384;
-    /** {@code certificateChainType} is far larger, at 1 to 2097152. */
-    private static final int MAX_CERTIFICATE_CHAIN_LENGTH = 2097152;
+    /** The certificate body, private key and chain, as the model bounds each. */
+    private static final int MAX_CERTIFICATE_BODY_LENGTH =
+            IamRequestShapes.maximum("UploadServerCertificate", "CertificateBody");
+    private static final int MAX_PRIVATE_KEY_LENGTH = IamRequestShapes.maximum("UploadServerCertificate", "PrivateKey");
+    private static final int MAX_CERTIFICATE_CHAIN_LENGTH =
+            IamRequestShapes.maximum("UploadServerCertificate", "CertificateChain");
+    private static final int MAX_SIGNING_CERTIFICATE_BODY_LENGTH =
+            IamRequestShapes.maximum("UploadSigningCertificate", "CertificateBody");
     /**
-     * "You can register up to eight MFA devices of any combination of the currently supported MFA
-     * types" (IAM User Guide). Floci models only virtual devices, so this bounds those alone.
+     * The General Reference's table of IAM quotas: "MFA devices per user". Floci models only virtual devices, so this
+     * bounds those alone.
      */
-    private static final int MAX_MFA_DEVICES_PER_USER = 8;
+    private static final int MAX_MFA_DEVICES_PER_USER = IamQuotas.accountQuota("MFA devices per user");
     /**
      * The largest window {@code PasswordReusePrevention} accepts, which the model declares and the
      * constraints read ahead of the operation hold a request to. It stays here for the password
      * history that window bounds: nothing can be asked about a password further back than this.
      */
-    private static final int PASSWORD_REUSE_PREVENTION_CEILING = 24;
+    private static final int PASSWORD_REUSE_PREVENTION_CEILING =
+            IamRequestShapes.maximum("UpdateAccountPasswordPolicy", "PasswordReusePrevention");
     /**
      * {@code serialNumberType}'s maximum, which bounds the serial number a virtual device is minted
      * with rather than one a request sends: that one is read against the model with the rest of the
      * request. The name and the path together make the serial, so neither member's own bound says
      * what the pair may produce.
      */
-    private static final int SERIAL_NUMBER_MAX_LENGTH = 256;
+    private static final int SERIAL_NUMBER_MAX_LENGTH = IamRequestShapes.maximum("EnableMFADevice", "SerialNumber");
     /**
      * How far the code pair may sit from the current 30-second window. Enabling a device is done
      * straight after reading the codes, so a window either side absorbs clock skew and the time
@@ -945,6 +960,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     @PostConstruct
     void seedDefaults() {
+        keepStoredTrustPolicyPrincipals();
         seedAwsManagedPolicies();
         if (seedDeployerPrincipal) {
             seedDefaultDeployerPrincipal();
@@ -1359,7 +1375,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void tagUser(String userName, Map<String, String> newTags) {
         synchronized (tagLock) {
             IamUser user = getUser(userName);
-            user.setTags(mergeTagsWithinQuota(user.getTags(), newTags, "TagsPerUser", true));
+            user.setTags(mergeTagsWithinQuota(user.getTags(), newTags, "TagUser", true));
             users.put(userName, user);
         }
     }
@@ -1488,6 +1504,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (resourceNameLock) {
             IamGroup group = getGroup(groupName);
             IamUser user = getUser(userName);
+            // Counted under the lock the add takes, so two adds cannot both see room for one more group; a user
+            // already in the group takes no more room.
+            if (!user.getGroupNames().contains(groupName) && user.getGroupNames().size() >= MAX_GROUPS_PER_USER) {
+                throw IamQuotaRefusals.limitExceeded("AddUserToGroup", userName);
+            }
             if (!group.getUserNames().contains(userName)) {
                 group.getUserNames().add(userName);
                 groups.put(groupName, group);
@@ -1551,6 +1572,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     });
         }
         IamPolicyDocuments.checkTrustPolicy(assumeRolePolicyDocument);
+        if (!serviceLinked) {
+            // The trust document IAM writes for a service-linked role is IAM's own, not a caller's to resolve.
+            IamPrincipalRefusals.checkTrustPolicy("CreateRole", assumeRolePolicyDocument, this::holdsPrincipal);
+        }
         validateRoleDescription(description);
         if (permissionsBoundaryArn != null) {
             permissionsBoundaryArn = requireBoundaryPolicy(permissionsBoundaryArn); // validate before creation
@@ -1563,13 +1588,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             String roleId = "AROA" + randomId(16);
             String arn = iamArn("role", normalizedPath, roleName);
             IamRole role = new IamRole(roleId, roleName, normalizedPath, arn, assumeRolePolicyDocument);
+            keepTrustPolicyPrincipals(role);
             role.setDescription(description);
             role.setPermissionsBoundaryArn(permissionsBoundaryArn);
             if (maxSessionDuration > 0) {
                 role.setMaxSessionDuration(maxSessionDuration);
             }
             if (tags != null) {
-                role.setTags(mergeTagsWithinQuota(role.getTags(), tags, "TagsPerRole", true));
+                // The count is the request's own bound (botocore's tagListType), refused before the service by
+                // the query handler and by the CloudFormation provisioner alike; a new role merges into nothing.
+                role.setTags(mergeTags(role.getTags(), tags, true));
             }
             roles.put(roleName, role);
             LOG.infov("Created IAM role: {0}", roleName);
@@ -1781,6 +1809,41 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return Optional.empty();
     }
 
+    /**
+     * The unique id IAM holds each role or user {@code policy} names under, by the ARN it names it with, kept as a
+     * resource-based policy is saved ({@link PolicyPrincipalIds#kept}).
+     */
+    public Map<String, String> keptPolicyPrincipals(String policy) {
+        return PolicyPrincipalIds.kept(policy, this::heldPrincipalId);
+    }
+
+    /**
+     * {@code policy}, a resource-based policy keeping {@code kept}, as it is shown and decided
+     * ({@link PolicyPrincipalIds#shown}): a principal IAM holds no more by its unique id, which the IAM User Guide says
+     * "appears in resource-based policies because AWS can no longer map it back to a valid ARN", and a user renamed by
+     * its new ARN.
+     */
+    public String resourcePolicyAsKept(String policy, Map<String, String> kept) {
+        return PolicyPrincipalIds.shown(policy, kept, this::heldPrincipalArnById);
+    }
+
+    /**
+     * The unique id IAM holds {@code principal} under, a principal a resource-based policy names on its own, as a
+     * cross-account permission does, kept as the policy is saved ({@link PolicyPrincipalIds#keptId}); empty for a
+     * principal IAM does not resolve.
+     */
+    public Optional<String> keptPrincipalId(String principal) {
+        return PolicyPrincipalIds.keptId(principal, this::heldPrincipalId);
+    }
+
+    /**
+     * {@code principal}, kept by {@code id}, as it is shown and decided ({@link PolicyPrincipalIds#shownAs}): by its
+     * unique id once IAM holds it no more, by its new ARN once renamed; {@code principal} itself when no id is kept.
+     */
+    public String principalAsKept(String principal, String id) {
+        return id == null ? principal : PolicyPrincipalIds.shownAs(principal, id, this::heldPrincipalArnById);
+    }
+
     /** A principal IAM holds: its ARN, and its unique id, none for an account's root. */
     private record HeldPrincipal(String arn, String id) {
     }
@@ -1807,6 +1870,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     heldArn(arn, "user", user.getPath(), user.getUserName()), user.getUserId()));
         }
         return Optional.empty();
+    }
+
+    /** Whether IAM holds a role or user under exactly {@code principalArn}, its path included. */
+    private boolean holdsPrincipal(String principalArn) {
+        return matchHeldPrincipalArn(principalArn) == PrincipalArnMatch.EXACT;
     }
 
     public enum PrincipalArnMatch {
@@ -2052,11 +2120,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * {@code _}, and that attribute forces replacement, so a name without one never converges.
      */
     public IamRole createServiceLinkedRole(String awsServiceName, String customSuffix, String description) {
-        if (customSuffix != null && !customSuffix.isEmpty()
-                && !CUSTOM_SUFFIX_PATTERN.matcher(customSuffix).matches()) {
-            throw new AwsException("InvalidInput",
-                    "CustomSuffix must be 1-64 characters matching [\\w+=,.@-].", 400);
-        }
         validateRoleDescription(description);
         // Most services refuse a suffix outright. The table carries what AWS was recorded
         // doing, and UNKNOWN keeps taking one rather than refusing on an inference: the name
@@ -2295,9 +2358,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void updateAssumeRolePolicy(String roleName, String policyDocument) {
         validateRoleName(roleName);
         IamPolicyDocuments.checkTrustPolicy(policyDocument);
+        IamPrincipalRefusals.checkTrustPolicy("UpdateAssumeRolePolicy", policyDocument, this::holdsPrincipal);
         IamRole role = getRole(roleName);
         requireModifiable(role, roleName, "UpdateAssumeRolePolicy");
         role.setAssumeRolePolicyDocument(policyDocument);
+        keepTrustPolicyPrincipals(role);
         roles.put(roleName, role);
     }
 
@@ -2314,15 +2379,75 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
             role.setAssumeRolePolicyDocument(policyDocument);
+            keepTrustPolicyPrincipals(role);
             roles.put(roleName, role);
         }
+    }
+
+    /**
+     * Keeps, once at startup, each role or user the trust policy of a role stored before trust policies kept them
+     * names, by the unique id IAM holds it under then: such a role keeps none, so it would otherwise trust a principal
+     * deleted and created again under the ARN it names. A role keeping an id already is left as it is, and so is one
+     * whose policy names no principal IAM holds.
+     */
+    void keepStoredTrustPolicyPrincipals() {
+        if (!(roles instanceof AccountAwareStorageBackend<IamRole> aware)) {
+            return;
+        }
+        synchronized (resourceNameLock) {
+            for (AccountAwareStorageBackend.AccountEntry<IamRole> entry : aware.scanAllAccountEntries(key -> true)) {
+                IamRole role = entry.value();
+                Map<String, String> kept = role.getAssumeRolePolicyPrincipalIds();
+                if ((kept != null && !kept.isEmpty())
+                        || aware.getForAccount(entry.accountId(), entry.key()).isEmpty()) {
+                    continue;
+                }
+                keepTrustPolicyPrincipals(role);
+                Map<String, String> keeps = role.getAssumeRolePolicyPrincipalIds();
+                if (keeps != null && !keeps.isEmpty()) {
+                    aware.putForAccount(entry.accountId(), entry.key(), role);
+                }
+            }
+        }
+    }
+
+    /**
+     * Keeps each role or user the trust policy of {@code role} names by the unique id IAM holds it under as the policy
+     * is saved ({@link PolicyPrincipalIds#kept}).
+     */
+    private void keepTrustPolicyPrincipals(IamRole role) {
+        role.setAssumeRolePolicyPrincipalIds(
+                PolicyPrincipalIds.kept(role.getAssumeRolePolicyDocument(), this::heldPrincipalId));
+    }
+
+    /**
+     * The trust policy of {@code role} as a request is decided against: each role or user it keeps by unique id
+     * written as the ARN IAM holds that id under, a user renamed since by its new name and path, and as the id
+     * itself, which names no caller, once IAM holds it no more ({@link PolicyPrincipalIds#shown}). The IAM User Guide
+     * says "The policy no longer applies, even if you recreate the role", and AWS's evaluation suite records
+     * {@code AssumeRole} refusing the user created again under the name of a trusted user deleted.
+     */
+    public String decidedTrustPolicy(IamRole role) {
+        return PolicyPrincipalIds.shown(role.getAssumeRolePolicyDocument(), role.getAssumeRolePolicyPrincipalIds(),
+                this::heldPrincipalArnById);
+    }
+
+    /**
+     * The trust policy of {@code role} as IAM answers it: as {@link #decidedTrustPolicy}, but a principal IAM holds no
+     * more shown by the ARN it was named with again once IAM holds a role or user there, and by its id only while IAM
+     * holds nothing there, as AWS's evaluation suite records {@code GetRole} answering for a role trusting a role
+     * deleted and then created again under its name.
+     */
+    public String shownTrustPolicy(IamRole role) {
+        return PolicyPrincipalIds.shown(role.getAssumeRolePolicyDocument(), role.getAssumeRolePolicyPrincipalIds(),
+                (arn, id) -> heldPrincipalArnById(arn, id).or(() -> heldPrincipalId(arn).map(held -> arn)));
     }
 
     public void tagRole(String roleName, Map<String, String> newTags) {
         validateRoleName(roleName);
         synchronized (tagLock) {
             IamRole role = getRole(roleName);
-            role.setTags(mergeTagsWithinQuota(role.getTags(), newTags, "TagsPerRole", true));
+            role.setTags(mergeTagsWithinQuota(role.getTags(), newTags, "TagRole", true));
             roles.put(roleName, role);
         }
     }
@@ -2833,9 +2958,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         summary.put("AttachedPoliciesPerUserQuota", 10L);
         summary.put("AttachedPoliciesPerGroupQuota", 10L);
         summary.put("AttachedPoliciesPerRoleQuota", 20L);
-        summary.put("GroupPolicySizeQuota", (long) GROUP_INLINE_POLICY_SIZE_LIMIT);
-        summary.put("UserPolicySizeQuota", (long) USER_INLINE_POLICY_SIZE_LIMIT);
-        summary.put("RolePolicySizeQuota", (long) ROLE_INLINE_POLICY_SIZE_LIMIT);
+        summary.put("GroupPolicySizeQuota", (long) GROUP_INLINE_POLICY_QUOTA.limit());
+        summary.put("UserPolicySizeQuota", (long) USER_INLINE_POLICY_QUOTA.limit());
+        summary.put("RolePolicySizeQuota", (long) ROLE_INLINE_POLICY_QUOTA.limit());
         summary.put("AccessKeysPerUserQuota", 2L);
         summary.put("SigningCertificatesPerUserQuota", 2L);
         summary.put("ServerCertificates", (long) serverCertificates.scan(k -> true).size());
@@ -2896,9 +3021,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             Map<String, PolicyVersion> versions = policy.getVersions();
             PolicyVersion version;
             synchronized (versions) {
-                if (versions.size() >= 5) {
-                    throw new AwsException("LimitExceeded",
-                            "A managed policy can have up to 5 versions.", 409);
+                if (versions.size() >= MAX_POLICY_VERSIONS) {
+                    throw IamQuotaRefusals.limitExceeded("CreatePolicyVersion", MAX_POLICY_VERSIONS);
                 }
                 // AWS version ids are monotonic and never reissued after a DeletePolicyVersion.
                 // The live keys' own max is only a floor, not the source of truth: deleting the
@@ -2995,7 +3119,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         rejectIfAwsManaged(policyArn);
         synchronized (tagLock) {
             IamPolicy policy = getPolicy(policyArn);
-            policy.setTags(mergeTagsWithinQuota(policy.getTags(), newTags, "TagsPerPolicy", false));
+            policy.setTags(mergeTagsWithinQuota(policy.getTags(), newTags, "TagPolicy", false));
             policies.put(policyArn, policy);
         }
     }
@@ -3146,7 +3270,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             for (Map.Entry<String, String> entry : inlinePolicies.entrySet()) {
                 IamPolicyDocuments.checkInlinePolicy(entry.getValue());
                 checkInlinePolicyQuota(checkedInline, entry.getKey(), entry.getValue(),
-                        ROLE_INLINE_POLICY_SIZE_LIMIT, "role " + roleName);
+                        ROLE_INLINE_POLICY_QUOTA, roleName);
                 checkedInline.put(entry.getKey(), entry.getValue());
             }
             for (String arn : new ArrayList<>(role.getAttachedPolicyArns())) {
@@ -3184,7 +3308,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             Map<String, String> inlinePolicies = user.getInlinePolicies();
             synchronized (inlinePolicies) {
                 checkInlinePolicyQuota(inlinePolicies, policyName, policyDocument,
-                        USER_INLINE_POLICY_SIZE_LIMIT, "user " + userName);
+                        USER_INLINE_POLICY_QUOTA, userName);
                 inlinePolicies.put(policyName, policyDocument);
                 invalidateInlinePolicyOwner("User", user.getUserId(), policyName);
                 users.put(userName, user);
@@ -3229,7 +3353,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             Map<String, String> inlinePolicies = group.getInlinePolicies();
             synchronized (inlinePolicies) {
                 checkInlinePolicyQuota(inlinePolicies, policyName, policyDocument,
-                        GROUP_INLINE_POLICY_SIZE_LIMIT, "group " + groupName);
+                        GROUP_INLINE_POLICY_QUOTA, groupName);
                 inlinePolicies.put(policyName, policyDocument);
                 invalidateInlinePolicyOwner("Group", group.getGroupId(), policyName);
                 groups.put(groupName, group);
@@ -3294,7 +3418,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             Map<String, String> inlinePolicies = role.getInlinePolicies();
             synchronized (inlinePolicies) {
                 checkInlinePolicyQuota(inlinePolicies, policyName, policyDocument,
-                        ROLE_INLINE_POLICY_SIZE_LIMIT, "role " + roleName);
+                        ROLE_INLINE_POLICY_QUOTA, roleName);
                 inlinePolicies.put(policyName, policyDocument);
                 invalidateInlinePolicyOwner("Role", role.getRoleId(), policyName);
                 roles.put(roleName, role);
@@ -3311,48 +3435,49 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         return changeInlinePolicy(users, "User", userName, policyName, () -> getUser(userName),
                 IamUser::getUserId,
                 IamUser::getInlinePolicies, () -> putUserPolicy(userName, policyName, document),
-                document, USER_INLINE_POLICY_SIZE_LIMIT);
+                document, USER_INLINE_POLICY_QUOTA);
     }
 
     public InlinePolicyChange deleteUserPolicyWithRollback(String userName, String policyName) {
         return changeInlinePolicy(users, "User", userName, policyName, () -> getUser(userName),
                 IamUser::getUserId,
                 IamUser::getInlinePolicies, () -> deleteUserPolicy(userName, policyName),
-                null, USER_INLINE_POLICY_SIZE_LIMIT);
+                null, USER_INLINE_POLICY_QUOTA);
     }
 
     public InlinePolicyChange putGroupPolicyWithRollback(String groupName, String policyName, String document) {
         return changeInlinePolicy(groups, "Group", groupName, policyName, () -> getGroup(groupName),
                 IamGroup::getGroupId,
                 IamGroup::getInlinePolicies, () -> putGroupPolicy(groupName, policyName, document),
-                document, GROUP_INLINE_POLICY_SIZE_LIMIT);
+                document, GROUP_INLINE_POLICY_QUOTA);
     }
 
     public InlinePolicyChange deleteGroupPolicyWithRollback(String groupName, String policyName) {
         return changeInlinePolicy(groups, "Group", groupName, policyName, () -> getGroup(groupName),
                 IamGroup::getGroupId,
                 IamGroup::getInlinePolicies, () -> deleteGroupPolicy(groupName, policyName),
-                null, GROUP_INLINE_POLICY_SIZE_LIMIT);
+                null, GROUP_INLINE_POLICY_QUOTA);
     }
 
     public InlinePolicyChange putRolePolicyWithRollback(String roleName, String policyName, String document) {
         return changeInlinePolicy(roles, "Role", roleName, policyName, () -> getValidatedRole(roleName),
                 IamRole::getRoleId,
                 IamRole::getInlinePolicies, () -> putRolePolicy(roleName, policyName, document),
-                document, ROLE_INLINE_POLICY_SIZE_LIMIT);
+                document, ROLE_INLINE_POLICY_QUOTA);
     }
 
     public InlinePolicyChange deleteRolePolicyWithRollback(String roleName, String policyName) {
         return changeInlinePolicy(roles, "Role", roleName, policyName, () -> getValidatedRole(roleName),
                 IamRole::getRoleId,
                 IamRole::getInlinePolicies, () -> deleteRolePolicy(roleName, policyName),
-                null, ROLE_INLINE_POLICY_SIZE_LIMIT);
+                null, ROLE_INLINE_POLICY_QUOTA);
     }
 
     private <T> InlinePolicyChange changeInlinePolicy(StorageBackend<String, T> store, String kind, String principal,
                                                        String policyName, Supplier<T> lookup, Function<T, String> identity,
                                                        Function<T, Map<String, String>> policies,
-                                                       Runnable change, String expectedDocument, int limit) {
+                                                       Runnable change, String expectedDocument,
+                                                       InlineQuota quota) {
         synchronized (resourceNameLock) {
             T original = lookup.get();
             String account = regionResolver.getAccountId();
@@ -3388,7 +3513,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                 Map<String, String> currentSiblings = new LinkedHashMap<>(currentPolicies);
                                 currentSiblings.remove(policyName);
                                 if (!previousSiblings.equals(currentSiblings)) {
-                                    checkInlinePolicyQuota(currentPolicies, policyName, previousDocument, limit,
+                                    checkInlinePolicyQuota(currentPolicies, policyName, previousDocument, quota,
                                             principal);
                                 }
                             }
@@ -3446,11 +3571,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                        StoredInlinePolicyChange change) {
         switch (kind) {
             case "User" -> undoInlinePolicyChange(users, principal, policyName, change, () -> getUser(principal),
-                    IamUser::getUserId, IamUser::getInlinePolicies, kind, USER_INLINE_POLICY_SIZE_LIMIT);
+                    IamUser::getUserId, IamUser::getInlinePolicies, kind, USER_INLINE_POLICY_QUOTA);
             case "Group" -> undoInlinePolicyChange(groups, principal, policyName, change, () -> getGroup(principal),
-                    IamGroup::getGroupId, IamGroup::getInlinePolicies, kind, GROUP_INLINE_POLICY_SIZE_LIMIT);
+                    IamGroup::getGroupId, IamGroup::getInlinePolicies, kind, GROUP_INLINE_POLICY_QUOTA);
             case "Role" -> undoInlinePolicyChange(roles, principal, policyName, change, () -> getRole(principal),
-                    IamRole::getRoleId, IamRole::getInlinePolicies, kind, ROLE_INLINE_POLICY_SIZE_LIMIT);
+                    IamRole::getRoleId, IamRole::getInlinePolicies, kind, ROLE_INLINE_POLICY_QUOTA);
             default -> throw new IllegalArgumentException(kind);
         }
     }
@@ -3458,7 +3583,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private <T> void undoInlinePolicyChange(StorageBackend<String, T> store, String principal, String policyName,
                                             StoredInlinePolicyChange change, Supplier<T> lookup,
                                             Function<T, String> identity, Function<T, Map<String, String>> policies,
-                                            String kind, int limit) {
+                                            String kind, InlineQuota quota) {
         String before = change.before();
         if (Objects.equals(before, change.after())) {
             return;
@@ -3478,7 +3603,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     throw inlinePolicyRollbackConflict(principal, policyName);
                 }
                 if (before != null && inlinePolicySize(inlinePolicies, policyName, before) > change.previousSize()) {
-                    checkInlinePolicyQuota(inlinePolicies, policyName, before, limit, principal);
+                    checkInlinePolicyQuota(inlinePolicies, policyName, before, quota, principal);
                 }
                 if (before == null) {
                     inlinePolicies.remove(policyName);
@@ -3497,12 +3622,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                         + " because its rollback ownership or state changed after the update.", 409);
     }
 
+    /**
+     * Refuses inline policies past {@code quota} once {@code policyDocument} is put as {@code policyName}, in the one
+     * message AWS's evaluation suite verifies for the operation that puts it ({@link IamQuotaRefusals}), naming the
+     * entity {@code entityName}.
+     */
     private static void checkInlinePolicyQuota(Map<String, String> inlinePolicies, String policyName,
-                                               String policyDocument, int limit, String principal) {
+                                               String policyDocument, InlineQuota quota, String entityName) {
         long aggregateSize = inlinePolicySize(inlinePolicies, policyName, policyDocument);
-        if (aggregateSize > limit) {
-            throw new AwsException("LimitExceeded",
-                    "Maximum policy size of " + limit + " bytes exceeded for " + principal, 409);
+        if (aggregateSize > quota.limit()) {
+            throw IamQuotaRefusals.limitExceeded(quota.operation(), quota.limit(), entityName);
         }
     }
 
@@ -3554,9 +3683,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             // interleave into a key owned by a user that no longer exists.
             getUser(userName);
             long existingCount = userAccessKeys(userName).size();
-            if (existingCount >= 2) {
-                throw new AwsException("LimitExceeded",
-                        "Cannot exceed quota for AccessKeysPerUser: 2", 409);
+            if (existingCount >= IamQuotaRefusals.limit("AccessKeysPerUser")) {
+                throw IamQuotaRefusals.exceeded("CreateAccessKey", "AccessKeysPerUser");
             }
             String keyId = "AKIA" + randomId(16);
             String secretKey = randomSecret(40);
@@ -3815,12 +3943,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             List<String> roleNames = profile.getRoleNames();
             synchronized (roleNames) {
                 if (!roleNames.contains(roleName)) {
-                    if (!roleNames.isEmpty()) {
-                        // The quota name is what says which of the operation's limits fired, and
-                        // it is this one rather than a roles-per-profile quota, which AWS
-                        // publishes nowhere.
-                        throw new AwsException("LimitExceeded",
-                                "Cannot exceed quota for InstanceSessionsPerInstanceProfile: 1", 409);
+                    if (roleNames.size() >= IamQuotaRefusals.limit(INSTANCE_SESSIONS_QUOTA)) {
+                        // The quota name is what says which of the operation's limits fired: the one AWS's
+                        // evaluation suite records for a second role, rather than a roles-per-profile quota.
+                        throw IamQuotaRefusals.exceeded("AddRoleToInstanceProfile", INSTANCE_SESSIONS_QUOTA);
                     }
                     roleNames.add(roleName);
                     instanceProfiles.put(instanceProfileName, profile);
@@ -3947,13 +4073,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         LOG.infov("Deleted IAM account alias: {0}", alias);
     }
 
+    /**
+     * An alias held to what a {@code CreateAccountAlias} request naming it is held to ahead of the operation: the
+     * model's constraints, and the sentence AWS's evaluation suite records IAM answering one breaking its pattern.
+     */
     private void validateAccountAlias(String alias) {
-        if (alias == null || !ACCOUNT_ALIAS_PATTERN.matcher(alias).matches()) {
-            throw new AwsException("ValidationError",
-                    "The specified value for accountAlias is invalid. It must be a minimum length of 3 "
-                            + "characters and maximum length of 63 characters, contain only digits, lowercase "
-                            + "letters, and hyphens (-), but cannot begin or end with a hyphen.", 400);
-        }
+        IamRequestShapes.checkMember("CreateAccountAlias", "AccountAlias", alias);
     }
 
     // =========================================================================
@@ -4600,22 +4725,22 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                                      Map<String, String> tags) {
         validateIamResourceName(name, "ServerCertificateName");
         validateIamPath(path, "Path");
-        if (certificateBody == null || certificateBody.isBlank()) {
-            throw new AwsException("ValidationError",
-                    "The request must contain the parameter CertificateBody.", 400);
+        // A required member a request leaves out is answered by the constraints read ahead of the operation; these
+        // hold a caller inside the emulator to the same answer.
+        if (certificateBody == null) {
+            throw IamValidationErrors.notNull("certificateBody");
         }
-        if (privateKeyPem == null || privateKeyPem.isBlank()) {
-            throw new AwsException("ValidationError",
-                    "The request must contain the parameter PrivateKey.", 400);
+        if (privateKeyPem == null) {
+            throw IamValidationErrors.notNull("privateKey");
         }
         // Length before parsing: an over-long body is a request-shape error, and rejecting it here
         // keeps a multi-megabyte string from reaching the PEM reader at all.
         checkMaterialLength(certificateBody, "CertificateBody", MAX_CERTIFICATE_BODY_LENGTH);
-        checkMaterialLength(privateKeyPem, "PrivateKey", MAX_CERTIFICATE_BODY_LENGTH);
+        checkMaterialLength(privateKeyPem, "PrivateKey", MAX_PRIVATE_KEY_LENGTH);
         checkMaterialLength(certificateChain, "CertificateChain", MAX_CERTIFICATE_CHAIN_LENGTH);
-        if (tags != null && tags.size() > MAX_TAGS_PER_RESOURCE) {
-            throw new AwsException("LimitExceeded",
-                    "Cannot exceed quota for TagsPerServerCertificate: " + MAX_TAGS_PER_RESOURCE, 409);
+        int tagLimit = IamRequestShapes.tagLimit("UploadServerCertificate");
+        if (tags != null && tags.size() > tagLimit) {
+            throw IamQuotaRefusals.exceeded("UploadServerCertificate", "TagsPerResource", tagLimit);
         }
         X509Certificate certificate = parseUploadedCertificate(certificateBody, "CertificateBody");
         if (certificateChain != null) {
@@ -4672,9 +4797,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             // Counted under the same lock as the write, so concurrent uploads cannot both see
             // room for one more and together exceed the quota.
             if (serverCertificates.scan(k -> true).size() >= MAX_SERVER_CERTIFICATES) {
-                throw new AwsException("LimitExceeded",
-                        "Cannot exceed quota for ServerCertificatesPerAccount: "
-                                + MAX_SERVER_CERTIFICATES, 409);
+                throw IamQuotaRefusals.exceeded("UploadServerCertificate", "ServerCertificatesPerAccount",
+                        MAX_SERVER_CERTIFICATES);
             }
             serverCertificates.put(name, stored);
         }
@@ -4859,7 +4983,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         synchronized (serverCertificateLock) {
             ServerCertificate certificate = getServerCertificate(name);
             certificate.setTags(mergeTagsWithinQuota(certificate.getTags(), newTags,
-                    "TagsPerServerCertificate", false));
+                    "TagServerCertificate", false));
             serverCertificates.put(certificate.getServerCertificateName(), certificate);
         }
     }
@@ -4893,11 +5017,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * {@code CertificateId} is the handle, and its status starts as {@code Active}.
      */
     public SigningCertificate uploadSigningCertificate(String userName, String certificateBody) {
-        if (certificateBody == null || certificateBody.isBlank()) {
-            throw new AwsException("ValidationError",
-                    "The request must contain the parameter CertificateBody.", 400);
+        if (certificateBody == null) {
+            throw IamValidationErrors.notNull("certificateBody");
         }
-        checkMaterialLength(certificateBody, "CertificateBody", MAX_CERTIFICATE_BODY_LENGTH);
+        checkMaterialLength(certificateBody, "CertificateBody", MAX_SIGNING_CERTIFICATE_BODY_LENGTH);
         X509Certificate parsed = parseUploadedCertificate(certificateBody, "CertificateBody");
         synchronized (signingCertificateLock) {
             // Confirmed under the lock, not before it: DeleteUser checks for certificates holding
@@ -4907,9 +5030,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             // Counted inside the lock with the write, so two concurrent uploads cannot both see
             // room for one more.
             if (userSigningCertificates(userName).size() >= MAX_SIGNING_CERTIFICATES_PER_USER) {
-                throw new AwsException("LimitExceeded",
-                        "Cannot exceed quota for SigningCertificatesPerUser: "
-                                + MAX_SIGNING_CERTIFICATES_PER_USER, 409);
+                throw IamQuotaRefusals.exceeded("UploadSigningCertificate", "SigningCertificatesPerUser",
+                        MAX_SIGNING_CERTIFICATES_PER_USER);
             }
             // The model's DuplicateCertificate is account-wide, not per user: "the same
             // certificate is associated with an IAM user in the account".
@@ -5012,19 +5134,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      *
      * <p>The encoding is distinguished from the material, because the model separates them:
      * something that is neither form is {@code UnrecognizedPublicKeyEncoding}, while something in
-     * a recognised form that will not parse is {@code InvalidPublicKey}.
+     * a recognised form that will not parse, or a key under the minimum length, is
+     * {@code InvalidPublicKey}. Each answers the message AWS's evaluation suite records for it, as
+     * {@link IamRecordedRefusals} reads it.
      */
     public SshPublicKey uploadSshPublicKey(String userName, String body) {
-        if (body == null || body.isBlank()) {
-            throw new AwsException("ValidationError",
-                    "The request must contain the parameter SSHPublicKeyBody.", 400);
+        if (body == null) {
+            throw IamValidationErrors.notNull("sSHPublicKeyBody");
         }
         checkMaterialLength(body, "SSHPublicKeyBody", MAX_SSH_PUBLIC_KEY_BODY_LENGTH);
         RSAPublicKey key = readSshPublicKey(body);
         if (key.getModulus().bitLength() < MIN_SSH_PUBLIC_KEY_BITS) {
-            throw new AwsException("InvalidPublicKey",
-                    "The minimum bit-length of the public key is " + MIN_SSH_PUBLIC_KEY_BITS
-                            + " bits.", 400);
+            throw IamRecordedRefusals.refusal("UploadSSHPublicKey", "InvalidPublicKey");
         }
         String fingerprint = SshPublicKeys.openSshFingerprint(SshPublicKeys.openSshBlob(key));
         synchronized (sshPublicKeyLock) {
@@ -5033,9 +5154,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             getUser(userName);
             List<SshPublicKey> existing = userSshPublicKeys(userName);
             if (existing.size() >= MAX_SSH_PUBLIC_KEYS_PER_USER) {
-                throw new AwsException("LimitExceeded",
-                        "Cannot exceed quota for SSHPublicKeysPerUser: "
-                                + MAX_SSH_PUBLIC_KEYS_PER_USER, 409);
+                throw IamQuotaRefusals.exceeded("UploadSSHPublicKey", "SSHPublicKeysPerUser",
+                        MAX_SSH_PUBLIC_KEYS_PER_USER);
             }
             // DuplicateSSHPublicKey is per user, not account-wide: "already associated with the
             // specified IAM user". Compared on the fingerprint, so the same key in the other
@@ -5066,10 +5186,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * a stored PEM key asked for as SSH is converted, and the other way round.
      */
     public SshPublicKey getSshPublicKey(String userName, String keyId, String encoding) {
-        if (encoding == null || !SSH_PUBLIC_KEY_ENCODINGS.contains(encoding)) {
-            throw new AwsException("UnrecognizedPublicKeyEncoding",
-                    "The public key encoding format is unsupported or unrecognized.", 400);
-        }
+        IamRequestShapes.checkMember("GetSSHPublicKey", "Encoding", encoding);
         synchronized (sshPublicKeyLock) {
             SshPublicKey stored = userSshPublicKey(userName, keyId);
             String body = stored.getSshPublicKeyBody();
@@ -5131,8 +5248,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         boolean openSsh = !pem && !SshPublicKeys.opensAsPem(body)
                 && body.stripLeading().startsWith("ssh-");
         if (!pem && !openSsh) {
-            throw new AwsException("UnrecognizedPublicKeyEncoding",
-                    "The public key encoding format is unsupported or unrecognized.", 400);
+            throw IamRecordedRefusals.refusal("UploadSSHPublicKey", "UnrecognizedPublicKeyEncoding");
         }
         try {
             if (pem) {
@@ -5154,8 +5270,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return SshPublicKeys.rsaKeyOf(blob);
         } catch (SshPublicKeyException | NumberFormatException e) {
             LOG.debugv("Rejected an unreadable SSH public key: {0}", e.getMessage());
-            throw new AwsException("InvalidPublicKey",
-                    "The public key is malformed or otherwise invalid.", 400);
+            throw IamRecordedRefusals.refusal("UploadSSHPublicKey", "InvalidPublicKey");
         }
     }
 
@@ -5251,9 +5366,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                     .filter(c -> serviceName.equals(c.getServiceName()))
                     .toList();
             if (existing.size() >= MAX_SERVICE_CREDENTIALS_PER_SERVICE) {
-                throw new AwsException("LimitExceeded",
-                        "Cannot exceed quota for ServiceSpecificCredentialsPerUser: "
-                                + MAX_SERVICE_CREDENTIALS_PER_SERVICE, 409);
+                throw IamQuotaRefusals.exceeded("CreateServiceSpecificCredential", SERVICE_CREDENTIALS_QUOTA);
             }
             ServiceSpecificCredential credential = new ServiceSpecificCredential();
             credential.setUserName(userName);
@@ -5529,10 +5642,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                             + SERIAL_NUMBER_MAX_LENGTH + " characters; " + serialNumber.length()
                             + " were produced.", 400);
         }
-        if (tags != null && tags.size() > MAX_TAGS_PER_RESOURCE) {
-            throw new AwsException("LimitExceeded",
-                    "Cannot exceed quota for TagsPerMFADevice: " + MAX_TAGS_PER_RESOURCE, 409);
-        }
+        // The tags' count is the request's own bound (botocore's tagListType), refused by the query handler before
+        // the service.
         VirtualMfaDevice device = new VirtualMfaDevice();
         device.setSerialNumber(serialNumber);
         device.setDeviceName(name);
@@ -5607,8 +5718,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                                 + device.getUserName() + ".", 409);
             }
             if (mfaDevicesForUser(userName).size() >= MAX_MFA_DEVICES_PER_USER) {
-                throw new AwsException("LimitExceeded",
-                        "Cannot exceed quota for MFADevicesPerUser: " + MAX_MFA_DEVICES_PER_USER, 409);
+                throw IamQuotaRefusals.exceeded("EnableMFADevice", "MFADevicesPerUser", MAX_MFA_DEVICES_PER_USER);
             }
             // Codes are checked last, so a request that would be rejected for the device's state
             // does not depend on the caller having got the codes right.
@@ -5670,7 +5780,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     public void tagMfaDevice(String serialNumber, Map<String, String> newTags) {
         synchronized (mfaDeviceLock) {
             VirtualMfaDevice device = getVirtualMfaDevice(serialNumber);
-            device.setTags(mergeTagsWithinQuota(device.getTags(), newTags, "TagsPerMFADevice", false));
+            device.setTags(mergeTagsWithinQuota(device.getTags(), newTags, "TagMFADevice", false));
             virtualMfaDevices.put(serialNumber, device);
         }
     }
@@ -6081,8 +6191,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (contextProvider != null) {
             validateContextProvider(contextProvider);
         }
-        if (url == null || url.isBlank()) {
-            throw new AwsException("ValidationError", "The request must contain the parameter Url.", 400);
+        if (url == null) {
+            throw IamValidationErrors.notNull("url");
         }
         if (!url.startsWith("https://")) {
             throw new AwsException("ValidationError",
@@ -6098,12 +6208,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             throw new AwsException("ValidationError", "The OpenID Connect provider URL is not valid.", 400);
         }
         if (thumbprintList != null && thumbprintList.size() > MAX_OIDC_THUMBPRINTS) {
-            throw new AwsException("InvalidInput",
-                    "Thumbprint list must contain fewer than " + MAX_OIDC_THUMBPRINTS + " entries.", 400);
+            throw IamQuotaRefusals.exceeded("CreateOpenIDConnectProvider", OIDC_THUMBPRINTS_QUOTA);
         }
         if (clientIdList != null && clientIdList.size() > MAX_OIDC_CLIENT_IDS) {
-            throw new AwsException("LimitExceeded",
-                    "Cannot exceed quota for ClientIdsPerOpenIdConnectProvider: " + MAX_OIDC_CLIENT_IDS, 409);
+            throw IamQuotaRefusals.exceeded("CreateOpenIDConnectProvider", OIDC_CLIENT_IDS_QUOTA);
         }
 
         String arn = iamArn("oidc-provider", "/", normalizedUrl);
@@ -6193,32 +6301,34 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     private static void validateContextProvider(ContextProvider contextProvider) {
-        validateContextProviderKey("ContextProvider.SubjectSourceKey", contextProvider.getSubjectSourceKey());
+        validateContextProviderKey("contextProvider.subjectSourceKey", contextProvider.getSubjectSourceKey());
         if (contextProvider.getSubjectTypeValue() != null && contextProvider.getSubjectTypeSourceKey() != null) {
             throw new AwsException("InvalidInput",
                     "SubjectTypeValue and SubjectTypeSourceKey are mutually exclusive.", 400);
         }
         if (contextProvider.getSubjectTypeSourceKey() != null) {
-            validateContextProviderKey("ContextProvider.SubjectTypeSourceKey",
+            validateContextProviderKey("contextProvider.subjectTypeSourceKey",
                     contextProvider.getSubjectTypeSourceKey());
         }
         if (contextProvider.getKeyDefinitionList() != null) {
             for (ContextProviderKeyDefinition definition : contextProvider.getKeyDefinitionList()) {
-                validateContextProviderKey("ContextProvider.KeyDefinitionList.SourceKey", definition.getSourceKey());
+                validateContextProviderKey("contextProvider.keyDefinitionList.sourceKey", definition.getSourceKey());
                 if (definition.getTargetKey() != null) {
-                    validateContextProviderKey("ContextProvider.KeyDefinitionList.TargetKey",
+                    validateContextProviderKey("contextProvider.keyDefinitionList.targetKey",
                             definition.getTargetKey());
                 }
             }
         }
     }
 
+    /**
+     * The model bounds a context provider key's length alone, which the constraints read ahead of
+     * the operation hold it to, and records no character a key may not hold.
+     */
     private static void validateContextProviderKey(String field, String value) {
+        // A required key the request leaves out is answered by the constraints read ahead of the operation.
         if (value == null) {
-            throw new AwsException("ValidationError", "The request must contain the parameter " + field + ".", 400);
-        }
-        if (!CONTEXT_PROVIDER_KEY_PATTERN.matcher(value).matches()) {
-            throw new AwsException("InvalidInput", field + " contains invalid characters.", 400);
+            throw IamValidationErrors.notNull(field);
         }
     }
 
@@ -6261,8 +6371,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 return;
             }
             if (provider.getClientIdList().size() >= MAX_OIDC_CLIENT_IDS) {
-                throw new AwsException("LimitExceeded",
-                        "Cannot exceed quota for ClientIdsPerOpenIdConnectProvider: " + MAX_OIDC_CLIENT_IDS, 409);
+                throw IamQuotaRefusals.exceeded("AddClientIDToOpenIDConnectProvider", OIDC_CLIENT_IDS_QUOTA);
             }
             List<String> updated = new ArrayList<>(provider.getClientIdList());
             updated.add(clientId);
@@ -6288,28 +6397,24 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     private void requireProviderArn(String arn) {
-        if (arn == null || arn.isBlank()) {
-            throw new AwsException("ValidationError",
-                    "The request must contain the parameter OpenIDConnectProviderArn.", 400);
+        if (arn == null) {
+            throw IamValidationErrors.notNull("openIDConnectProviderArn");
         }
     }
 
     private void requireClientId(String clientId) {
-        if (clientId == null || clientId.isBlank()) {
-            throw new AwsException("ValidationError",
-                    "The request must contain the parameter ClientID.", 400);
+        if (clientId == null) {
+            throw IamValidationErrors.notNull("clientID");
         }
     }
 
     public void updateOpenIDConnectProviderThumbprint(String arn, List<String> thumbprintList) {
         requireProviderArn(arn);
         if (thumbprintList == null || thumbprintList.isEmpty()) {
-            throw new AwsException("ValidationError",
-                    "The request must contain the parameter ThumbprintList.", 400);
+            throw IamValidationErrors.notNull("thumbprintList");
         }
         if (thumbprintList.size() > MAX_OIDC_THUMBPRINTS) {
-            throw new AwsException("InvalidInput",
-                    "Thumbprint list must contain fewer than " + MAX_OIDC_THUMBPRINTS + " entries.", 400);
+            throw IamQuotaRefusals.exceeded("UpdateOpenIDConnectProviderThumbprint", OIDC_THUMBPRINTS_QUOTA);
         }
         synchronized (oidcProviderLock) {
             OpenIDConnectProvider provider = getOpenIDConnectProvider(arn);
@@ -6318,25 +6423,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         }
     }
 
-    // AWS rejects an empty tag map rather than treating it as a no-op, and reports InvalidInput
-    // rather than ValidationError. Both verified against a live account.
+    /**
+     * A tag list sent empty reaches this as none, the constraints read ahead answering it as the required member left
+     * out: nothing vendored records what AWS answers one.
+     */
     public void tagOpenIDConnectProvider(String arn, Map<String, String> newTags) {
         requireProviderArn(arn);
-        if (newTags == null || newTags.isEmpty()) {
-            throw new AwsException("InvalidInput", "The provided tag map must not be null/empty.", 400);
-        }
         synchronized (oidcProviderLock) {
             OpenIDConnectProvider provider = getOpenIDConnectProvider(arn);
-            provider.setTags(mergeTagsWithinQuota(provider.getTags(), newTags, "TagsPerOpenIdConnectProvider", false));
+            provider.setTags(mergeTagsWithinQuota(provider.getTags(), newTags, "TagOpenIDConnectProvider", false));
             oidcProviders.put(arn, provider);
         }
     }
 
     public void untagOpenIDConnectProvider(String arn, List<String> tagKeys) {
         requireProviderArn(arn);
-        if (tagKeys == null || tagKeys.isEmpty()) {
-            throw new AwsException("InvalidInput", "The provided tag keys must not be null/empty.", 400);
-        }
         synchronized (oidcProviderLock) {
             OpenIDConnectProvider provider = getOpenIDConnectProvider(arn);
             Map<String, String> remaining = new LinkedHashMap<>(provider.getTags());
@@ -8138,7 +8239,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * the caller of this method.
      */
     public Optional<CallerArns> simulationPrincipalKeys(String principalArn) {
-        if (principalArn == null || !principalArn.contains(":user/")) {
+        if (!IamActionResources.typeOfArn(principalArn).filter("user"::equals).isPresent()) {
             return Optional.empty();
         }
         // The simulator requires callers to supply tag context explicitly, even for a tagged user.
@@ -8431,7 +8532,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     public CallerContext resolvePrincipalContext(String principalArn) {
-        return principalContext(principalArn, true, PolicyExclusions.NONE);
+        return resolvePrincipalContext(principalArn, PolicyExclusions.NONE);
     }
 
     /**
@@ -8440,7 +8541,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * request asked to leave out, and its permissions boundary unless that was left out too.
      */
     public CallerContext resolvePrincipalContext(String principalArn, PolicyExclusions exclusions) {
-        return principalContext(principalArn, true, exclusions);
+        return principalContext("SimulatePrincipalPolicy", principalArn, true, exclusions);
     }
 
     /**
@@ -8452,40 +8553,54 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * does, and stays on {@link #resolvePrincipalContext}.
      */
     public CallerContext resolveAttachedPrincipalContext(String principalArn) {
-        return principalContext(principalArn, false, PolicyExclusions.NONE);
+        return principalContext("GetContextKeysForPrincipalPolicy", principalArn, false, PolicyExclusions.NONE);
     }
 
-    private CallerContext principalContext(String principalArn, boolean withAccountGrants,
+    /**
+     * The policies {@code principalArn} holds, as {@code operation} reads them: the model documents its
+     * {@code PolicySourceArn} as "the ARN of a user, group, or role", and what it answers one it cannot read, or one
+     * naming nobody the account holds, is what AWS's evaluation suite records it answering
+     * ({@link IamRecordedRefusals}).
+     */
+    private CallerContext principalContext(String operation, String principalArn, boolean withAccountGrants,
                                            PolicyExclusions exclusions) {
-        if (principalArn == null || principalArn.isBlank()) {
-            throw new AwsException("ValidationError", "PolicySourceArn is required.", 400);
+        // The member is required, which the constraints read ahead of the operation answer.
+        if (principalArn == null) {
+            throw IamValidationErrors.notNull("policySourceArn");
         }
-        // Captured from a real account: a value that clears the member's 20-character minimum and
-        // parses as no ARN is refused rather than resolved out of whatever follows its last slash,
-        // which used to simulate `arn:aws:iam:user/bob` as the user `bob`.
+        // A value that parses as no ARN, or as the ARN of no user, group or role, is refused rather than resolved
+        // out of whatever follows its last slash, which used to simulate an ARN missing its account as the user it
+        // ended in.
         if (!AwsArnUtils.isArn(principalArn)) {
-            throw new AwsException("InvalidInput",
-                    "Invalid ARN provided in the request: " + principalArn, 400);
+            throw IamRecordedRefusals.refusal(operation, "InvalidInput", "PolicySourceArn", principalArn);
         }
-        if (principalArn.contains(":user/")) {
-            String userName = principalArn.substring(principalArn.lastIndexOf('/') + 1);
+        // The IAM resource type whose ARN format, as the Service Reference gives it, describes the source.
+        String type = IamActionResources.typeOfArn(principalArn).orElse("");
+        if (type.equals("user")) {
             NamedPolicies held = namedUserPolicies(principalArn, exclusions, withAccountGrants);
             if (held == null) {
-                throw new AwsException("NoSuchEntity", "User " + userName + " cannot be found.", 404);
+                throw IamRecordedRefusals.refusal(operation, "NoSuchEntity");
             }
             return CallerContext.named(held.documents(), held.sources(),
                     resolveUserBoundaryDocument(principalArn, exclusions));
         }
-        if (principalArn.contains(":role/")) {
-            String roleName = principalArn.substring(principalArn.lastIndexOf('/') + 1);
+        if (type.equals("role")) {
             NamedPolicies held = namedRolePolicies(principalArn, exclusions);
             if (held == null) {
-                throw new AwsException("NoSuchEntity", "Role " + roleName + " cannot be found.", 404);
+                throw IamRecordedRefusals.refusal(operation, "NoSuchEntity");
             }
             return CallerContext.named(held.documents(), held.sources(),
                     resolveRoleBoundaryDocument(principalArn, exclusions));
         }
-        throw new AwsException("InvalidInput", "PolicySourceArn must identify an IAM user or role.", 400);
+        if (type.equals("group")) {
+            NamedPolicies held = namedGroupPolicies(principalArn, exclusions);
+            if (held == null) {
+                throw IamRecordedRefusals.refusal(operation, "NoSuchEntity");
+            }
+            // The model gives a permissions boundary to users and roles alone.
+            return CallerContext.named(held.documents(), held.sources(), null);
+        }
+        throw IamRecordedRefusals.refusal(operation, "InvalidInput", "PolicySourceArn", principalArn);
     }
 
     private String resolveUserBoundaryDocument(String userArnOrName) {
@@ -8662,6 +8777,15 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             });
         }
         return new NamedPolicies(documents, sources);
+    }
+
+    /** The policies a group holds, each named by where it came from. */
+    private NamedPolicies namedGroupPolicies(String groupArn, PolicyExclusions exclusions) {
+        String groupName = groupArn.substring(groupArn.lastIndexOf('/') + 1);
+        return findGroup(AwsArnUtils.accountOrDefault(groupArn, regionResolver.getAccountId()), groupName)
+                .map(group -> named(exclusions.retained(inlineThenManaged(group.getInlinePolicies(),
+                        group.getAttachedPolicyArns(), "group", group.getGroupName()))))
+                .orElse(null);
     }
 
     /** The policies a role holds, each named by where it came from. */
@@ -8965,13 +9089,26 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         validateIamResourceName(instanceProfileName, "InstanceProfileName");
         synchronized (tagLock) {
             InstanceProfile profile = getInstanceProfile(instanceProfileName);
-            profile.setTags(mergeTagsWithinQuota(profile.getTags(), newTags, "TagsPerInstanceProfile", false));
+            profile.setTags(mergeTagsWithinQuota(profile.getTags(), newTags, "TagInstanceProfile", false));
             instanceProfiles.put(instanceProfileName, profile);
         }
     }
 
+    /**
+     * The tags {@code operation} leaves on a resource holding {@code current}, refused in the one message AWS's
+     * evaluation suite verifies for it ({@link IamQuotaRefusals}) when they pass the operation's own bound.
+     */
     private static Map<String, String> mergeTagsWithinQuota(Map<String, String> current,
-            Map<String, String> newTags, String quota, boolean caseInsensitive) {
+            Map<String, String> newTags, String operation, boolean caseInsensitive) {
+        Map<String, String> merged = mergeTags(current, newTags, caseInsensitive);
+        if (merged.size() > IamRequestShapes.tagLimit(operation)) {
+            throw IamQuotaRefusals.limitExceeded(operation);
+        }
+        return merged;
+    }
+
+    private static Map<String, String> mergeTags(Map<String, String> current, Map<String, String> newTags,
+            boolean caseInsensitive) {
         Map<String, String> merged = new LinkedHashMap<>(current);
         if (newTags != null) {
             if (caseInsensitive) {
@@ -8989,10 +9126,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             } else {
                 merged.putAll(newTags);
             }
-        }
-        if (merged.size() > MAX_TAGS_PER_RESOURCE) {
-            throw new AwsException("LimitExceeded",
-                    "Cannot exceed quota for " + quota + ": " + MAX_TAGS_PER_RESOURCE, 409);
         }
         return merged;
     }

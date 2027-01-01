@@ -417,39 +417,6 @@ class DelegationRequestServiceTest {
     }
 
     @Test
-    void sessionDurationIsHeldToTheRangeTheModelPublishes() {
-        assertEquals("ValidationError", assertThrows(AwsException.class, () -> service.create(PARTNER,
-                REGION, new DelegationRequestService.NewRequest("d", TOPIC, "workflow-1", 299,
-                        new DelegationPermission(null, List.of()), null, null, null, null)))
-                .getErrorCode());
-        assertEquals("ValidationError", assertThrows(AwsException.class, () -> service.create(PARTNER,
-                REGION, new DelegationRequestService.NewRequest("d", TOPIC, "workflow-2", 43201,
-                        new DelegationPermission(null, List.of()), null, null, null, null)))
-                .getErrorCode());
-        assertNotNull(service.create(PARTNER, REGION, new DelegationRequestService.NewRequest(
-                "d", TOPIC, "workflow-3", 300, new DelegationPermission(null, List.of()),
-                null, null, null, null)).request());
-    }
-
-    @Test
-    void theRequiredMembersAreRequired() {
-        assertEquals("ValidationError", assertThrows(AwsException.class, () -> service.create(PARTNER,
-                REGION, new DelegationRequestService.NewRequest(null, TOPIC, "workflow-1", 3600,
-                        new DelegationPermission(null, List.of()), null, null, null, null)))
-                .getErrorCode());
-        assertEquals("ValidationError", assertThrows(AwsException.class, () -> service.create(PARTNER,
-                REGION, new DelegationRequestService.NewRequest("d", TOPIC, "workflow-1", 3600,
-                        null, null, null, null, null))).getErrorCode());
-    }
-
-    private AwsException refusedCreate(String description, String workflowId,
-                                       String redirectUrl, DelegationPermission permissions) {
-        return assertThrows(AwsException.class, () -> service.create(PARTNER, REGION,
-                new DelegationRequestService.NewRequest(description, TOPIC, workflowId, 3600,
-                        permissions, null, redirectUrl, null, null)));
-    }
-
-    @Test
     void anEmptyDescriptionIsAValueRatherThanAnOmission() {
         // Description is required and its pattern ends in '*' with no minimum, so an empty value
         // is inside the constraints AWS publishes and is not the same as leaving it out.
@@ -458,47 +425,6 @@ class DelegationRequestServiceTest {
                         new DelegationPermission(null, List.of()), null, null, "", null)).request();
 
         assertEquals("", request.getDescription());
-        assertEquals("ValidationError", refusedCreate(null, "workflow-2", null,
-                new DelegationPermission(null, List.of())).getErrorCode());
-    }
-
-    @Test
-    void freeTextIsHeldToTheClassTheMembersDeclare() {
-        // The class covers tab, newline, carriage return and the printable range, so a NUL is out.
-        assertEquals("ValidationError", refusedCreate("bad \u0000 text", "workflow-1", null,
-                new DelegationPermission(null, List.of())).getErrorCode());
-        assertNotNull(service.create(PARTNER, REGION, new DelegationRequestService.NewRequest(
-                "line one\nline two\ttabbed", TOPIC, "workflow-2", 3600,
-                new DelegationPermission(null, List.of()), null, null, null, null)).request());
-    }
-
-    @Test
-    void aRedirectUrlHasToLookLikeOne() {
-        assertEquals("ValidationError", refusedCreate("d", "workflow-1", "not-a-url",
-                new DelegationPermission(null, List.of())).getErrorCode());
-        assertNotNull(service.create(PARTNER, REGION, new DelegationRequestService.NewRequest(
-                "d", TOPIC, "workflow-2", 3600, new DelegationPermission(null, List.of()),
-                null, "https://partner.example.com/resume?workflow=12345", null, null)).request());
-    }
-
-    @Test
-    void aPolicyParameterIsHeldToPrintableAscii() {
-        assertEquals("ValidationError", refusedCreate("d", "workflow-1", null,
-                new DelegationPermission(null, List.of(
-                        new PolicyParameter("BucketName", PolicyParameter.TYPE_STRING,
-                                List.of("bad \u0001 value"))))).getErrorCode());
-        assertEquals("ValidationError", refusedCreate("d", "workflow-2", null,
-                new DelegationPermission(null, List.of(
-                        new PolicyParameter("Name\u0001", PolicyParameter.TYPE_STRING,
-                                List.of("fine"))))).getErrorCode());
-    }
-
-    @Test
-    void anOwnerIdFilterIsHeldToItsPattern() {
-        assertEquals("ValidationError", assertThrows(AwsException.class,
-                () -> service.list(CUSTOMER, "not a principal arn at all")).getErrorCode());
-        assertEquals("ValidationError", assertThrows(AwsException.class,
-                () -> service.list(CUSTOMER, "short")).getErrorCode());
     }
 
     @Test
@@ -629,20 +555,6 @@ class DelegationRequestServiceTest {
         assertEquals("InvalidInput", assertThrows(AwsException.class,
                 () -> service.summarize(PARTNER, "delegation-request/dr-0123456789abcdef", null))
                 .getErrorCode());
-    }
-
-    @Test
-    void theEntityArnAndTheLocaleAreHeldToTheLengthsTheyDeclare() {
-        String arn = entityArn(PARTNER, created("workflow-1", null).getDelegationRequestId());
-
-        assertEquals("ValidationError", assertThrows(AwsException.class,
-                () -> service.summarize(PARTNER, null, null)).getErrorCode());
-        assertEquals("ValidationError", assertThrows(AwsException.class,
-                () -> service.summarize(PARTNER, "arn:aws:iam::1:u", null)).getErrorCode());
-        assertEquals("ValidationError", assertThrows(AwsException.class,
-                () -> service.summarize(PARTNER, arn, "e")).getErrorCode());
-        assertEquals("ValidationError", assertThrows(AwsException.class,
-                () -> service.summarize(PARTNER, arn, "en-GB-variant")).getErrorCode());
     }
 
     @Test

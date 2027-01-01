@@ -7681,7 +7681,7 @@ public class Ec2QueryHandler {
             xml.elem("creationTimestamp", ISO_FMT.format(endpoint.getCreationTimestamp()));
         }
         if (endpoint.getPolicyDocument() != null) {
-            xml.elem("policyDocument", endpoint.getPolicyDocument());
+            xml.elem("policyDocument", service.endpointPolicyAsKept(endpoint));
         }
         xml.start("routeTableIdSet");
         for (String routeTableId : endpoint.getRouteTableIds()) {

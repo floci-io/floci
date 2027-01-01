@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
 import java.util.function.ToIntFunction;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
@@ -90,11 +91,13 @@ class IamConcurrencyTest {
                     return i -> iam.attachUserPolicy("u", arns[i]);
                 }, iam -> iam.listAttachedUserPolicies("u", null).size()),
 
+                // Users join ten groups at most, so the racers spread over three users, each user's own groups
+                // still raced by up to ten writers.
                 new Scenario("user.groupNames", iam -> {
-                    iam.createUser("u", "/");
-                    for (int i = 0; i < N; i++) iam.createGroup("g" + i, "/");
-                    return i -> iam.addUserToGroup("g" + i, "u");
-                }, iam -> iam.getUser("u").getGroupNames().size()),
+                    for (int u = 0; u < 3; u++) iam.createUser("u" + u, "/");
+                    for (int i = 0; i < 10; i++) iam.createGroup("g" + i, "/");
+                    return i -> iam.addUserToGroup("g" + (i % 10), "u" + (i / 10));
+                }, iam -> IntStream.range(0, 3).map(u -> iam.getUser("u" + u).getGroupNames().size()).sum()),
 
                 new Scenario("group.userNames", iam -> {
                     iam.createGroup("g", "/");

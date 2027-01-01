@@ -77,10 +77,6 @@ public class StsQueryHandler {
     private static final String CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     /** Where the five task policies the guide names for a privileged session live. */
     private static final String ROOT_TASK_POLICY_PATH = "/root-task/";
-    /** "the maximum session duration of 900 seconds (15 minutes)", which is also the default here. */
-    private static final int MAX_ROOT_SESSION_SECONDS = 900;
-    /** "If not specified, the default duration is 300 seconds (5 minutes)." */
-    private static final int DEFAULT_TOKEN_SECONDS = 300;
     /** The session token this emulator has always minted, and the floor a request cannot go under. */
     static final int SESSION_TOKEN_LENGTH = 200;
     private static final String STS_AUDIENCE = "sts.amazonaws.com"; // partition-literal: web-identity audience; no source outside the commercial partition (P9)
@@ -172,6 +168,12 @@ public class StsQueryHandler {
     public Response handle(String action, MultivaluedMap<String, String> params) {
         LOG.debugv("STS action: {0}", action);
 
+        // A session policy holding an incomplete ARN is refused by the operations that refuse one, before anything is
+        // measured or minted: the policy is malformed whatever the session would cost.
+        if (StsRequestShapes.hasMember(action, "Policy")) {
+            IamIncompleteArns.checkSessionPolicy(action, params.getFirst("Policy"));
+        }
+
         // A session whose token will not fit is refused before anything is minted, on every
         // operation that carries state into the token it mints.
         if (PACKED_SESSION_OPERATIONS.contains(action)) {
@@ -223,7 +225,7 @@ public class StsQueryHandler {
         }
         String roleArn = getParam(params, "RoleArn");
         String sessionName = getParam(params, "RoleSessionName");
-        int durationSeconds = getIntParam(params, "DurationSeconds", 3600);
+        int durationSeconds = durationSeconds("AssumeRole", params);
 
         String accessKeyId = "ASIA" + randomId(16);
         String secretKey = randomSecret(40);
@@ -685,6 +687,7 @@ public class StsQueryHandler {
         }
         List<Map<String, List<String>>> trustContexts = IamConditionContextResolver.requestContextsOfForm(
                 "sts:AssumeRole", params, trustContext);
+        String trustPolicy = iamService.decidedTrustPolicy(role);
         // Setting the source identity needs the trust policy's permission too: "permissions for sts:SetSourceIdentity
         // are required in both the permissions policy of the principal who is assuming the role and in the role trust
         // policy of the target role". It is read before the assume: AWS names sts:SetSourceIdentity when a trust
@@ -692,14 +695,13 @@ public class StsQueryHandler {
         if (sourceIdentity != null && sourceIdentityKey.isPresent()) {
             String action = sourceIdentityKey.get().action();
             for (Map<String, List<String>> context : trustContexts) {
-                if (!trustPolicyEvaluator.allowsCompanion(action, role.getAssumeRolePolicyDocument(), caller,
-                        callerAccount, context)) {
+                if (!trustPolicyEvaluator.allowsCompanion(action, trustPolicy, caller, callerAccount, context)) {
                     return trustRefusal(callerArn, action, roleArn);
                 }
             }
         }
         for (Map<String, List<String>> context : trustContexts) {
-            if (!trustPolicyEvaluator.allows(role.getAssumeRolePolicyDocument(), caller, callerAccount, context)) {
+            if (!trustPolicyEvaluator.allows(trustPolicy, caller, callerAccount, context)) {
                 return trustRefusal(callerArn, IamAuthorizedActions.actionFor("sts", "AssumeRole"), roleArn);
             }
         }
@@ -714,8 +716,7 @@ public class StsQueryHandler {
         }
         for (String tagging : IamConditionContextResolver.taggingActions("sts:AssumeRole")) {
             for (Map<String, List<String>> context : trustContexts) {
-                if (!trustPolicyEvaluator.allowsCompanion(tagging, role.getAssumeRolePolicyDocument(), caller,
-                        callerAccount, context)) {
+                if (!trustPolicyEvaluator.allowsCompanion(tagging, trustPolicy, caller, callerAccount, context)) {
                     return trustRefusal(callerArn, tagging, roleArn);
                 }
             }
@@ -906,7 +907,7 @@ public class StsQueryHandler {
         if (mfa.denial() != null) {
             return mfa.denial();
         }
-        int durationSeconds = longTermTokenDuration(params);
+        int durationSeconds = longTermTokenDuration("GetSessionToken", params);
         String accessKeyId = "ASIA" + randomId(16);
         String secretKey = randomSecret(40);
         String sessionToken = sessionToken(params);
@@ -955,7 +956,7 @@ public class StsQueryHandler {
         String sessionName = getParam(params, "RoleSessionName");
         String providerId = getParam(params, "ProviderId");
         String webIdentityToken = getParam(params, "WebIdentityToken");
-        int durationSeconds = getIntParam(params, "DurationSeconds", 3600);
+        int durationSeconds = durationSeconds("AssumeRoleWithWebIdentity", params);
 
         String roleName = AwsArnUtils.parse(roleArn).resourceId();
         String callerAccountId = regionResolver.getAccountId();
@@ -1501,7 +1502,7 @@ public class StsQueryHandler {
         }
         String roleArn = getParam(params, "RoleArn");
         String principalArn = getParam(params, "PrincipalArn");
-        int durationSeconds = getIntParam(params, "DurationSeconds", 3600);
+        int durationSeconds = durationSeconds("AssumeRoleWithSAML", params);
 
         var provider = samlProviderService.find(principalArn).orElseThrow(() ->
                 new AwsException("InvalidIdentityToken", "The SAML provider is not trusted.", 400));
@@ -1644,10 +1645,25 @@ public class StsQueryHandler {
         return AwsQueryResponse.error("AccessDenied", message, AwsNamespaces.STS, 403);
     }
 
-    private int longTermTokenDuration(MultivaluedMap<String, String> params) {
-        int requested = getIntParam(params, "DurationSeconds", 43200);
+    /**
+     * The duration {@code operation}'s request asks for, or the default the model documents for it when it names
+     * none.
+     */
+    private int durationSeconds(String operation, MultivaluedMap<String, String> params) {
+        StsRequestShapes.Duration duration = StsRequestShapes.duration(operation);
+        return getIntParam(params, duration.member(), duration.defaultSeconds());
+    }
+
+    /** The same, held to the root user's maximum the model documents when the caller is the account root. */
+    private int longTermTokenDuration(String operation, MultivaluedMap<String, String> params) {
+        int requested = durationSeconds(operation, params);
         // Session registration treats an unheld long-term key as Floci's account-root credential.
-        return iamService.isKnownAccessKey(callerAccessKeyId()) ? requested : Math.min(requested, 3600);
+        if (iamService.isKnownAccessKey(callerAccessKeyId())) {
+            return requested;
+        }
+        int rootMaximum = StsRequestShapes.duration(operation).rootMaximum().orElseThrow(() ->
+                new IllegalStateException("aws/sts-request-shapes.json gives " + operation + " no root maximum"));
+        return Math.min(requested, rootMaximum);
     }
 
     private Response handleGetFederationToken(String iamAction, MultivaluedMap<String, String> params) {
@@ -1667,7 +1683,7 @@ public class StsQueryHandler {
             return policyArns;
         }
         String name = getParam(params, "Name");
-        int durationSeconds = longTermTokenDuration(params);
+        int durationSeconds = longTermTokenDuration("GetFederationToken", params);
         Response missingPolicy = policyArnRefusal("GetFederationToken", params,
                 arn -> iamService.managedSessionPolicyExists(null, arn));
         if (missingPolicy != null) {
@@ -1825,7 +1841,7 @@ public class StsQueryHandler {
         }
         IamPolicy taskPolicy = iamService.getPolicy(taskPolicyArn);
 
-        int durationSeconds = getIntParam(params, "DurationSeconds", MAX_ROOT_SESSION_SECONDS);
+        int durationSeconds = durationSeconds("AssumeRoot", params);
         Instant expiration = clock.instant().plusSeconds(durationSeconds);
         String accessKeyId = "ASIA" + randomId(16);
         String secretKey = randomSecret(40);
@@ -2073,7 +2089,7 @@ public class StsQueryHandler {
         }
         Instant issuedAt = clock.instant();
         Instant expiration = issuedAt.plusSeconds(
-                getIntParam(params, "DurationSeconds", DEFAULT_TOKEN_SECONDS));
+                durationSeconds("GetWebIdentityToken", params));
         if (sessionEnds.filter(expiration::isAfter).isPresent()) {
             return AwsQueryResponse.error("SessionDurationEscalationException",
                     "The requested token duration would extend the session beyond its original"

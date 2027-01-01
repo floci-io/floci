@@ -1,6 +1,7 @@
 package io.floci.aws.services.sns.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -26,6 +27,17 @@ public class Topic {
 
     @JsonProperty("CreatedAt")
     private Instant createdAt;
+    /**
+     * The unique id the {@code Policy} attribute keeps each role or user it names by, by the ARN it names it with, as
+     * IAM reads them when the policy is saved. Left out of a stored record when empty.
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> policyPrincipalIds;
+
+    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
 
     public Topic() {}
 

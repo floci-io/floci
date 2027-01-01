@@ -51,9 +51,17 @@ public final class SignedMarkers {
      * its digest instead and read back from the cursors this instance has issued.
      */
     public String issue(String scope, String cursor) {
+        return issue(scope, cursor, maxLength);
+    }
+
+    /**
+     * As {@link #issue(String, String)}, the marker no longer than {@code limit} rather than this instance's limit,
+     * for markers whose bound is the request member's own, which an operation declares for itself.
+     */
+    public String issue(String scope, String cursor, int limit) {
         if (!cursor.startsWith(DIGEST_PREFIX)) {
             String marker = scopedMarker(scope, cursor);
-            if (marker.length() <= maxLength) {
+            if (marker.length() <= limit) {
                 return marker;
             }
         }

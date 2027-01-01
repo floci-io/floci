@@ -82,7 +82,7 @@ public class RoleAssumptionAuthorizer {
         // which the role's own policies, boundary and SCPs read as the trust policy does.
         CallerArns trustCaller = RoleResourceAccessAuthorizer.serviceSession(callerRole.get(), iamService);
         trustCaller.putPrincipalKeys(context);
-        TrustDecision trust = trustEvaluator.decide(target.get().getAssumeRolePolicyDocument(), trustCaller,
+        TrustDecision trust = trustEvaluator.decide(iamService.decidedTrustPolicy(target.get()), trustCaller,
                 callerId.accountId(), context);
         ResourceAccountRelationship relationship = RoleResourceAccessAuthorizer.relationship(callerId.accountId(),
                 roleAccount);
