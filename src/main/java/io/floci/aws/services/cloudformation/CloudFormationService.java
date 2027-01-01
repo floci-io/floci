@@ -1843,8 +1843,9 @@ public class CloudFormationService implements ResourceProvider {
      * as changed, which converges it.
      *
      * <p>The dependency pass marks a resource whose create-only value reads an attribute that changes
-     * in place as {@code Conditional}, as AWS does for a replacement that depends on a value known
-     * only during the update. {@code ExecuteChangeSet} then decides from the resolved values.
+     * in place, or a resource that may be replaced, as {@code Conditional}, as AWS does for a replacement
+     * that depends on a value known only during the update. {@code ExecuteChangeSet} then decides from
+     * the resolved values.
      */
     private final class ReplacementDecider {
         private final Stack stack;
@@ -2199,9 +2200,10 @@ public class CloudFormationService implements ResourceProvider {
     /**
      * One change of a resource. {@code scope} and {@code details} are those of {@code
      * DescribeChangeSet}, built on the describe path only: for a Modify, one detail per property or attribute
-     * the template diff found and, from the dependency pass, one per property that reads a replaced resource or an
-     * attribute changed in place; a nested stack with none of these gets {@code Properties} scope and an
-     * {@code Automatic} detail as described by {@link #withAutomaticNestedStack()}. Empty for an Add and a Remove.
+     * the template diff found and, from the dependency pass, one per property that reads a resource that is or may
+     * be replaced, or an attribute changed in place; a nested stack with none of these gets {@code Properties}
+     * scope and an {@code Automatic} detail as described by {@link #withAutomaticNestedStack()}. Empty for an Add
+     * and a Remove.
      */
     public record ResourceChange(String action, String logicalResourceId, String physicalResourceId,
                                  String resourceType, String replacement,
