@@ -13,11 +13,15 @@ class RedshiftHashTableSqlRewriterTest {
     @CsvSource(delimiter = '|', textBlock = """
             CREATE TABLE #STAGING (id int)|CREATE TEMP TABLE "#staging" (id int)
             CREATE TEMP TABLE #Staging (id int)|CREATE TEMP TABLE "#staging" (id int)
+            CREATE TEMPORARY TABLE #Staging (id int)|CREATE TEMPORARY TABLE "#staging" (id int)
             CREATE TABLE IF NOT EXISTS #Staging (id int)|CREATE TEMP TABLE IF NOT EXISTS "#staging" (id int)
             CREATE TABLE #Staging AS SELECT 1 AS id|CREATE TEMP TABLE "#staging" AS SELECT 1 AS id
             SELECT 1 AS id INTO #Staging|SELECT 1 AS id INTO TEMP "#staging"
             SELECT 1 AS id INTO TABLE #Staging|SELECT 1 AS id INTO TEMP TABLE "#staging"
             SELECT 1 AS id INTO TEMP TABLE #Staging|SELECT 1 AS id INTO TEMP TABLE "#staging"
+            SELECT 1 AS id INTO TEMPORARY TABLE #Staging|SELECT 1 AS id INTO TEMPORARY TABLE "#staging"
+            CREATE TABLE #Stage AS SELECT * FROM #Source|CREATE TEMP TABLE "#stage" AS SELECT * FROM "#source"
+            SELECT * INTO #Stage FROM #Source|SELECT * INTO TEMP "#stage" FROM "#source"
             SELECT id FROM #Staging|SELECT id FROM "#staging"
             SELECT s.id FROM #Staging s JOIN #OTHER o ON s.id = o.id|SELECT s.id FROM "#staging" s JOIN "#other" o ON s.id = o.id
             INSERT INTO #Staging VALUES (1)|INSERT INTO "#staging" VALUES (1)
@@ -39,6 +43,8 @@ class RedshiftHashTableSqlRewriterTest {
         "SELECT 1 /* nested /* FROM #staging */ comment */",
         "SELECT \"#staging\" FROM t",
         "CREATE TABLE t (v int DEFAULT 1 # 2)",
+        "SELECT 1 # 2 INTO ordinary_table",
+        "SELECT 1 # 2 INTO TEMP ordinary_table",
         "SELECT * FROM public.#staging",
         "SELECT * FROM # staging",
         "SELECT $$FROM #staging$$",

@@ -36,7 +36,7 @@ final class RedshiftHashTableSqlRewriter {
         Token first = tokens.getFirst();
         if (first.keyword("CREATE")) {
             int table = 1;
-            boolean temporary = keyword(tokens, table, "TEMP") || keyword(tokens, table, "TEMPORARY");
+            boolean temporary = isTemporaryKeyword(tokens, table);
             if (temporary) {
                 table++;
             }
@@ -48,10 +48,7 @@ final class RedshiftHashTableSqlRewriter {
                     && keyword(tokens, name + 2, "EXISTS")) {
                 name += 3;
             }
-            if (replaceName(tokens, name, edits) && !temporary) {
-                int start = tokens.get(table).start();
-                edits.addFirst(new Replacement(start, start, "TEMP "));
-            }
+            rewriteTempRelationName(tokens, name, table, temporary, edits);
             // CTAS reads from the query below; the column-list remains untouched.
             rewriteTopLevelQuery(tokens, false, edits);
         } else if (first.keyword("SELECT")) {
@@ -102,20 +99,29 @@ final class RedshiftHashTableSqlRewriter {
                     replaceName(tokens, i + 1, edits);
                 } else if (select && selectInto && token.keyword("INTO")) {
                     int name = i + 1;
-                    boolean temporary = keyword(tokens, name, "TEMP") || keyword(tokens, name, "TEMPORARY");
+                    boolean temporary = isTemporaryKeyword(tokens, name);
                     if (temporary) {
                         name++;
                     }
                     if (keyword(tokens, name, "TABLE")) {
                         name++;
                     }
-                    int editIndex = edits.size();
-                    if (replaceName(tokens, name, edits) && !temporary) {
-                        int start = tokens.get(i + 1).start();
-                        edits.add(editIndex, new Replacement(start, start, "TEMP "));
-                    }
+                    rewriteTempRelationName(tokens, name, i + 1, temporary, edits);
                 }
             }
+        }
+    }
+
+    private static boolean isTemporaryKeyword(List<Token> tokens, int index) {
+        return keyword(tokens, index, "TEMP") || keyword(tokens, index, "TEMPORARY");
+    }
+
+    private static void rewriteTempRelationName(List<Token> tokens, int nameIndex, int tempInsertIndex,
+                                                boolean temporary, List<Replacement> edits) {
+        int editIndex = edits.size();
+        if (replaceName(tokens, nameIndex, edits) && !temporary) {
+            int start = tokens.get(tempInsertIndex).start();
+            edits.add(editIndex, new Replacement(start, start, "TEMP "));
         }
     }
 
