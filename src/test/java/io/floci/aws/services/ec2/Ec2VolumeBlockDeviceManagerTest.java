@@ -1006,11 +1006,7 @@ class Ec2VolumeBlockDeviceManagerTest {
         String sourceId = completedSnapshot(service);
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
                 linked ? List.of(0L) : List.of(1L, 0L), "", "");
-        beforeTheRecord.set(() -> {
-            service.stopManagedContainers();
-            storage.clearAll();
-            manager.clear();
-        });
+        beforeTheRecord.set(() -> reset(service, storage));
 
         Snapshot copy = service.copySnapshot("us-west-2", "us-east-1", sourceId, null, false, List.of(), false);
 
@@ -1018,10 +1014,10 @@ class Ec2VolumeBlockDeviceManagerTest {
                 Map.of()));
         String file = "/volumes/snapshots/" + copy.getSnapshotId() + ".raw.zst";
         assertFalse(clearedFiles(commands).contains(file), commands::toString);
-        // Found without its record too, which a reset takes when it is stored between the listing and the wipe.
+        // The record goes first: the reset has to find the file without it, as it does when the record is stored
+        // between the reset's listing and its wipe.
         storage.clearAll();
-        service.stopManagedContainers();
-        manager.clear();
+        reset(service, storage);
         assertEquals(List.of(file), clearedFiles(commands));
     }
 
@@ -1037,11 +1033,16 @@ class Ec2VolumeBlockDeviceManagerTest {
                 () -> service.copySnapshot("us-west-2", "us-east-1", sourceId, null, false, List.of(), false));
         String file = commands.getFirst().getLast();
 
+        reset(service, storage);
+
+        assertTrue(clearedFiles(commands).contains(file), commands::toString);
+    }
+
+    /** The steps of {@code POST /_floci/state/reset} for EC2, in its order. */
+    private void reset(Ec2Service service, InMemoryStorageFactory storage) {
         service.stopManagedContainers();
         storage.clearAll();
         manager.clear();
-
-        assertTrue(clearedFiles(commands).contains(file), commands::toString);
     }
 
     /** Runs what {@code beforeTheRecord} holds, once, before the next snapshot record is stored. */
