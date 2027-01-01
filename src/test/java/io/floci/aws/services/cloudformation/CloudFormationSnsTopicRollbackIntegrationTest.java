@@ -89,7 +89,6 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
     @Test
     void crossAccountDeadLetterQueueRollsBackSubscriptionAttributes() {
         SnsClient sns = stack.client(SnsClient.builder());
-        CloudFormationClient cloudFormation = stack.client(CloudFormationClient.builder());
         String subscription = output(stack.create(subscriptionTemplate(
                 "\"FilterPolicy\": {\"color\": [\"blue\"]}, \"RawMessageDelivery\": true", false)), "SubscriptionArn");
         String originalFilter = subscriptionAttributes(sns, subscription).getOrDefault("FilterPolicy", "");
@@ -99,11 +98,7 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
                 + "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:999988887777:dlq\"}", false),
                 "UPDATE_ROLLBACK_COMPLETE");
 
-        String failure = cloudFormation.describeStackEvents(request -> request.stackName(stack.name()))
-                .stackEvents().stream()
-                .filter(event -> "Subscription".equals(event.logicalResourceId()))
-                .filter(event -> "UPDATE_FAILED".equals(event.resourceStatusAsString()))
-                .findFirst().orElseThrow().resourceStatusReason();
+        String failure = CfnStackWaits.failedResourceReason(stack.name());
         assertTrue(failure.contains("dead-letter queue of another account"), failure);
 
         Map<String, String> attributes = subscriptionAttributes(sns, subscription);
