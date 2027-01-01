@@ -466,7 +466,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         if (!wasStopped) {
             ec2Service.startInstances(region, List.of(instanceId));
             Instance started = findInstance(region, instanceId);
-            ec2Service.awaitContainerLaunch(started != null ? started : prior);
+            ec2Service.awaitContainerStart(started != null ? started : prior);
         }
     }
 

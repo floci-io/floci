@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -463,7 +464,26 @@ class Ec2InstanceCfnProvisionerTest {
         order.verify(ec2).stopInstances("us-east-1", List.of("i-1"));
         order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", "new");
         order.verify(ec2).startInstances("us-east-1", List.of("i-1"));
-        order.verify(ec2).awaitContainerLaunch(i1);
+        order.verify(ec2).awaitContainerStart(i1);
+    }
+
+    @Test
+    void aRestartThatFailsFailsTheUpdateAndKeepsTheInstance() throws Exception {
+        Instance i1 = reusable("i-1");
+        i1.setUserData("old");
+        i1.setState(InstanceState.running());
+        doThrow(new AwsException("InternalError", "EC2 instance i-1 failed to start", 500))
+                .when(ec2).awaitContainerStart(i1);
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+
+        assertRefused("InternalError", 500, "EC2 instance i-1 failed to start", () -> provisioner.provision(r,
+                props("{\"ImageId\": \"ami-1\", \"UserData\": \"new\"}"), ctx("i-1")));
+
+        assertEquals("i-1", r.getPhysicalId());
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+        // The wait for a launch ends the instance when the time is up.
+        verify(ec2, never()).awaitContainerLaunch(any());
     }
 
     @Test
@@ -494,7 +514,7 @@ class Ec2InstanceCfnProvisionerTest {
         order.verify(ec2).stopInstances("us-east-1", List.of("i-1"));
         order.verify(ec2).modifyInstanceUserData("us-east-1", "i-1", (String) null);
         order.verify(ec2).startInstances("us-east-1", List.of("i-1"));
-        order.verify(ec2).awaitContainerLaunch(i1);
+        order.verify(ec2).awaitContainerStart(i1);
     }
 
     @Test

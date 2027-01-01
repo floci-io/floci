@@ -6527,37 +6527,60 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     void awaitContainerLaunch(Instance instance, Duration timeout) {
+        awaitRunning(instance, timeout, true);
+    }
+
+    /**
+     * Waits for an instance that {@link #startInstances} started to run again, for as long as for a launch. A start
+     * that fails, or is still going on by then, is reported and nothing more: the instance was there before, with its
+     * volumes, and stays as it is.
+     *
+     * @throws AwsException if the instance is stopped again, is terminated, or does not run before the timeout
+     */
+    public void awaitContainerStart(Instance instance) {
+        awaitContainerStart(instance, CONTAINER_LAUNCH_TIMEOUT);
+    }
+
+    void awaitContainerStart(Instance instance, Duration timeout) {
+        awaitRunning(instance, timeout, false);
+    }
+
+    /** Only a {@code launch} is cancelled when its time is up. */
+    private void awaitRunning(Instance instance, Duration timeout, boolean launch) {
         if (config.services().ec2().mock()) {
             return;
         }
 
+        String step = launch ? "launch" : "start";
         long deadline = System.nanoTime() + timeout.toNanos();
         while (true) {
+            boolean late = System.nanoTime() - deadline >= 0;
             String state = instance.getState() != null ? instance.getState().getName() : null;
             if ("running".equals(state)) {
                 return;
             }
             if ("terminated".equals(state)) {
-                throw launchFailure(instance, "its container terminated during launch");
+                throw notRunning(instance, step, "its container terminated during " + step);
             }
-            if (System.nanoTime() - deadline >= 0) {
-                if (containerManager.cancelLaunch(instance)) {
-                    throw launchFailure(instance, "it did not reach running state before the launch timeout");
-                }
+            if (!launch && "stopped".equals(state)) {
+                throw notRunning(instance, step, "it is stopped again");
+            }
+            if (late && (!launch || containerManager.cancelLaunch(instance))) {
+                throw notRunning(instance, step, "it did not reach running state before the " + step + " timeout");
             }
             try {
                 Thread.sleep(CONTAINER_LAUNCH_POLL_MILLIS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new AwsException("InternalError", "Interrupted while waiting for EC2 instance "
-                        + instance.getInstanceId() + " to launch", 500);
+                        + instance.getInstanceId() + " to " + step, 500);
             }
         }
     }
 
-    private static AwsException launchFailure(Instance instance, String reason) {
-        return new AwsException("InternalError", "EC2 instance " + instance.getInstanceId() + " failed to launch because "
-                + reason, 500);
+    private static AwsException notRunning(Instance instance, String step, String reason) {
+        return new AwsException("InternalError", "EC2 instance " + instance.getInstanceId() + " failed to " + step
+                + " because " + reason, 500);
     }
 
     /**
