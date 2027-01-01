@@ -12,6 +12,7 @@ import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import io.floci.core.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
 
@@ -23,6 +24,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -344,6 +346,60 @@ class RedshiftSnapshotCopyServiceTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> fixture.service(DESTINATION).authorizeSnapshotAccess("nightly", "warehouse", "222222222222"));
         assertEquals("InvalidClusterSnapshotState", ex.getErrorCode());
+    }
+
+    /**
+     * A snapshot is Regional on AWS: one taken in a Region, and not copied anywhere, is listed, found by its
+     * identifier, changed, deleted and restored only in that Region.
+     */
+    @Test
+    void aSnapshotIsReachedOnlyInTheRegionItWasTakenIn() {
+        Fixture fixture = fixture();
+        seedCluster(fixture, "warehouse", SOURCE, null, null);
+        fixture.service(SOURCE).createSnapshot("nightly", "warehouse");
+        RedshiftService elsewhere = fixture.service(DESTINATION);
+
+        assertEquals(List.of(), elsewhere.describeSnapshots(null, null));
+        assertEquals(Optional.empty(), elsewhere.getSnapshot("nightly"));
+        assertSnapshotNotFound(() -> elsewhere.describeSnapshots("nightly", null));
+        assertSnapshotNotFound(() -> elsewhere.modifyClusterSnapshot("nightly", 5));
+        assertSnapshotNotFound(() -> elsewhere.copyClusterSnapshot("nightly", "nightly-kept", null, null));
+        assertSnapshotNotFound(() -> elsewhere.authorizeSnapshotAccess("nightly", null, "222222222222"));
+        assertSnapshotNotFound(() -> elsewhere.restoreFromClusterSnapshot("restored", "nightly"));
+        assertSnapshotNotFound(() -> elsewhere.deleteSnapshot("nightly"));
+
+        Snapshot kept = fixture.service(SOURCE).describeSnapshots("nightly", null).getFirst();
+        assertEquals(List.of(kept.getSnapshotIdentifier()), fixture.service(SOURCE).describeSnapshots(null, null)
+                .stream().map(Snapshot::getSnapshotIdentifier).toList());
+        assertEquals(-1, kept.getManualSnapshotRetentionPeriod());
+        assertTrue(Files.exists(Path.of(kept.getSqlDump())));
+        assertEquals("nightly", fixture.service(SOURCE).deleteSnapshot("nightly").getSnapshotIdentifier());
+    }
+
+    /** The tag calls find a snapshot by its ARN only in the Region it was taken in, and list it only there. */
+    @Test
+    void aSnapshotIsTaggedOnlyInTheRegionItWasTakenIn() {
+        Fixture fixture = fixture();
+        seedCluster(fixture, "warehouse", SOURCE, null, null);
+        fixture.service(SOURCE).createSnapshot("nightly", "warehouse");
+        String arn = "arn:aws:redshift:" + SOURCE + ":" + ACCOUNT + ":snapshot:warehouse/nightly";
+        String elsewhereArn = "arn:aws:redshift:" + DESTINATION + ":" + ACCOUNT + ":snapshot:warehouse/nightly";
+        fixture.service(SOURCE).createTags(arn, Map.of("env", "prod"));
+        RedshiftService elsewhere = fixture.service(DESTINATION);
+
+        assertEquals(List.of(), elsewhere.describeTags(null, "snapshot", null, null));
+        assertSnapshotNotFound(() -> elsewhere.describeTags(elsewhereArn, null, null, null));
+        assertSnapshotNotFound(() -> elsewhere.createTags(elsewhereArn, Map.of("env", "test")));
+        assertSnapshotNotFound(() -> elsewhere.deleteTags(elsewhereArn, List.of("env")));
+        assertEquals(Optional.empty(), elsewhere.findSnapshotAt(elsewhereArn));
+
+        assertEquals(List.of(new RedshiftService.TaggedResource(arn, "snapshot", "env", "prod")),
+                fixture.service(SOURCE).describeTags(null, "snapshot", null, null));
+        assertEquals("nightly", elsewhere.findSnapshotAt(arn).orElseThrow().getSnapshotIdentifier());
+    }
+
+    private static void assertSnapshotNotFound(Executable call) {
+        assertEquals("ClusterSnapshotNotFound", assertThrows(AwsException.class, call).getErrorCode());
     }
 
     private long dumpFilesUnderCopies() {
