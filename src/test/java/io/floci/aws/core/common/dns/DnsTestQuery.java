@@ -72,8 +72,11 @@ final class DnsTestQuery {
             // A forwarded query waits for its target too.
             return received.get(10, TimeUnit.SECONDS);
         } finally {
-            server.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-            client.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            try {
+                server.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            } finally {
+                client.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            }
         }
     }
 
