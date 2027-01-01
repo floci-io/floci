@@ -330,6 +330,20 @@ class DynamoDbFileHomeTest {
         assertNull(open(100_000).get("k"), "the older version came back");
     }
 
+    /** The mark of the deleted item is lost in a power failure, after a restart that did not see its number in the table. */
+    @Test
+    void aNewItemWinsAgainstADeletedOneFromBeforeARestart() throws IOException {
+        DynamoDbBlockItems items = open(100_000);
+        items.put("k", item("k", 1, 50));
+        items.remove("k");
+        open(100_000).put("k", item("k", 2, 60));
+        try (SeekableByteChannel channel = Files.newByteChannel(files().getFirst(), StandardOpenOption.WRITE)) {
+            channel.write(ByteBuffer.allocate(DynamoDbItemFile.FIRST));
+        }
+
+        assertEquals(item("k", 2, 60), open(100_000).get("k"));
+    }
+
     /** The process ended in the middle of a write. */
     @Test
     void halfAnItemIsCutOff() throws IOException {

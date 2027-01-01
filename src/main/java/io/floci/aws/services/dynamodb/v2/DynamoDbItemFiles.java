@@ -366,6 +366,8 @@ final class DynamoDbItemFiles {
         Saved saved;
         while ((saved = saved(bytes, end)) != null) {
             end += saved.recordLength();
+            // Also of a record that has left: after a power failure it can be back, and must not win against a new one.
+            number = Math.max(number, saved.number() + 1);
             if (file.hasLeft(saved.step())) {
                 continue;
             }
