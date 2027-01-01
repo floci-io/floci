@@ -14,10 +14,12 @@ import software.amazon.awssdk.services.redshift.model.CreateClusterRequest;
 import software.amazon.awssdk.services.redshift.model.DeleteClusterRequest;
 import software.amazon.awssdk.services.redshiftdata.RedshiftDataClient;
 import software.amazon.awssdk.services.redshiftdata.model.BatchExecuteStatementRequest;
+import software.amazon.awssdk.services.redshiftdata.model.ColumnMetadata;
 import software.amazon.awssdk.services.redshiftdata.model.DescribeStatementRequest;
 import software.amazon.awssdk.services.redshiftdata.model.DescribeStatementResponse;
 import software.amazon.awssdk.services.redshiftdata.model.DescribeTableResponse;
 import software.amazon.awssdk.services.redshiftdata.model.ExecuteStatementRequest;
+import software.amazon.awssdk.services.redshiftdata.model.Field;
 import software.amazon.awssdk.services.redshiftdata.model.GetStatementResultRequest;
 import software.amazon.awssdk.services.redshiftdata.model.GetStatementResultResponse;
 import software.amazon.awssdk.services.redshiftdata.model.GetStatementResultV2Response;
@@ -196,6 +198,16 @@ class RedshiftDataOperationsTest {
         assertThat(result.records().get(0).get(5).longValue()).isEqualTo(2022L);
         assertThat(result.records().get(0).get(6).stringValue()).isEqualTo("2011-07-21");
         assertThat(result.records().get(0).get(7).booleanValue()).isTrue();
+    }
+
+    @Test
+    @DisplayName("A select-list alias can be used in later expressions of the list, after a column of that name")
+    void lateralColumnAliases() throws Exception {
+        String id = run("SELECT amt * 2 AS d, d + 1 AS e, 5 AS amt, amt + 1 AS f FROM (SELECT 10 AS amt) ev");
+        GetStatementResultResponse result = data.getStatementResult(r -> r.id(id));
+
+        assertThat(result.columnMetadata()).extracting(ColumnMetadata::name).containsExactly("d", "e", "amt", "f");
+        assertThat(result.records().getFirst()).extracting(Field::longValue).containsExactly(20L, 21L, 5L, 11L);
     }
 
     @Test
