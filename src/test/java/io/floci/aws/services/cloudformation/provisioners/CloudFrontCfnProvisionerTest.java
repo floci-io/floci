@@ -470,17 +470,23 @@ class CloudFrontCfnProvisionerTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"ErrorCode, missing", "ErrorCachingMinTTL, soon"})
-    void aNonNumericCustomErrorResponseMemberFailsTheStackOnCreateAndUpdate(String member, String value) {
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+            "ErrorCode | missing | ValidationError | AWS::CloudFront::Distribution custom error response ErrorCode"
+                    + " must be an integer, but was 'missing'",
+            "ErrorCachingMinTTL | soon | ValidationError | AWS::CloudFront::Distribution custom error response"
+                    + " ErrorCachingMinTTL must be an integer, but was 'soon'",
+            "ErrorCachingMinTTL | -1 | InvalidArgument"
+                    + " | The parameter ErrorCachingMinTTL is not within allowed range."})
+    void aCustomErrorResponseNumberThatIsNotAllowedFailsTheStackOnCreateAndUpdate(
+            String member, String value, String code, String message) {
         for (String priorId : Arrays.asList(null, "E1PRIORDIST")) {
             ObjectNode errorResponse = mapper.createObjectNode().put("ErrorCode", "404").put(member, value);
 
             AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(resource(DISTRIBUTION),
                     customErrorResponseProps(errorResponse), distributionCtx(priorId)));
 
-            assertEquals("ValidationError", e.getErrorCode());
-            assertEquals("AWS::CloudFront::Distribution custom error response " + member
-                    + " must be an integer, but was '" + value + "'", e.getMessage());
+            assertEquals(code, e.getErrorCode());
+            assertEquals(message, e.getMessage());
         }
         verify(cloudFront, never()).createDistribution(any(), any());
         verify(cloudFront, never()).updateDistribution(any(), any(), any());
@@ -495,11 +501,15 @@ class CloudFrontCfnProvisionerTest {
                 {"ErrorCode": 404, "ErrorCachingMinTTL": 3000000000}
                 """)), distributionCtx(null));
         provisioner.provision(resource(DISTRIBUTION), customErrorResponseProps(json("""
+                {"ErrorCode": 404, "ErrorCachingMinTTL": 0}
+                """)), distributionCtx(null));
+        provisioner.provision(resource(DISTRIBUTION), customErrorResponseProps(json("""
                 {"ErrorCode": "404"}
                 """)), distributionCtx(null));
 
         assertEquals(List.of(
                         List.of(Map.of("ErrorCode", "404", "ErrorCachingMinTTL", "3000000000")),
+                        List.of(Map.of("ErrorCode", "404", "ErrorCachingMinTTL", "0")),
                         List.of(Map.of("ErrorCode", "404"))),
                 sent.getAllValues().stream().map(d -> d.getConfig().getCustomErrorResponses()).toList());
     }

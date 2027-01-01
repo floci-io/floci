@@ -671,6 +671,17 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         }
     }
 
+    /**
+     * Refuses a negative {@code ErrorCachingMinTTL} that a request or a stack gives. It is checked where the value is
+     * read, since a check in {@link #createDistribution} would also refuse to copy a distribution stored with one.
+     */
+    public static void refuseNegativeErrorCachingMinTtl(long errorCachingMinTtl) {
+        if (errorCachingMinTtl < 0) {
+            throw new AwsException("InvalidArgument",
+                    "The parameter ErrorCachingMinTTL is not within allowed range.", 400);
+        }
+    }
+
     /** AWS's refusal of a direct-distribution field on a multi-tenant one, naming the field. */
     private static AwsException fieldNotForMultiTenantDistribution(String field) {
         return new AwsException("InvalidArgument",

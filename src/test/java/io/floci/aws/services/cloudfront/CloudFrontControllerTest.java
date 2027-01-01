@@ -481,13 +481,19 @@ class CloudFrontControllerTest {
 
     @ParameterizedTest
     @CsvSource({
-            "ErrorCode, <ErrorCode>missing</ErrorCode>",
-            "ErrorCode, <ErrorCode/>",
-            "ErrorCode, <ErrorCode>-1</ErrorCode>",
-            "ErrorCode, <ErrorCode>99999999999</ErrorCode>",
-            "ErrorCachingMinTTL, <ErrorCode>404</ErrorCode><ErrorCachingMinTTL>soon</ErrorCachingMinTTL>",
-            "ErrorCachingMinTTL, <ErrorCode>404</ErrorCode><ErrorCachingMinTTL>1.5</ErrorCachingMinTTL>"})
-    void nonNumericCustomErrorResponseMemberIsRejected(String member, String members) {
+            "ErrorCode must be a non-negative integer, <ErrorCode>missing</ErrorCode>",
+            "ErrorCode must be a non-negative integer, <ErrorCode/>",
+            "ErrorCode must be a non-negative integer, <ErrorCode>-1</ErrorCode>",
+            "ErrorCode must be a non-negative integer, <ErrorCode>99999999999</ErrorCode>",
+            "ErrorCachingMinTTL must be a non-negative integer, <ErrorCode>404</ErrorCode>"
+                    + "<ErrorCachingMinTTL>soon</ErrorCachingMinTTL>",
+            "ErrorCachingMinTTL must be a non-negative integer, <ErrorCode>404</ErrorCode>"
+                    + "<ErrorCachingMinTTL>1.5</ErrorCachingMinTTL>",
+            "ErrorCachingMinTTL is not within allowed range, <ErrorCode>404</ErrorCode>"
+                    + "<ErrorCachingMinTTL>-1</ErrorCachingMinTTL>",
+            "ErrorCachingMinTTL is not within allowed range, <ErrorCode>404</ErrorCode>"
+                    + "<ErrorCachingMinTTL> -3000000000 </ErrorCachingMinTTL>"})
+    void customErrorResponseNumberThatIsNotAllowedIsRejected(String problem, String members) {
         CloudFrontService service = mock(CloudFrontService.class);
         CloudFrontController controller = new CloudFrontController(service);
         MultivaluedHashMap<String, String> query = new MultivaluedHashMap<>();
@@ -504,7 +510,7 @@ class CloudFrontControllerTest {
                 String xml = (String) response.getEntity();
                 assertEquals(400, response.getStatus(), xml);
                 assertEquals("InvalidArgument", XmlParser.extractFirst(xml, "Code", null));
-                assertEquals("The parameter " + member + " must be a non-negative integer.",
+                assertEquals("The parameter " + problem + ".",
                         XmlParser.extractFirst(xml, "Message", null));
             }
         }
