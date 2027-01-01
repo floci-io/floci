@@ -531,6 +531,66 @@ class RedshiftSuperSqlRewriterTest {
     }
 
     @Test
+    void innerSubqueryColumnShadowsOuterElementAlias() {
+        SuperColumnResolver resolver = new SuperColumnResolver() {
+            @Override
+            public Set<String> superColumns(String schema, String table) {
+                return switch (table) {
+                    case "orders" -> Set.of("items");
+                    case "super_tags" -> Set.of("tag");
+                    default -> Set.of();
+                };
+            }
+
+            @Override
+            public List<String> allColumns(String schema, String table) {
+                return switch (table) {
+                    case "orders" -> List.of("id", "items");
+                    case "tags" -> List.of("tag");
+                    case "super_tags" -> List.of("id", "tag");
+                    default -> List.of();
+                };
+            }
+        };
+
+        assertEquals(
+                "SELECT 1 FROM orders o, floci_internal.super_unnest(o.items) AS tag(tag) "
+                        + "WHERE EXISTS (SELECT 1 FROM tags WHERE tag::varchar = 'x')",
+                RedshiftSuperSqlRewriter.rewrite(
+                        "SELECT 1 FROM orders o, o.items AS tag WHERE EXISTS (SELECT 1 FROM tags WHERE tag::varchar = 'x')",
+                        resolver));
+        assertEquals(
+                "SELECT 1 FROM orders o, floci_internal.super_unnest(o.items) AS tag(tag) "
+                        + "WHERE EXISTS (SELECT 1 FROM tags WHERE tag = floci_internal.super_to_text("
+                        + "floci_internal.super_field(tag.tag, E'sku')))",
+                RedshiftSuperSqlRewriter.rewrite(
+                        "SELECT 1 FROM orders o, o.items AS tag WHERE EXISTS "
+                                + "(SELECT 1 FROM tags WHERE tag = tag.sku::varchar)",
+                        resolver));
+        assertEquals(
+                "SELECT 1 FROM orders o, floci_internal.super_unnest(o.items) AS tag(tag) "
+                        + "WHERE EXISTS (SELECT 1 FROM super_tags WHERE "
+                        + "floci_internal.super_to_text(floci_internal.super_field(tag, E'x')) = 'a' "
+                        + "AND floci_internal.super_to_text(tag) = 'b')",
+                RedshiftSuperSqlRewriter.rewrite(
+                        "SELECT 1 FROM orders o, o.items AS tag WHERE EXISTS "
+                                + "(SELECT 1 FROM super_tags WHERE tag.x::varchar = 'a' AND tag::varchar = 'b')",
+                        resolver));
+    }
+
+    @Test
+    void preservesSuperElementAcrossMultiColumnDerivedTableAliases() {
+        assertRewritten(
+                "SELECT floci_internal.super_field(d.x, E'sku') AS sku FROM "
+                        + "(SELECT i, idx FROM orders o, floci_internal.super_unnest_at(o.items) AS i(i, idx)) d(x, y)",
+                "SELECT d.x.sku FROM (SELECT i, idx FROM orders o, o.items i AT idx) d(x, y)");
+        assertRewritten(
+                "SELECT floci_internal.super_field(d.x, E'sku') AS sku FROM "
+                        + "(SELECT idx, i FROM orders o, floci_internal.super_unnest_at(o.items) AS i(i, idx)) d(y, x)",
+                "SELECT d.x.sku FROM (SELECT idx, i FROM orders o, o.items i AT idx) d(y, x)");
+    }
+
+    @Test
     void leavesTablesAndUnaliasedOrNonSuperPathsInFromUntouched() {
         for (String sql : List.of(
                 "SELECT p.sku FROM orders o, app.products p",
