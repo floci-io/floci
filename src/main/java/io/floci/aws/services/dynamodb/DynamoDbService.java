@@ -60,11 +60,13 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -209,7 +211,7 @@ public class DynamoDbService implements AccountPurgeable {
     // Guarded by the pendingWindows monitor.
     private boolean windowsSuspended;
     private final TableStateWindows tableStateWindows;
-    private final DynamoDbNativeEngine engine;
+    private final DynamoDbItemEngine engine;
 
     /**
      * The milliseconds the API keeps a table CREATING, DELETING and UPDATING, keeps an index it adds in
@@ -257,9 +259,15 @@ public class DynamoDbService implements AccountPurgeable {
                            S3Service s3Service,
                            ObjectMapper objectMapper,
                            EmulatorConfig config) {
-        this(storageFactory.create("dynamodb", "dynamodb-tables.json",
-                new TypeReference<Map<String, TableDefinition>>() {}),
-             itemStore(storageFactory, config),
+        this(engine(storageFactory, config), storageFactory, regionResolver, streamService, kinesisForwarder, s3Service,
+             objectMapper, config);
+    }
+
+    private DynamoDbService(DynamoDbItemEngine engine, StorageFactory storageFactory, RegionResolver regionResolver,
+                            DynamoDbStreamService streamService, KinesisStreamingForwarder kinesisForwarder,
+                            S3Service s3Service, ObjectMapper objectMapper, EmulatorConfig config) {
+        this(tableStore(storageFactory),
+             engine.loadsFromStore() ? itemStore(storageFactory, config) : null,
              storageFactory.create("dynamodb", "dynamodb-exports.json",
                 new TypeReference<Map<String, ExportDescription>>() {}),
              storageFactory.create("dynamodb", "dynamodb-imports.json",
@@ -280,7 +288,7 @@ public class DynamoDbService implements AccountPurgeable {
                 config.services().dynamodb().gsiBackfillMs(),
                 WindowTimer.DELAYED),
              config.services().dynamodb().ttlChangeIntervalMs(),
-             engine(config), persistentPointInTimeStore(storageFactory),
+             engine, persistentPointInTimeStore(storageFactory),
              pointInTimeHistoryBytes(config.services().dynamodb().pointInTimeHistoryMb()));
         this.transactionConflicts = DynamoDbTransactionConflicts.of(
                 config.services().dynamodb().transactionConflictsEnabled());
@@ -315,6 +323,23 @@ public class DynamoDbService implements AccountPurgeable {
 
     private static DynamoDbNativeEngine engine(EmulatorConfig config) {
         return DynamoDbNativeEngine.valueOf(config.services().dynamodb().nativeEngine().name());
+    }
+
+    private static StorageBackend<String, TableDefinition> tableStore(StorageFactory storageFactory) {
+        return storageFactory.create("dynamodb", "dynamodb-tables.json",
+                new TypeReference<Map<String, TableDefinition>>() {});
+    }
+
+    /** V2 in the persistent mode saves its items itself. */
+    static DynamoDbItemEngine engine(StorageFactory storageFactory, EmulatorConfig config) {
+        DynamoDbNativeEngine engine = engine(config);
+        if (engine != DynamoDbNativeEngine.V2
+                || !StorageSettings.PERSISTENT.equals(storageFactory.mode("dynamodb"))) {
+            return engine;
+        }
+        // The first store locks the data directory. Without the lock the files can be those of another process.
+        tableStore(storageFactory);
+        return new DynamoDbItemsOnDisk(Path.of(config.storage().persistentPath()).resolve("dynamodb-items-v2"));
     }
 
     static long pointInTimeHistoryBytes(int mb) {
@@ -370,7 +395,7 @@ public class DynamoDbService implements AccountPurgeable {
         this(tableStore, itemStore, null, null, regionResolver, streamService, kinesisForwarder, null, null);
     }
 
-    DynamoDbService(DynamoDbNativeEngine engine,
+    DynamoDbService(DynamoDbItemEngine engine,
                     StorageBackend<String, TableDefinition> tableStore,
                     StorageBackend<String, Map<String, JsonNode>> itemStore,
                     RegionResolver regionResolver,
@@ -523,14 +548,14 @@ public class DynamoDbService implements AccountPurgeable {
                     Executor exportExecutor,
                     TableStateWindows tableStateWindows,
                     long ttlChangeIntervalMs,
-                    DynamoDbNativeEngine engine,
+                    DynamoDbItemEngine engine,
                     boolean persistentPointInTimeStore,
                     long maxPointInTimeHistoryBytes) {
         this.engine = engine;
         this.tableStateWindows = tableStateWindows;
         this.ttlChangeIntervalMs = ttlChangeIntervalMs;
         this.tableStore = tableStore;
-        this.itemStore = itemStore;
+        this.itemStore = engine.savesItems() ? null : itemStore;
         this.exportStore = exportStore;
         this.importStore = importStore;
         this.backupStore = backupStore;
@@ -548,7 +573,16 @@ public class DynamoDbService implements AccountPurgeable {
         this.vectorIndexAllocationSeconds = vectorIndexAllocationSeconds;
         this.vectorIndexBackfillSeconds = vectorIndexBackfillSeconds;
         Map<String, TableDefinition> persistedTables = persistedTablesByScopedKey();
-        loadPersistedItems(persistedTables);
+        loadPersistedItems(persistedTables, itemStore);
+        if (engine.savesItems() && engine.loadsFromStore()) {
+            // Tables from before TableId just got theirs, and the engine finds the items by it.
+            persistedTables.forEach((scopedKey, table) -> {
+                int slash = scopedKey.indexOf('/');
+                AccountAwareStorageBackend.putInAccount(tableStore, slash < 0 ? null : scopedKey.substring(0, slash),
+                        scopedKey.substring(slash + 1), table);
+            });
+        }
+        engine.loaded();
         rekeyPointInTimeChanges(persistedTables);
         // Before the recovery, which removes the tables that were being deleted, and their counters with them.
         persistedTables.values().forEach(keyUsage::follow);
@@ -575,9 +609,10 @@ public class DynamoDbService implements AccountPurgeable {
         pointInTimeRecovery.resumePacking();
     }
 
-    /** Emulator reset: drops the in-process item cache and idempotency tokens, and stream state. */
+    /** Emulator reset: drops the items, also those an engine saves itself, idempotency tokens, and stream state. */
     public void clearProcessState() {
         pendingWindows.clear();
+        List<DynamoDbTableItems> dropped = List.copyOf(itemsByTable.values());
         itemsByTable.clear();
         transactionConflicts.clear();
         writeLimit.clear();
@@ -591,17 +626,29 @@ public class DynamoDbService implements AccountPurgeable {
         if (kinesisForwarder != null) {
             kinesisForwarder.clear();
         }
+        // Last, because it can fail. Each table is told, so that a write in progress does not start a new file.
+        dropped.forEach(DynamoDbTableItems::drop);
+        engine.clear();
     }
 
     /**
-     * Removes the key counts of the account and the units its keys have used. Its tables in memory stay, a to do of
-     * {@link DynamoDbRuntime}.
+     * Removes the key counts of the account, the units its keys have used, and the items an engine saves itself. Its
+     * other tables in memory stay, a to do of {@link DynamoDbRuntime}.
      */
     @Override
     public void purgeAccount(String accountId) {
         keyUsage.forgetAccount(accountId);
         writeLimit.forgetAccount(accountId);
         readLimit.forgetAccount(accountId);
+        if (engine.savesItems()) {
+            itemsByTable.entrySet().removeIf(table -> {
+                if (!table.getKey().startsWith(accountId + "/")) {
+                    return false;
+                }
+                table.getValue().drop();
+                return true;
+            });
+        }
     }
 
     /** Shutdown: ends Kinesis forwarding drains so none writes to Kinesis during the final storage flush. */
@@ -620,14 +667,17 @@ public class DynamoDbService implements AccountPurgeable {
         });
     }
 
-    private void loadPersistedItems(Map<String, TableDefinition> persistedTables) {
-        if (itemStore == null) return;
+    private void loadPersistedItems(Map<String, TableDefinition> persistedTables,
+                                    StorageBackend<String, Map<String, JsonNode>> savedItems) {
         // As CreateTable leaves a table. The store has no entry for one that never had an item.
         persistedTables.forEach((scopedKey, table) -> itemsByTable.put(scopedKey, engine.newItemsToLoad(table)));
-        // No request scope at startup, so itemStore.keys() would only see the default account.
+        if (savedItems == null) {
+            return;
+        }
+        // No request scope at startup, so savedItems.keys() would only see the default account.
         // scanAllAccountsRaw() returns every account's items already in the "accountId/
         // region::tableName" key format itemsByTable expects.
-        if (itemStore instanceof AccountAwareStorageBackend<Map<String, JsonNode>> aware) {
+        if (savedItems instanceof AccountAwareStorageBackend<Map<String, JsonNode>> aware) {
             aware.scanAllAccountsRaw().forEach((rawKey, items) -> {
                 DynamoDbTableItems rekeyed = rekeyPersistedItems(persistedTables.get(rawKey), items);
                 itemsByTable.put(rawKey, rekeyed);
@@ -647,9 +697,9 @@ public class DynamoDbService implements AccountPurgeable {
             }
             return;
         }
-        for (String key : itemStore.keys()) {
+        for (String key : savedItems.keys()) {
             String scopedKey = scopedItemsKey(key);
-            itemStore.get(key).ifPresent(items -> itemsByTable.put(
+            savedItems.get(key).ifPresent(items -> itemsByTable.put(
                     scopedKey, rekeyPersistedItems(persistedTables.get(scopedKey), items)));
         }
     }
@@ -668,7 +718,7 @@ public class DynamoDbService implements AccountPurgeable {
     private DynamoDbTableItems rekeyPersistedItems(
             TableDefinition table, Map<String, JsonNode> persistedItems) {
         if (table == null) {
-            DynamoDbTableItems unknown = engine.newItems();
+            DynamoDbTableItems unknown = engine.newTemporaryItems();
             unknown.putAll(persistedItems);
             return unknown;
         }
@@ -931,7 +981,7 @@ public class DynamoDbService implements AccountPurgeable {
             }
             // The items go in before the table is visible, so a write another caller acknowledges
             // against it can never be dropped by this call replacing the map afterwards.
-            DynamoDbTableItems items = engine.newItems();
+            DynamoDbTableItems items = engine.newItems(table);
             items.updateIndexes(table);
             itemsByTable.put(scopedItemsKey(storageKey), items);
             table.setTableStatus(initialStatus);
@@ -1370,7 +1420,15 @@ public class DynamoDbService implements AccountPurgeable {
         if (!keepsName) {
             deleteDefinition(storageKey, table);
         }
-        itemsByTable.remove(scopedItemsKey(storageKey));
+        DynamoDbTableItems items = itemsByTable.remove(scopedItemsKey(storageKey));
+        if (items != null) {
+            try {
+                items.drop();
+            } catch (UncheckedIOException e) {
+                // They only take space: the next table with this name has another id.
+                LOG.warnv(e, "Could not delete the items of table {0}", canonicalTableName);
+            }
+        }
         if (itemStore != null) {
             itemStore.delete(storageKey);
         }
@@ -1877,7 +1935,7 @@ public class DynamoDbService implements AccountPurgeable {
             if (stagedItems == null) {
                 pointInTimeRecovery.recordItem(regionResolver.getAccountId(), storageKey, table, itemKey, existing);
             }
-            tableItems.put(itemKey, normalizedItem);
+            JsonNode written = store(tableItems, itemKey, normalizedItem, stagedItems != null);
             if (shouldPersist) {
                 persistItem(storageKey, itemKey);
             }
@@ -1891,10 +1949,10 @@ public class DynamoDbService implements AccountPurgeable {
             String ownerAccountId = regionResolver.getAccountId();
             Runnable streamEvent = () -> {
                 if (streamService != null) {
-                    streamService.captureEvent(eventName, existing, normalizedItem, table, region);
+                    streamService.captureEvent(eventName, existing, written, table, region);
                 }
                 if (kinesisForwarder != null) {
-                    kinesisForwarder.forward(eventName, existing, normalizedItem, table, region, ownerAccountId);
+                    kinesisForwarder.forward(eventName, existing, written, table, region, ownerAccountId);
                 }
             };
             if (deferredStreamEvents != null) {
@@ -2115,7 +2173,7 @@ public class DynamoDbService implements AccountPurgeable {
 
             ObjectNode item;
             if (existing != null) {
-                item = (ObjectNode) existing.deepCopy();
+                item = DynamoDbItemDraft.of(existing);
             } else {
                 item = (ObjectNode) key.deepCopy();
             }
@@ -2220,11 +2278,12 @@ public class DynamoDbService implements AccountPurgeable {
                 }
             }
 
-            item.setAll(DynamoDbNumberUtils.normalizeNumbersInItem(item));
+            // The attributes an update leaves alone stay as they are stored, also those an older version stored.
+            item.setAll(DynamoDbNumberUtils.normalizeNumbersInItem(DynamoDbItemDraft.changedIn(item)));
 
             // Reject any attempt to modify a key attribute
             validateKeyNotModified(table, key, item);
-            requireItemNestingWithinLimit(item);
+            requireItemNestingWithinLimit(DynamoDbItemDraft.changedIn(item));
 
             // AWS validates index key values against the item the update produces.
             validateIndexKeyTypes(table, item, updateExpression != null
@@ -2245,12 +2304,12 @@ public class DynamoDbService implements AccountPurgeable {
             if (stagedItems == null) {
                 pointInTimeRecovery.recordItem(regionResolver.getAccountId(), storageKey, table, itemKey, existing);
             }
-            items.put(itemKey, item);
+            JsonNode written = store(items, itemKey, item, stagedItems != null);
             if (shouldPersist) {
                 persistItem(storageKey, itemKey);
             }
             LOG.tracev("Updated item in {0}: key={1} updateExpression={2} item={3}",
-                    canonicalTableName, itemKey, updateExpression, item);
+                    canonicalTableName, itemKey, updateExpression, written);
 
             // Captured in request scope on purpose: this event may be deferred to the batch drain,
             // and resolving the account inside the lambda would fall back to the default account,
@@ -2259,10 +2318,10 @@ public class DynamoDbService implements AccountPurgeable {
             String eventName = existing == null ? "INSERT" : "MODIFY";
             Runnable streamEvent = () -> {
                 if (streamService != null) {
-                    streamService.captureEvent(eventName, existing, item, table, region);
+                    streamService.captureEvent(eventName, existing, written, table, region);
                 }
                 if (kinesisForwarder != null) {
-                    kinesisForwarder.forward(eventName, existing, item, table, region, ownerAccountId);
+                    kinesisForwarder.forward(eventName, existing, written, table, region, ownerAccountId);
                 }
             };
             if (deferredStreamEvents != null) {
@@ -2271,7 +2330,7 @@ public class DynamoDbService implements AccountPurgeable {
                 streamEvent.run();
             }
 
-            return new UpdateResult(item, existing, touchedOf(touchedPaths, existing, item));
+            return new UpdateResult(written, existing, touchedOf(touchedPaths, existing, item));
         });
     }
 
@@ -2432,7 +2491,7 @@ public class DynamoDbService implements AccountPurgeable {
 
         DynamoDbTableItems items = itemsByTable.get(scopedItemsKey(storageKey));
         if (items == null) {
-            items = engine.newItems();
+            items = engine.newTemporaryItems();
         }
 
         int maxRows = limit != null && limit > 0 ? limit : Integer.MAX_VALUE;
@@ -2925,8 +2984,7 @@ public class DynamoDbService implements AccountPurgeable {
             // Each participant remains protected by the locks acquired above. Only participant
             // entries are committed, so concurrent writes to other items are never overwritten.
             for (TransactParticipant participant : written) {
-                DynamoDbTableItems live = itemsByTable.computeIfAbsent(
-                        scopedItemsKey(participant.storageKey()), ignored -> engine.newItems());
+                DynamoDbTableItems live = currentItems(participant.storageKey(), true);
                 Map<String, JsonNode> stagedTable = staged.get(participant.storageKey());
                 JsonNode value = stagedTable.get(participant.itemKey());
                 JsonNode before = live.get(participant.itemKey());
@@ -3464,7 +3522,7 @@ public class DynamoDbService implements AccountPurgeable {
             String itemKey = buildItemKey(table, key, true);
             Map<String, JsonNode> items = itemsFor(storageKey, stagedItems, false);
             JsonNode existing = items != null ? items.get(itemKey) : null;
-            ObjectNode item = existing != null ? (ObjectNode) existing.deepCopy() : (ObjectNode) key.deepCopy();
+            ObjectNode item = existing != null ? DynamoDbItemDraft.of(existing) : (ObjectNode) key.deepCopy();
 
             String updateExpression = upd.has("UpdateExpression") ? JsonNodes.asText(upd.get("UpdateExpression")) : null;
             JsonNode exprAttrNames = upd.has("ExpressionAttributeNames") ? upd.get("ExpressionAttributeNames") : null;
@@ -3476,7 +3534,7 @@ public class DynamoDbService implements AccountPurgeable {
                 applyUpdateExpression(item, updateExpression, exprAttrNames, exprAttrValues, existing != null);
             }
             validateKeyNotModified(table, key, item);
-            requireItemNestingWithinLimit(item);
+            requireItemNestingWithinLimit(DynamoDbItemDraft.changedIn(item));
             validateIndexKeyTypes(table, item, IndexKeyWrite.UPDATE_EXPRESSION);
             requireUpdatedItemWithinSizeLimit(item);
         }
@@ -4323,6 +4381,11 @@ public class DynamoDbService implements AccountPurgeable {
             table.setTtlEnabled(enabled);
             table.setTtlChangedAt(now);
             tableStore.put(storageKey, table);
+            DynamoDbTableItems items = itemsByTable.get(scopedItemsKey(storageKey));
+            if (items != null && engine.savesItems()) {
+                // The sweep asks every item for this attribute, so it should not be only in the files.
+                items.updateIndexes(table);
+            }
         }
         LOG.infov("Updated TTL for table {0}: enabled={1}, attr={2}", canonicalTableName, enabled, ttlAttributeName);
     }
@@ -5449,8 +5512,15 @@ public class DynamoDbService implements AccountPurgeable {
 
     private DynamoDbTableItems currentItems(String storageKey, boolean create) {
         return create
-                ? itemsByTable.computeIfAbsent(scopedItemsKey(storageKey), k -> engine.newItems())
+                ? itemsByTable.computeIfAbsent(scopedItemsKey(storageKey), k -> tableStore.get(storageKey)
+                        .map(engine::newItems).orElseGet(engine::newTemporaryItems))
                 : itemsByTable.get(scopedItemsKey(storageKey));
+    }
+
+    /** Writes an item and returns it as its table holds it. Whoever keeps that one keeps no tree next to the bytes. */
+    private JsonNode store(Map<String, JsonNode> items, String itemKey, JsonNode item, boolean staged) {
+        items.put(itemKey, staged ? engine.loadedItem(item) : item);
+        return items.get(itemKey);
     }
 
     private Map<String, JsonNode> itemsFor(
@@ -6616,11 +6686,13 @@ public class DynamoDbService implements AccountPurgeable {
         String storageKey = regionKey(region, tableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(tableName));
-        DynamoDbTableItems restored = engine.newItems();
+        DynamoDbTableItems restored = engine.newItems(table);
         restored.updateIndexes(table);
+        engine.filling(table);
         for (JsonNode item : items) {
-            restored.put(buildItemKey(table, item), item.deepCopy());
+            restored.put(buildItemKey(table, item), DynamoDbHeldItem.copyOf(item));
         }
+        engine.filled(table);
         itemsByTable.put(scopedItemsKey(storageKey), restored);
         persistItems(storageKey);
         if (tableStateWindows.creatingMs() > 0) {

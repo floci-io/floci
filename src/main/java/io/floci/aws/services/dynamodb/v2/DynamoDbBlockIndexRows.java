@@ -72,16 +72,19 @@ final class DynamoDbBlockIndexRows {
     }
 
     /** The rows of the index as they were at one point in time. */
-    record Rows(DynamoDbBlockIndexRows index, int slot, DynamoDbSortedPages<DynamoDbItemBlocks.Block[]>.Version pages) {
+    record Rows(DynamoDbBlockIndexRows index, int slot, DynamoDbSortedPages<DynamoDbItemBlocks.Block[]>.Version pages,
+                DynamoDbItemHome.Reader reader) {
 
         /** The items of a range in its read direction, each by the hash of its partition key. */
         Iterable<Map.Entry<String, JsonNode>> range(TableDefinition table, DynamoDbRange range) {
+            DynamoDbItemHome.Reader ofPage = reader.ofPage();
             return pages.rows(index.position(table, range.from(), range.forward()),
-                    index.position(table, range.to(), range.forward()), range.forward(), this::row);
+                    index.position(table, range.to(), range.forward()), range.forward(),
+                    position -> row(ofPage, position));
         }
 
-        private Map.Entry<String, JsonNode> row(long position) {
-            return new DynamoDbItemsSnapshot.Row(DynamoDbItemBlocks.item(pages.blocks(), position).read(),
+        private Map.Entry<String, JsonNode> row(DynamoDbItemHome.Reader reader, long position) {
+            return new DynamoDbItemsSnapshot.Row(reader.read(pages.blocks(), position).read(),
                     () -> DynamoDbRowKey.hash(DynamoDbItemBlocks.key(pages.blocks(), position, 1 + slot)));
         }
     }

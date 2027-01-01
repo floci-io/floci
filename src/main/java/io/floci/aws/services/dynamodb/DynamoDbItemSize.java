@@ -211,14 +211,21 @@ public final class DynamoDbItemSize {
         if (item instanceof DynamoDbHeldItem held) {
             return held.storedSize();
         }
+        if (item instanceof DynamoDbItemDraft draft) {
+            return draft.itemSize();
+        }
         int total = 0;
         Iterator<Map.Entry<String, JsonNode>> fields = item.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
-            total += utf8Length(entry.getKey());
-            total += attributeValueSize(entry.getValue());
+            total += attributeSize(entry.getKey(), entry.getValue());
         }
         return total;
+    }
+
+    /** What an attribute adds to the size of its item. */
+    public static int attributeSize(String name, JsonNode value) {
+        return utf8Length(name) + attributeValueSize(value);
     }
 
     static int attributeValueSize(JsonNode attr) {

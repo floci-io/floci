@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.Parameter;
 import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ArgumentsSource;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.databind.JsonNode;
@@ -38,7 +39,7 @@ import static org.mockito.Mockito.verify;
  * no index, and all requests name the partition key "p", so the capacity of an answer is what its key has to pay.
  */
 @ParameterizedClass
-@EnumSource(DynamoDbNativeEngine.class)
+@ArgumentsSource(DynamoDbEveryEngine.class)
 class DynamoDbPartitionLimitRulesTest {
 
     private static final String REGION = "us-east-1";
@@ -102,7 +103,7 @@ class DynamoDbPartitionLimitRulesTest {
     }
 
     @Parameter
-    private DynamoDbNativeEngine engine;
+    private DynamoDbItemEngine engine;
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final TestTime time = TestTime.create();

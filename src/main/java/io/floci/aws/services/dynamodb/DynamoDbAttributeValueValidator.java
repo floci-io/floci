@@ -10,7 +10,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * Checks a wire-format AttributeValue the way AWS does before a request runs.
@@ -227,6 +226,11 @@ final class DynamoDbAttributeValueValidator {
     }
 
     static List<String> typesOf(JsonNode value) {
+        // Nearly every value has one member, and it is read several times per write.
+        if (value.isObject() && value.size() == 1) {
+            String type = value.propertyNames().iterator().next();
+            return TYPES.contains(type) ? List.of(type) : List.of();
+        }
         return TYPES.stream().filter(value::has).toList();
     }
 
@@ -293,20 +297,16 @@ final class DynamoDbAttributeValueValidator {
         if (!value.isObject()) {
             return value.isNull();
         }
-        if (value.size() != 1 || isUnknown(value.properties().iterator().next())) {
+        if (value.size() != 1) {
             return true;
         }
-        for (JsonNode member : value.path("M")) {
-            if (needsOlderValidator(member)) {
-                return true;
-            }
-        }
-        for (JsonNode element : value.path("L")) {
-            if (needsOlderValidator(element)) {
-                return true;
-            }
-        }
-        return Stream.of("SS", "NS", "BS").anyMatch(setType -> holdsNull(value.path(setType)));
+        Map.Entry<String, JsonNode> member = value.properties().iterator().next();
+        return isUnknown(member) || switch (member.getKey()) {
+            case "M", "L" -> member.getValue().valueStream()
+                    .anyMatch(DynamoDbAttributeValueValidator::needsOlderValidator);
+            case "SS", "NS", "BS" -> holdsNull(member.getValue());
+            default -> false;
+        };
     }
 
     // DynamoDB reads a null member as one it does not know.

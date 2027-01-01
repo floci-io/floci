@@ -43,7 +43,7 @@ class DynamoDbTableItemsTest {
     private final List<JsonNode> stored = new ArrayList<>();
 
     DynamoDbTableItemsTest(DynamoDbNativeEngine engine) {
-        this.items = engine.newItems();
+        this.items = engine.newTemporaryItems();
     }
 
     @BeforeEach
