@@ -10,11 +10,14 @@ import tools.jackson.databind.node.ArrayNode;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.Statement;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class RedshiftDataColumnMetadataTest {
 
@@ -49,5 +52,20 @@ class RedshiftDataColumnMetadataTest {
                 assertTrue(id.has("columnDefault"));
             }
         }
+    }
+
+    @Test
+    void reportsAJsonbColumnAsSuperAndLeavesOtherTypesAlone() throws Exception {
+        ResultSetMetaData meta = mock(ResultSetMetaData.class);
+        when(meta.getColumnCount()).thenReturn(2);
+        when(meta.getColumnName(1)).thenReturn("doc");
+        when(meta.getColumnTypeName(1)).thenReturn("jsonb");
+        when(meta.getColumnName(2)).thenReturn("id");
+        when(meta.getColumnTypeName(2)).thenReturn("int4");
+
+        ArrayNode columns = RedshiftDataColumnMetadata.toColumnMetadata(om, meta);
+
+        assertEquals("super", columns.get(0).get("typeName").asString());
+        assertEquals("int4", columns.get(1).get("typeName").asString());
     }
 }

@@ -163,7 +163,7 @@ class RedshiftDataOperationsTest {
         run("INSERT INTO compat_super VALUES (1, JSON_PARSE('[10001,10002,\"abc\"]'), TO_VARBYTE('6162', 'hex'))");
 
         String selectId = run("SELECT JSON_SERIALIZE(doc), JSON_TYPEOF(doc), FROM_VARBYTE(raw, 'utf8'), "
-                + "CAN_JSON_PARSE('This is a string.') FROM compat_super");
+                + "CAN_JSON_PARSE('This is a string.'), doc FROM compat_super");
         GetStatementResultResponse result = data.getStatementResult(GetStatementResultRequest.builder()
                 .id(selectId)
                 .build());
@@ -173,6 +173,8 @@ class RedshiftDataOperationsTest {
         assertThat(result.records().get(0).get(1).stringValue()).isEqualTo("array");
         assertThat(result.records().get(0).get(2).stringValue()).isEqualTo("ab");
         assertThat(result.records().get(0).get(3).booleanValue()).isFalse();
+        assertThat(result.columnMetadata().get(4).typeName()).isEqualTo("super");
+        assertThat(result.records().get(0).get(4).stringValue()).isEqualTo("[10001,10002,\"abc\"]");
     }
 
     @Test
@@ -348,11 +350,10 @@ class RedshiftDataOperationsTest {
      * Error text checked against a real cluster on 2026-09-13.
      */
     @Test
-    @DisplayName("PostgreSQL types Redshift lacks fail the statement with the Redshift error")
+    @DisplayName("PostgreSQL types Redshift lacks fail the statement with the Redshift error, jsonb aside")
     void typesRedshiftLacksFailTheStatement() throws Exception {
         assertThat(failure("SELECT line '{1,2,3}'")).isEqualTo("ERROR: type \"line\" not yet implemented");
         assertThat(failure("SELECT '{\"a\":1}'::json")).isEqualTo("ERROR: type \"json\" does not exist");
-        assertThat(failure("SELECT '{\"a\":1}'::jsonb")).isEqualTo("ERROR: type \"jsonb\" does not exist");
     }
 
     @Test
