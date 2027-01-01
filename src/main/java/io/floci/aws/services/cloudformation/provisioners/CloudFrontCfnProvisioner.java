@@ -1024,11 +1024,17 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
         if (items.isArray()) {
             for (JsonNode node : items) {
                 Map<String, Object> cer = new LinkedHashMap<>();
-                putIfPresent(cer, "ErrorCode", cfnErrorResponseNumber(node, "ErrorCode", engine, Integer::valueOf));
+                Integer errorCode = cfnNumber(node, "ErrorCode", engine, "custom error response", Integer::valueOf);
+                if (errorCode != null) {
+                    cer.put("ErrorCode", errorCode.toString());
+                }
                 putIfPresent(cer, "ResponseCode", cfnText(node, "ResponseCode", engine));
                 putIfPresent(cer, "ResponsePagePath", cfnText(node, "ResponsePagePath", engine));
-                putIfPresent(cer, "ErrorCachingMinTTL",
-                        cfnErrorResponseNumber(node, "ErrorCachingMinTTL", engine, Long::valueOf));
+                Long errorCachingMinTtl =
+                        cfnNumber(node, "ErrorCachingMinTTL", engine, "custom error response", Long::valueOf);
+                if (errorCachingMinTtl != null) {
+                    cer.put("ErrorCachingMinTTL", errorCachingMinTtl.toString());
+                }
                 result.add(cer);
             }
         }
@@ -1076,13 +1082,6 @@ public class CloudFrontCfnProvisioner implements CfnResourceProvisioner {
     /** As {@link #cfnInt}, for the cache behavior TTLs, which the model holds as longs. */
     private Long cfnLong(JsonNode parent, String field, CloudFormationTemplateEngine engine) {
         return cfnNumber(parent, field, engine, "cache behavior", Long::valueOf);
-    }
-
-    /** As {@link #cfnInt}, for the custom error responses, which the model holds as text. */
-    private String cfnErrorResponseNumber(JsonNode parent, String field, CloudFormationTemplateEngine engine,
-                                          Function<String, Number> parse) {
-        Number value = cfnNumber(parent, field, engine, "custom error response", parse);
-        return value == null ? null : value.toString();
     }
 
     private <T> T cfnNumber(JsonNode parent, String field, CloudFormationTemplateEngine engine, String block,
