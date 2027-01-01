@@ -17,6 +17,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -278,6 +279,37 @@ class FlociDuckClientServiceTest {
         assertEquals("secretKey123", body.path("s3_secret_key").asString());
         String setupSql = body.path("setup_sql").asString();
         assertEquals("SET s3_session_token = 'tokenXYZ';\n", setupSql);
+    }
+
+    @Test
+    void viewsAreSentToRunAfterTheLockdownAndTheirBucketsGetASecret() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        List<JsonNode> bodies = new ArrayList<>();
+        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            bodies.add(mapper.readTree(exchange.getRequestBody().readAllBytes()));
+            byte[] response = "{\"status\": \"success\", \"rows\": []}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        FlociDuckClient client = clientOfServer(mapper, null, bucket -> Optional.of("eu-west-1"));
+        String view = "CREATE OR REPLACE VIEW memory.main.t AS SELECT * FROM read_csv('s3://eu-data/a.csv')";
+        FlociDuckSetup setup = new FlociDuckSetup("SET threads = 1;", List.of(view));
+
+        client.executeWithViews("SELECT * FROM t", setup, null, "111111111111", List.of());
+        client.queryWithViews("SELECT * FROM t", setup, "111111111111");
+        client.query("SELECT 1", "SET threads = 1;", "111111111111");
+
+        for (JsonNode body : bodies.subList(0, 2)) {
+            assertEquals(1, body.path("locked_setup_sql").size());
+            assertEquals(view, body.path("locked_setup_sql").get(0).asString());
+            String statements = body.path("setup_sql").asString();
+            assertTrue(statements.contains("SCOPE 's3://eu-data/'"), statements);
+            assertTrue(statements.endsWith("SET threads = 1;"), statements);
+        }
+        assertFalse(bodies.get(2).has("locked_setup_sql"));
     }
 
     @Test

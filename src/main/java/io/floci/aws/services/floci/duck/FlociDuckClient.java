@@ -153,11 +153,28 @@ public class FlociDuckClient {
     public void execute(String sql, String setupDdl, String outputS3Path,
                         String accessKeyId, String secretAccessKey, String sessionToken,
                         List<String> statementTypes) {
+        execute(sql, FlociDuckSetup.of(setupDdl), outputS3Path, accessKeyId, secretAccessKey, sessionToken,
+                statementTypes);
+    }
+
+    /**
+     * Variant of {@link #execute(String, String, String, String, List)} for a statement that reads the views of
+     * {@code setup}.
+     */
+    public void executeWithViews(String sql, FlociDuckSetup setup, String outputS3Path, String accessKeyId,
+                                 List<String> statementTypes) {
+        execute(sql, setup, outputS3Path, accessKeyId, null, null, statementTypes);
+    }
+
+    private void execute(String sql, FlociDuckSetup setup, String outputS3Path,
+                         String accessKeyId, String secretAccessKey, String sessionToken,
+                         List<String> statementTypes) {
         String duckUrl = duckManager.ensureReady();
 
-        String effectiveSetup = withBucketRegions(injectSessionToken(setupDdl, sessionToken),
-                accessKeyId, secretAccessKey, sessionToken, sql, setupDdl, outputS3Path);
+        String effectiveSetup = withBucketRegions(injectSessionToken(setup.sql(), sessionToken),
+                accessKeyId, secretAccessKey, sessionToken, bucketSources(setup, sql, outputS3Path));
         Map<String, Object> body = buildBaseBody(sql, effectiveSetup, accessKeyId, secretAccessKey, statementTypes);
+        putViews(body, setup);
         if (outputS3Path != null) {
             body.put("output_s3_path", outputS3Path);
         }
@@ -238,14 +255,50 @@ public class FlociDuckClient {
     public List<Map<String, Object>> query(String sql, String setupDdl,
                                            String accessKeyId, String secretAccessKey, String sessionToken,
                                            List<String> statementTypes) {
+        return query(sql, FlociDuckSetup.of(setupDdl), accessKeyId, secretAccessKey, sessionToken, statementTypes);
+    }
+
+    /** Variant of {@link #query(String, String, String)} for a query that reads the views of {@code setup}. */
+    public List<Map<String, Object>> queryWithViews(String sql, FlociDuckSetup setup, String accessKeyId) {
+        return queryWithViews(sql, setup, accessKeyId, List.of());
+    }
+
+    /**
+     * Variant of {@link #query(String, String, String, List)} for a statement that reads the views of {@code setup}.
+     */
+    public List<Map<String, Object>> queryWithViews(String sql, FlociDuckSetup setup, String accessKeyId,
+                                                    List<String> statementTypes) {
+        return query(sql, setup, accessKeyId, null, null, statementTypes);
+    }
+
+    private List<Map<String, Object>> query(String sql, FlociDuckSetup setup,
+                                            String accessKeyId, String secretAccessKey, String sessionToken,
+                                            List<String> statementTypes) {
         String duckUrl = duckManager.ensureReady();
 
-        String effectiveSetup = withBucketRegions(injectSessionToken(setupDdl, sessionToken),
-                accessKeyId, secretAccessKey, sessionToken, sql, setupDdl, null);
+        String effectiveSetup = withBucketRegions(injectSessionToken(setup.sql(), sessionToken),
+                accessKeyId, secretAccessKey, sessionToken, bucketSources(setup, sql, null));
         Map<String, Object> body = buildBaseBody(sql, effectiveSetup, accessKeyId, secretAccessKey, statementTypes);
+        putViews(body, setup);
 
         String responseBody = post(duckUrl + "/query", body, "query");
         return parseQueryRows(responseBody);
+    }
+
+    /** Every text of a request that may name a bucket: its statement, output path, setup statements and views. */
+    private static String[] bucketSources(FlociDuckSetup setup, String sql, String outputS3Path) {
+        List<String> sources = new ArrayList<>();
+        sources.add(sql);
+        sources.add(setup.sql());
+        sources.addAll(setup.views());
+        sources.add(outputS3Path);
+        return sources.toArray(String[]::new);
+    }
+
+    private static void putViews(Map<String, Object> body, FlociDuckSetup setup) {
+        if (!setup.views().isEmpty()) {
+            body.put("locked_setup_sql", setup.views());
+        }
     }
 
     static String injectSessionToken(String setupDdl, String sessionToken) {

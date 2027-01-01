@@ -32,6 +32,7 @@ import io.floci.aws.services.athena.model.WorkGroupConfigurationUpdates;
 import io.floci.aws.services.athena.model.WorkGroupEngineVersionRequest;
 import io.floci.aws.services.athena.model.WorkGroupTag;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
+import io.floci.aws.services.floci.duck.FlociDuckSetup;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.PartitionProjection;
 import io.floci.aws.services.glue.model.Column;
@@ -432,15 +433,15 @@ public class AthenaService {
                     AthenaIcebergStatements.IcebergWrite icebergWrite = null;
                     try {
                         icebergWrite = icebergStatements.write(statement, resolvedContext.getCatalog(), database);
-                        String setupDdl = (s3Tables != null ? s3Tables.attachSql() : "")
-                                + (icebergWrite != null ? icebergWrite.setupSql() : "")
-                                + (duckDbSql ? TrinoSqlCompatibility.SESSION_TIME_ZONE
-                                        : TrinoSqlCompatibility.FUNCTION_MACROS)
-                                + ddlBuilder.build(database, statement, duckDbSql)
-                                + (s3Tables != null ? s3Tables.searchPathSql() : "");
+                        FlociDuckSetup setup = ddlBuilder.build(database, statement, duckDbSql).around(
+                                (s3Tables != null ? s3Tables.attachSql() : "")
+                                        + (icebergWrite != null ? icebergWrite.setupSql() : "")
+                                        + (duckDbSql ? TrinoSqlCompatibility.SESSION_TIME_ZONE
+                                                : TrinoSqlCompatibility.FUNCTION_MACROS),
+                                s3Tables != null ? s3Tables.searchPathSql() : "");
                         if (createTableAs != null) {
                             ensureOutputBucket(reportedLocation);
-                            createTableAsExecutor.execute(createTableAs, createTarget, setupDdl, accountId);
+                            createTableAsExecutor.execute(createTableAs, createTarget, setup, accountId);
                             return null;
                         }
                         String engineStatement = icebergWrite != null ? icebergWrite.query() : statement;
@@ -448,7 +449,7 @@ public class AthenaService {
                         if (duckDbSql) {
                             duckQuery = describable(engineStatement);
                         } else if (outputLocation != null) {
-                            duckQuery = withColumnNames(statement, setupDdl, accountId);
+                            duckQuery = withColumnNames(statement, setup, accountId);
                         } else {
                             duckQuery = TrinoSqlCompatibility.translate(engineStatement);
                         }
@@ -457,10 +458,10 @@ public class AthenaService {
                         }
                         // floci-duck runs a query that returns rows as COPY (<query>) TO ... on one line, so a line
                         // comment ending the query would comment out the ) TO ... after it; a line break ends it.
-                        duckClient.execute(duckQuery + "\n", setupDdl, outputLocation, accountId,
+                        duckClient.executeWithViews(duckQuery + "\n", setup, outputLocation, accountId,
                                 outputLocation != null ? List.of() : engineStatementTypes(duckQuery));
                         if (outputLocation != null) {
-                            resultColumnTypeStore.put(id, describeColumnTypes(duckQuery, setupDdl, accountId));
+                            resultColumnTypeStore.put(id, describeColumnTypes(duckQuery, setup, accountId));
                         }
                     } finally {
                         if (icebergWrite != null) {
@@ -1873,13 +1874,13 @@ public class AthenaService {
     }
 
     /** {@code query}, one that returns rows, for the engine, its unnamed columns named as Athena names them. */
-    private String withColumnNames(String query, String setupDdl, String accountId) {
+    private String withColumnNames(String query, FlociDuckSetup setup, String accountId) {
         AthenaColumnNames.Named named = AthenaColumnNames.name(query);
         String duckQuery = TrinoSqlCompatibility.translate(named.sql());
         if (named.placeholder() == null) {
             return duckQuery;
         }
-        List<String> columns = duckClient.query("DESCRIBE " + duckQuery, setupDdl, accountId).stream()
+        List<String> columns = duckClient.queryWithViews("DESCRIBE " + duckQuery, setup, accountId).stream()
                 .map(column -> String.valueOf(column.get("column_name")))
                 .toList();
         return AthenaColumnNames.renamed(duckQuery, columns, named.placeholder());
@@ -1890,9 +1891,9 @@ public class AthenaService {
      * so the types come from DuckDB describing the same query, as the account that ran it. The query has already succeeded, so a
      * failure here only costs the types: its columns are reported as varchar.
      */
-    private List<String> describeColumnTypes(String query, String setupDdl, String accountId) {
+    private List<String> describeColumnTypes(String query, FlociDuckSetup setup, String accountId) {
         try {
-            return duckClient.query("DESCRIBE " + query, setupDdl, accountId).stream()
+            return duckClient.queryWithViews("DESCRIBE " + query, setup, accountId).stream()
                     .map(column -> String.valueOf(column.get("column_type")))
                     .toList();
         } catch (RuntimeException e) {
