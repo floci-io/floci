@@ -1,13 +1,13 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.HandlerPrincipal;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.xml.XmlParser;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;

@@ -1,7 +1,6 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.ec2.model.BlockDeviceMapping;
 import io.floci.aws.services.ec2.model.EbsBlockDevice;
 import io.floci.aws.services.ec2.model.Image;
@@ -9,6 +8,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.testing.StartGate;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;

@@ -4,7 +4,6 @@ import io.floci.aws.core.common.PlannedResources;
 import io.floci.aws.core.common.RecordMembers;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestResources;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.NetworkInterface;
@@ -13,6 +12,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.testing.Ec2ServiceFixtures;
+import io.floci.core.xml.XmlParser;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
 

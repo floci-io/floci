@@ -1,6 +1,6 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;

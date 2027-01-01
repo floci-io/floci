@@ -1,7 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.lifecycle.BannerContributor;
+import io.floci.core.lifecycle.BannerContributor;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 

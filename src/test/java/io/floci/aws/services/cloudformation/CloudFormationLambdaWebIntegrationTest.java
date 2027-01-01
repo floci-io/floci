@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambdaweb.LambdaWebCodeBuckets;
@@ -9,6 +8,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;

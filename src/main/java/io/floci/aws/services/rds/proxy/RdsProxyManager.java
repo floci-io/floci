@@ -1,14 +1,14 @@
 package io.floci.aws.services.rds.proxy;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
-import io.floci.aws.lifecycle.ShutdownHook;
-import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.container.RdsContainerHandle;
 import io.floci.aws.services.rds.container.RdsContainerManager;
 import io.floci.aws.services.rds.model.DatabaseEngine;
+import io.floci.core.docker.ContainerTeardowns;
+import io.floci.core.lifecycle.ShutdownHook;
+import io.floci.core.lifecycle.ShutdownOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;

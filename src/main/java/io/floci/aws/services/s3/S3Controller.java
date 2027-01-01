@@ -30,8 +30,6 @@ import io.floci.aws.core.common.StreamingResponses;
 import io.floci.aws.core.common.UrlEncodedTags;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.common.XmlBodies;
-import io.floci.aws.core.common.XmlBuilder;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlTags;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
@@ -62,6 +60,8 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.TopicNotification;
 import io.floci.aws.services.s3.model.WebsiteRoutingRule;
 import io.floci.aws.services.sns.SnsQueryHandler;
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.inject.Instance;
@@ -2078,7 +2078,7 @@ public class S3Controller {
     private Response handleDeleteObjects(String bucket, byte[] body, HttpHeaders httpHeaders, UriInfo uriInfo) {
         XmlParser.XmlElement document =
                 XmlParser.parseDocumentElementTree(new String(body, StandardCharsets.UTF_8));
-        List<XmlParser.KeyVersion> entries = S3DeleteRefusals.requireBatch(document);
+        List<DeleteObjectsEntry> entries = S3DeleteRefusals.requireBatch(document);
         XmlParser.XmlElement quietElement = document.child("Quiet");
         boolean quiet = quietElement != null && "true".equals(quietElement.rawText());
 
@@ -2088,14 +2088,14 @@ public class S3Controller {
         S3Service.RequestAuthorization authorization = requestAuthorization(httpHeaders, uriInfo);
         s3Service.authorizeSignedRequest(authorization);
         String iamCredential = iamCredential(httpHeaders, uriInfo);
-        List<XmlParser.KeyVersion> authorizedEntries = new ArrayList<>();
+        List<DeleteObjectsEntry> authorizedEntries = new ArrayList<>();
         List<S3Service.DeleteError> authorizationErrors = new ArrayList<>();
         // With an access check on, an entry may bypass a lock only when the bypass was checked for it,
         // so a lock set after the checks is refused rather than bypassed unchecked.
         boolean checked = s3Service.checksAccess(authorization)
                 || (config.services().iam().enforcementEnabled() && iamCredential != null);
-        Set<XmlParser.KeyVersion> bypassingEntries = new HashSet<>();
-        for (XmlParser.KeyVersion entry : entries) {
+        Set<DeleteObjectsEntry> bypassingEntries = new HashSet<>();
+        for (DeleteObjectsEntry entry : entries) {
             try {
                 List<String> deletions = entryDeletions(entry);
                 List<String> reads = entryPreconditionReads(entry);
@@ -2301,7 +2301,7 @@ public class S3Controller {
      * s3:DeleteObject, or s3:DeleteObjectVersion for an entry naming a VersionId. A file giving none is refused rather
      * than letting each entry be deleted unchecked.
      */
-    private static List<String> entryDeletions(XmlParser.KeyVersion entry) {
+    private static List<String> entryDeletions(DeleteObjectsEntry entry) {
         List<IamAuthorizedActions.PerEntry> perEntry = IamAuthorizedActions.perEntry(DELETE_OBJECTS);
         if (perEntry.isEmpty()) {
             throw new IllegalStateException("The IAM authorized action map gives " + DELETE_OBJECTS
@@ -2317,7 +2317,7 @@ public class S3Controller {
      * The actions the preconditions one DeleteObjects entry sets in its own elements need beside its deletion
      * ({@link IamAuthorizedActions#preconditions}): s3:GetObject for an ETag, none for an ETag of *.
      */
-    private static List<String> entryPreconditionReads(XmlParser.KeyVersion entry) {
+    private static List<String> entryPreconditionReads(DeleteObjectsEntry entry) {
         return IamAuthorizedActions.preconditions(DELETE_OBJECTS).stream()
                 .filter(precondition -> precondition.entries() != null
                         && precondition.setBy(entry.element(precondition.member())))

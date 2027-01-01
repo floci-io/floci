@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.core.common.auth.LocalAwsSigningSession;
 import io.floci.aws.services.iam.IamService;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.vertx.http.HttpServer;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;

@@ -1,12 +1,12 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.ResteasyRequests;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.core.common.auth.SigV4aSignature;
 import io.floci.aws.services.iam.IamService;
+import io.floci.core.xml.XmlBuilder;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.annotation.Priority;
 import jakarta.inject.Inject;

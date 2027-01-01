@@ -1,5 +1,6 @@
 package io.floci.aws.lifecycle;
 
+import io.floci.core.lifecycle.StartupHook;
 import org.jboss.logging.Logger;
 
 import java.util.concurrent.CompletableFuture;

@@ -1,7 +1,7 @@
 package io.floci.aws.services.lambdaweb;
 
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;

@@ -1,9 +1,9 @@
 package io.floci.aws.services.s3;
 
-import io.floci.aws.core.common.XmlBuilder;
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.PublicAccessTrustedKeys;
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
 import org.jboss.logging.Logger;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;

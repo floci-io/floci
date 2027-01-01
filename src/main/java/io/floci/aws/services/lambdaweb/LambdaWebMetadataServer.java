@@ -2,7 +2,7 @@ package io.floci.aws.services.lambdaweb;
 
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.Html;
-import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
+import io.floci.core.docker.ContainerReachableEndpoint;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;

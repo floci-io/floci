@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.core.xml.XmlBuilder;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;

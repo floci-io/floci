@@ -1,10 +1,10 @@
 package io.floci.aws.services.ec2;
 
-import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.testing.Ec2QueryHandlerFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.xml.XmlParser;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;

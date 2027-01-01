@@ -1,6 +1,6 @@
 package io.floci.aws.testing;
 
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
 

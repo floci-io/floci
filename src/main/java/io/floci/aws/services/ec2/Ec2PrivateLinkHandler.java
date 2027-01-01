@@ -3,9 +3,9 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcEndpointServiceConfiguration;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 

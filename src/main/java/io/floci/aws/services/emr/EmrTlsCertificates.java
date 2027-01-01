@@ -4,9 +4,9 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.S3Uri;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.core.docker.RetryingTarCopier;
+import io.floci.core.xml.XmlBuilder;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 

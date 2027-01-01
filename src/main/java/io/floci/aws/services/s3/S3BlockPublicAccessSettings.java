@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
+
 
 import java.util.List;
 import java.util.Set;

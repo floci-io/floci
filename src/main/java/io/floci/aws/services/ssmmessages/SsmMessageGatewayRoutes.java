@@ -3,7 +3,7 @@ package io.floci.aws.services.ssmmessages;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.XmlBuilder;
+import io.floci.core.xml.XmlBuilder;
 import io.vertx.core.http.ServerWebSocket;
 import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.Router;

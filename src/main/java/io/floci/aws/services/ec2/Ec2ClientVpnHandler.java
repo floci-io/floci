@@ -2,12 +2,12 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.ec2.model.ClientVpnEndpoint;
 import io.floci.aws.services.ec2.model.ClientVpnEndpoint.AuthorizationRule;
 import io.floci.aws.services.ec2.model.ClientVpnEndpoint.Route;
 import io.floci.aws.services.ec2.model.ClientVpnEndpoint.TargetNetwork;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.core.xml.XmlBuilder;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 

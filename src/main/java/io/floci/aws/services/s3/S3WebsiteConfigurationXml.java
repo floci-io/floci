@@ -2,12 +2,12 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
-import io.floci.aws.core.common.XmlBuilder;
-import io.floci.aws.core.common.XmlParser;
-import io.floci.aws.core.common.XmlParser.XmlElement;
 import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import io.floci.aws.services.s3.model.WebsiteRoutingRule;
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
+import io.floci.core.xml.XmlParser.XmlElement;
 
 import java.util.Arrays;
 import java.util.List;

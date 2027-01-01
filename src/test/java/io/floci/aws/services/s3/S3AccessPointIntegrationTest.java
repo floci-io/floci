@@ -1,7 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsCanonicalUserId;
-import io.floci.aws.core.common.XmlParser;
+import io.floci.core.xml.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.response.ValidatableResponse;

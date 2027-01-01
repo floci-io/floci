@@ -1,9 +1,9 @@
 package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.XmlBuilder;
-import io.floci.aws.core.common.XmlParser;
-import io.floci.aws.core.common.XmlParser.XmlElement;
+import io.floci.core.xml.XmlBuilder;
+import io.floci.core.xml.XmlParser;
+import io.floci.core.xml.XmlParser.XmlElement;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
