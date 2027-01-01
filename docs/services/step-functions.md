@@ -155,13 +155,14 @@ that does not match the selected task account fails with
   `HeartbeatSeconds` as a literal number.
   `resourceType` is the integrated service (`states`, `ecs`, `aws-sdk:sqs`) and `resource` the
   API with its suffix (`startExecution.sync:2`, `runTask.sync`), as AWS names them. A `.sync`
-  Task (`states:startExecution.sync` and `.sync:2`, `ecs:runTask.sync`, the `elasticmapreduce:`
-  and `emr-serverless:` ones) also records
+  Task (`states:startExecution.sync` and `.sync:2`, `ecs:runTask.sync`, `sagemaker:createTrainingJob.sync`,
+  the `elasticmapreduce:` and `emr-serverless:` ones) also records
   `TaskSubmitted` after `TaskStarted`, once the call that started its job has returned and before
   it waits on the job. `taskSubmittedEventDetails` carries `resourceType`, `resource`,
   `outputDetails`, and that call's response as `output`, in PascalCase: `{"ExecutionArn",
   "StartDate"}` with `StartDate` in epoch milliseconds for a nested execution, `{"Failures",
-  "Tasks"}` for an ECS task, `{"ClusterId"}`, `{"StepId"}` or `{}` for an EMR one, the API's
+  "Tasks"}` for an ECS task, `{"TrainingJobArn"}` for a SageMaker training job, `{"ClusterId"}`,
+  `{"StepId"}` or `{}` for an EMR one, the API's
   response or `{"ApplicationId"}` for an EMR Serverless one. AWS folds the SDK's `SdkHttpMetadata` and `SdkResponseMetadata`
   into that response as well; Floci records the response fields alone.
 - A direct Lambda function ARN emits `LambdaFunctionScheduled`, `LambdaFunctionStarted`,
@@ -374,8 +375,8 @@ One deviation. Every pause is capped at `floci.services.stepfunctions.max-wait-s
 ASL carries two `TimeoutSeconds` fields and Floci enforces both, in the two terminal shapes
 AWS uses. The state machine's own field bounds every state; a `Task`'s own field bounds one that
 waits: for a task token (an activity, or a `.waitForTaskToken` integration) or for a job to end
-(`ecs:runTask.sync`, the `elasticmapreduce:` and `emr-serverless:` `.sync` ones, `states:startExecution.sync`
-and `.sync:2`). A Lambda or other SDK task that
+(`ecs:runTask.sync`, `sagemaker:createTrainingJob.sync`, the `elasticmapreduce:` and `emr-serverless:`
+`.sync` ones, `states:startExecution.sync` and `.sync:2`). A Lambda or other SDK task that
 returns directly is not bound by it.
 
 The state machine's own `TimeoutSeconds` is the whole execution's budget. It is checked before
@@ -415,7 +416,8 @@ and the service's message, and any other failure with `States.Runtime`.
 An `addStep.sync` step is cancelled with `CancelSteps` instead, and the cluster of a
 `createCluster.sync` is left running (see [Amazon EMR tasks](#amazon-emr-tasks)). An EMR Serverless
 job run is cancelled, a started application stopped and a created one deleted (see
-[Amazon EMR Serverless tasks](#amazon-emr-serverless-tasks)).
+[Amazon EMR Serverless tasks](#amazon-emr-serverless-tasks)). A SageMaker training job is stopped (see
+[Amazon SageMaker tasks](#amazon-sagemaker-tasks)).
 
 One deviation. AWS starts the `TimeoutSeconds` clock when a worker picks the task up, the instant
 it emits `ActivityStarted`. Floci emits `ActivityStarted` at schedule time, so both clocks start
@@ -971,6 +973,9 @@ and resource type comes from the Service Authorization Reference:
 | `arn:aws:states:::emr-serverless:startApplication`, `stopApplication`, `deleteApplication`, `.sync` | `emr-serverless:StartApplication` and so on | `/applications/<ApplicationId>` | `EmrServerless.AccessDeniedException` |
 | `arn:aws:states:::emr-serverless:startJobRun`, `.sync` | `emr-serverless:StartJobRun` | `/applications/<ApplicationId>` | `EmrServerless.AccessDeniedException` |
 | `arn:aws:states:::emr-serverless:cancelJobRun`, `.sync` | `emr-serverless:CancelJobRun` | `/applications/<ApplicationId>/jobruns/<JobRunId>` | `EmrServerless.AccessDeniedException` |
+| `arn:aws:states:::sagemaker:createTrainingJob`, `.sync` | `sagemaker:CreateTrainingJob` | `training-job/<TrainingJobName>` | `SageMaker.AmazonSageMakerException` |
+| `arn:aws:states:::sagemaker:createModel`, `createEndpointConfig`, `createEndpoint`, `updateEndpoint` | `sagemaker:CreateModel` and so on | As a direct request: the model, endpoint configuration or endpoint the request names | `SageMaker.AmazonSageMakerException` |
+| `arn:aws:states:::aws-sdk:sagemakerruntime:invokeEndpoint` | `sagemaker:InvokeEndpoint` | `endpoint/<EndpointName>` | `SageMakerRuntime.SageMakerRuntimeException` |
 
 A task definition is evaluated as the revision it resolves to, so a bare family, `family:revision` and
 the ARN give the same resource: `task-definition/<family>:<revision>`. A role allowed only an older
@@ -992,7 +997,8 @@ integration by calling ListInstanceFleets and parsing the result."
 Describe permission. When a `.sync` task ends before its job does, on its `TimeoutSeconds`, the execution's
 timeout, a failed sibling branch or a `StopExecution`, Step Functions makes "a best-effort attempt to cancel the
 task", and that call is evaluated: `ecs:StopTask` for each task of a `runTask`, `elasticmapreduce:CancelSteps` for
-an `addStep`, `emr-serverless:CancelJobRun` for a `startJobRun` (or the application's stop or delete for the
+an `addStep`, `sagemaker:StopTrainingJob` for a `createTrainingJob`, `emr-serverless:CancelJobRun` for a
+`startJobRun` (or the application's stop or delete for the
 application APIs), and `states:StopExecution` for a [nested execution](#nested-workflows). Each is checked as the same
 call made directly is, as the role the task's calls run as, its `Credentials` role or else the execution role. A
 refused call is not made and the job runs on, as the guide says: "Cancelling a task requires permission to Cancel,
@@ -1024,6 +1030,10 @@ request the integration sends: `startJobRun` also needs `iam:PassRole` on its `E
 `emr-serverless.amazonaws.com`, and `createApplication` and `startJobRun` need `emr-serverless:TagResource`
 for the `Tags` they send, on the application a create makes or the one a job run is checked on, with each
 tag as `aws:RequestTag/<key>` and the keys as `aws:TagKeys`, which the API's own action is checked with too.
+
+A SageMaker API is checked the same way: `createTrainingJob` also needs `iam:PassRole` on its `RoleArn`, and
+`createModel` and `createEndpointConfig` on their `ExecutionRoleArn`, passed to `sagemaker.amazonaws.com`. The
+`Tags` of a create need `sagemaker:AddTags`.
 
 A request naming nothing it can reach has only the role checks, and its service answers it: no
 `TaskDefinition`, no `ClusterId`, no
@@ -1190,6 +1200,7 @@ the wire and the task fails with `Sfn.StateMachineDoesNotExistException`.
 | `arn:aws:states:::aws-sdk:ecs:describeServices` | `{Services, Failures}` | Missing services appear in `Failures` |
 | `arn:aws:states:::aws-sdk:lambda:listEventSourceMappings` | `{EventSourceMappings, NextMarker?}`, paged by `MaxItems` and `Marker` | `Lambda.InvalidParameterValueException` |
 | `arn:aws:states:::aws-sdk:lambda:updateEventSourceMapping` | mapping metadata, including `UUID` | `Lambda.ResourceNotFoundException` |
+| `arn:aws:states:::aws-sdk:sagemakerruntime:invokeEndpoint` | `{Body, ContentType, InvokedProductionVariant}` (see [Amazon SageMaker tasks](#amazon-sagemaker-tasks)) | `SageMakerRuntime.ModelErrorException` when the model container answers an error |
 | `arn:aws:states:::aws-sdk:secretsmanager:describeSecret` | secret metadata, including `VersionIdsToStages` | `SecretsManager.ResourceNotFoundException` |
 | `arn:aws:states:::aws-sdk:sfn:startExecution` | `{ExecutionArn, StartDate}` | `Sfn.ExecutionAlreadyExistsException` when `Name` is reused on a Standard child |
 | `arn:aws:states:::aws-sdk:sfn:startSyncExecution` | execution envelope | `Sfn.StateMachineTypeNotSupportedException` for a Standard child |
@@ -1696,6 +1707,42 @@ SDK one for EMR (`EMR.` against `Emr.`). A request without `ApplicationId`, or a
 without `JobRunId`, fails with `States.TaskFailed` before EMR Serverless sees it, in Floci's words.
 `.waitForTaskToken`, which AWS does not offer for EMR Serverless, and `.sync:2` fail as an
 unsupported resource.
+
+## Amazon SageMaker tasks
+
+`arn:...:states:::sagemaker:` serves the
+[optimized SageMaker integrations](https://docs.aws.amazon.com/step-functions/latest/dg/connect-sagemaker.html)
+of the APIs [Floci's SageMaker](sagemaker.md) has, in the state machine's Region:
+
+| Resource | Result |
+| --- | --- |
+| `createTrainingJob` | `{TrainingJobArn}` |
+| `createTrainingJob.sync` | the completed job's `DescribeTrainingJob` response |
+| `createModel` | `{ModelArn}` |
+| `createEndpointConfig` | `{EndpointConfigArn}` |
+| `createEndpoint`, `updateEndpoint` | `{EndpointArn}` |
+
+`createTrainingJob.sync` records `TaskSubmitted` once the job is created, then polls `DescribeTrainingJob`
+every 100 ms under the same two clocks as the other `.sync` integrations (see [Timeouts](#timeouts)). The times
+in its result are epoch milliseconds, where the API itself answers epoch seconds. A job that ends `Failed` or
+`Stopped` fails the Task with `States.TaskFailed` and its description as the cause. A Task that ends before its
+job does stops the job with `StopTrainingJob`.
+
+The endpoint APIs are request-response only, as in AWS, so a state machine that needs an endpoint `InService`
+retries its `invokeEndpoint` or waits. The `createTransformJob`, `createProcessingJob`,
+`createHyperParameterTuningJob` and `createLabelingJob` integrations fail as an unsupported resource, since Floci's
+SageMaker does not have those APIs, and so does `.waitForTaskToken`, which AWS does not offer for SageMaker.
+
+An error SageMaker's model lists fails the Task under its own name, such as
+`SageMaker.ResourceNotFoundException`. Any other, a `ValidationException` or a denied call included, is
+`SageMaker.AmazonSageMakerException`. The cause is SageMaker's message.
+
+`arn:...:states:::aws-sdk:sagemakerruntime:invokeEndpoint` takes `EndpointName`, `Body`, `ContentType`, `Accept`
+and `TargetModel`. A `Body` that is a string is sent to the model container as it is, which suits `text/csv`, and
+an object or array is sent as its JSON text. The result's `Body` is always a string, and an answer that
+is not UTF-8 text fails the Task with `States.TaskFailed`. Read a JSON answer with
+`States.StringToJson` in JSONPath or `$parse` in JSONata. An error answer from the container fails the Task with
+`SageMakerRuntime.ModelErrorException`.
 
 ## Configuration
 

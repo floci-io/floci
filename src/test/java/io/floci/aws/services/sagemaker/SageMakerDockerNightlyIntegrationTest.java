@@ -8,8 +8,10 @@ import com.github.dockerjava.api.model.EventType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.StepFunctionsExecutions;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
@@ -33,6 +35,7 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -43,6 +46,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SageMakerDockerNightlyIntegrationTest {
     private static final String AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/sagemaker/aws4_request";
+
+    /** Answers an invocation with the model's prefix.txt followed by the request body upper-cased. */
+    private static final String UPPERCASING_SERVER = "trap 'exit 0' TERM; cat > /server.py <<'PY'\nfrom http.server import BaseHTTPRequestHandler,HTTPServer\nfrom pathlib import Path\nmodel=Path('/opt/ml/model/prefix.txt').read_bytes()\nclass H(BaseHTTPRequestHandler):\n def do_GET(self):\n  self.send_response(200 if self.path == '/ping' else 404); self.end_headers()\n def do_POST(self):\n  n=int(self.headers.get('content-length','0')); b=self.rfile.read(n); self.send_response(200); self.send_header('Content-Type','text/plain'); self.end_headers(); self.wfile.write(model+b.upper())\nHTTPServer(('0.0.0.0',8080),H).serve_forever()\nPY\npython /server.py & wait $!";
 
     @Inject DockerClient dockerClient;
     @Inject S3Service s3Service;
@@ -98,6 +104,55 @@ class SageMakerDockerNightlyIntegrationTest {
     }
 
     /**
+     * The Step Functions guide's train and deploy workflow: a state machine trains a job, makes a model of the
+     * artifacts in its result and deploys it, and another invokes the endpoint.
+     */
+    @Test
+    void aStateMachineTrainsDeploysAndInvokesAModel() throws Exception {
+        String name = "sm-sfn-" + Long.toString(System.nanoTime(), 36);
+        s3Service.createBucket(name, "us-east-1");
+        try {
+            Response deployed = StepFunctionsExecutions.runInRegion("us-east-1", """
+                    {"StartAt": "Train", "States": {
+                      "Train": {"Type": "Task", "Resource": "arn:aws:states:::sagemaker:createTrainingJob.sync",
+                        "Parameters": {"TrainingJobName": "%1$s",
+                          "AlgorithmSpecification": {"TrainingImage": "%2$s", "ContainerEntrypoint": ["/bin/sh", "-c"],
+                            "ContainerArguments": ["mkdir -p /opt/ml/model && printf MODEL: > /opt/ml/model/prefix.txt"]},
+                          "OutputDataConfig": {"S3OutputPath": "s3://%1$s/output"},
+                          "ResourceConfig": {"InstanceType": "ml.m5.large", "InstanceCount": 1, "VolumeSizeInGB": 1},
+                          "StoppingCondition": {"MaxRuntimeInSeconds": 60}}, "Next": "Model"},
+                      "Model": {"Type": "Task", "Resource": "arn:aws:states:::sagemaker:createModel",
+                        "Parameters": {"ModelName.$": "$.TrainingJobName", "PrimaryContainer": {"Image": "%3$s",
+                          "ModelDataUrl.$": "$.ModelArtifacts.S3ModelArtifacts",
+                          "ContainerEntrypoint": ["/bin/sh", "-c"], "ContainerArguments": [%4$s]}}, "Next": "Config"},
+                      "Config": {"Type": "Task", "Resource": "arn:aws:states:::sagemaker:createEndpointConfig",
+                        "Parameters": {"EndpointConfigName": "%1$s", "ProductionVariants": [{"VariantName": "AllTraffic",
+                          "ModelName": "%1$s", "InitialInstanceCount": 1, "InstanceType": "ml.t2.medium"}]},
+                        "Next": "Endpoint"},
+                      "Endpoint": {"Type": "Task", "Resource": "arn:aws:states:::sagemaker:createEndpoint",
+                        "Parameters": {"EndpointName": "%1$s", "EndpointConfigName": "%1$s"}, "End": true}}}
+                    """.formatted(name, TestImages.BUSYBOX, TestImages.PYTHON_ALPINE, json(UPPERCASING_SERVER)),
+                    Duration.ofSeconds(60));
+            assertEquals("SUCCEEDED", deployed.jsonPath().getString("status"), deployed.asString());
+            waitForEndpoint(name, "InService");
+
+            Response invoked = StepFunctionsExecutions.runInRegion("us-east-1", """
+                    {"StartAt": "Invoke", "States": {"Invoke": {"Type": "Task", "End": true,
+                      "Resource": "arn:aws:states:::aws-sdk:sagemakerruntime:invokeEndpoint",
+                      "Parameters": {"EndpointName": "%s", "ContentType": "text/plain", "Body": "hello"}}}}
+                    """.formatted(name));
+
+            JsonPath answer = JsonPath.from(invoked.jsonPath().getString("output"));
+            assertEquals("MODEL:HELLO", answer.getString("Body"));
+            assertEquals("AllTraffic", answer.getString("InvokedProductionVariant"));
+        } finally {
+            post("SageMaker.DeleteEndpoint", "{\"EndpointName\":\"%s\"}".formatted(name));
+            post("SageMaker.DeleteEndpointConfig", "{\"EndpointConfigName\":\"%s\"}".formatted(name));
+            post("SageMaker.DeleteModel", "{\"ModelName\":\"%s\"}".formatted(name));
+        }
+    }
+
+    /**
      * #5664: Floci's shutdown removes every endpoint container, and the stored endpoint still says InService. The
      * startup restore starts it again from its model, model data included, so InvokeEndpoint answers again. Removing
      * the container stands in for the shutdown, and the restore is what startup calls.
@@ -134,10 +189,9 @@ class SageMakerDockerNightlyIntegrationTest {
         String model = prefix + "-model-" + suffix;
         String cfg = prefix + "-cfg-" + suffix;
         String endpoint = prefix + "-endpoint-" + suffix;
-        String script = "trap 'exit 0' TERM; cat > /server.py <<'PY'\nfrom http.server import BaseHTTPRequestHandler,HTTPServer\nfrom pathlib import Path\nmodel=Path('/opt/ml/model/prefix.txt').read_bytes()\nclass H(BaseHTTPRequestHandler):\n def do_GET(self):\n  self.send_response(200 if self.path == '/ping' else 404); self.end_headers()\n def do_POST(self):\n  n=int(self.headers.get('content-length','0')); b=self.rfile.read(n); self.send_response(200); self.send_header('Content-Type','text/plain'); self.end_headers(); self.wfile.write(model+b.upper())\nHTTPServer(('0.0.0.0',8080),H).serve_forever()\nPY\npython /server.py & wait $!";
         post("SageMaker.CreateModel", """
                 {"ModelName":"%s","PrimaryContainer":{"Image":"%s","ModelDataUrl":"s3://%s/prefix.txt","ContainerEntrypoint":["/bin/sh","-c"],"ContainerArguments":[%s]}}
-                """.formatted(model, TestImages.PYTHON_ALPINE, bucket, json(script))).then().statusCode(200);
+                """.formatted(model, TestImages.PYTHON_ALPINE, bucket, json(UPPERCASING_SERVER))).then().statusCode(200);
         post("SageMaker.CreateEndpointConfig", """
                 {"EndpointConfigName":"%s","ProductionVariants":[{"VariantName":"AllTraffic","ModelName":"%s","InitialInstanceCount":1,"InstanceType":"ml.t2.medium","InitialVariantWeight":1.0}]}
                 """.formatted(cfg, model)).then().statusCode(200);

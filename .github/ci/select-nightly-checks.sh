@@ -48,6 +48,8 @@ CONSUMERS=(
     # Redshift Serverless and the Redshift Data API, which Step Functions' redshiftdata tasks call, run on Redshift's
     # engine.
     'redshift:/services/(redshiftserverless/|stepfunctions/StepFunctionsRedshiftData)'
+    # A state machine trains, deploys and invokes a model through Step Functions' sagemaker tasks.
+    'stepfunctions:/services/sagemaker/SageMakerDockerNightlyIntegrationTest$'
     # Redshift auto-copy follows S3 event notifications, and EMR Serverless Hive keeps its tables on S3.
     's3:/services/(redshift/RedshiftS3AutoCopy|emrserverless/EmrServerlessHive)DockerNightlyIntegrationTest$'
     # These CUR checks assert S3's per-account storage through its REST API.

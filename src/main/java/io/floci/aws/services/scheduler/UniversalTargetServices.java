@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AccessDeniedForms;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsSdkActions;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.SdkModels;
 import io.floci.aws.core.common.VendoredResources;
 import tools.jackson.databind.JsonNode;
 
@@ -15,7 +14,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-/** The IAM namespace of a universal target's service, and the error that service refuses a caller with. */
+/** What a universal or templated target's service calls, and the error that service refuses a caller with. */
 final class UniversalTargetServices {
 
     private record Denial(String code, int status) {
@@ -24,7 +23,6 @@ final class UniversalTargetServices {
     private static final JsonNode DATA = VendoredResources.read(
             "aws/eventbridgev2-universal-targets.json", "EventBridge V2 universal target index",
             input -> JacksonConfig.jsonMapper().readTree(input));
-    private static final Map<String, String> NAMESPACES = namespaces(DATA.path("namespaces"));
     private static final Map<String, Denial> DENIALS = denials(DATA.path("accessDenied"));
     private static final Map<String, List<String>> TEMPLATED = templated(DATA.path("templatedTargets"));
     private static final Map<String, Map<String, String>> TEMPLATED_PARAMETERS =
@@ -32,15 +30,6 @@ final class UniversalTargetServices {
     private static final String DEAD_LETTER = deadLetter(DATA.path("deadLetter"));
 
     private UniversalTargetServices() {
-    }
-
-    /** The IAM action of a universal target, such as {@code sqs:SendMessage} for {@code sqs} and {@code sendMessage}. */
-    static String operation(String service, String action) {
-        String namespace = NAMESPACES.get(service);
-        if (namespace == null) {
-            throw new IllegalArgumentException("No IAM namespace for the universal target service " + service);
-        }
-        return namespace + ":" + SdkModels.operationName(action);
     }
 
     /** Whether Scheduler has a templated target for the ARNs of {@code targetService}, such as {@code states}. */
@@ -86,7 +75,7 @@ final class UniversalTargetServices {
     /** The IAM action the schedule's execution role needs to send a dead-letter message, {@code sqs:SendMessage}. */
     static String deadLetterOperation() {
         int colon = DEAD_LETTER.indexOf(':');
-        return operation(DEAD_LETTER.substring(0, colon), DEAD_LETTER.substring(colon + 1));
+        return AwsSdkActions.operation(DEAD_LETTER.substring(0, colon), DEAD_LETTER.substring(colon + 1));
     }
 
     /**
@@ -101,14 +90,6 @@ final class UniversalTargetServices {
         String worded = AccessDeniedForms.fixedMessage(service)
                 .orElseGet(() -> AwsSdkActions.accessDeniedMessage(service, message));
         return new AwsException(denial.code(), worded, denial.status());
-    }
-
-    private static Map<String, String> namespaces(JsonNode node) {
-        Map<String, String> namespaces = new HashMap<>();
-        for (Map.Entry<String, JsonNode> entry : node.properties()) {
-            namespaces.put(entry.getKey(), entry.getValue().asString());
-        }
-        return namespaces;
     }
 
     private static Map<String, List<String>> templated(JsonNode node) {
