@@ -219,6 +219,15 @@ class RedshiftEndpointAccessServiceTest {
     }
 
     @Test
+    void describeListsEndpointsInNameOrderAcrossPrefixesAndHyphens() {
+        create("ep-2");
+        create("ep1");
+        create("ep");
+
+        assertEquals(List.of("ep", "ep-2", "ep1"), names(describeAll()));
+    }
+
+    @Test
     void describeOfAnUnknownNameIsEndpointNotFoundAndOfAnUnknownClusterIsClusterNotFound() {
         create("reporting-vpc");
         doThrow(new AwsException("ClusterNotFound", "Cluster gone not found", 404))

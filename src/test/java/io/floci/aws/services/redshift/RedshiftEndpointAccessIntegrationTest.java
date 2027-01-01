@@ -178,77 +178,81 @@ class RedshiftEndpointAccessIntegrationTest {
             Subnet granteeSubnet = granteeEc2.describeSubnets().subnets().getFirst();
             grantee.createClusterSubnetGroup(r -> r.clusterSubnetGroupName(subnetGroup)
                     .description("grantee subnet group").subnetIds(granteeSubnet.subnetId()));
-            Cluster created = grantor.createCluster(r -> r.clusterIdentifier(cluster)
-                    .nodeType("ra3.xlplus").masterUsername("admin").masterUserPassword("Secret123")).cluster();
             try {
-                // Before authorization, cross-account CreateEndpointAccess is denied.
-                assertThrows(AccessToClusterDeniedException.class, () -> grantee.createEndpointAccess(r -> r
-                        .endpointName(endpointName).clusterIdentifier(cluster)
-                        .resourceOwner(grantorAccount).subnetGroupName(subnetGroup)));
+                Cluster created = grantor.createCluster(r -> r.clusterIdentifier(cluster)
+                        .nodeType("ra3.xlplus").masterUsername("admin").masterUserPassword("Secret123")).cluster();
+                try {
+                    // Before authorization, cross-account CreateEndpointAccess is denied.
+                    assertThrows(AccessToClusterDeniedException.class, () -> grantee.createEndpointAccess(r -> r
+                            .endpointName(endpointName).clusterIdentifier(cluster)
+                            .resourceOwner(grantorAccount).subnetGroupName(subnetGroup)));
 
-                // Authorize a different VPC first: grantee's VPC is still denied.
-                AuthorizeEndpointAccessResponse initial = grantor.authorizeEndpointAccess(r -> r
-                        .clusterIdentifier(cluster).account(granteeAccount).vpcIds("vpc-00000000"));
-                assertEquals(grantorAccount, initial.grantor());
-                assertEquals(granteeAccount, initial.grantee());
-                assertEquals(AuthorizationStatus.AUTHORIZED, initial.status());
-                assertFalse(initial.allowedAllVPCs());
-                assertEquals(List.of("vpc-00000000"), initial.allowedVPCs());
-                assertEquals(0, initial.endpointCount());
+                    // Authorize a different VPC first: grantee's VPC is still denied.
+                    AuthorizeEndpointAccessResponse initial = grantor.authorizeEndpointAccess(r -> r
+                            .clusterIdentifier(cluster).account(granteeAccount).vpcIds("vpc-00000000"));
+                    assertEquals(grantorAccount, initial.grantor());
+                    assertEquals(granteeAccount, initial.grantee());
+                    assertEquals(AuthorizationStatus.AUTHORIZED, initial.status());
+                    assertFalse(initial.allowedAllVPCs());
+                    assertEquals(List.of("vpc-00000000"), initial.allowedVPCs());
+                    assertEquals(0, initial.endpointCount());
 
-                assertThrows(AccessToClusterDeniedException.class, () -> grantee.createEndpointAccess(r -> r
-                        .endpointName(endpointName).clusterIdentifier(cluster)
-                        .resourceOwner(grantorAccount).subnetGroupName(subnetGroup)));
+                    assertThrows(AccessToClusterDeniedException.class, () -> grantee.createEndpointAccess(r -> r
+                            .endpointName(endpointName).clusterIdentifier(cluster)
+                            .resourceOwner(grantorAccount).subnetGroupName(subnetGroup)));
 
-                // Duplicate VPC throws EndpointAuthorizationAlreadyExistsException.
-                assertThrows(EndpointAuthorizationAlreadyExistsException.class, () -> grantor.authorizeEndpointAccess(
-                        r -> r.clusterIdentifier(cluster).account(granteeAccount).vpcIds("vpc-00000000")));
+                    // Duplicate VPC throws EndpointAuthorizationAlreadyExistsException.
+                    assertThrows(EndpointAuthorizationAlreadyExistsException.class,
+                            () -> grantor.authorizeEndpointAccess(r -> r.clusterIdentifier(cluster)
+                                    .account(granteeAccount).vpcIds("vpc-00000000")));
 
-                // Adding grantee's VPC lets grantee create the endpoint.
-                AuthorizeEndpointAccessResponse expanded = grantor.authorizeEndpointAccess(r -> r
-                        .clusterIdentifier(cluster).account(granteeAccount).vpcIds(granteeSubnet.vpcId()));
-                assertEquals(List.of("vpc-00000000", granteeSubnet.vpcId()), expanded.allowedVPCs());
+                    // Adding grantee's VPC lets grantee create the endpoint.
+                    AuthorizeEndpointAccessResponse expanded = grantor.authorizeEndpointAccess(r -> r
+                            .clusterIdentifier(cluster).account(granteeAccount).vpcIds(granteeSubnet.vpcId()));
+                    assertEquals(List.of("vpc-00000000", granteeSubnet.vpcId()), expanded.allowedVPCs());
 
-                CreateEndpointAccessResponse crossEp = grantee.createEndpointAccess(r -> r
-                        .endpointName(endpointName).clusterIdentifier(cluster)
-                        .resourceOwner(grantorAccount).subnetGroupName(subnetGroup));
-                assertEquals(grantorAccount, crossEp.resourceOwner());
-                assertEquals(created.endpoint().address(), crossEp.address());
-                assertEquals(created.endpoint().port(), crossEp.port());
+                    CreateEndpointAccessResponse crossEp = grantee.createEndpointAccess(r -> r
+                            .endpointName(endpointName).clusterIdentifier(cluster)
+                            .resourceOwner(grantorAccount).subnetGroupName(subnetGroup));
+                    assertEquals(grantorAccount, crossEp.resourceOwner());
+                    assertEquals(created.endpoint().address(), crossEp.address());
+                    assertEquals(created.endpoint().port(), crossEp.port());
 
-                // Both grantor and grantee see the authorization with EndpointCount = 1.
-                EndpointAuthorization grantorView = grantor.describeEndpointAuthorization(r -> r
-                        .clusterIdentifier(cluster).account(granteeAccount))
-                        .endpointAuthorizationList().getFirst();
-                assertEquals(1, grantorView.endpointCount());
-                assertEquals("available", grantorView.clusterStatus());
+                    // Both grantor and grantee see the authorization with EndpointCount = 1.
+                    EndpointAuthorization grantorView = grantor.describeEndpointAuthorization(r -> r
+                            .clusterIdentifier(cluster).account(granteeAccount))
+                            .endpointAuthorizationList().getFirst();
+                    assertEquals(1, grantorView.endpointCount());
+                    assertEquals("available", grantorView.clusterStatus());
 
-                EndpointAuthorization granteeView = grantee.describeEndpointAuthorization(r -> r
-                        .clusterIdentifier(cluster).account(grantorAccount).grantee(true))
-                        .endpointAuthorizationList().getFirst();
-                assertEquals(grantorAccount, granteeView.grantor());
-                assertEquals(granteeAccount, granteeView.grantee());
-                assertEquals(1, granteeView.endpointCount());
+                    EndpointAuthorization granteeView = grantee.describeEndpointAuthorization(r -> r
+                            .clusterIdentifier(cluster).account(grantorAccount).grantee(true))
+                            .endpointAuthorizationList().getFirst();
+                    assertEquals(grantorAccount, granteeView.grantor());
+                    assertEquals(granteeAccount, granteeView.grantee());
+                    assertEquals(1, granteeView.endpointCount());
 
-                // Revoking without Force fails while an endpoint exists.
-                assertThrows(InvalidAuthorizationStateException.class, () -> grantor.revokeEndpointAccess(r -> r
-                        .clusterIdentifier(cluster).account(granteeAccount)));
+                    // Revoking without Force fails while an endpoint exists.
+                    assertThrows(InvalidAuthorizationStateException.class, () -> grantor.revokeEndpointAccess(r -> r
+                            .clusterIdentifier(cluster).account(granteeAccount)));
 
-                // Revoking with Force=true deletes the grantee's endpoint and revokes the grant.
-                RevokeEndpointAccessResponse revoked = grantor.revokeEndpointAccess(r -> r
-                        .clusterIdentifier(cluster).account(granteeAccount).force(true));
-                assertEquals(AuthorizationStatus.REVOKING, revoked.status());
-                assertEquals(0, revoked.endpointCount());
+                    // Revoking with Force=true deletes the grantee's endpoint and revokes the grant.
+                    RevokeEndpointAccessResponse revoked = grantor.revokeEndpointAccess(r -> r
+                            .clusterIdentifier(cluster).account(granteeAccount).force(true));
+                    assertEquals(AuthorizationStatus.REVOKING, revoked.status());
+                    assertEquals(0, revoked.endpointCount());
 
-                assertTrue(grantor.describeEndpointAuthorization(r -> r.clusterIdentifier(cluster))
-                        .endpointAuthorizationList().isEmpty());
-                assertThrows(EndpointNotFoundException.class, () -> grantee.describeEndpointAccess(r -> r
-                        .endpointName(endpointName)));
-                assertEquals(404, assertThrows(EndpointAuthorizationNotFoundException.class,
-                        () -> grantor.revokeEndpointAccess(r -> r.clusterIdentifier(cluster)
-                                .account(granteeAccount))).statusCode());
+                    assertTrue(grantor.describeEndpointAuthorization(r -> r.clusterIdentifier(cluster))
+                            .endpointAuthorizationList().isEmpty());
+                    assertThrows(EndpointNotFoundException.class, () -> grantee.describeEndpointAccess(r -> r
+                            .endpointName(endpointName)));
+                    assertEquals(404, assertThrows(EndpointAuthorizationNotFoundException.class,
+                            () -> grantor.revokeEndpointAccess(r -> r.clusterIdentifier(cluster)
+                                    .account(granteeAccount))).statusCode());
+                } finally {
+                    grantor.deleteCluster(r -> r.clusterIdentifier(cluster).skipFinalClusterSnapshot(true));
+                }
             } finally {
-                grantor.deleteCluster(r -> r.clusterIdentifier(cluster).skipFinalClusterSnapshot(true));
                 grantee.deleteClusterSubnetGroup(r -> r.clusterSubnetGroupName(subnetGroup));
             }
         }

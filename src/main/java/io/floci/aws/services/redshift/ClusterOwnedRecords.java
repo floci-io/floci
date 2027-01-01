@@ -61,11 +61,8 @@ final class ClusterOwnedRecords<T> {
     static <T> ClusterOwnedRecords<T> regional(AccountAwareStorageBackend<T> store, Function<T, String> keyOf,
                                                Function<T, String> clusterOf, Function<T, String> regionOf,
                                                RedshiftService redshift, RegionResolver regionResolver) {
-        return new ClusterOwnedRecords<>(store, keyOf, clusterOf, AccountEntry::accountId,
-                record -> redshift.clusterRegion(regionResolver.getAccountId(), clusterOf.apply(record))
-                        .filter(region -> region.equals(regionOf.apply(record)))
-                        .isPresent(),
-                record -> regionResolver.getRegion().equals(regionOf.apply(record)));
+        return regional(store, keyOf, clusterOf, regionOf, AccountEntry::accountId,
+                record -> regionResolver.getAccountId(), redshift, regionResolver);
     }
 
     /**
@@ -77,8 +74,17 @@ final class ClusterOwnedRecords<T> {
                                                Function<T, String> clusterOf, Function<T, String> regionOf,
                                                Function<T, String> ownerOf, RedshiftService redshift,
                                                RegionResolver regionResolver) {
-        return new ClusterOwnedRecords<>(store, keyOf, clusterOf, entry -> ownerOf.apply(entry.value()),
-                record -> redshift.clusterRegion(ownerOf.apply(record), clusterOf.apply(record))
+        return regional(store, keyOf, clusterOf, regionOf, entry -> ownerOf.apply(entry.value()),
+                ownerOf, redshift, regionResolver);
+    }
+
+    private static <T> ClusterOwnedRecords<T> regional(AccountAwareStorageBackend<T> store, Function<T, String> keyOf,
+                                                       Function<T, String> clusterOf, Function<T, String> regionOf,
+                                                       Function<AccountEntry<T>, String> ownerOfEntry,
+                                                       Function<T, String> ownerOfRecord, RedshiftService redshift,
+                                                       RegionResolver regionResolver) {
+        return new ClusterOwnedRecords<>(store, keyOf, clusterOf, ownerOfEntry,
+                record -> redshift.clusterRegion(ownerOfRecord.apply(record), clusterOf.apply(record))
                         .filter(region -> region.equals(regionOf.apply(record)))
                         .isPresent(),
                 record -> regionResolver.getRegion().equals(regionOf.apply(record)));

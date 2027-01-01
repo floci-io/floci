@@ -257,9 +257,10 @@ public class RedshiftEndpointAccessService implements Resettable {
                 .thenComparing(EndpointAuthorization::getGrantor)
                 .thenComparing(EndpointAuthorization::getGrantee));
         return Pagination.paginate(matching,
-                auth -> auth.getGrantor() + ":" + auth.getClusterIdentifier() + ":" + auth.getGrantee(),
+                auth -> auth.getClusterIdentifier() + ":" + auth.getGrantor() + ":" + auth.getGrantee(),
                 limit, marker, "redshift-endpoint-authorizations",
-                token -> new AwsException("InvalidParameterValue", "Invalid Marker.", 400));
+                token -> new AwsException("InvalidParameterValue", "Invalid Marker.", 400),
+                RedshiftEndpointAccessService::compareColonSeparated);
     }
 
     /**
@@ -367,7 +368,8 @@ public class RedshiftEndpointAccessService implements Resettable {
         return Pagination.paginate(matching,
                 endpoint -> endpoint.getEndpointName() + ":" + endpoint.getVpcEndpointId(),
                 limit, marker, "redshift-endpoint-access",
-                token -> new AwsException("InvalidParameterValue", "Invalid Marker.", 400));
+                token -> new AwsException("InvalidParameterValue", "Invalid Marker.", 400),
+                RedshiftEndpointAccessService::compareColonSeparated);
     }
 
     /**
@@ -464,11 +466,7 @@ public class RedshiftEndpointAccessService implements Resettable {
             if (!caller.equals(endpoint.getResourceOwner())) {
                 continue;
             }
-            if (!isClusterInRegion(endpoint.getResourceOwner(), endpoint.getClusterIdentifier(), endpoint.getRegion())) {
-                endpoints.deleteForAccount(entry.accountId(), entry.key());
-                continue;
-            }
-            if (region.equals(endpoint.getRegion())) {
+            if (isLiveEndpointInRegion(entry.accountId(), entry.key(), endpoint, region)) {
                 result.add(endpoint);
             }
         }
@@ -487,15 +485,41 @@ public class RedshiftEndpointAccessService implements Resettable {
                     || !clusterIdentifier.equals(endpoint.getClusterIdentifier())) {
                 continue;
             }
-            if (!isClusterInRegion(endpoint.getResourceOwner(), endpoint.getClusterIdentifier(), endpoint.getRegion())) {
-                endpoints.deleteForAccount(granteeAccount, storageKey(endpoint));
-                continue;
-            }
-            if (region.equals(endpoint.getRegion())) {
+            if (isLiveEndpointInRegion(granteeAccount, storageKey(endpoint), endpoint, region)) {
                 result.add(endpoint);
             }
         }
         return result;
+    }
+
+    private boolean isLiveEndpointInRegion(String holderAccount, String key, EndpointAccess endpoint, String region) {
+        if (!isClusterInRegion(endpoint.getResourceOwner(), endpoint.getClusterIdentifier(), endpoint.getRegion())) {
+            endpoints.deleteForAccount(holderAccount, key);
+            return false;
+        }
+        return region.equals(endpoint.getRegion());
+    }
+
+    private static int compareColonSeparated(String a, String b) {
+        int i = 0;
+        int j = 0;
+        while (i < a.length() && j < b.length()) {
+            int segEndA = a.indexOf(':', i);
+            int segEndB = b.indexOf(':', j);
+            if (segEndA < 0) {
+                segEndA = a.length();
+            }
+            if (segEndB < 0) {
+                segEndB = b.length();
+            }
+            int cmp = CharSequence.compare(a.subSequence(i, segEndA), b.subSequence(j, segEndB));
+            if (cmp != 0) {
+                return cmp;
+            }
+            i = segEndA < a.length() ? segEndA + 1 : a.length();
+            j = segEndB < b.length() ? segEndB + 1 : b.length();
+        }
+        return Integer.compare(a.length() - i, b.length() - j);
     }
 
     private static EndpointAuthorization revokedResponse(EndpointAuthorization existing, Cluster cluster,
