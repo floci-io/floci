@@ -363,6 +363,8 @@ UNLOAD ('SELECT * FROM people') TO 's3://my-data/export/' IAM_ROLE 'SESSION' CSV
   the policies see `aws:ViaAWSService` as `true` and `redshift.amazonaws.com` in `aws:CalledVia`.
 - With those checks on, the credentials are looked up for every statement. Once the role session expires or the access
   key is deactivated or deleted, the next statement fails with `42501`, even while the database connection stays open.
+  A Data API session (`SessionId`) uses the credentials that signed the latest request, so it goes on working after the
+  caller renews a role session under the same session name.
   The `test` key and account-ID keys, which stand for an account's root user, are refused with `42501` too: sign in as
   an IAM user or role. With the checks off, any of these credentials works.
 - `SESSION` cannot be combined with access keys or a role chain. `COPY JOB` refuses it with `0A000`, as a job runs without

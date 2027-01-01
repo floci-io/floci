@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.DockerAvailability;
@@ -61,6 +62,9 @@ class RedshiftIamRoleSessionDockerNightlyIntegrationTest {
     @Inject
     S3Service s3;
 
+    @Inject
+    IamService iam;
+
     @BeforeAll
     static void requireDocker() throws InterruptedException {
         Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker is required for this integration test");
@@ -79,8 +83,10 @@ class RedshiftIamRoleSessionDockerNightlyIntegrationTest {
             }));
             s3.putObject(bucket, "in/part1.csv", "1\n2\n".getBytes(StandardCharsets.UTF_8), "text/csv", Map.of());
         });
-        EnforcementFixtures.SignedSession analyst = session("analyst", List.of("redshift:GetClusterCredentialsWithIAM",
+        String analystRole = role("analyst", List.of("redshift:GetClusterCredentialsWithIAM",
                 "redshift-data:*", "s3:ListBucket", "s3:GetObject", "s3:PutObject"));
+        EnforcementFixtures.SignedSession analyst = EnforcementFixtures.assumeRoleForSigning(
+                endpoint.getPort(), analystRole, "analyst");
 
         String clusterId = EnforcementFixtures.uniqueName("it-session");
         cleanup.register(() -> redshift.deleteCluster(clusterId));
@@ -110,17 +116,29 @@ class RedshiftIamRoleSessionDockerNightlyIntegrationTest {
                     + "/out/' IAM_ROLE 'SESSION'");
             assertTrue(RequestScopes.callAs(ACCOUNT, () -> s3.objectExists(bucket, "out/0000_part_00")));
 
-            assertEquals("FINISHED", runWithDataApi(analyst, clusterId, copy));
+            assertEquals("FINISHED", runWithDataApi(analyst, """
+                    {"Sql": "%s", "ClusterIdentifier": "%s", "Database": "dev"}""".formatted(copy, clusterId)));
             assertEquals(4, count(statement));
+
+            String dataSession = dataApi(analyst, "ExecuteStatement", """
+                    {"Sql": "SELECT 1", "ClusterIdentifier": "%s", "Database": "dev", "SessionKeepAliveSeconds": 120}
+                    """.formatted(clusterId)).statusCode(200).extract().path("SessionId");
+            EnforcementFixtures.SignedSession renewed = EnforcementFixtures.assumeRoleForSigning(
+                    endpoint.getPort(), analystRole, "analyst");
+            iam.unregisterSession(ACCOUNT, analyst.accessKeyId());
+            Awaitility.await().atMost(Duration.ofSeconds(30)).until(() -> dataApi(renewed, "ListSessions", "{}")
+                    .statusCode(200).extract().asString().contains("AVAILABLE"));
+            assertEquals("FINISHED", runWithDataApi(renewed, """
+                    {"Sql": "%s", "SessionId": "%s"}""".formatted(copy, dataSession)));
+            assertEquals(6, count(statement));
         }
     }
 
-    private EnforcementFixtures.SignedSession session(String name, List<String> actions) {
-        String roleArn = EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/",
+    private String role(String name, List<String> actions) {
+        return EnforcementFixtures.createRole(cleanup, endpoint.getPort(), ACCOUNT, "/",
                 EnforcementFixtures.uniqueName(name),
                 EnforcementFixtures.trustPolicy("{\"AWS\":\"" + ACCOUNT + "\"}"),
                 EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", actions, "*")));
-        return EnforcementFixtures.assumeRoleForSigning(endpoint.getPort(), roleArn, name);
     }
 
     private static int count(Statement statement) throws SQLException {
@@ -130,10 +148,8 @@ class RedshiftIamRoleSessionDockerNightlyIntegrationTest {
         }
     }
 
-    private String runWithDataApi(EnforcementFixtures.SignedSession session, String clusterId, String sql) {
-        String id = dataApi(session, "ExecuteStatement", """
-                {"Sql": "%s", "ClusterIdentifier": "%s", "Database": "dev"}
-                """.formatted(sql, clusterId)).statusCode(200).extract().path("Id");
+    private String runWithDataApi(EnforcementFixtures.SignedSession session, String request) {
+        String id = dataApi(session, "ExecuteStatement", request).statusCode(200).extract().path("Id");
         return Awaitility.await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(250)).until(
                 () -> dataApi(session, "DescribeStatement", "{\"Id\":\"" + id + "\"}")
                         .statusCode(200).extract().<String>path("Status"),

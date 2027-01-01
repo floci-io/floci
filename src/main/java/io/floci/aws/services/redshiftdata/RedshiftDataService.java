@@ -311,6 +311,9 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         RedshiftDataSessions.Reservation session = sessions.reserve(pending.owner(), pending.request(), pending.target());
         if (session != null) {
             stored.sessionId = session.id();
+            if (principal == null && requestContext != null) {
+                session.signedWith(requestContext.getAccessKeyId());
+            }
         }
         ObjectNode response = executeResponse(stored.snapshot());
         RedshiftDataExecution handle;

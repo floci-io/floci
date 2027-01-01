@@ -12,6 +12,7 @@ import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.TempCredential;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.proxy.CopyStatementParser;
+import io.floci.aws.services.redshift.proxy.RedshiftInternalAuth.DataApiConnection;
 import io.floci.aws.services.redshift.spectrum.SpectrumSession;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
@@ -144,7 +145,7 @@ class RedshiftDataResourceResolver {
         if (!hasText(request, "SecretArn")) {
             String iamUser = resolveIamDbUser(principal);
             DbIdentity identity = new DbIdentity(iamUser, true, List.of(),
-                    hasProxy ? callerAccessKeyId(principal) : null);
+                    new DataApiConnection(hasProxy ? callerAccessKeyId(principal) : null));
             return new DatabaseTarget(workgroup.arn(), host, port, database,
                     workgroup.masterUsername(), workgroup.masterPassword(), spectrum.withDatabaseUser(iamUser), null,
                     iamUser, workgroup.workgroupName(), identity, backendKey);
@@ -230,7 +231,8 @@ class RedshiftDataResourceResolver {
             String iamUser = resolveIamDbUser(principal);
             return asDatabaseRole(clusterId, region, cluster, database, needsProxy, iamUser,
                     new DbIdentity(iamUser, true, List.of(),
-                            needsProxy && cluster.getProxyPort() > 0 ? callerAccessKeyId(principal) : null));
+                            new DataApiConnection(needsProxy && cluster.getProxyPort() > 0
+                                    ? callerAccessKeyId(principal) : null)));
         }
         String dbUser = text(request, "DbUser");
 
@@ -346,12 +348,12 @@ class RedshiftDataResourceResolver {
     }
 
     /**
-     * @param callerAccessKeyId the access key of the IAM identity {@code role} was derived from; null for any other, and
-     *                          for a session that does not go through the cluster's proxy, which alone reads it
+     * @param connection carries the access key of the IAM identity {@code role} was derived from; none for any other,
+     *                   and for a session that does not go through the cluster's proxy, which alone reads it
      */
-    record DbIdentity(String role, boolean autoCreate, List<String> dbGroups, String callerAccessKeyId) {
+    record DbIdentity(String role, boolean autoCreate, List<String> dbGroups, DataApiConnection connection) {
         DbIdentity(String role, boolean autoCreate, List<String> dbGroups) {
-            this(role, autoCreate, dbGroups, null);
+            this(role, autoCreate, dbGroups, new DataApiConnection(null));
         }
 
         DbIdentity {

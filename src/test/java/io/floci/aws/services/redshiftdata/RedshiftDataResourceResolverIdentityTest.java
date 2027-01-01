@@ -104,7 +104,7 @@ class RedshiftDataResourceResolverIdentityTest {
         RedshiftDataResourceResolver.DatabaseTarget iamTarget = resolver.resolve(iamReq, "us-east-1");
         assertNotNull(iamTarget.dbIdentity());
         assertEquals("IAMR:MyRole", iamTarget.dbIdentity().role());
-        assertNull(iamTarget.dbIdentity().callerAccessKeyId());
+        assertNull(iamTarget.dbIdentity().connection().callerAccessKeyId());
         assertTrue(iamTarget.dbIdentity().autoCreate());
         assertEquals(List.of("g2"), iamTarget.dbIdentity().dbGroups());
     }
@@ -167,10 +167,10 @@ class RedshiftDataResourceResolverIdentityTest {
             ObjectNode req = MAPPER.createObjectNode()
                     .put(target, "WorkgroupName".equals(target) ? "wg1" : "c1").put("Database", "dev");
             assertNull(identities.resolve(req.deepCopy().put("Sql", "SELECT 1"), "us-east-1")
-                    .dbIdentity().callerAccessKeyId(), target);
+                    .dbIdentity().connection().callerAccessKeyId(), target);
             req.put("Sql", "COPY t FROM 's3://b/k' IAM_ROLE 'SESSION'");
-            assertEquals("ASIA123", identities.resolve(req, "us-east-1").dbIdentity().callerAccessKeyId(), target);
-            assertNull(identities.resolve(req, "us-east-1", TARGET_ROLE).dbIdentity().callerAccessKeyId(), target);
+            assertEquals("ASIA123", identities.resolve(req, "us-east-1").dbIdentity().connection().callerAccessKeyId(), target);
+            assertNull(identities.resolve(req, "us-east-1", TARGET_ROLE).dbIdentity().connection().callerAccessKeyId(), target);
         }
     }
 

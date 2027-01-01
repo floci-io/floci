@@ -29,6 +29,7 @@ import java.util.Optional;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /**
  * TCP auth proxy for a single Redshift cluster's backing PostgreSQL container.
@@ -314,8 +315,8 @@ public class RedshiftAuthProxy {
                                 Optional<RedshiftInternalAuth.DataApiConnection> dataApi =
                                         RedshiftInternalAuth.consumeDataApiToken(params.get("application_name"));
                                 login.dataApi = dataApi.isPresent();
-                                login.callerAccessKeyId = dataApi
-                                        .map(RedshiftInternalAuth.DataApiConnection::callerAccessKeyId).orElse(null);
+                                dataApi.ifPresent(connection ->
+                                        login.callerAccessKeyId = connection::callerAccessKeyId);
                             }, roleHandover);
             if (session != null) {
                 publishConnection(client, login, "authenticated");
@@ -382,7 +383,7 @@ public class RedshiftAuthProxy {
                         () -> openAdminConnection(database));
                 leaseCloser.set(prepared.releaseLease());
                 login.databaseUser = prepared.databaseRole();
-                login.callerAccessKeyId = cred.callerAccessKeyId();
+                login.callerAccessKeyId = cred::callerAccessKeyId;
                 return new PostgresProtocolHandler.HandoverOutcome(
                         prepared.databaseRole(), prepared.backendPassword(),
                         prepared.restorePassword(), prepared.releaseLease());
@@ -424,8 +425,8 @@ public class RedshiftAuthProxy {
         private String username;
         /** The database role the session runs as, which temporary credentials name apart from the login. */
         private String databaseUser;
-        /** The access key of the IAM identity that signed in; null when a database user did. */
-        private String callerAccessKeyId;
+        /** Gives the access key of the IAM identity that signed in, or null when a database user did. */
+        private Supplier<String> callerAccessKeyId = () -> null;
         private String database;
         private boolean backendUnavailable;
         private boolean dataApi;

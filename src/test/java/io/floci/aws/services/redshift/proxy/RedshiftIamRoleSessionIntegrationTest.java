@@ -23,6 +23,7 @@ import java.util.List;
 
 import static io.floci.aws.services.redshift.proxy.RedshiftRoleChainFixture.CLUSTER_ACCOUNT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -192,6 +193,56 @@ class RedshiftIamRoleSessionIntegrationTest {
         assertRefused(bucket, signedInAs(CLUSTER_ACCOUNT), "needs an IAM user or role");
     }
 
+    @Test
+    void copyReadsTheObjectsAManifestNames() {
+        String bucket = EnforcementFixtures.uniqueName("rs-session");
+        fixture.createBucketAs(CLUSTER_ACCOUNT, bucket);
+        fixture.putObjectAs(CLUSTER_ACCOUNT, bucket, "data/part1.csv", "1\n");
+        fixture.putObjectAs(CLUSTER_ACCOUNT, bucket, "load.manifest",
+                "{\"entries\":[{\"url\":\"s3://" + bucket + "/data/part1.csv\",\"mandatory\":true}]}");
+        CopyStatementParser.S3CopyFrom copy = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY t FROM 's3://" + bucket + "/load.manifest' IAM_ROLE 'SESSION' CSV MANIFEST");
+
+        S3CopySimulator.CopyInput input = S3CopySimulator.prepareCopy(copy, s3, iam,
+                signedInAs(userKeyWithPolicy(FORWARDED_ONLY)));
+        S3CopySimulator.releaseCopySession(input);
+        assertEquals(List.of("data/part1.csv"), input.keys());
+
+        S3CopySimulator.S3TransferException refused = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> S3CopySimulator.prepareCopy(copy, s3, iam, signedInAs(userKeyWithPolicy(DIRECT_ONLY))));
+        assertEquals("42501", refused.sqlState());
+    }
+
+    @Test
+    void unloadCleansThePathAndWritesAManifestOnlyWithTheIdentitysPermissions() throws Exception {
+        String bucket = EnforcementFixtures.uniqueName("rs-session");
+        fixture.createUnloadBucketAs(USER_ACCOUNT, bucket);
+        CopyStatementParser.S3Unload unload = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
+                "UNLOAD ('SELECT 1') TO 's3://" + bucket + "/out/' IAM_ROLE 'SESSION' CLEANPATH MANIFEST");
+
+        RedshiftRoleCaller noDelete = signedInAs(userKey(EnforcementFixtures.uniqueName("writer"),
+                List.of("s3:ListBucket", "s3:PutObject")));
+        S3CopySimulator.S3TransferException refused = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> unload(unload, noDelete));
+        assertEquals("42501", refused.sqlState());
+        assertTrue(fixture.staleObjectExists(USER_ACCOUNT, bucket));
+
+        unload(unload, signedInAs(userKey(EnforcementFixtures.uniqueName("cleaner"),
+                List.of("s3:ListBucket", "s3:PutObject", "s3:DeleteObject"))));
+        assertFalse(fixture.staleObjectExists(USER_ACCOUNT, bucket));
+        for (String key : List.of("out/0000_part_00", "out/manifest")) {
+            assertEquals(USER_ACCOUNT, RequestScopes.callAs(USER_ACCOUNT,
+                    () -> s3.getObject(bucket, key).getUploadingAccountId()), key);
+        }
+    }
+
+    private void unload(CopyStatementParser.S3Unload unload, RedshiftRoleCaller caller) throws Exception {
+        try (S3CopySimulator.UnloadCollector collector = S3CopySimulator.prepareUnload(unload, s3, iam, caller, null)) {
+            collector.accept("1\n".getBytes(StandardCharsets.UTF_8));
+            collector.complete();
+        }
+    }
+
     private String userKeyWithPolicy(String condition) {
         String auth = EnforcementFixtures.auth(CLUSTER_ACCOUNT, "iam");
         String name = EnforcementFixtures.uniqueName("conditional");
@@ -219,10 +270,7 @@ class RedshiftIamRoleSessionIntegrationTest {
         CopyStatementParser.S3Unload unload = (CopyStatementParser.S3Unload) CopyStatementParser.parse(
                 "UNLOAD ('SELECT 1') TO 's3://" + bucket + "/out/' IAM_ROLE 'SESSION'");
 
-        try (S3CopySimulator.UnloadCollector collector = S3CopySimulator.prepareUnload(unload, s3, iam, caller, null)) {
-            collector.accept("1\n".getBytes(StandardCharsets.UTF_8));
-            collector.complete();
-        }
+        unload(unload, caller);
 
         assertEquals(USER_ACCOUNT, RequestScopes.callAs(USER_ACCOUNT,
                 () -> s3.getObject(bucket, "out/0000_part_00").getUploadingAccountId()));

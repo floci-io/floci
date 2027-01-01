@@ -19,12 +19,34 @@ public final class RedshiftInternalAuth {
     }
 
     /**
-     * An internal connection of the Data API.
-     *
-     * @param callerAccessKeyId the access key of the IAM identity the statement runs as; null when the request named
-     *                          its database user or a secret, or an AWS service made it
+     * An internal connection of the Data API. A retained session keeps one connection for requests the same identity
+     * may sign with different credentials, such as a renewed role session, so the access key follows the request.
      */
-    public record DataApiConnection(String callerAccessKeyId) {
+    public static final class DataApiConnection {
+
+        private volatile String callerAccessKeyId;
+
+        /**
+         * @param callerAccessKeyId the access key of the IAM identity the connection runs as; null when the request
+         *                          named its database user or a secret, or an AWS service made it
+         */
+        public DataApiConnection(String callerAccessKeyId) {
+            this.callerAccessKeyId = callerAccessKeyId;
+        }
+
+        public String callerAccessKeyId() {
+            return callerAccessKeyId;
+        }
+
+        /**
+         * Takes the access key that signed the next request on this connection, which its owner made. A connection
+         * that runs as no IAM identity stays so, whoever signs.
+         */
+        public void signedWith(String accessKeyId) {
+            if (callerAccessKeyId != null && accessKeyId != null) {
+                callerAccessKeyId = accessKeyId;
+            }
+        }
     }
 
     private RedshiftInternalAuth() {
@@ -35,15 +57,14 @@ public final class RedshiftInternalAuth {
      * The returned value is formatted as the PostgreSQL {@code application_name}.
      */
     public static String issueDataApiToken() {
-        return issueDataApiToken(null);
+        return issueDataApiToken(new DataApiConnection(null));
     }
 
-    /** @param callerAccessKeyId see {@link DataApiConnection#callerAccessKeyId()} */
-    public static String issueDataApiToken(String callerAccessKeyId) {
+    /** @param connection what the proxy reads the identity of the connection from, for as long as it is open */
+    public static String issueDataApiToken(DataApiConnection connection) {
         cleanExpiredTickets();
         String ticket = UUID.randomUUID().toString();
-        ACTIVE_TICKETS.put(ticket, new Ticket(System.currentTimeMillis() + TICKET_EXPIRY_MILLIS,
-                new DataApiConnection(callerAccessKeyId)));
+        ACTIVE_TICKETS.put(ticket, new Ticket(System.currentTimeMillis() + TICKET_EXPIRY_MILLIS, connection));
         return DATA_API_PREFIX + ticket;
     }
 

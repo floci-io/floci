@@ -25,7 +25,8 @@ class RedshiftInternalAuthTest {
 
     @Test
     void theTokenCarriesTheAccessKeyOfTheIdentityTheStatementRunsAs() {
-        String asIdentity = RedshiftInternalAuth.issueDataApiToken("ASIA123");
+        String asIdentity = RedshiftInternalAuth.issueDataApiToken(
+                new RedshiftInternalAuth.DataApiConnection("ASIA123"));
         String asDatabaseUser = RedshiftInternalAuth.issueDataApiToken();
 
         assertEquals("ASIA123", RedshiftInternalAuth.consumeDataApiToken(asIdentity).orElseThrow().callerAccessKeyId());

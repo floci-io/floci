@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -190,6 +191,43 @@ class ExtendedS3ExchangeTest {
         coordinator.onBackendFrame('Z', new byte[]{'I'});
         assertTrue(coordinator.awaitIdle(1, TimeUnit.SECONDS));
         assertNoMoreClientBytes(simClient, testClient);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sessionStatementsReachS3AsTheConnectionsIdentity(boolean unload) throws Exception {
+        when(s3.checksAccess()).thenReturn(true);
+        when(s3.bucketPartition("b")).thenReturn("aws");
+        when(s3.objectExists("b", "in/data")).thenReturn(true);
+        when(s3.getObject("b", "in/data")).thenReturn(
+                new S3Object("b", "in/data", "1\n".getBytes(StandardCharsets.US_ASCII), "text/plain"));
+        when(iamService.findAccountForAccessKeyId("ASIACALLER")).thenReturn(Optional.of("111122223333"));
+        when(iamService.findSecretKey("ASIACALLER")).thenReturn(Optional.of("secret"));
+        when(iamService.findSessionToken("ASIACALLER")).thenReturn(Optional.of("token"));
+        when(iamService.findSecretKey("ASIACALLER", "token")).thenReturn(Optional.of("secret"));
+        when(iamService.resolveCallerContext("ASIACALLER")).thenReturn(CallerContext.of(List.of(
+                "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\",\"Resource\":\"*\"}]}")));
+        CopyStatementParser.S3Statement statement = CopyStatementParser.parse(unload
+                ? "UNLOAD ('select a from t') TO 's3://b/out/' IAM_ROLE 'SESSION' ALLOWOVERWRITE"
+                : "COPY t FROM 's3://b/in/data' IAM_ROLE 'SESSION'");
+        BackendResponseCoordinator coordinator = new BackendResponseCoordinator(new ExtendedQuerySession());
+        BackendResponseCoordinator.Ticket ticket = coordinator.register(
+                BackendResponseCoordinator.Operation.EXECUTE, null);
+        Thread backend = backendThread(unload ? this::playCopyOut : () -> playEtlCopy(new ByteArrayOutputStream()));
+
+        ExtendedS3Exchange.execute(simClient, simBackend, executeFrame(), statement, s3, iamService,
+                new RedshiftRoleCaller("000000000000", List.of(), null, null, "ASIACALLER"), coordinator, ticket,
+                new CopyBackendSession(simBackend, response -> writeFrame(simClient.getOutputStream(),
+                        response.type(), response.body())));
+        joinBackend(backend);
+
+        assertEquals('C', new PostgresWireDecoder(testClient.getInputStream()).nextMessage().type());
+        if (unload) {
+            verify(s3, atLeastOnce()).authorizeForwardedPutObject("ASIACALLER", "token", "redshift", "b",
+                    "out/0000_part_00");
+        } else {
+            verify(s3, atLeastOnce()).authorizeForwardedGetObject("ASIACALLER", "token", "redshift", "b", "in/data");
+        }
     }
 
     @Test
