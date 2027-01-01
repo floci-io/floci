@@ -20,13 +20,13 @@ where that is not the model's name, and as `sdkAliases` the other names AWS take
 `sdkName` the name its request class is made of in the same case. A member the SDK streams is marked `streaming`, and a
 structure that holds any JSON value `document`.
 
-A file of a protocol in `ANSWERED` also holds what a response is read from: each operation's output shape with the
-shapes reachable from it, and as `errors` the exception class the AWS SDK for Java makes of each error an operation
-gives. An operation that answers with an event stream is marked `eventStream`, as Step Functions has no such task. EC2
-names a member in a response as it does in a request with the first letter lowered, and a member it names otherwise has
-a `responseName`. It names the items of a list in a response `item` where the list has no `memberName`. The answer to
-a HEAD request has no body, so an operation that sends one has as `notFound` the error it gives. An operation whose answer the SDK
-shortens ids in, such as `/hostedzone/Z1` to `Z1`, has them as `shortIds`.
+A file also holds what a response is read from: each operation's output shape with the shapes reachable from it, and
+as `errors` the exception class the AWS SDK for Java makes of each error an operation gives. An operation that answers
+with an event stream is marked `eventStream`, as Step Functions has no such task. EC2 names a member in a response as
+it does in a request with the first letter lowered, and a member it names otherwise has a `responseName`. It names the
+items of a list in a response `item` where the list has no `memberName`. The answer to a HEAD request has no body, so
+an operation that sends one has as `notFound` the error it gives. An operation whose answer the SDK shortens ids in,
+such as `/hostedzone/Z1` to `Z1`, has them as `shortIds`.
 
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0, https://github.com/boto/botocore), the
 latest API version of each. They are located, in order, at `--botocore-data`, the `local/aws/botocore` checkout, then the
@@ -60,7 +60,6 @@ METADATA = {"json": ("jsonVersion", "targetPrefix", "endpointPrefix", "signingNa
             "rest-xml": ("endpointPrefix", "signingName"),
             "smithy-rpc-v2-cbor": ("targetPrefix", "endpointPrefix", "signingName")}
 REST_MEMBER = ("location", "locationName", "jsonvalue")
-ANSWERED = ("json", "query", "ec2", "rest-json", "rest-xml")
 # AWS takes `Null` for DynamoDB's NULL beside the SDK's `Nul`, and the SDK's new names of S3's copy requests beside
 # `Bucket` and `Key`, measured with CreateSchedule (floci-io/floci#12084, floci-io/floci#12755).
 ALSO_NAMED = {("dynamodb", "AttributeValue", "NULL"): ["Null"],
@@ -197,9 +196,9 @@ def reduce(model: dict) -> dict:
                 call.update(namespace(operation["input"]))
                 if "locationName" in operation["input"]:
                     call["locationName"] = operation["input"]["locationName"]
-        if protocol in ANSWERED and streams(operation, "output"):
+        if streams(operation, "output"):
             call["eventStream"] = True
-        elif protocol in ANSWERED and "output" in operation:
+        elif "output" in operation:
             call["output"] = operation["output"]["shape"]
         if call.get("method") == "HEAD" and len(operation.get("errors", [])) == 1:
             call["notFound"] = error_code(shapes, operation["errors"][0]["shape"])
@@ -215,12 +214,11 @@ def reduce(model: dict) -> dict:
             for name in reached(roots, lambda name: [child for child in referred(shapes[name]) if not plain(child)])}
     metadata = {"protocol": protocol,
                 **{key: model["metadata"][key] for key in METADATA[protocol] if key in model["metadata"]}}
-    reduced = {"metadata": metadata, "operations": operations, "shapes": dict(sorted(kept.items()))}
-    if protocol in ANSWERED:
-        errors = {error["shape"] for operation in model["operations"].values() for error in operation.get("errors", [])}
-        codes = {shape if protocol == "json" else error_code(shapes, shape): exception_name(shape) for shape in errors}
-        reduced["errors"] = dict(sorted(codes.items()))
-    return reduced
+    errors = {error["shape"] for operation in model["operations"].values() for error in operation.get("errors", [])}
+    codes = {shape if protocol in ("json", "smithy-rpc-v2-cbor") else error_code(shapes, shape): exception_name(shape)
+             for shape in errors}
+    return {"metadata": metadata, "operations": operations, "shapes": dict(sorted(kept.items())),
+            "errors": dict(sorted(codes.items()))}
 
 
 def served_scopes() -> set[str]:

@@ -1224,10 +1224,10 @@ the wire and the task fails with `Sfn.StateMachineDoesNotExistException`.
 | `arn:aws:states:::aws-sdk:scheduler:deleteSchedule` | `{}` | `Scheduler.ResourceNotFoundException` |
 | `arn:aws:states:::aws-sdk:sns:publish` | `{MessageId}` | `Sns.NotFoundException` when the topic does not exist |
 
-Every other action of a service whose API uses a JSON protocol, the REST JSON protocol, the REST XML protocol, the Query
-protocol or the EC2 protocol works in the same way, such as `aws-sdk:kms:describeKey`, `aws-sdk:lambda:invoke`,
-`aws-sdk:s3:getObject`, `aws-sdk:iam:getRole` or `aws-sdk:ec2:describeVpcs`. Floci sends the request to its own endpoint
-as the task's role, so the service answers it as it answers a client. An action of another service, or one that
+Every other action of a service Floci has works in the same way, such as `aws-sdk:kms:describeKey`,
+`aws-sdk:lambda:invoke`, `aws-sdk:s3:getObject`, `aws-sdk:iam:getRole` or `aws-sdk:eventbridgev2:putEvents`. Floci sends
+the request to its own endpoint as the task's role, so the service answers it as it answers a client. An action of
+another service, or one that
 [Step Functions does not support](https://docs.aws.amazon.com/step-functions/latest/dg/supported-services-awssdk.html),
 fails with `Unsupported resource`.
 

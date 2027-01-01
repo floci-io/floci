@@ -186,6 +186,21 @@ class StepFunctionsSdkActionIntegrationTest {
     }
 
     @Test
+    void aCborAnswer_hasTheNamesAndTypesOfTheSdk() throws Exception {
+        String name = "sdk-action-" + UUID.randomUUID();
+        JsonNode bus = output("eventbridgev2:createEventBus", "{'Name':'" + name + "'}");
+        callAfterwards("eventbridgev2:deleteEventBus", "{'EventBusArn':'" + bus.path("EventBusArn").stringValue() + "'}");
+        Response again = run("eventbridgev2:createEventBus", "{'Name':'" + name + "'}", "{}");
+
+        assertEquals(name, bus.path("Name").stringValue());
+        assertTrue(bus.path("CreationTime").stringValue("").matches(TIMESTAMP), bus.toString());
+        assertEquals("EventBridgeV2.ResourceAlreadyExistsException", again.jsonPath().getString("error"));
+        assertTrue(again.jsonPath().getString("cause").matches(
+                "Resource already exists \\(Service: EventBridgeV2, Status Code: 409, Request ID: [\\w-]{8,}\\) "
+                        + "\\(SDK Attempt Count: 1\\)"), again.asString());
+    }
+
+    @Test
     void aRestXmlAnswer_hasTheNamesAndTypesOfTheSdk() throws Exception {
         String bucket = "sdk-action-" + UUID.randomUUID();
         output("s3:createBucket", "{'Bucket':'" + bucket + "'}");
