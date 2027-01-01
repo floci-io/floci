@@ -16,6 +16,7 @@ import io.floci.aws.services.sagemaker.SageMakerTrainingRunner.InterruptedContai
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
+import io.floci.aws.services.sagemaker.model.SageMakerEntities.SecondaryStatusTransition;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -403,10 +404,12 @@ public class SageMakerService {
         job.trainingJobName = name;
         job.trainingJobArn = arn(region, "training-job/" + name);
         job.trainingJobStatus = "InProgress";
-        job.secondaryStatus = "Starting";
-        job.creationTime = nowMillis();
+        long now = nowMillis();
+        job.creationTime = now;
+        job.recordSecondaryStatus("Starting", now, null);
         job.region = region;
         job.accountId = regionResolver.getAccountId();
+        job.roleArn = text(request, "RoleArn");
         job.algorithmSpecification = map(request.path("AlgorithmSpecification"));
         job.inputDataConfig = listMap(request.path("InputDataConfig"));
         job.outputDataConfig = map(request.path("OutputDataConfig"));
@@ -425,34 +428,62 @@ public class SageMakerService {
     public ObjectNode describeTrainingJob(JsonNode request, String region) {
         String name = required(request, "TrainingJobName");
         TrainingJobResource job = trainingJob(region, name).orElseThrow(() -> validation("Could not find training job \"" + name + "\"."));
-        ObjectNode out = mapper.valueToTree(Map.of(
-                "TrainingJobName", job.trainingJobName,
-                "TrainingJobArn", job.trainingJobArn,
-                "TrainingJobStatus", job.trainingJobStatus,
-                "SecondaryStatus", job.secondaryStatus == null ? "" : job.secondaryStatus,
-                "AlgorithmSpecification", job.algorithmSpecification,
-                "InputDataConfig", job.inputDataConfig,
-                "OutputDataConfig", job.outputDataConfig,
-                "ResourceConfig", job.resourceConfig,
-                "StoppingCondition", job.stoppingCondition,
-                "CreationTime", EpochSeconds.fromMillis(job.creationTime)
-        ));
-        if (job.trainingStartTime > 0) {
-            out.put("TrainingStartTime", EpochSeconds.fromMillis(job.trainingStartTime));
+        List<SecondaryStatusTransition> transitionsSnapshot;
+        ObjectNode out;
+        synchronized (job) {
+            out = mapper.valueToTree(Map.of(
+                    "TrainingJobName", job.trainingJobName,
+                    "TrainingJobArn", job.trainingJobArn,
+                    "TrainingJobStatus", job.trainingJobStatus,
+                    "SecondaryStatus", job.secondaryStatus == null ? "" : job.secondaryStatus,
+                    "AlgorithmSpecification", job.algorithmSpecification,
+                    "InputDataConfig", job.inputDataConfig,
+                    "OutputDataConfig", job.outputDataConfig,
+                    "ResourceConfig", job.resourceConfig,
+                    "StoppingCondition", job.stoppingCondition,
+                    "CreationTime", EpochSeconds.fromMillis(job.creationTime)
+            ));
+            out.put("LastModifiedTime", EpochSeconds.fromMillis(lastModifiedOf(job)));
+            if (job.roleArn != null) {
+                out.put("RoleArn", job.roleArn);
+            }
+            if (job.hyperParameters != null && !job.hyperParameters.isEmpty()) {
+                out.set("HyperParameters", mapper.valueToTree(job.hyperParameters));
+            }
+            transitionsSnapshot = job.secondaryStatusTransitionsSnapshot();
+            if (job.trainingStartTime > 0) {
+                out.put("TrainingStartTime", EpochSeconds.fromMillis(job.trainingStartTime));
+            }
+            if (job.trainingEndTime > 0) {
+                out.put("TrainingEndTime", EpochSeconds.fromMillis(job.trainingEndTime));
+            }
+            if (job.failureReason != null) {
+                out.put("FailureReason", job.failureReason);
+            }
+            if (job.modelArtifactsS3ModelArtifacts != null) {
+                ObjectNode ma = mapper.createObjectNode();
+                ma.put("S3ModelArtifacts", job.modelArtifactsS3ModelArtifacts);
+                out.set("ModelArtifacts", ma);
+            }
+            if (!job.environment.isEmpty()) {
+                out.set("Environment", mapper.valueToTree(job.environment));
+            }
         }
-        if (job.trainingEndTime > 0) {
-            out.put("TrainingEndTime", EpochSeconds.fromMillis(job.trainingEndTime));
-        }
-        if (job.failureReason != null) {
-            out.put("FailureReason", job.failureReason);
-        }
-        if (job.modelArtifactsS3ModelArtifacts != null) {
-            ObjectNode ma = mapper.createObjectNode();
-            ma.put("S3ModelArtifacts", job.modelArtifactsS3ModelArtifacts);
-            out.set("ModelArtifacts", ma);
-        }
-        if (!job.environment.isEmpty()) {
-            out.set("Environment", mapper.valueToTree(job.environment));
+        if (!transitionsSnapshot.isEmpty()) {
+            ArrayNode transitions = mapper.createArrayNode();
+            for (SecondaryStatusTransition transition : transitionsSnapshot) {
+                ObjectNode item = mapper.createObjectNode();
+                item.put("Status", transition.status);
+                item.put("StartTime", EpochSeconds.fromMillis(transition.startTime));
+                if (transition.endTime > 0) {
+                    item.put("EndTime", EpochSeconds.fromMillis(transition.endTime));
+                }
+                if (transition.statusMessage != null) {
+                    item.put("StatusMessage", transition.statusMessage);
+                }
+                transitions.add(item);
+            }
+            out.set("SecondaryStatusTransitions", transitions);
         }
         return out;
     }
@@ -483,6 +514,10 @@ public class SageMakerService {
             n.put("TrainingJobArn", j.trainingJobArn);
             n.put("TrainingJobStatus", j.trainingJobStatus);
             n.put("CreationTime", EpochSeconds.fromMillis(j.creationTime));
+            if (j.trainingEndTime > 0) {
+                n.put("TrainingEndTime", EpochSeconds.fromMillis(j.trainingEndTime));
+            }
+            n.put("LastModifiedTime", EpochSeconds.fromMillis(lastModifiedOf(j)));
         }, "TrainingJobSummaries");
     }
 
@@ -494,7 +529,7 @@ public class SageMakerService {
         if ("InProgress".equals(job.trainingJobStatus)) {
             trainingRunner.stop(job);
             job.trainingJobStatus = "Stopping";
-            job.secondaryStatus = "Stopping";
+            job.recordSecondaryStatus("Stopping", nowMillis(), null);
             trainingJobStore.put(regionKey(region, name), job);
         }
         return mapper.createObjectNode();
@@ -652,12 +687,13 @@ public class SageMakerService {
             TrainingJobResource job = entry.value();
             boolean stopping = "Stopping".equals(job.trainingJobStatus);
             if (stopping || "InProgress".equals(job.trainingJobStatus)) {
+                long endedAt = nowMillis();
                 job.trainingJobStatus = stopping ? "Stopped" : "Failed";
-                job.secondaryStatus = job.trainingJobStatus;
                 if (!stopping) {
                     job.failureReason = "Floci restarted before the training job finished.";
                 }
-                job.trainingEndTime = nowMillis();
+                job.trainingEndTime = endedAt;
+                job.recordSecondaryStatus(job.trainingJobStatus, endedAt, job.failureReason);
                 job.restartCleanupPending = job.containerId != null;
                 try {
                     putInAccount(trainingJobStore, entry.accountId(), entry.key(), job);
@@ -784,8 +820,27 @@ public class SageMakerService {
                     job.trainingJobName);
             return false;
         }
+        if (job != current && !isTrainingJobActive(current.trainingJobStatus)) {
+            LOG.debugv("SageMaker training job {0} is already terminal ({1}); discarding run update",
+                    job.trainingJobName, current.trainingJobStatus);
+            return false;
+        }
+        if (job.lastModifiedTime < job.creationTime) {
+            job.lastModifiedTime = nowMillis();
+        }
         putInAccount(trainingJobStore, job.accountId, key, job);
         return true;
+    }
+
+    private static boolean isTrainingJobActive(String status) {
+        return "InProgress".equals(status) || "Stopping".equals(status);
+    }
+
+    private static long lastModifiedOf(TrainingJobResource job) {
+        if (job.lastModifiedTime > 0) {
+            return job.lastModifiedTime;
+        }
+        return Math.max(job.creationTime, Math.max(job.trainingStartTime, job.trainingEndTime));
     }
 
     private Map<String, String> resourceTags(String arn) {
@@ -1018,6 +1073,8 @@ public class SageMakerService {
         snapshot.trainingJobArn = job.trainingJobArn;
         snapshot.trainingJobStatus = job.trainingJobStatus;
         snapshot.creationTime = job.creationTime;
+        snapshot.trainingEndTime = job.trainingEndTime;
+        snapshot.lastModifiedTime = job.lastModifiedTime;
         return snapshot;
     }
 

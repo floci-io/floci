@@ -124,19 +124,26 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
                 containers.remove(job.trainingJobName, containerId);
                 return;
             }
+            if (finishIfStopped(containerId, job, service)) {
+                return;
+            }
             copyTrainingInput(containerId, job, backoffMillis);
-            if (stopRequested.contains(job.trainingJobArn)) {
-                lifecycleManager.stopAndRemove(containerId, null);
-                finish(job, service, "Stopped", "Stopped", null);
+            if (finishIfStopped(containerId, job, service)) {
                 return;
             }
             lifecycleManager.startCreated(containerId, spec);
+            boolean stoppedBeforeTraining;
             synchronized (service) {
-                job.trainingStartTime = System.currentTimeMillis();
-                if (!stopRequested.contains(job.trainingJobArn)) {
-                    job.secondaryStatus = "Training";
+                stoppedBeforeTraining = stopRequested.contains(job.trainingJobArn);
+                if (!stoppedBeforeTraining) {
+                    long trainingStart = System.currentTimeMillis();
+                    job.trainingStartTime = trainingStart;
+                    job.recordSecondaryStatus("Training", trainingStart, null);
+                    service.updateTrainingJob(job);
                 }
-                service.updateTrainingJob(job);
+            }
+            if (stoppedBeforeTraining && finishIfStopped(containerId, job, service)) {
+                return;
             }
             logs = logStreamer.attach(containerId, LOG_GROUP, job.trainingJobName + "/algo-1", job.region,
                     "sagemaker:" + job.trainingJobName);
@@ -145,6 +152,14 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
                 throw new IllegalStateException("Could not stop the training container");
             }
             if (exit == null || exit == 0) {
+                if (exit != null) {
+                    synchronized (service) {
+                        if (!stopRequested.contains(job.trainingJobArn)) {
+                            job.recordSecondaryStatus("Uploading", System.currentTimeMillis(), null);
+                            service.updateTrainingJob(job);
+                        }
+                    }
+                }
                 job.modelArtifactsS3ModelArtifacts = uploadModelArtifacts(containerId, job);
                 lifecycleManager.stopAndRemove(containerId, logs);
                 if (exit == null) {
@@ -170,6 +185,15 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         }
     }
 
+    private boolean finishIfStopped(String containerId, TrainingJobResource job, SageMakerService service) {
+        if (!stopRequested.contains(job.trainingJobArn)) {
+            return false;
+        }
+        lifecycleManager.stopAndRemove(containerId, null);
+        finish(job, service, "Stopped", "Stopped", null);
+        return true;
+    }
+
     /**
      * Records how a run ended. It holds the service's lock, as StopTrainingJob does, so a stop is
      * either seen here or finds the job already in its terminal state.
@@ -179,10 +203,14 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
         containers.remove(job.trainingJobName);
         synchronized (service) {
             boolean stopped = stopRequested.remove(job.trainingJobArn);
-            job.trainingJobStatus = stopped ? "Stopped" : status;
-            job.secondaryStatus = stopped ? "Stopped" : secondaryStatus;
-            job.failureReason = stopped ? null : failureReason;
-            job.trainingEndTime = System.currentTimeMillis();
+            String resolvedStatus = stopped ? "Stopped" : status;
+            String resolvedSecondary = stopped ? "Stopped" : secondaryStatus;
+            String resolvedReason = stopped ? null : failureReason;
+            long end = System.currentTimeMillis();
+            job.trainingJobStatus = resolvedStatus;
+            job.failureReason = resolvedReason;
+            job.trainingEndTime = end;
+            job.recordSecondaryStatus(resolvedSecondary, end, resolvedReason);
             service.updateTrainingJob(job);
         }
     }
