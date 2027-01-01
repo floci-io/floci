@@ -196,7 +196,8 @@ final class DynamoDbReplicaAutoScalingChecks {
             throw failure(": Parameter 'PolicyName' must not contain '|'.");
         }
         if (policy.isObject()) {
-            requireValidTarget(policy.path("TargetTrackingScalingPolicyConfiguration").path("TargetValue").asDouble());
+            requireValidTarget(JsonNodes.asDouble(
+                    policy.path("TargetTrackingScalingPolicyConfiguration").path("TargetValue"), 0));
         }
         if (given.size() < SETTINGS.size()) {
             throw failure(": Parameters " + quoted(SETTINGS.stream().filter(member -> !given.contains(member)).toList())

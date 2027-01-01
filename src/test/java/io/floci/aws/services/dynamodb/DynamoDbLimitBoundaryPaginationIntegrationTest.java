@@ -668,6 +668,27 @@ class DynamoDbLimitBoundaryPaginationIntegrationTest {
         assertTrue(second.path("LastEvaluatedKey").isMissingNode(), summary(second));
     }
 
+    // An int wraps 4294967297 around to 1, and a double rounds the last of these up to 3.
+    @ParameterizedTest
+    @Order(22)
+    @CsvSource({"2147483648, 3, ''", "4294967297, 3, ''", "1e400, 3, ''", "2.9, 2, 2", "2.99999999999999999999, 2, 2"})
+    void aLimitIsHeldToItsRangeAndLosesItsFraction(String limit, int count, String cursor) throws Exception {
+        JsonNode queried = query("""
+            {
+                "TableName": "%s",
+                "KeyConditionExpression": "pk = :p",
+                "ExpressionAttributeValues": {":p": {"N": "1"}},
+                "Limit": %s
+            }
+            """.formatted(TABLE, limit));
+        JsonNode scanned = scan("{\"TableName\": \"%s\", \"Limit\": %s}".formatted(TABLE, limit));
+
+        for (JsonNode page : List.of(queried, scanned)) {
+            assertEquals(count, page.path("Count").asInt(), summary(page));
+            assertEquals(cursor, page.path("LastEvaluatedKey").path("sk").path("N").asString(""), summary(page));
+        }
+    }
+
     private JsonNode bigQuery(String sortCondition, String extraValues, boolean forward, JsonNode startKey)
             throws Exception {
         String values = "{\":p\": {\"N\": \"1\"}" + extraValues + "}";
