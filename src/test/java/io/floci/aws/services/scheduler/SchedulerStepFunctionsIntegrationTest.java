@@ -4,6 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
+import io.floci.aws.services.stepfunctions.StepFunctionsService;
+import io.floci.aws.services.stepfunctions.model.RoutingConfiguration;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -42,6 +44,9 @@ class SchedulerStepFunctionsIntegrationTest {
     SqsService sqsService;
 
     @Inject
+    StepFunctionsService stepFunctionsService;
+
+    @Inject
     EmulatorConfig config;
 
     private SchedulerTestHarness harness;
@@ -71,12 +76,37 @@ class SchedulerStepFunctionsIntegrationTest {
 
         harness.dispatcherFor(scheduleName).tick(fireAt);
 
-        List<Map<String, Object>> executions = harness.listExecutions(stateMachineArn);
-        assertEquals(1, executions.size());
-        Response execution = harness.waitForTerminalExecution((String) executions.get(0).get("executionArn"));
+        Response execution = onlyExecution(stateMachineArn);
         assertEquals("SUCCEEDED", execution.jsonPath().getString("status"));
         assertEquals(input, execution.jsonPath().getString("input"));
         assertEquals(input, execution.jsonPath().getString("output"));
+    }
+
+    @Test
+    void scheduleStartsTheVersionItsTargetNames() {
+        String stateMachineArn = createPassStateMachine();
+        String versionArn = publishVersion(stateMachineArn);
+
+        harness.fireOnce(versionArn, "{\"to\":\"version\"}");
+
+        Response execution = onlyExecution(stateMachineArn);
+        assertEquals("{\"to\":\"version\"}", execution.jsonPath().getString("input"));
+        assertEquals(versionArn, execution.jsonPath().getString("stateMachineVersionArn"));
+    }
+
+    @Test
+    void scheduleStartsTheVersionTheAliasOfItsTargetRoutesTo() {
+        String stateMachineArn = createPassStateMachine();
+        String versionArn = publishVersion(stateMachineArn);
+        String aliasArn = stepFunctionsService.createStateMachineAlias("PROD", null,
+                List.of(new RoutingConfiguration(versionArn, 100))).getStateMachineAliasArn();
+
+        harness.fireOnce(aliasArn, "{\"to\":\"alias\"}");
+
+        Response execution = onlyExecution(stateMachineArn);
+        assertEquals("{\"to\":\"alias\"}", execution.jsonPath().getString("input"));
+        assertEquals(versionArn, execution.jsonPath().getString("stateMachineVersionArn"));
+        assertEquals(aliasArn, execution.jsonPath().getString("stateMachineAliasArn"));
     }
 
     @Test
@@ -89,11 +119,9 @@ class SchedulerStepFunctionsIntegrationTest {
 
         harness.dispatcherFor(scheduleName).tick(fireAt);
 
-        List<Map<String, Object>> executions = harness.listExecutions(stateMachineArn);
-        assertEquals(1, executions.size());
-        String name = (String) executions.get(0).get("name");
+        Response execution = onlyExecution(stateMachineArn);
+        String name = execution.jsonPath().getString("name");
         assertTrue(name.matches(UUID_PATTERN), name);
-        Response execution = harness.waitForTerminalExecution((String) executions.get(0).get("executionArn"));
         assertEquals("{\"id\":\"" + name + "\"}", execution.jsonPath().getString("input"));
     }
 
@@ -107,10 +135,8 @@ class SchedulerStepFunctionsIntegrationTest {
                 "{\"StateMachineArn\":\"" + stateMachineArn + "\",\"Name\":\"" + name
                         + "\",\"Input\":\"{\\\"order\\\":{\\\"id\\\":7}}\"}");
 
-        List<Map<String, Object>> executions = harness.listExecutions(stateMachineArn);
-        assertEquals(1, executions.size());
-        assertEquals(name, executions.get(0).get("name"));
-        Response execution = harness.waitForTerminalExecution((String) executions.get(0).get("executionArn"));
+        Response execution = onlyExecution(stateMachineArn);
+        assertEquals(name, execution.jsonPath().getString("name"));
         assertEquals("SUCCEEDED", execution.jsonPath().getString("status"));
         assertEquals(executionInput, execution.jsonPath().getString("input"));
     }
@@ -122,10 +148,8 @@ class SchedulerStepFunctionsIntegrationTest {
         harness.fireOnce("arn:aws:scheduler:::aws-sdk:sfn:startExecution",
                 "{\"StateMachineArn\":\"" + stateMachineArn + "\"}");
 
-        List<Map<String, Object>> executions = harness.listExecutions(stateMachineArn);
-        assertEquals(1, executions.size());
-        assertTrue(((String) executions.get(0).get("name")).matches(UUID_PATTERN));
-        Response execution = harness.waitForTerminalExecution((String) executions.get(0).get("executionArn"));
+        Response execution = onlyExecution(stateMachineArn);
+        assertTrue(execution.jsonPath().getString("name").matches(UUID_PATTERN));
         assertEquals("SUCCEEDED", execution.jsonPath().getString("status"));
     }
 
@@ -267,12 +291,20 @@ class SchedulerStepFunctionsIntegrationTest {
 
         harness.dispatcherFor(scheduleName).tick(fireAt);
 
-        List<Map<String, Object>> executions = harness.listExecutions(targetStateMachineArn);
-        assertEquals(1, executions.size());
-        Response targetExecution = harness.waitForTerminalExecution((String) executions.get(0).get("executionArn"));
+        Response targetExecution = onlyExecution(targetStateMachineArn);
         assertEquals("SUCCEEDED", targetExecution.jsonPath().getString("status"));
         assertEquals(expectedInput, targetExecution.jsonPath().getString("input"));
         assertEquals(expectedInput, targetExecution.jsonPath().getString("output"));
+    }
+
+    private Response onlyExecution(String stateMachineArn) {
+        List<Map<String, Object>> executions = harness.listExecutions(stateMachineArn);
+        assertEquals(1, executions.size());
+        return harness.waitForTerminalExecution((String) executions.getFirst().get("executionArn"));
+    }
+
+    private String publishVersion(String stateMachineArn) {
+        return stepFunctionsService.publishStateMachineVersion(stateMachineArn).getStateMachineVersionArn();
     }
 
     private String createPassStateMachine() {

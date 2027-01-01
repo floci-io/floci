@@ -388,7 +388,7 @@ public class EventBridgeInvoker {
             } else if (AwsArnUtils.isArnFor(arn, "redshift")
                     || AwsArnUtils.isArnFor(arn, "redshift-serverless")) {
                 deliverToRedshiftData(target, arn, eventJson, ruleArn);
-            } else if (isStateMachineArn(arn)) {
+            } else if (AwsArnUtils.isArnFor(arn, "states", "stateMachine")) {
                 String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
                 String targetAccount = AwsArnUtils.parse(arn).accountId();
                 RequestScopes.runAs(targetAccount,
@@ -741,15 +741,6 @@ public class EventBridgeInvoker {
             LOG.debugv("EventBridge Batch payload is not a JSON object with Parameters: {0}", e.getMessage());
         }
         return parameters;
-    }
-
-    private static boolean isStateMachineArn(String arn) {
-        if (!AwsArnUtils.isArnFor(arn, "states")) {
-            return false;
-        }
-        String resource = AwsArnUtils.parse(arn).resource();
-        String prefix = "stateMachine:";
-        return resource.startsWith(prefix) && resource.indexOf(':', prefix.length()) < 0;
     }
 
     // Failures are thrown, not just logged, so TargetDispatcher can retry the retryable ones and dead-letter the rest.
