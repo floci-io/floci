@@ -55,6 +55,20 @@ class DynamoDbReplicaSettingsTest {
     }
 
     @Test
+    void aReadLimitAboveTheIntRangeDoesNotWrapAround() {
+        createOnDemandTable();
+        updateReplica("Create", "us-east-1", """
+                "OnDemandThroughputOverride":{"MaxReadRequestUnits":4294967297},
+                "GlobalSecondaryIndexes":[{"IndexName":"byA","OnDemandThroughputOverride":{"MaxReadRequestUnits":1e400}}]""");
+
+        assertReplicas("""
+                {"RegionName":"us-east-1","ReplicaStatus":"ACTIVE",
+                 "OnDemandThroughputOverride":{"MaxReadRequestUnits":4294967297},
+                 "GlobalSecondaryIndexes":[{"IndexName":"byA",
+                     "OnDemandThroughputOverride":{"MaxReadRequestUnits":9223372036854775807}}]}""");
+    }
+
+    @Test
     void aChangeOfTheTableReplacesTheSettingOfAReplica() {
         createProvisionedTable();
         updateReplica("Create", "us-east-1", """
