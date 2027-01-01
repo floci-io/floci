@@ -952,21 +952,27 @@ public class CloudFrontServingController {
     private CustomOriginTarget customOriginTarget(Distribution distribution, Origin origin, String forwardUri,
                                                   CloudFrontOriginRequestBuilder.OriginRequest originRequest,
                                                   String viewerScheme, SocketAddress localAddress) {
+        String websiteHost = s3WebsiteHost(origin);
+        if (websiteHost != null
+                && "https".equals(buildCustomOriginUri(origin, viewerScheme, "/", null).getScheme())) {
+            LOG.debugv("CloudFront asks S3 website origin {0} over HTTPS, which it does not speak", origin.getId());
+            return CustomOriginTarget.refused(OriginResponse.error(502, "Bad Gateway."));
+        }
         // Floci serves its own Web Function and execute-api endpoints, whatever port and protocol the origin names.
         String webEndpoint = webFunctionEndpoint(origin);
         String executeApiHost = webEndpoint == null ? executeApiHost(origin) : null;
         String selfHost = webEndpoint == null && executeApiHost == null ? selfHost(origin, viewerScheme) : null;
-        boolean inProcess = webEndpoint != null || executeApiHost != null || selfHost != null;
+        boolean inProcess = webEndpoint != null || executeApiHost != null || selfHost != null || websiteHost != null;
         if (inProcess && originRequest.headers().stream()
                 .anyMatch(header -> "Host".equalsIgnoreCase(header.name()))) {
             // CloudFront checks the endpoint's certificate against the forwarded viewer Host, which it never
-            // names, and a self origin would route the distribution's own Host back to the distribution.
+            // names, and a self or S3 website origin would route the distribution's own Host back to it.
             LOG.debugv("CloudFront forwards the viewer Host to in-process origin {0}", origin.getId());
             return CustomOriginTarget.refused(OriginResponse.error(502, "Bad Gateway."));
         }
         // Dot segments would be resolved after the host filter's check and escape the API's stage.
         String originPath = executeApiHost != null ? CloudFrontRequestRouter.normalizePath(rawPath(forwardUri))
-                : selfHost != null ? selfOriginPath(origin, rawPath(forwardUri)) : forwardUri;
+                : selfHost != null || websiteHost != null ? selfOriginPath(origin, rawPath(forwardUri)) : forwardUri;
         if (executeApiHost != null && !executeApiHostFilter.routes(executeApiHost, originPath)) {
             byte[] notFound = ApiGatewayExecuteApiHostFilter.NOT_FOUND_BODY.getBytes(StandardCharsets.UTF_8);
             return CustomOriginTarget.refused(
@@ -981,6 +987,12 @@ public class CloudFrontServingController {
         }
         if (selfHost != null) {
             originHeaders.put("Host", selfHost);
+        }
+        if (websiteHost != null) {
+            originHeaders.put("Host", websiteHost);
+            // Floci's S3 reads the bucket from X-Forwarded-Host before Host, so a viewer's must not get there.
+            originHeaders.keySet().removeIf("X-Forwarded-Host"::equalsIgnoreCase);
+            originHeaders.put("X-Forwarded-Host", websiteHost);
         }
         if (webEndpoint != null) {
             originHeaders.put("Host", webEndpoint);
@@ -1072,10 +1084,17 @@ public class CloudFrontServingController {
      */
     private static boolean isS3RestEndpoint(String host) {
         String bucket = CloudFrontRequestRouter.bucketFromS3Domain(host);
-        // Judge the endpoint after the bucket, not the whole host: a bucket's own name may contain
-        // ".s3-website" (assets.s3-website-images.s3.us-east-2.amazonaws.com is a REST endpoint).
-        return bucket != null && !bucket.isEmpty() && !bucket.equals(host)
-                && !host.substring(bucket.length() + 1).toLowerCase(Locale.ROOT).startsWith("s3-website");
+        return bucket != null && !bucket.isEmpty() && !bucket.equals(host) && !isS3WebsiteEndpoint(host, bucket);
+    }
+
+    /**
+     * Whether {@code host} is the website endpoint of {@code bucket}. Judges the endpoint after the bucket, not
+     * the whole host: a bucket's own name may contain ".s3-website"
+     * (assets.s3-website-images.s3.us-east-2.amazonaws.com is a REST endpoint).
+     */
+    private static boolean isS3WebsiteEndpoint(String host, String bucket) {
+        return host.length() > bucket.length()
+                && host.substring(bucket.length() + 1).toLowerCase(Locale.ROOT).startsWith("s3-website");
     }
 
     /**
@@ -1236,6 +1255,23 @@ public class CloudFrontServingController {
             LOG.debugv("CloudFront execute-api origin id is ambiguous: {0}", apiId);
             return null;
         }
+    }
+
+    /**
+     * The origin's host when it is the website endpoint of a bucket that exists in this Floci, which the S3
+     * virtual host filter then routes, and null otherwise.
+     */
+    private String s3WebsiteHost(Origin origin) {
+        String host;
+        try {
+            host = normalizeOriginHost(origin.getDomainName()).toLowerCase(Locale.ROOT);
+        } catch (IllegalArgumentException ignored) {
+            // An invalid domain cannot name a bucket; the normal origin fetch rejects it.
+            return null;
+        }
+        String bucket = CloudFrontRequestRouter.bucketFromS3Domain(host);
+        return bucket != null && isS3WebsiteEndpoint(host, bucket) && s3Service.findBucketRegion(bucket).isPresent()
+                ? host : null;
     }
 
     private static String rawPath(String forwardUri) {
