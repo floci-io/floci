@@ -52,10 +52,12 @@ class RedshiftFinalSnapshotStorageTest {
 
         Fixture restarted = fixture();
         Snapshot snapshot = restarted.service().describeSnapshots("final-backup").getFirst();
+        assertEquals("ra3.xlplus", snapshot.getNodeType());
         assertEquals(7, snapshot.getManualSnapshotRetentionPeriod());
         assertEquals("backup contents", Files.readString(Path.of(snapshot.getSqlDump())));
         assertTrue(restarted.service().describeClusters(null).isEmpty());
-        restarted.service().restoreFromClusterSnapshot("restored", "final-backup");
+        Cluster restored = restarted.service().restoreFromClusterSnapshot("restored", "final-backup");
+        assertEquals("ra3.xlplus", restored.getNodeType());
         verify(restarted.manager()).restoreSnapshot(ACCOUNT, "restored", "admin", Path.of(snapshot.getSqlDump()));
     }
 
@@ -214,6 +216,7 @@ class RedshiftFinalSnapshotStorageTest {
     private static void seedCluster(Fixture fixture) {
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("final-cluster");
+        cluster.setNodeType("ra3.xlplus");
         cluster.setClusterStatus("available");
         cluster.setMasterUsername("admin");
         cluster.setMasterPassword("secret-pw");

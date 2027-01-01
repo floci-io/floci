@@ -58,11 +58,14 @@ class RedshiftAutomatedSnapshotServiceTest {
     @Test
     void rateSnapshotsAndCheckpointsSurviveRestartWithoutDuplicateDumps() throws Exception {
         Fixture first = fixture();
-        seed(first, ACCOUNT, "warehouse", "us-east-1", "rate(1 hour)");
+        Cluster cluster = seed(first, ACCOUNT, "warehouse", "us-east-1", "rate(1 hour)");
+        cluster.setNodeType("ra3.xlplus");
+        first.clusters().putForAccount(ACCOUNT, "warehouse", cluster);
         first.service().runSnapshotSchedules(ANCHOR.plusSeconds(3600));
         first.service().runSnapshotSchedules(ANCHOR.plusSeconds(3600));
         Snapshot snapshot = first.snapshots().scanForAccount(ACCOUNT, key -> true).getFirst();
         assertEquals("automated", snapshot.getSnapshotType());
+        assertEquals("ra3.xlplus", snapshot.getNodeType());
         assertEquals("backup contents", Files.readString(Path.of(snapshot.getSqlDump())));
         verify(first.manager()).takeSnapshot(eq(ACCOUNT), eq("warehouse"), eq("admin"), any(Path.class));
 
