@@ -230,7 +230,8 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                 ? workgroup.getMasterUsername() : adminUserOf(namespace);
         RedshiftServerlessRuntime.Backend backend = runtime.start(accountId, region, workgroup.getWorkgroupName(),
                 masterUsername, namespace.getAdminUserPassword(), namespace.getDbName(), workgroup.getEndpoint(),
-                adopt, adminSupplier(accountId, region, namespace.getNamespaceName()), workgroup.getWorkgroupArn());
+                adopt, adminSupplier(accountId, region, namespace.getNamespaceName()), rolesOf(namespace),
+                workgroup.getWorkgroupArn());
         workgroup.setMasterUsername(masterUsername);
         workgroup.setRuntimeHost(backend.host());
         workgroup.setRuntimePort(backend.port());
@@ -253,10 +254,18 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
                 ? Optional.empty() : Optional.of(auditPublisher.get());
     }
 
-    /** Re-registers the audit export of the namespace's workgroup after the namespace's settings changed. */
-    private void syncAudit(String accountId, String region, Namespace namespace) {
-        workgroupOf(namespace.getNamespaceName(), region)
-                .ifPresent(workgroup -> registerAudit(accountId, region, workgroup, namespace));
+    /** Gives the namespace's workgroup its IAM roles and audit export after the namespace's settings changed. */
+    private void syncWorkgroup(String accountId, String region, Namespace namespace) {
+        workgroupOf(namespace.getNamespaceName(), region).ifPresent(workgroup -> {
+            runtime.updateIamRoles(accountId, region, workgroup.getWorkgroupName(), rolesOf(namespace));
+            registerAudit(accountId, region, workgroup, namespace);
+        });
+    }
+
+    /** An empty {@code defaultIamRoleArn}, which Terraform sends to clear the default, is no default. */
+    private static RedshiftServerlessRuntime.IamRoles rolesOf(Namespace namespace) {
+        return new RedshiftServerlessRuntime.IamRoles(copyOf(namespace.getIamRoles()),
+                blankToNull(namespace.getDefaultIamRoleArn()));
     }
 
     /**
@@ -506,7 +515,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             }
             storeAttempted = true;
             namespaces.put(key, updated);
-            syncAudit(workgroups.accountId(), region, updated);
+            syncWorkgroup(workgroups.accountId(), region, updated);
             if (wasManaged && !managed) {
                 requireAdminSecrets().delete(current, region);
             }
@@ -514,7 +523,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             if (storeAttempted) {
                 compensate(() -> {
                     namespaces.put(key, current);
-                    syncAudit(workgroups.accountId(), region, current);
+                    syncWorkgroup(workgroups.accountId(), region, current);
                 }, failure, "restore namespace credentials");
             }
             if (backendChanged) {
@@ -564,7 +573,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             }
         }
         namespaces.put(storageKey(region, previous.getNamespaceName()), previous);
-        syncAudit(workgroups.accountId(), region, previous);
+        syncWorkgroup(workgroups.accountId(), region, previous);
     }
 
     public Namespace deleteNamespace(String namespaceName, String region) {
