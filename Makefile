@@ -77,8 +77,8 @@
 # src/main/resources/aws/emr-containers-request-shapes.json, the EMR on EKS request constraints for
 # every operation, is generated from botocore's emr-containers model by
 # tools/aws/regen_emr_containers_shapes.py.
-# src/main/resources/aws/bedrock-request-shapes.json, the Bedrock CreateGuardrail and UpdateGuardrail request
-# constraints, is generated from botocore's Bedrock model by tools/aws/regen_bedrock_shapes.py.
+# src/main/resources/aws/bedrock-request-shapes.json, the Bedrock CreateGuardrail, UpdateGuardrail and batch
+# inference request constraints, is generated from botocore's Bedrock model by tools/aws/regen_bedrock_shapes.py.
 # src/main/resources/aws/bedrock-runtime-request-shapes.json, the Bedrock Runtime ApplyGuardrail and InvokeModel
 # request constraints, is generated from botocore's Bedrock Runtime model by tools/aws/regen_bedrock_runtime_shapes.py.
 # src/main/resources/aws/account-request-shapes.json, the Account Management request constraints of the
@@ -1823,6 +1823,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_rds_conditions.py \
 	tools/aws/sources/ssm-condition-keys.json tools/aws/fetch_ssm_conditions.py \
 	tools/aws/test_fetch_ssm_conditions.py \
+	tools/aws/sources/sso-condition-keys.json tools/aws/fetch_sso_conditions.py \
+	tools/aws/test_fetch_sso_conditions.py \
 	tools/aws/sources/sqs-redrive-permissions.json tools/aws/fetch_sqs_redrive_permissions.py \
 	tools/aws/test_fetch_sqs_redrive_permissions.py \
 	tools/aws/sources/resource-explorer-permissions.json tools/aws/fetch_resource_explorer_permissions.py \

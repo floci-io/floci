@@ -1,7 +1,6 @@
 package com.floci.test;
 
 import org.junit.jupiter.api.*;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeDefinition;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
@@ -288,9 +287,7 @@ class DynamoDbTest {
     @Test
     @Order(12)
     void updateTableReplicaLifecycle() {
-        String replicaRegion = TestFixtures.otherRegionInPartition().map(Region::id).orElse(null);
-        Assumptions.assumeTrue(replicaRegion != null,
-                () -> "no second region in partition " + TestFixtures.partition() + " to put a replica in");
+        String replicaRegion = PeerRegions.require().id();
 
         UpdateTableResponse added = ddb.updateTable(UpdateTableRequest.builder()
                 .tableName(TABLE_NAME)

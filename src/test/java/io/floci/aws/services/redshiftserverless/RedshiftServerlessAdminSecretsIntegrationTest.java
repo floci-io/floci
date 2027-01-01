@@ -122,6 +122,13 @@ class RedshiftServerlessAdminSecretsIntegrationTest {
                 .filter(namespace -> created.namespaceName().equals(namespace.namespaceName()))
                 .findFirst().orElseThrow();
         assertEquals(secretKey, listed.adminPasswordSecretKmsKeyId());
+
+        String replacementKey = createSecretKey();
+        Namespace rekeyed = redshift.updateNamespace(request -> request.namespaceName(created.namespaceName())
+                .adminPasswordSecretKmsKeyId(replacementKey)).namespace();
+        assertEquals(arn, rekeyed.adminPasswordSecretArn());
+        assertEquals(replacementKey, rekeyed.adminPasswordSecretKmsKeyId());
+        assertEquals(replacementKey, secrets.describeSecret(request -> request.secretId(arn)).kmsKeyId());
     }
 
     @Test

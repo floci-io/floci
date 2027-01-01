@@ -1,6 +1,7 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iot.model.IotDomainConfiguration;
@@ -118,18 +119,19 @@ public class IotDomainConfigurationController {
 
     private ObjectNode describeResponse(IotDomainConfiguration configuration) {
         ObjectNode response = nameAndArn(configuration);
-        putIfPresent(response, "domainName", configuration.getDomainName());
+        JsonNodes.putIfPresent(response, "domainName", configuration.getDomainName());
         ArrayNode certificates = response.putArray("serverCertificates");
         for (ServerCertificateSummary certificate : configuration.getServerCertificates()) {
             ObjectNode summary = certificates.addObject();
             summary.put("serverCertificateArn", certificate.serverCertificateArn());
             summary.put("serverCertificateStatus", certificate.serverCertificateStatus());
-            putIfPresent(summary, "serverCertificateStatusDetail", certificate.serverCertificateStatusDetail());
+            JsonNodes.putIfPresent(summary, "serverCertificateStatusDetail",
+                    certificate.serverCertificateStatusDetail());
         }
         AuthorizerConfig authorizerConfig = configuration.getAuthorizerConfig();
         if (authorizerConfig != null) {
             ObjectNode authorizer = response.putObject("authorizerConfig");
-            putIfPresent(authorizer, "defaultAuthorizerName", authorizerConfig.defaultAuthorizerName());
+            JsonNodes.putIfPresent(authorizer, "defaultAuthorizerName", authorizerConfig.defaultAuthorizerName());
             if (authorizerConfig.allowAuthorizerOverride() != null) {
                 authorizer.put("allowAuthorizerOverride", authorizerConfig.allowAuthorizerOverride());
             }
@@ -142,7 +144,8 @@ public class IotDomainConfigurationController {
             response.put("lastStatusChangeDate", EpochSeconds.fromInstant(configuration.getLastStatusChangeDate()));
         }
         if (configuration.getTlsConfig() != null) {
-            putIfPresent(response.putObject("tlsConfig"), "securityPolicy", configuration.getTlsConfig().securityPolicy());
+            JsonNodes.putIfPresent(response.putObject("tlsConfig"), "securityPolicy",
+                    configuration.getTlsConfig().securityPolicy());
         }
         ServerCertificateConfig certificateConfig = configuration.getServerCertificateConfig();
         if (certificateConfig != null) {
@@ -150,21 +153,15 @@ public class IotDomainConfigurationController {
             if (certificateConfig.enableOCSPCheck() != null) {
                 node.put("enableOCSPCheck", certificateConfig.enableOCSPCheck());
             }
-            putIfPresent(node, "ocspLambdaArn", certificateConfig.ocspLambdaArn());
-            putIfPresent(node, "ocspAuthorizedResponderArn", certificateConfig.ocspAuthorizedResponderArn());
+            JsonNodes.putIfPresent(node, "ocspLambdaArn", certificateConfig.ocspLambdaArn());
+            JsonNodes.putIfPresent(node, "ocspAuthorizedResponderArn", certificateConfig.ocspAuthorizedResponderArn());
         }
-        putIfPresent(response, "authenticationType", configuration.getAuthenticationType());
-        putIfPresent(response, "applicationProtocol", configuration.getApplicationProtocol());
+        JsonNodes.putIfPresent(response, "authenticationType", configuration.getAuthenticationType());
+        JsonNodes.putIfPresent(response, "applicationProtocol", configuration.getApplicationProtocol());
         if (configuration.getClientCertificateConfig() != null) {
-            putIfPresent(response.putObject("clientCertificateConfig"), "clientCertificateCallbackArn",
+            JsonNodes.putIfPresent(response.putObject("clientCertificateConfig"), "clientCertificateCallbackArn",
                     configuration.getClientCertificateConfig().clientCertificateCallbackArn());
         }
         return response;
-    }
-
-    private static void putIfPresent(ObjectNode node, String field, String value) {
-        if (value != null) {
-            node.put(field, value);
-        }
     }
 }

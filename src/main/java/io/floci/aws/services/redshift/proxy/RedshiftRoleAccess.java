@@ -49,7 +49,7 @@ public final class RedshiftRoleAccess {
     private static final String SECRET_CHARACTERS =
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     /** COPY/UNLOAD is synchronous end-to-end; this only needs to outlive one statement. */
-    private static final Duration ROLE_SESSION_TTL = Duration.ofMinutes(5);
+    static final Duration ROLE_SESSION_TTL = Duration.ofMinutes(5);
     /** Spectrum streams rows lazily and authorizes each object as it is read, so one query can outlive a COPY. */
     public static final Duration STREAMING_ROLE_SESSION_TTL = Duration.ofMinutes(30);
 
@@ -286,18 +286,20 @@ public final class RedshiftRoleAccess {
     }
 
     /**
-     * Mints an ephemeral session owned by {@code accountId} for an internal DuckDB staging transfer.
+     * Mints an ephemeral session owned by {@code accountId} for an internal DuckDB staging transfer,
+     * lasting {@code sessionTtl}.
      * Using a dedicated session per transfer lets IAM user keys work when auth is enforced and keeps
      * concurrent transfers from overwriting each other's scratch prefix.
      */
-    static RoleSession mintStagingSession(IamService iamService, String accountId, String partition) {
+    public static RoleSession mintStagingSession(IamService iamService, String accountId, String partition,
+                                                 Duration sessionTtl) {
         String accessKeyId = "ASIA" + randomString(UPPER_ALPHANUMERIC, 16);
         String sessionToken = randomString(SECRET_CHARACTERS, 200);
         String secretAccessKey = randomString(SECRET_CHARACTERS, 40);
         String stagingRoleArn = AwsArnUtils.Arn.global(
                 partition, "iam", accountId, "role/floci-internal-redshift-staging").toString();
         iamService.registerSessionForAccount(accountId, accessKeyId, secretAccessKey, sessionToken,
-                stagingRoleArn, Instant.now().plus(ROLE_SESSION_TTL), null);
+                stagingRoleArn, Instant.now().plus(sessionTtl), null);
         return new RoleSession(accessKeyId, secretAccessKey, sessionToken);
     }
 

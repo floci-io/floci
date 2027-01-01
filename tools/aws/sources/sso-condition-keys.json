@@ -1,0 +1,26 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_iam-identity-center.html",
+    "fetcher": "tools/aws/fetch_sso_conditions.py",
+    "retrieved": "2026-12-31",
+    "note": "Each row of the page's table of IAM Identity Center condition keys, copied as it stands, with the member botocore's sso-admin model names as the key, and, where the row names that member in its words and what it is of, those words."
+  },
+  "keys": [
+    {
+      "key": "sso:ApplicationAccount",
+      "member": "ApplicationAccount",
+      "row": "Filters access by the account which creates the application. This condition key is not supported for customer managed SAML applications"
+    },
+    {
+      "key": "sso:PrimaryRegion",
+      "member": "PrimaryRegion",
+      "holder": "IAM Identity Center instance",
+      "row": "Filters access by the primary region of the IAM Identity Center instance"
+    },
+    {
+      "key": "sso:VpceAccessRequired",
+      "member": "VpceAccessRequired",
+      "row": "Filters access by whether the network configuration that results from the operation requires requests to the IAM Identity Center instance to arrive through a VPC endpoint"
+    }
+  ]
+}

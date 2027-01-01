@@ -91,6 +91,13 @@ public final class JsonNodes {
         return node;
     }
 
+    /** Puts {@code value} in {@code node} as {@code member}, or nothing when it is null. */
+    public static void putIfPresent(ObjectNode node, String member, String value) {
+        if (value != null) {
+            node.put(member, value);
+        }
+    }
+
     /** Jackson 2's {@code intValue()}: a number cast to {@code int}, {@code 0} for anything else. */
     public static int intValue(JsonNode node) {
         return node.isNumber() ? node.numberValue().intValue() : 0;

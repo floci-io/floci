@@ -141,13 +141,13 @@ public class SageMakerDomainService {
         if (!domain.subnetIds.isEmpty()) {
             out.set("SubnetIds", mapper.valueToTree(domain.subnetIds));
         }
-        putIfPresent(out, "VpcId", domain.vpcId);
-        putIfPresent(out, "AppNetworkAccessType", domain.appNetworkAccessType);
-        putIfPresent(out, "HomeEfsFileSystemKmsKeyId", domain.homeEfsFileSystemKmsKeyId);
-        putIfPresent(out, "KmsKeyId", domain.kmsKeyId);
-        putIfPresent(out, "AppSecurityGroupManagement", domain.appSecurityGroupManagement);
-        putIfPresent(out, "HomeEfsFileSystemCreation", domain.homeEfsFileSystemCreation);
-        putIfPresent(out, "TagPropagation", domain.tagPropagation);
+        JsonNodes.putIfPresent(out, "VpcId", domain.vpcId);
+        JsonNodes.putIfPresent(out, "AppNetworkAccessType", domain.appNetworkAccessType);
+        JsonNodes.putIfPresent(out, "HomeEfsFileSystemKmsKeyId", domain.homeEfsFileSystemKmsKeyId);
+        JsonNodes.putIfPresent(out, "KmsKeyId", domain.kmsKeyId);
+        JsonNodes.putIfPresent(out, "AppSecurityGroupManagement", domain.appSecurityGroupManagement);
+        JsonNodes.putIfPresent(out, "HomeEfsFileSystemCreation", domain.homeEfsFileSystemCreation);
+        JsonNodes.putIfPresent(out, "TagPropagation", domain.tagPropagation);
         return out;
     }
 
@@ -279,8 +279,8 @@ public class SageMakerDomainService {
         if (!profile.userSettings.isEmpty()) {
             out.set("UserSettings", mapper.valueToTree(profile.userSettings));
         }
-        putIfPresent(out, "SingleSignOnUserIdentifier", profile.singleSignOnUserIdentifier);
-        putIfPresent(out, "SingleSignOnUserValue", profile.singleSignOnUserValue);
+        JsonNodes.putIfPresent(out, "SingleSignOnUserIdentifier", profile.singleSignOnUserIdentifier);
+        JsonNodes.putIfPresent(out, "SingleSignOnUserValue", profile.singleSignOnUserValue);
         return out;
     }
 
@@ -674,11 +674,5 @@ public class SageMakerDomainService {
     private static String defaultValue(JsonNode request, String field, String fallback) {
         String value = SageMakerService.text(request, field);
         return value == null ? fallback : value;
-    }
-
-    private static void putIfPresent(ObjectNode out, String key, String value) {
-        if (value != null) {
-            out.put(key, value);
-        }
     }
 }

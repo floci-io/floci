@@ -3979,14 +3979,21 @@ def test_a_record_key_namespace_with_no_shape_named_after_its_type_reads_the_one
         {"Name": "key", "ARNFormats": ["arn:${Partition}:svc:${Region}:${Account}:key/${KeyId}"],
          "ConditionKeys": ["aws:ResourceTag/${TagKey}", "svc:KeySpec", "svc:MultiRegion", "svc:MultiRegionKeyType"]}]}
     # Each key at its own member of the record, or at the member of the structure the record holds it in.
-    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"key": {
+    read = {"svc": {"key": {
         "svc:KeySpec": {"member": "KeySpec"}, "svc:MultiRegion": {"member": "MultiRegion"},
         "svc:MultiRegionKeyType": {"member": "MultiRegionConfiguration.MultiRegionKeyType"}}}}
-    # Two output records holding them all, or none once the record drops a member, name no record of the type: the
-    # generation is refused rather than the type's keys dropped.
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == read
+    # A second output record holding the same members, of the same shapes, is the same record and reads the keys alike.
+    replicate = {**operations, "ReplicateKey": {"output": {"shape": "ReplicaKeyMetadata"}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {
-        "operations": {**operations, "ReplicateKey": {"output": {"shape": "ReplicaKeyMetadata"}}},
-        "shapes": {**shapes, "ReplicaKeyMetadata": shapes["KeyMetadata"]}}})
+        "operations": replicate, "shapes": {**shapes, "ReplicaKeyMetadata": shapes["KeyMetadata"]}}})
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == read
+    # Two output records holding a member at different places, or none once the record drops a member, name no record
+    # of the type: the generation is refused rather than the type's keys read from either, or dropped.
+    replica = {"type": "structure", "members": {
+        "KeySpec": {"shape": "String"}, "MultiRegion": {"shape": "Boolean"}, "MultiRegionKeyType": {"shape": "String"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {
+        "operations": replicate, "shapes": {**shapes, "ReplicaKeyMetadata": replica}}})
     with pytest.raises(ValueError, match="no one record of svc's key holding KeySpec, MultiRegion"):
         r.resource_keys([document], Path("."), {"svc": ["svc"]})
     dropped = {name: dict(member) for name, member in shapes["KeyMetadata"]["members"].items() if name != "KeySpec"}
@@ -4025,6 +4032,92 @@ def test_a_record_several_answers_hold_is_the_one_with_every_member_its_source_n
     assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {
         "definition": {"svc:Type": limited},
         "document": {"svc:Categories": {"member": "CategoryEnum"}, "svc:Type": limited}}}
+
+
+def test_a_key_its_source_gives_of_another_type_is_read_from_the_record_of_the_resource_of_that_type_its_arn_names(
+        monkeypatch, tmp_path):
+    source = tmp_path / "keys.json"
+    source.write_text(json.dumps({"keys": [
+        {"key": "svc:PrimaryRegion", "member": "PrimaryRegion", "holder": "Identity Center instance"},
+        {"key": "svc:ApplicationAccount", "member": "ApplicationAccount"}]}), encoding="utf-8")
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {"svc": (source, "keys", "member")})
+    shapes = {
+        "Application": {"type": "structure", "members": {"ApplicationAccount": {"shape": "String"}}},
+        "DescribeApplicationResponse": {"type": "structure", "members": {"ApplicationAccount": {"shape": "String"}}},
+        "PermissionSet": {"type": "structure", "members": {"Name": {"shape": "String"}}},
+        # Two records of an instance: the answer describing one holds every member of the listing's entry, and more.
+        "DescribeInstanceResponse": {"type": "structure", "members": {"PrimaryRegion": {"shape": "String"},
+                                                                      "PermissionSetsEnabled": {"shape": "Boolean"}}},
+        "InstanceMetadata": {"type": "structure", "members": {"PrimaryRegion": {"shape": "String"}}},
+        "Boolean": {"type": "boolean"},
+        "ListInstancesResponse": {"type": "structure", "members": {"Instances": {"shape": "Instances"}}},
+        "Instances": {"type": "list", "member": {"shape": "InstanceMetadata"}},
+        "String": {"type": "string"}}
+    operations = {"DescribeInstance": {"output": {"shape": "DescribeInstanceResponse"}},
+                  "ListInstances": {"output": {"shape": "ListInstancesResponse"}},
+                  "DescribeApplication": {"output": {"shape": "DescribeApplicationResponse"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations, "shapes": shapes}})
+    instance = "arn:${Partition}:svc:::instance/${InstanceId}"
+    formats = {"Instance": instance,
+               "Application": "arn:${Partition}:svc::${Account}:application/${InstanceId}/${ApplicationId}",
+               "PermissionSet": "arn:${Partition}:svc:::permissionSet/${InstanceId}/${PermissionSetId}",
+               "TrustedTokenIssuer": "arn:${Partition}:svc::${AccountId}:trustedTokenIssuer/${InstanceId}/${Id}"}
+    listed = {"Instance": ["svc:PrimaryRegion"], "Application": ["svc:ApplicationAccount", "svc:PrimaryRegion"],
+              "PermissionSet": ["svc:PrimaryRegion"], "TrustedTokenIssuer": ["svc:PrimaryRegion"]}
+    document = {"Name": "svc", "ConditionKeys": [], "Resources": [
+        {"Name": kind, "ARNFormats": [arn], "ConditionKeys": listed[kind]} for kind, arn in formats.items()]}
+    held = {"member": "PrimaryRegion", "of": {"type": "Instance", "arn": instance}}
+    # The type the words name reads its own record; every other type the key is listed on, whose ARN names an instance,
+    # the instance's, even one with no record of its own (a trusted token issuer) or whose record lacks the member.
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {
+        "Application": {"svc:ApplicationAccount": {"member": "ApplicationAccount"}, "svc:PrimaryRegion": held},
+        "Instance": {"svc:PrimaryRegion": {"member": "PrimaryRegion"}},
+        "PermissionSet": {"svc:PrimaryRegion": held}, "TrustedTokenIssuer": {"svc:PrimaryRegion": held}}}
+    # A type whose ARN names no instance, words naming no type, instance records each holding a member the other lacks,
+    # and instance records holding the member as two shapes, are refused rather than the key read from another record.
+    lone = {**document, "Resources": [*document["Resources"], {
+        "Name": "Account", "ARNFormats": ["arn:${Partition}:svc:::account/${AccountId}"],
+        "ConditionKeys": ["svc:PrimaryRegion"]}]}
+    with pytest.raises(ValueError, match="a Instance, whose format has a variable svc's Account lacks"):
+        r.resource_keys([lone], Path("."), {"svc": ["svc"]})
+    monkeypatch.setitem(shapes, "InstanceMetadata", {"type": "structure", "members": {
+        "PrimaryRegion": {"shape": "String"}, "Status": {"shape": "String"}}})
+    with pytest.raises(ValueError, match="no one record of svc's Instance holding PrimaryRegion"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+    monkeypatch.setitem(shapes, "InstanceMetadata", {"type": "structure", "members": {
+        "PrimaryRegion": {"shape": "RegionName"}}})
+    monkeypatch.setitem(shapes, "RegionName", {"type": "string"})
+    with pytest.raises(ValueError, match="no one record of svc's Instance holding PrimaryRegion"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+    source.write_text(json.dumps({"keys": [
+        {"key": "svc:PrimaryRegion", "member": "PrimaryRegion", "holder": "directory"}]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="of the directory, which names no type of svc, not one"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+
+
+@pytest.mark.parametrize("holder, valid", [
+    ({"type": "Instance", "arn": "arn:${Partition}:svc:::instance/${InstanceId}"}, True),
+    ({"type": "Instance", "arn": "arn:${Partition}:svc:::instance/${Id}"}, False),
+    ({"type": "Application", "arn": "arn:${Partition}:svc::${Account}:application/${InstanceId}/${ApplicationId}"},
+     False),
+    ({"type": "Account", "arn": "arn:${Partition}:svc:::account/${AccountId}"}, False),
+    ({"type": "Instance"}, False), ("Instance", False)])
+def test_a_resource_keys_holder_is_another_type_whose_variables_its_own_format_has(holder, valid):
+    formats = {"Instance": "arn:${Partition}:svc:::instance/${InstanceId}",
+               "Application": "arn:${Partition}:svc::${Account}:application/${InstanceId}/${ApplicationId}",
+               "Account": "arn:${Partition}:svc:::account/${AccountId}"}
+    assert r._valid_holder({"member": "PrimaryRegion", "of": holder}, "Application", formats) is valid
+    assert not r._valid_holder({"member": "PrimaryRegion", "of": holder, "arn": "Instance"}, "Application", formats)
+
+
+def test_the_vendored_table_reads_an_identity_center_instances_primary_region_on_every_type_in_it():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    instance = "arn:${Partition}:sso:::instance/${InstanceId}"
+    held = {"member": "PrimaryRegion", "of": {"type": "Instance", "arn": instance}}
+    assert table["resourceKeys"]["sso"] == {
+        "Application": {"sso:ApplicationAccount": {"member": "ApplicationAccount"}, "sso:PrimaryRegion": held},
+        "Instance": {"sso:PrimaryRegion": {"member": "PrimaryRegion"}},
+        "PermissionSet": {"sso:PrimaryRegion": held}, "TrustedTokenIssuer": {"sso:PrimaryRegion": held}}
 
 
 def test_a_key_naming_a_tag_the_service_supplies_gives_its_type_the_prefix(monkeypatch, tmp_path):

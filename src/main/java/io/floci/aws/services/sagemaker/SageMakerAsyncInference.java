@@ -2,6 +2,7 @@ package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.S3Service.ObjectRead;
@@ -378,14 +379,14 @@ public class SageMakerAsyncInference implements Resettable {
         event.put("invocationStatus", completed ? "Completed" : "Failed");
         event.put("inferenceId", queued.accepted().inferenceId());
         ObjectNode asked = event.putObject("requestParameters");
-        putIfPresent(asked, "contentType", request.contentType());
+        JsonNodes.putIfPresent(asked, "contentType", request.contentType());
         asked.put("endpointName", queued.endpointName());
-        putIfPresent(asked, "inputLocation", request.inputLocation());
+        JsonNodes.putIfPresent(asked, "inputLocation", request.inputLocation());
         ObjectNode answered = event.putObject("responseParameters");
-        putIfPresent(answered, "contentType", reply == null ? null : reply.contentType());
-        putIfPresent(answered, "outputLocation",
+        JsonNodes.putIfPresent(answered, "contentType", reply == null ? null : reply.contentType());
+        JsonNodes.putIfPresent(answered, "outputLocation",
                 completed ? queued.accepted().outputLocation() : queued.accepted().failureLocation());
-        putIfPresent(event, "failureReason", failureReason);
+        JsonNodes.putIfPresent(event, "failureReason", failureReason);
         String included = completed ? "SUCCESS_NOTIFICATION_TOPIC" : "ERROR_NOTIFICATION_TOPIC";
         if (reply != null && reply.body().length <= MAX_NOTIFIED_RESPONSE_BYTES
                 && topics.path("IncludeInferenceResponseIn").valueStream()
@@ -417,12 +418,6 @@ public class SageMakerAsyncInference implements Resettable {
 
     private static JsonNode notification(JsonNode config) {
         return config.path("OutputConfig").path("NotificationConfig");
-    }
-
-    private static void putIfPresent(ObjectNode node, String name, String value) {
-        if (value != null) {
-            node.put(name, value);
-        }
     }
 
     private static String location(JsonNode output, String member, String extension, String filename) {

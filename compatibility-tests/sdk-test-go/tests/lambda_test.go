@@ -78,7 +78,7 @@ func TestLambdaImageConfigWorkingDirectory(t *testing.T) {
 	ctx := context.Background()
 	svc := testutil.LambdaClient()
 	roleARN := "arn:aws:iam::000000000000:role/test-role"
-	imageURI := "000000000000.dkr.ecr.us-east-1.amazonaws.com/fake-repo:latest"
+	imageURI := "123456789012.dkr.ecr.us-east-1.amazonaws.com/fake-repo:latest"
 
 	t.Run("RoundTripsWorkingDirectoryOnCreate", func(t *testing.T) {
 		fnName := "go-test-imgwd-create"

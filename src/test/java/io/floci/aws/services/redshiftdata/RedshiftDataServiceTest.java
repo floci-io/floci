@@ -26,8 +26,10 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -266,6 +268,62 @@ class RedshiftDataServiceTest {
     }
 
     @Test
+    void listStatementsKeepsOnlyTheRequestedClusterWorkgroupAndDatabase() {
+        String workgroupArn = "arn:aws:redshift-serverless:us-east-1:000000000000:workgroup/0f7a3c52-1111-4222-8333-444455556666";
+        SpectrumSession spectrum = new SpectrumSession("000000000000", "000000000000:wh", "dev", List.of(), false);
+        when(resolver.resolve(any(), any(), any())).thenAnswer(inv -> {
+            JsonNode request = inv.getArgument(0);
+            boolean serverless = request.has("WorkgroupName");
+            String arn = serverless ? workgroupArn
+                    : "arn:aws:redshift:us-east-1:000000000000:cluster:" + request.get("ClusterIdentifier").asString();
+            return new RedshiftDataResourceResolver.DatabaseTarget(arn, "127.0.0.1", 5439,
+                    request.get("Database").asString(), "admin", "x", spectrum, null, null, serverless ? "wg-1" : null);
+        });
+        String onWh = service.executeStatement(req("select 1"), REGION).path("Id").asString();
+        String onOther = service.executeStatement(req("select 1").put("ClusterIdentifier", "other"), REGION).path("Id").asString();
+        String onSales = service.executeStatement(req("select 1").put("Database", "sales"), REGION).path("Id").asString();
+        String byName = service.executeStatement(workgroupReq("wg-1"), REGION).path("Id").asString();
+        String byArn = service.executeStatement(workgroupReq(workgroupArn), REGION).path("Id").asString();
+
+        assertEquals(Set.of(onWh, onSales), listed(om.createObjectNode().put("ClusterIdentifier", "wh")));
+        assertEquals(Set.of(onOther), listed(om.createObjectNode().put("ClusterIdentifier", "other")));
+        assertEquals(Set.of(), listed(om.createObjectNode().put("ClusterIdentifier", "non-existent-cluster")));
+        assertEquals(Set.of(onSales), listed(om.createObjectNode().put("Database", "sales")));
+        assertEquals(Set.of(onWh), listed(om.createObjectNode().put("ClusterIdentifier", "wh").put("Database", "dev")));
+        assertEquals(Set.of(byName, byArn), listed(om.createObjectNode().put("WorkgroupName", "wg-1")));
+        assertEquals(Set.of(byName, byArn), listed(om.createObjectNode().put("WorkgroupName", workgroupArn)));
+        assertEquals(Set.of(), listed(om.createObjectNode().put("WorkgroupName", "wg-2")));
+        assertEquals(Set.of(onWh, onOther, onSales, byName, byArn), listed(om.createObjectNode()));
+    }
+
+    @Test
+    void listStatementsRefusesAClusterTogetherWithAWorkgroup() {
+        AwsException e = assertThrows(AwsException.class, () -> service.listStatements(
+                om.createObjectNode().put("ClusterIdentifier", "wh").put("WorkgroupName", "wg-1")));
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals("ClusterIdentifier and WorkgroupName cannot both be specified.", e.getMessage());
+    }
+
+    @Test
+    void listStatementsDoesNotTakeAClusterArnAsAWorkgroup() {
+        service.executeStatement(req("select 1"), REGION);
+
+        assertEquals(Set.of(), listed(om.createObjectNode()
+                .put("WorkgroupName", "arn:aws:redshift:us-east-1:000000000000:cluster:wh")));
+    }
+
+    private ObjectNode workgroupReq(String workgroup) {
+        return om.createObjectNode().put("WaitTimeSeconds", 5).put("Sql", "select 1")
+                .put("WorkgroupName", workgroup).put("Database", "dev");
+    }
+
+    private Set<String> listed(ObjectNode request) {
+        Set<String> ids = new HashSet<>();
+        service.listStatements(request).path("Statements").forEach(s -> ids.add(s.path("Id").asString()));
+        return ids;
+    }
+
+    @Test
     void aWorkgroupBatchPassesItsWorkgroupToEverySubStatement() {
         ObjectNode request = RedshiftDataRequests.batch(om.createObjectNode().put("WaitTimeSeconds", 5),
                 "select 1", "select 2");
@@ -432,10 +490,14 @@ class RedshiftDataServiceTest {
             "[{\"name\":\"id\",\"value\":\"\"}]", "[{\"name\":\"bad-name\",\"value\":\"42\"}]",
             "[{\"name\":\"id\",\"value\":\"1\"},{\"name\":\"id\",\"value\":\"2\"}]"
     })
-    void invalidBatchParameterObjectsAreRejectedBeforeExecution(String json) throws Exception {
-        ObjectNode request = batchReq("SELECT 1", "SELECT :id");
-        request.set("Parameters", om.readTree(json));
-        AwsException error = assertThrows(AwsException.class, () -> service.batchExecuteStatement(request, REGION));
+    void invalidParameterObjectsAreRejectedBeforeExecution(String json) throws Exception {
+        ObjectNode batch = batchReq("SELECT 1", "SELECT :id");
+        batch.set("Parameters", om.readTree(json));
+        ObjectNode single = req("SELECT :id");
+        single.set("Parameters", om.readTree(json));
+        AwsException error = assertThrows(AwsException.class, () -> service.batchExecuteStatement(batch, REGION));
+        assertEquals("ValidationException", error.getErrorCode());
+        error = assertThrows(AwsException.class, () -> service.executeStatement(single, REGION));
         assertEquals("ValidationException", error.getErrorCode());
         verifyNoInteractions(factory);
     }
@@ -446,6 +508,25 @@ class RedshiftDataServiceTest {
                 () -> service.batchExecuteStatement(batchReq("SELECT 1", "SELECT :missing"), REGION));
         assertEquals("ValidationException", error.getErrorCode());
         verifyNoInteractions(factory);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SELECT :id, :missing", "SELECT 1"})
+    void executeStatementRefusesMismatchedParametersWithoutStoringAStatement(String sql) {
+        ObjectNode request = req(sql);
+        request.putArray("Parameters").addObject().put("name", "id").put("value", "42");
+        AwsException error = assertThrows(AwsException.class, () -> service.executeStatement(request, REGION));
+        assertEquals("ValidationException", error.getErrorCode());
+        verifyNoInteractions(factory);
+        assertTrue(service.listStatements(om.createObjectNode()).path("Statements").isEmpty());
+    }
+
+    @Test
+    void executeStatementRefusesANamedPlaceholderWithoutParameters() {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.executeStatement(req("SELECT :missing AS x"), REGION));
+        assertEquals("Parameters list doesn't contain all parameters. Missing parameters: [missing]",
+                error.getMessage());
     }
 
     @Test

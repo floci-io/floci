@@ -8,6 +8,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 import java.util.Map;
@@ -1374,6 +1376,21 @@ class SqsJsonProtocolTest {
             .body("{\"QueueName\":\"json-missing-dlq-source\"}")
         .when().post("/")
         .then().statusCode(400);
+    }
+
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '`', value = {
+            "{}, com.amazonaws.sqs#InvalidAttributeValue",
+            "{\"redrivePermission\":\"byQueue\"}, com.amazon.coral.service#InvalidParameterValueException"})
+    void redriveAllowPolicyRefusalNamesItsErrorType(String policy, String type) {
+        given()
+            .contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AmazonSQS.CreateQueue")
+            .body("{\"QueueName\":\"json-refused-allow-policy\",\"Attributes\":{\"RedriveAllowPolicy\":\""
+                    + policy.replace("\"", "\\\"") + "\"}}")
+        .when().post("/")
+        .then().statusCode(400)
+            .body("__type", equalTo(type));
     }
 
     @Test
