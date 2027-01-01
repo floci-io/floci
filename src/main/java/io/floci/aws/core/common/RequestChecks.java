@@ -164,7 +164,7 @@ public final class RequestChecks {
 
     /**
      * The checks of an operation AWS authorizes by actions its request's parts each take, as the filter makes them:
-     * each part's action on what it names ({@link RequestResources#targetsOfBody}), KMS's ReEncrypt as
+     * each part's action on what it names ({@link RequestResources#targetsOf}), KMS's ReEncrypt as
      * {@code kms:ReEncryptFrom} on its source key and {@code kms:ReEncryptTo} on its destination key, each of a
      * DynamoDB transaction's items as the action of its kind on its table, and each PartiQL statement as the action of
      * its verb on what it names, that part carried for its own keys. A request naming nothing of any is checked as the

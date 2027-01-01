@@ -1015,17 +1015,8 @@ public final class RequestResources {
     }
 
     /**
-     * The checks a JSON request body is made of, as {@link #targets} reads the same request, for a call that is not an
-     * HTTP request of its own, as a state machine's task to its integrated service.
-     */
-    public static List<Target> targetsOfBody(String operation, JsonNode body, String partition, String region,
-                                             String accountId, StoredResourceArns stored) {
-        return targetsOf(operation, SentRequest.json(body), partition, region, accountId, stored);
-    }
-
-    /**
-     * As {@link #targetsOfBody}, for a JSON request or a Query request's form ({@link SentRequest}), the form read as
-     * {@link #targets} reads the same request's.
+     * The checks a JSON request or a Query request's form ({@link SentRequest}) is made of, as {@link #targets} reads
+     * the same request, for a call that is not an HTTP request of its own, as a service's call for its caller.
      */
     public static List<Target> targetsOf(String operation, SentRequest request, String partition, String region,
                                          String accountId, StoredResourceArns stored) {

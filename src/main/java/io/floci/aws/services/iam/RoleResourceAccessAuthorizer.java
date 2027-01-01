@@ -116,7 +116,7 @@ public class RoleResourceAccessAuthorizer {
      * Why {@code roleArn} may not make {@code request} for {@code operation} needing {@code checks}: the first check
      * it is refused ({@link #checksRefusal}), then the requests the operation has its service make to another as the
      * role, on what the records of the checks' resources hold ({@link #heldRefusal}), then the service-linked roles it
-     * has its service create as the role ({@link #createdRoleRefusal}), as a direct request is decided in that order:
+     * has its service create as the role ({@link #createdRolesRefusal}), as a direct request is decided in that order:
      * the filter decides its checks and held requests, and DynamoDB the roles it creates before the operation runs.
      */
     private Optional<String> roleRefusal(String roleArn, String operation, SentRequest request, String region,
@@ -176,22 +176,6 @@ public class RoleResourceAccessAuthorizer {
             }
         }
         return Optional.empty();
-    }
-
-    /**
-     * Why {@code roleArn} may not have the service of {@code operation} create each service-linked role
-     * {@code request} has it create where the account has none yet ({@link CreatedServiceLinkedRoles#due}), decided
-     * as {@link #refusal} decides it in {@code region}: the request the service makes to IAM as the role
-     * ({@code iam:CreateServiceLinkedRole}), with the keys {@link #createdRoleCheck} gives it. Empty when it may, or
-     * for no operation or request.
-     */
-    public Optional<String> createdRoleRefusal(String roleArn, String operation, JsonNode request, String region) {
-        if (operation == null || request == null) {
-            return Optional.empty();
-        }
-        return createdRolesRefusal(operation, SentRequest.json(request), region,
-                AwsArnUtils.parse(roleArn).accountId(),
-                (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context, request));
     }
 
     /**

@@ -19,28 +19,6 @@ import java.util.Optional;
 @ApplicationScoped
 public class DynamoDbStoredResourceArns implements StoredResourceArns {
 
-    /**
-     * What IAM reads of a request checked apart from the tables the backend holds, as a state machine's task: the verb,
-     * table and index of each PartiQL statement it carries, as execution parses them. DynamoDB mints no id into an ARN
-     * a request names by its name, so it finds nothing this class would.
-     */
-    public static final StoredResourceArns STATEMENTS = new StoredResourceArns() {
-        @Override
-        public String namespace() {
-            return "dynamodb";
-        }
-
-        @Override
-        public Optional<String> find(String type, List<String> names, String region) {
-            return Optional.empty();
-        }
-
-        @Override
-        public Optional<Statement> statement(String statement) {
-            return parsed(statement);
-        }
-    };
-
     private final DynamoDbTableAccess tables;
     private final DynamoDbStreamService streams;
     private final NativeDynamoDbJsonHandler descriptions;
@@ -99,10 +77,6 @@ public class DynamoDbStoredResourceArns implements StoredResourceArns {
     /** A PartiQL statement's verb and the table and index it names, as execution parses it. */
     @Override
     public Optional<Statement> statement(String statement) {
-        return parsed(statement);
-    }
-
-    private static Optional<Statement> parsed(String statement) {
         return DynamoDbPartiQLParser.target(statement)
                 .map(target -> new Statement(target.verb(), target.index() == null
                         ? Map.of("table", target.table()) : Map.of("table", target.table(), "index", target.index())));

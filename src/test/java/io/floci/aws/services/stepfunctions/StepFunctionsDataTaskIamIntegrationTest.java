@@ -390,6 +390,24 @@ class StepFunctionsDataTaskIamIntegrationTest {
                 + "/[0-9a-f]{32} is not authorized to perform: s3:.*"), ended.toString());
     }
 
+    /** DynamoDB creates a service-linked role for Contributor Insights, which the task's role has to be allowed. */
+    @Test
+    void aTaskNeedsTheServiceLinkedRoleItsRequestHasDynamoDbCreate() throws Exception {
+        String table = table();
+        Map<String, Object> task = sdkTask("updateContributorInsights",
+                Map.of("TableName", table, "ContributorInsightsAction", "ENABLE"));
+        String update = "dynamodb:UpdateContributorInsights";
+
+        Response refused = terminal(start(machine(task, role(STATES_TRUST, allow(tableArn(table), update))), "{}"));
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST,
+                allow("*", update, "iam:CreateServiceLinkedRole"))), "{}"));
+
+        assertFailed(refused, "DynamoDb.DynamoDbException");
+        assertTrue(refused.jsonPath().getString("cause").contains("iam:CreateServiceLinkedRole on resource: "),
+                refused.asString());
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+    }
+
     /** The export runs on after the task's request has ended, and keeps the role's permissions. */
     @Test
     void anExportATaskStartsCompletesWithTheRolesPermissions() throws Exception {
