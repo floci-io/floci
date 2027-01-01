@@ -598,7 +598,7 @@ These operations store what they are given and return it, so code that manages t
   `Sec-WebSocket-*` fields follow the behavior's forwarding settings as any other header does, so the
   behavior must forward all viewer headers (the `AllViewer` origin request policy, or legacy cache
   settings) or at least `Sec-WebSocket-Key` and `Sec-WebSocket-Version`. A WebSocket handshake to an
-  S3 origin is served as an ordinary GET.
+  S3 origin, or to the website endpoint of a bucket in this Floci, is served as an ordinary GET.
 - Range GETs: an S3 origin serves the one byte range a viewer's `Range` asks for as 206 with its
   `Content-Range`, and answers 416 when the range starts past the end of the object. Any other
   `Range` gets the whole object: one CloudFront does not accept (ranges out of order or overlapping,
@@ -642,6 +642,15 @@ These operations store what they are given and return it, so code that manages t
   Floci is fetched like any other custom origin. A request that the host routing would not send to the API
   (a WebSocket API, a disabled endpoint, a missing stage, or a region other than the API's) is answered 404
   `{"message":"Not Found"}` and never reaches Floci's other endpoints.
+- A custom origin whose domain is the website endpoint (`{bucket}.s3-website-{region}.amazonaws.com` or
+  `{bucket}.s3-website.{region}.amazonaws.com`) of a bucket that exists in this Floci is served by Floci itself,
+  with the bucket's index document, error document and redirects. Neither DNS nor the private address check
+  applies. Only the page is asked for: a method other than `GET` and `HEAD` is a 405, and the query string,
+  `Authorization` and `Content-Type` are not passed on. A bucket without a website configuration is a 404, and so
+  is a path that belongs to Floci itself (`/_floci/`, `/_localstack/`, `/v20180820/`). A forwarded viewer `Host`
+  is a 502, and so is a request over HTTPS (`https-only`, or `match-viewer` for an HTTPS viewer), which a website
+  endpoint does not support. The website endpoint of a bucket that does not exist in this Floci is fetched like
+  any other custom origin.
 - A custom origin whose domain is a [Lambda Web Function](lambda-web-functions.md) endpoint of this Floci is
   served by Floci itself, at the address the viewer reached. The origin names the endpoint's
   `domainName` with or without its port, and its protocol and ports do not matter, so neither DNS nor

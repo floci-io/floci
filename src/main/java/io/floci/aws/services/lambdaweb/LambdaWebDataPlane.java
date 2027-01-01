@@ -3,6 +3,7 @@ package io.floci.aws.services.lambdaweb;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.aws.core.common.UriPaths;
 import io.floci.aws.services.lambdaweb.LambdaWebEnvironmentManager.Environment;
 import io.floci.aws.services.lambdaweb.LambdaWebEnvironmentManager.StartFailure;
 import io.floci.aws.services.lambdaweb.LambdaWebEnvironmentManager.Throttled;
@@ -526,40 +527,7 @@ public class LambdaWebDataPlane {
             return request.uri();
         }
         String query = request.query();
-        return withoutDotSegments(path) + (query == null ? "" : "?" + query);
-    }
-
-    /** RFC 3986 section 5.2.4. */
-    static String withoutDotSegments(String path) {
-        String in = path;
-        StringBuilder out = new StringBuilder();
-        while (!in.isEmpty()) {
-            if (in.startsWith("../")) {
-                in = in.substring(3);
-            } else if (in.startsWith("./") || in.startsWith("/./")) {
-                in = in.substring(2);
-            } else if (in.equals("/.")) {
-                in = "/";
-            } else if (in.startsWith("/../")) {
-                in = in.substring(3);
-                removeLastSegment(out);
-            } else if (in.equals("/..")) {
-                in = "/";
-                removeLastSegment(out);
-            } else if (in.equals(".") || in.equals("..")) {
-                in = "";
-            } else {
-                int next = in.indexOf('/', in.startsWith("/") ? 1 : 0);
-                int end = next < 0 ? in.length() : next;
-                out.append(in, 0, end);
-                in = in.substring(end);
-            }
-        }
-        return out.toString();
-    }
-
-    private static void removeLastSegment(StringBuilder out) {
-        out.setLength(Math.max(out.lastIndexOf("/"), 0));
+        return UriPaths.withoutDotSegments(path) + (query == null ? "" : "?" + query);
     }
 
     static boolean hasBody(HttpMethod method, int status) {
