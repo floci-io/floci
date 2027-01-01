@@ -6,6 +6,7 @@ import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2ServiceFixture;
 import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2CfnProvisioner;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.InMemoryStorageFactory;
@@ -140,6 +141,62 @@ class CloudFormationHttpApiStageServiceTest {
 
         assertApiAndStageAreGone(stackApi, "prod");
         assertEquals(List.of("kept"), stageNames());
+    }
+
+    @Test
+    void aStackCreateLeavesAStageMadeOutsideTheStackAlone() throws Exception {
+        createOutsideStage();
+
+        run("CREATE", stage("Prod", "prod", "") + stage("Beta", "beta", "    DependsOn: Prod\n"), "ROLLBACK_COMPLETE");
+
+        assertRefused("Beta");
+        assertOutsideStageUntouched();
+        assertEquals(List.of("beta"), stageNames());
+
+        deleteStack();
+
+        assertOutsideStageUntouched();
+    }
+
+    @Test
+    void anUpdateThatAddsOrRenamesToAStageMadeOutsideTheStackLeavesItAlone() throws Exception {
+        createOutsideStage();
+        run("CREATE", stage("Prod", "prod", ""), "CREATE_COMPLETE");
+
+        run("UPDATE", stage("Prod", "prod", "") + stage("Beta", "beta", ""), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertOutsideStageUntouched();
+
+        run("UPDATE", stage("Prod", "beta", ""), "UPDATE_ROLLBACK_COMPLETE");
+
+        assertRefused("Prod");
+        assertOutsideStageUntouched();
+        assertEquals(List.of("beta", "prod"), stageNames());
+
+        deleteStack();
+
+        assertOutsideStageUntouched();
+        assertEquals(List.of("beta"), stageNames());
+    }
+
+    /** The stage {@code beta}, made through the API and not by a stack. */
+    private void createOutsideStage() {
+        apiGateway.createStage(REGION, apiId, Map.of("stageName", "beta", "description", "outside",
+                "stageVariables", Map.of("color", "blue")));
+    }
+
+    private void assertOutsideStageUntouched() {
+        Stage kept = apiGateway.getStage(REGION, apiId, "beta");
+        assertEquals("outside", kept.getDescription());
+        assertEquals(Map.of("color", "blue"), kept.getStageVariables());
+        verify(apiGateway, never()).deleteStage(REGION, apiId, "beta");
+    }
+
+    private void assertRefused(String logicalId) {
+        assertEquals(List.of("Stage already exists"), cfn.describeStackEvents(STACK, REGION).stream()
+                .filter(event -> logicalId.equals(event.getLogicalResourceId()))
+                .filter(event -> event.getResourceStatus().endsWith("_FAILED"))
+                .map(StackEvent::getResourceStatusReason).toList());
     }
 
     private void assertApiAndStageAreGone(String api, String stageName) {
