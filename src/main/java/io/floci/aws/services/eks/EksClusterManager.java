@@ -72,6 +72,7 @@ import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
 import io.floci.aws.services.eks.model.ClusterOidcKey;
+import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
 import io.floci.aws.services.eks.model.LogSetup;
 import io.floci.aws.services.eks.model.Nodegroup;
@@ -342,6 +343,12 @@ public class EksClusterManager
     /** When each cluster's node was last started again after it exited, for {@link #MAX_NODE_RESTARTS}. */
     private final Map<String, Deque<Instant>> nodeRestarts = new ConcurrentHashMap<>();
     /**
+     * The data volumes Docker made for clusters this process started, by name, until the cluster is ready. A volume
+     * that was there before, kept when a cluster of the name was deleted or by an earlier run, is not among them, nor
+     * is one Docker could not be asked about: neither is ever removed because its node exits.
+     */
+    private final Set<String> newDataVolumes = ConcurrentHashMap.newKeySet();
+    /**
      * Clusters whose node was started again after it exited by itself, each with its restart's number, which the
      * readiness poller sets up and finalizes as it does a replaced node: a started container has lost the setup
      * executed in it. A restart during the poller's finalize has a new number, so finalizing the earlier one keeps it.
@@ -357,9 +364,9 @@ public class EksClusterManager
     /**
      * Takes a node container's exit that Floci didn't cause. {@link EksService} handles it under the cluster's
      * capacity lock, which DeleteCluster and a node replacement hold, so a cluster being deleted isn't brought back;
-     * without it the node is started again at once.
+     * without it the node is started again at once, the cluster the exit captured standing for its record.
      */
-    private volatile Consumer<NodeExit> nodeExitHandler = this::restartExitedNode;
+    private volatile Consumer<NodeExit> nodeExitHandler = exit -> restartExitedNode(exit, exit.cluster());
     private final Map<String, Map<String, Instance>> joinedClusterInstances = new ConcurrentHashMap<>();
     private final Map<String, Closeable> clusterLogHandles = new ConcurrentHashMap<>();
     private final List<Consumer<Instance>> nodeRegistrationListeners = new CopyOnWriteArrayList<>();
@@ -1215,12 +1222,19 @@ public class EksClusterManager
      * endpoint names the container's own API server port, whatever host port the container gets. A node this process
      * recreates, as one that exited by itself and couldn't be adopted again, holds that port already: it keeps it
      * ({@link PortAllocator#keepIfFree}) rather than finding it taken by its own cluster, the reservation never let go
-     * of, so a cluster created meanwhile can't take it.
+     * of, so a cluster created meanwhile can't take it. With a network-mode endpoint it keeps the port it holds too.
      */
     private int allocateApiServerPort(Cluster cluster) {
         int basePort = config.services().eks().apiServerBasePort();
         int maxPort = config.services().eks().apiServerMaxPort();
-        int previousPort = networkEndpointMode() ? -1 : endpointPort(cluster.getEndpoint());
+        boolean networkEndpoint = networkEndpointMode();
+        if (networkEndpoint && cluster.getHostPort() > 0) {
+            OptionalInt held = portAllocator.keepIfFree(cluster.getHostPort());
+            if (held.isPresent()) {
+                return held.getAsInt();
+            }
+        }
+        int previousPort = networkEndpoint ? -1 : endpointPort(cluster.getEndpoint());
         if (previousPort >= basePort && previousPort <= maxPort) {
             // The host port is never persisted: one the cluster holds was reserved for it by this process.
             OptionalInt kept = cluster.getHostPort() == previousPort
@@ -1499,7 +1513,12 @@ public class EksClusterManager
 
             // create -> attach VPC network -> inject webhook kubeconfig -> start, so the interface
             // and files exist before the k3s API server / network policy controller boots.
+            boolean newDataVolume = lifecycleManager.tryListVolumeNames()
+                    .filter(names -> !names.contains(volumeName)).isPresent();
             containerId = lifecycleManager.create(spec);
+            if (newDataVolume) {
+                newDataVolumes.add(volumeName);
+            }
         } catch (RuntimeException e) {
             if (!hadLeaseBeforeLaunch) {
                 releaseClusterVpcLease(cluster, resourceName);
@@ -2071,6 +2090,8 @@ public class EksClusterManager
             return;
         }
 
+        // From here on the volume holds the cluster's workloads.
+        newDataVolumes.remove(clusterResourceName(cluster));
         try {
             String kubeconfigYaml = execInContainer(containerId,
                     new String[]{"cat", "/etc/rancher/k3s/k3s.yaml"});
@@ -2135,6 +2156,7 @@ public class EksClusterManager
         // A cluster made again under the name starts with no restarts of its own.
         restartedNodes.remove(resourceName);
         nodeRestarts.remove(resourceName);
+        newDataVolumes.remove(resourceName);
         if (cluster.getContainerId() == null) {
             releaseClusterVpcLease(cluster, resourceName);
             unregisterMetadataEndpoint(cluster);
@@ -4830,21 +4852,62 @@ public class EksClusterManager
         this.nodeExitHandler = nodeExitHandler;
     }
 
+    /** What became of a node container's exit that Floci didn't cause. */
+    public enum NodeExitOutcome {
+        /**
+         * Nothing was done: Floci stopped it meanwhile, the cluster or container isn't this one's any more, or Docker
+         * can't say whether it runs.
+         */
+        IGNORED,
+        /** Started again, or found running again, on the data it had. */
+        RESTARTED,
+        /** It exited before its addons were deployed, and was made again on fresh data. */
+        RECREATED,
+        /** Left stopped: its restarts are spent, or it couldn't be started. */
+        LEFT_STOPPED
+    }
+
+    /**
+     * Whether {@code cluster} has never been ready: still {@code CREATING} and never finalized, which sets the
+     * certificate authority only once {@link #isReady} saw its API server answer with its addons deployed. A cluster
+     * restored after a restart is {@code CREATING} too, but keeps the certificate authority it was finalized with.
+     */
+    static boolean neverReady(Cluster cluster) {
+        CertificateAuthority authority = cluster.getCertificateAuthority();
+        return cluster.getStatus() == ClusterStatus.CREATING
+                && (authority == null || authority.getData() == null || authority.getData().isBlank());
+    }
+
     /**
      * Starts the exited node again, unless Floci stopped it meanwhile (a delete or replacement waited for by the
-     * handler), or its cluster or container isn't this one's any more.
+     * handler), or its cluster or container isn't this one's any more. A node that exited before its addons were
+     * deployed is made again on fresh data instead: {@link #addonsDeployed} waits forever on a k3s data directory
+     * stopped that early, so starting it again on the same volume would never make the cluster ready. That is done only
+     * where the volume was made for this cluster (see {@link #newDataVolumes}): one that was there before is kept, and
+     * the node starts again on it.
+     *
+     * @param current the cluster's record as it is now, read again under its capacity lock. Only it decides: the
+     *     exit is this cluster's only when the record names the exited container as its node, and the node is made
+     *     again on fresh data only when the record has never been ready. A late exit of a cluster deleted and created
+     *     again under its name is the old one's, and touches nothing of the new one.
      */
-    public void restartExitedNode(NodeExit exit) {
+    public NodeExitOutcome restartExitedNode(NodeExit exit, Cluster current) {
         Cluster cluster = exit.cluster();
         String containerId = exit.containerId();
         int exitCode = exit.exitCode();
         String resourceName = clusterResourceName(cluster);
         if (flociStoppedNodeContainers.remove(containerId)) {
-            return;
+            return NodeExitOutcome.IGNORED;
+        }
+        if (current == null || !containerId.equals(current.getContainerId())) {
+            LOG.infov("The k3s node container {0} of EKS cluster {1} exited (code {2}), but the cluster''s record "
+                    + "names node container {3}; nothing is removed or started", containerId, cluster.getName(),
+                    String.valueOf(exitCode), current == null ? "none" : current.getContainerId());
+            return NodeExitOutcome.IGNORED;
         }
         // A cluster deleted or replaced meanwhile isn't this node's any more: Floci stopped it.
         if (!containerId.equals(cluster.getContainerId()) || activeClusters.get(resourceName) != cluster) {
-            return;
+            return NodeExitOutcome.IGNORED;
         }
         // Exited, it holds none of the routes programmed in it; started again, it is numbered again.
         forgetContainerStart(containerId);
@@ -4852,7 +4915,7 @@ public class EksClusterManager
         if (liveness == ContainerLiveness.UNKNOWN) {
             LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}), and Docker can''t say whether "
                     + "it runs again; it isn''t started", containerId, cluster.getName(), String.valueOf(exitCode));
-            return;
+            return NodeExitOutcome.IGNORED;
         }
         if (liveness == ContainerLiveness.RUNNING) {
             LOG.infov("The k3s node container {0} of EKS cluster {1} was started again outside Floci; its volumes'' "
@@ -4862,13 +4925,16 @@ public class EksClusterManager
             restartedNodes.put(resourceName, nodeRestartNumbers.incrementAndGet());
             restoreNodeVolumeDevices(cluster);
             watchNodeContainer(cluster, containerId);
-            return;
+            return NodeExitOutcome.RESTARTED;
         }
         if (!nodeRestartAllowed(resourceName)) {
             LOG.errorv("The k3s node container {0} of EKS cluster {1} exited (code {2}) {3} times within {4}; it is "
                     + "left stopped", containerId, cluster.getName(), String.valueOf(exitCode),
                     String.valueOf(MAX_NODE_RESTARTS + 1), NODE_RESTART_WINDOW);
-            return;
+            return NodeExitOutcome.LEFT_STOPPED;
+        }
+        if (neverReady(current) && newDataVolumes.contains(clusterResourceName(current))) {
+            return recreateOnFreshData(current, containerId, exitCode, nodeRestartCount(resourceName));
         }
         LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}); starting it again",
                 containerId, cluster.getName(), String.valueOf(exitCode));
@@ -4876,9 +4942,36 @@ public class EksClusterManager
             restoreCluster(cluster);
             restartedNodes.put(resourceName, nodeRestartNumbers.incrementAndGet());
             restoreNodeVolumeDevices(cluster);
+            return NodeExitOutcome.RESTARTED;
         } catch (RuntimeException e) {
             LOG.errorv("Could not start the k3s node of EKS cluster {0} again: {1}", cluster.getName(),
                     e.getMessage());
+            return NodeExitOutcome.LEFT_STOPPED;
+        }
+    }
+
+    /**
+     * Makes a never-ready cluster's node again from scratch: the exited container and the data volume made for it go,
+     * and the node starts as {@code CreateCluster} starts one, keeping the cluster's record, host port and VPC lease.
+     * The readiness poller then finalizes it as it does any first start.
+     */
+    private NodeExitOutcome recreateOnFreshData(Cluster cluster, String containerId, int exitCode, int attempt) {
+        LOG.warnv("The k3s node container {0} of EKS cluster {1} exited (code {2}) before its addons were deployed, "
+                + "which its data volume never recovers from; it is made again on fresh data (attempt {3} of {4})",
+                containerId, cluster.getName(), String.valueOf(exitCode), String.valueOf(attempt),
+                String.valueOf(MAX_NODE_RESTARTS));
+        try {
+            abandonGuestSetup(containerId, "its node is made again on fresh data");
+            lifecycleManager.removeIfExistsStrict(containerId);
+            String volumeName = clusterResourceName(cluster);
+            lifecycleManager.removeVolumeStrict(volumeName);
+            newDataVolumes.remove(volumeName);
+            startCluster(cluster);
+            return NodeExitOutcome.RECREATED;
+        } catch (RuntimeException e) {
+            LOG.errorv("Could not make the k3s node of EKS cluster {0} again on fresh data: {1}", cluster.getName(),
+                    e.getMessage());
+            return NodeExitOutcome.LEFT_STOPPED;
         }
     }
 
@@ -4898,6 +4991,17 @@ public class EksClusterManager
     /** The readiness poller set up and finalized the cluster's restart {@code restart}; a later one stays. */
     public void restartedNodeFinalized(Cluster cluster, long restart) {
         restartedNodes.remove(clusterResourceName(cluster), restart);
+    }
+
+    /** How many of the cluster's node restarts the current window counts, this one included. */
+    private int nodeRestartCount(String resourceName) {
+        Deque<Instant> restarts = nodeRestarts.get(resourceName);
+        if (restarts == null) {
+            return 0;
+        }
+        synchronized (restarts) {
+            return restarts.size();
+        }
     }
 
     private boolean nodeRestartAllowed(String resourceName) {

@@ -1129,6 +1129,12 @@ addresses, the VPC routes and the audit log follower, and the node is finalized 
 its Auto Mode label). A container started again outside Floci meanwhile (`docker start`) gets the same. A node that
 exits more than 3 times within 10 minutes is left stopped, with an error in Floci's log.
 
+A node that exits before its cluster was ever `ACTIVE` is made again on an empty data volume, as k3s does not recover
+on the data of a first start that was cut short. That is done only with a data volume made for the cluster since Floci
+was started. Any other one, such as a volume kept when a cluster of the same name was deleted, is never removed for
+that: the node starts again on it. When the node of a cluster that was never `ACTIVE` is left stopped, the cluster
+becomes `FAILED` and the node groups that waited for it `CREATE_FAILED`.
+
 #### Clusters survive a restart
 
 With a [storage mode](../configuration/storage.md) other than the default `memory`, clusters recorded in

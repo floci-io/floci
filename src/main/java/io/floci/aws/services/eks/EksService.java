@@ -224,14 +224,59 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         }
         String key = clusterKey(cluster);
         synchronized (capacityLock(accountId, key)) {
+            // The record read again under the lock decides, not the one the exit captured: the cluster may have been
+            // deleted and created again under its name meanwhile.
+            Cluster current;
             synchronized (clustersBeingDeleted) {
-                if (isClusterDeleting(accountId, cluster) || findClusterForAccount(accountId, key).isEmpty()) {
-                    LOG.infov("The k3s node of EKS cluster {0} exited while its cluster is deleted; it isn''t "
-                            + "started again", cluster.getName());
+                current = isClusterDeleting(accountId, cluster)
+                        ? null : findClusterForAccount(accountId, key).orElse(null);
+                if (current == null) {
+                    LOG.infov("The k3s node of EKS cluster {0} exited (code {1}) while its cluster is deleted; it "
+                            + "isn''t started again", cluster.getName(), String.valueOf(exit.exitCode()));
                     return;
                 }
             }
-            clusterManager.restartExitedNode(exit);
+            EksClusterManager.NodeExitOutcome outcome = clusterManager.restartExitedNode(exit, current);
+            if (outcome == EksClusterManager.NodeExitOutcome.LEFT_STOPPED && EksClusterManager.neverReady(current)) {
+                failNeverReadyCluster(accountId, current, exit.exitCode());
+            }
+        }
+    }
+
+    /**
+     * A cluster whose control plane never became ready, its node left stopped, is FAILED, as CreateCluster marks one
+     * whose k3s node can't start, and as EKS reports a cluster it could not create. The node groups that waited for its
+     * node fail with it. Its stopped container, data volume, host port and VPC lease stay until DeleteCluster.
+     */
+    private void failNeverReadyCluster(String accountId, Cluster cluster, int exitCode) {
+        String key = clusterKey(cluster);
+        synchronized (clustersBeingDeleted) {
+            if (isClusterDeleting(accountId, cluster) || findClusterForAccount(accountId, key).isEmpty()) {
+                return;
+            }
+            cluster.setStatus(ClusterStatus.FAILED);
+            putClusterForAccount(accountId, cluster);
+        }
+        LOG.errorv("EKS cluster {0} is FAILED: its k3s node exited (code {1}) before its control plane was ever "
+                + "ready, and is left stopped with its data volume {2}", cluster.getName(), String.valueOf(exitCode),
+                cluster.getDockerName());
+        failNodeGroupsAwaitingNodes(accountId, cluster);
+    }
+
+    /** Fails the node groups that waited for the node of {@code cluster}, which will never come up. */
+    private void failNodeGroupsAwaitingNodes(String accountId, Cluster cluster) {
+        String clusterKey = clusterKey(cluster);
+        Set<String> awaiting = nodeGroupsAwaitingNodes.remove(capacityKey(accountId, clusterKey));
+        if (awaiting == null) {
+            return;
+        }
+        for (Nodegroup nodeGroup : listNodeGroupsForCluster(clusterKey, accountId)) {
+            if (nodeGroup.getStatus() == NodegroupStatus.CREATING && awaiting.contains(nodeGroup.getNodegroupName())) {
+                nodeGroup.setStatus(NodegroupStatus.CREATE_FAILED);
+                nodeGroup.setHealth(failedNodeGroupHealth(nodeGroup.getNodegroupName(),
+                        "The control plane of cluster " + cluster.getName() + " never became ready"));
+                putNodeGroupForAccount(accountId, nodeGroupKey(clusterKey, nodeGroup.getNodegroupName()), nodeGroup);
+            }
         }
     }
 
