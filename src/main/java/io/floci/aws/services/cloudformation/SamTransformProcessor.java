@@ -2547,28 +2547,25 @@ class SamTransformProcessor {
         resource.set("DependsOn", dependsOn);
     }
 
-    /** The map {@code holder} has as {@code name}, a new one where it has none; {@code refusal} for anything else. */
     private ObjectNode mapOf(ObjectNode holder, String name, String resourceId, String refusal) {
-        JsonNode held = holder.path(name);
-        if (!isPropertyPresent(held)) {
-            return holder.putObject(name);
-        }
-        if (held instanceof ObjectNode map) {
-            return map;
-        }
-        throw invalidResource(resourceId, refusal);
+        return containerOf(holder, name, ObjectNode.class, holder::putObject, resourceId, refusal);
     }
 
-    /** The list {@code holder} has as {@code name}, a new one where it has none; {@code refusal} for anything else. */
     private ArrayNode listOf(ObjectNode holder, String name, String resourceId, String refusal) {
+        return containerOf(holder, name, ArrayNode.class, holder::putArray, resourceId, refusal);
+    }
+
+    /** What {@code holder} has as {@code name}, a new one where it has none; {@code refusal} for another type. */
+    private <T extends JsonNode> T containerOf(ObjectNode holder, String name, Class<T> type,
+                                               Function<String, T> create, String resourceId, String refusal) {
         JsonNode held = holder.path(name);
         if (!isPropertyPresent(held)) {
-            return holder.putArray(name);
+            return create.apply(name);
         }
-        if (held instanceof ArrayNode list) {
-            return list;
+        if (!type.isInstance(held)) {
+            throw invalidResource(resourceId, refusal);
         }
-        throw invalidResource(resourceId, refusal);
+        return type.cast(held);
     }
 
     /**
