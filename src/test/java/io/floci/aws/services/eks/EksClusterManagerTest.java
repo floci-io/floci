@@ -62,6 +62,7 @@ import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
 import io.floci.aws.services.eks.model.ClusterOidcKey;
+import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.ComputeConfig;
 import io.floci.aws.services.eks.model.ElasticLoadBalancing;
 import io.floci.aws.services.eks.model.KubernetesNetworkConfig;
@@ -1214,6 +1215,178 @@ class EksClusterManagerTest {
             verify(lifecycleManager, times(2)).adopt("cid-1", List.of(6443), Optional.empty());
         }
 
+        /**
+         * The node of a cluster that was never ready is made again on fresh data when it exits: its container goes,
+         * then the data volume Docker made for it, and a node starts on a new one.
+         */
+        @Test
+        void aNeverReadyClustersExitedNodeIsMadeAgainOnFreshData() {
+            Cluster cluster = neverReadyNode(Optional.of(Set.of("another-volume")));
+            stubFreshStart("cid-2", 6440);
+
+            assertEquals(EksClusterManager.NodeExitOutcome.RECREATED, exit(cluster, "cid-1"));
+
+            InOrder order = inOrder(lifecycleManager);
+            order.verify(lifecycleManager).create(any());
+            order.verify(lifecycleManager).removeIfExistsStrict("cid-1");
+            order.verify(lifecycleManager).removeVolumeStrict("floci-aws-eks-demo");
+            order.verify(lifecycleManager).create(any());
+            assertEquals("cid-2", cluster.getContainerId());
+            verify(lifecycleManager, never()).adopt(any(), any(), any());
+        }
+
+        /**
+         * A volume that was there before the cluster, as DeleteCluster keeps one, or that Docker could not be asked
+         * about, is kept, and the node starts again on it.
+         */
+        @ParameterizedTest
+        @ValueSource(booleans = {true, false})
+        void aDataVolumeNotMadeForTheClusterIsKept(boolean dockerAnswers) {
+            Cluster cluster = neverReadyNode(dockerAnswers
+                    ? Optional.of(Set.of("floci-aws-eks-demo")) : Optional.empty());
+            survives("floci-aws-eks-demo", "cid-1");
+
+            assertEquals(EksClusterManager.NodeExitOutcome.RESTARTED, exit(cluster, "cid-1"));
+
+            verify(lifecycleManager).adopt("cid-1", List.of(6443), Optional.empty());
+            verify(lifecycleManager, never()).removeVolumeStrict(any());
+            verify(lifecycleManager, times(1)).create(any());
+        }
+
+        /** The volume of a cluster that was ready once, or whose certificate authority says so, holds its workloads. */
+        @ParameterizedTest
+        @ValueSource(booleans = {true, false})
+        void aClusterThatWasReadyStartsAgainOnItsData(boolean finalizedHere) {
+            Cluster cluster = neverReadyNode(Optional.of(Set.of()));
+            if (finalizedHere) {
+                manager.finalizeCluster(cluster);
+                assertNull(cluster.getCertificateAuthority(), "its kubeconfig could not be read");
+            } else {
+                cluster.setCertificateAuthority(new CertificateAuthority("ca-data"));
+            }
+            survives("floci-aws-eks-demo", "cid-1");
+
+            assertEquals(EksClusterManager.NodeExitOutcome.RESTARTED, exit(cluster, "cid-1"));
+
+            verify(lifecycleManager, never()).removeVolumeStrict(any());
+        }
+
+        /** Fresh starts count as restarts do: the exit after three of them leaves the node and its volume. */
+        @Test
+        void aNeverReadyNodeThatKeepsExitingIsLeftStopped() {
+            Cluster cluster = neverReadyNode(Optional.of(Set.of()));
+            for (int i = 0; i < EksClusterManager.MAX_NODE_RESTARTS; i++) {
+                stubFreshStart("again-" + i, 6440);
+                assertEquals(EksClusterManager.NodeExitOutcome.RECREATED, exit(cluster, cluster.getContainerId()));
+            }
+
+            assertEquals(EksClusterManager.NodeExitOutcome.LEFT_STOPPED, exit(cluster, cluster.getContainerId()));
+
+            verify(lifecycleManager, times(EksClusterManager.MAX_NODE_RESTARTS))
+                    .removeVolumeStrict("floci-aws-eks-demo");
+            verify(lifecycleManager, times(1 + EksClusterManager.MAX_NODE_RESTARTS)).create(any());
+        }
+
+        /** Docker cannot say whether the node runs: nothing is removed, and the cluster does not count as failed. */
+        @Test
+        void aNodeDockerCannotSeeIsLeftAsItIs() {
+            Cluster cluster = neverReadyNode(Optional.of(Set.of()));
+            when(lifecycleManager.probeContainer("cid-1")).thenReturn(ContainerLiveness.UNKNOWN);
+
+            assertEquals(EksClusterManager.NodeExitOutcome.IGNORED, exit(cluster, "cid-1"));
+
+            verify(lifecycleManager, never()).removeVolumeStrict(any());
+        }
+
+        /** The endpoint names the container's port here, so the host port the cluster holds is kept by itself. */
+        @Test
+        void aNodeMadeAgainWithANetworkEndpointKeepsItsHostPort() {
+            when(containerDetector.isRunningInContainer()).thenReturn(true);
+            when(config.services().eks().endpointMode()).thenReturn("network");
+            Cluster cluster = neverReadyNode(Optional.of(Set.of()));
+            stubFreshStart("cid-2", 6441);
+            when(portAllocator.keepIfFree(6440)).thenReturn(OptionalInt.of(6440));
+
+            assertEquals(EksClusterManager.NodeExitOutcome.RECREATED, exit(cluster, "cid-1"));
+
+            assertEquals(6440, cluster.getHostPort());
+            verify(portAllocator, times(1)).allocate(6440, 6499);
+        }
+
+        /** A volume Docker does not remove leaves the node stopped: no node starts on the data of the first start. */
+        @Test
+        void aDataVolumeThatCannotBeRemovedLeavesTheNodeStopped() {
+            Cluster cluster = neverReadyNode(Optional.of(Set.of()));
+            doThrow(new IllegalStateException("in use"))
+                    .when(lifecycleManager).removeVolumeStrict("floci-aws-eks-demo");
+
+            assertEquals(EksClusterManager.NodeExitOutcome.LEFT_STOPPED, exit(cluster, "cid-1"));
+
+            verify(lifecycleManager, times(1)).create(any());
+        }
+
+        /**
+         * A late exit of a cluster deleted and created again under its name touches nothing of the new one, whose
+         * volume is the one the deleted cluster left.
+         */
+        @Test
+        void aLateExitOfADeletedClusterLeavesTheNewOneOfItsNameAlone() {
+            Cluster deleted = neverReadyNode(Optional.of(Set.of()));
+            manager.stopCluster(deleted);
+            Cluster createdAgain = started("cid-2", Optional.of(Set.of("floci-aws-eks-demo")));
+
+            assertEquals(EksClusterManager.NodeExitOutcome.IGNORED,
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(deleted, "cid-1", 0), createdAgain));
+            verify(lifecycleManager, never()).removeIfExistsStrict("cid-2");
+
+            survives("floci-aws-eks-demo", "cid-2");
+            assertEquals(EksClusterManager.NodeExitOutcome.RESTARTED, exit(createdAgain, "cid-2"));
+            verify(lifecycleManager, never()).removeVolumeStrict(any());
+        }
+
+        /** The record read again under the cluster's lock decides: an exit of a node it does not name is ignored. */
+        @Test
+        void anExitOfANodeTheRecordDoesNotNameTouchesNothing() {
+            Cluster cluster = neverReadyNode(Optional.of(Set.of()));
+            Cluster stored = cluster();
+            stored.setStatus(ClusterStatus.CREATING);
+            stored.setContainerId("cid-2");
+
+            assertEquals(EksClusterManager.NodeExitOutcome.IGNORED,
+                    manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, "cid-1", 0), stored));
+
+            verify(lifecycleManager, never()).removeIfExistsStrict("cid-1");
+            verify(lifecycleManager, never()).removeVolumeStrict(any());
+            verify(lifecycleManager, times(1)).create(any());
+        }
+
+        /** A cluster started here and not ready yet, whose node has exited, with Docker's volumes before its start. */
+        private Cluster neverReadyNode(Optional<Set<String>> volumesBefore) {
+            return started("cid-1", volumesBefore);
+        }
+
+        private Cluster started(String containerId, Optional<Set<String>> volumesBefore) {
+            when(lifecycleManager.tryListVolumeNames()).thenReturn(volumesBefore);
+            when(lifecycleManager.probeContainer(any())).thenReturn(ContainerLiveness.NOT_RUNNING);
+            stubFreshStart(containerId, 6440);
+            Cluster cluster = cluster();
+            cluster.setStatus(ClusterStatus.CREATING);
+            manager.startCluster(cluster);
+            return cluster;
+        }
+
+        /** Docker has the container {@code name}, which is adopted. */
+        private void survives(String name, String containerId) {
+            when(lifecycleManager.findByName(name))
+                    .thenReturn(Optional.of(survivingContainer(containerId)));
+            when(lifecycleManager.adopt(containerId, List.of(6443), Optional.empty()))
+                    .thenReturn(new ContainerInfo(containerId, Map.of(), Map.of(6443, 6512)));
+        }
+
+        private EksClusterManager.NodeExitOutcome exit(Cluster cluster, String containerId) {
+            return manager.restartExitedNode(new EksClusterManager.NodeExit(cluster, containerId, 0), cluster);
+        }
+
         /** A node Floci let go of, as at a shutdown that leaves it running, isn't started again when it exits. */
         @Test
         void aDetachedNodeIsNotStartedAgain() {
@@ -1262,10 +1435,7 @@ class EksClusterManagerTest {
         }
 
         private Cluster adoptedNode(String containerId) {
-            when(lifecycleManager.findByName("floci-eks-demo"))
-                    .thenReturn(Optional.of(survivingContainer(containerId)));
-            when(lifecycleManager.adopt(containerId, List.of(6443), Optional.empty()))
-                    .thenReturn(new ContainerInfo(containerId, Map.of(), Map.of(6443, 6512)));
+            survives("floci-eks-demo", containerId);
             Cluster cluster = cluster();
             manager.restoreCluster(cluster);
             // Its setup ran once its API server answered, as a restart's adoption has it run.

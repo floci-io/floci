@@ -34,6 +34,7 @@ import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.BlockStorage;
+import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
 import io.floci.aws.services.eks.model.ClusterOidcKey;
@@ -118,6 +119,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -3123,7 +3125,86 @@ class EksServiceTest {
 
         service.onNodeExit(exit);
 
-        verify(clusterManager).restartExitedNode(exit);
+        verify(clusterManager).restartExitedNode(exit, cluster);
+    }
+
+    /**
+     * A cluster whose control plane never became ready, its node left stopped after its restarts, is FAILED, and the
+     * node group that waited for its node fails with it; an ACTIVE cluster's node left stopped keeps it ACTIVE.
+     */
+    @Test
+    void aNeverReadyClusterWhoseNodeIsLeftStoppedIsFailedWithTheNodeGroupsThatWaitedForIt() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster cluster = activeClusterWithRunningNode(service, "never-ready");
+        service.createNodeGroup("never-ready", nodeGroupRequest("first"));
+        assertEquals(NodegroupStatus.CREATING, service.describeNodeGroup("never-ready", "first").getStatus());
+        cluster.setStatus(ClusterStatus.CREATING);
+        cluster.setCertificateAuthority(new CertificateAuthority(""));
+        EksClusterManager.NodeExit exit = new EksClusterManager.NodeExit(cluster, "existing-container", 1);
+        when(clusterManager.restartExitedNode(exit, cluster))
+                .thenReturn(EksClusterManager.NodeExitOutcome.LEFT_STOPPED);
+
+        service.onNodeExit(exit);
+
+        assertEquals(ClusterStatus.FAILED, service.describeCluster("never-ready").getStatus());
+        assertEquals(NodegroupStatus.CREATE_FAILED, service.describeNodeGroup("never-ready", "first").getStatus());
+
+        Cluster active = activeClusterWithRunningNode(service, "was-ready");
+        EksClusterManager.NodeExit activeExit = new EksClusterManager.NodeExit(active, "existing-container", 1);
+        when(clusterManager.restartExitedNode(activeExit, active))
+                .thenReturn(EksClusterManager.NodeExitOutcome.LEFT_STOPPED);
+        service.onNodeExit(activeExit);
+        assertEquals(ClusterStatus.ACTIVE, service.describeCluster("was-ready").getStatus());
+    }
+
+    /**
+     * A late exit of a cluster deleted and created again under its name leaves the new cluster alone: its node isn't
+     * touched and it isn't failed.
+     */
+    @Test
+    void aLateExitOfAClusterDeletedAndCreatedAgainLeavesTheNewOneAlone() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster deleted = activeClusterWithRunningNode(service, "made-again");
+        deleted.setStatus(ClusterStatus.CREATING);
+        service.deleteCluster("made-again");
+        Cluster createdAgain = activeClusterWithRunningNode(service, "made-again");
+        createdAgain.setStatus(ClusterStatus.CREATING);
+        createdAgain.setContainerId("new-container");
+        when(clusterManager.restartExitedNode(any(), any()))
+                .thenReturn(EksClusterManager.NodeExitOutcome.LEFT_STOPPED);
+
+        service.onNodeExit(new EksClusterManager.NodeExit(deleted, "existing-container", 1));
+
+        verify(clusterManager, never()).restartExitedNode(any(), any());
+        assertEquals(ClusterStatus.CREATING, service.describeCluster("made-again").getStatus());
+    }
+
+    /**
+     * An exit is decided on the cluster's record read again under the capacity lock, not on the cluster the exit
+     * captured: a cluster ready by its record isn't failed for how the captured one looked.
+     */
+    @Test
+    void aNodeExitIsDecidedOnTheRecordReadAgainUnderTheLock() {
+        EksClusterManager clusterManager = capacitySwapManager(true);
+        EksService service = newService(clusterManager, false);
+        Cluster stored = activeClusterWithRunningNode(service, "read-again");
+        Cluster captured = new Cluster();
+        captured.setName(stored.getName());
+        captured.setArn(stored.getArn());
+        captured.setAccountId(stored.getAccountId());
+        captured.setStatus(ClusterStatus.CREATING);
+        captured.setContainerId("existing-container");
+        EksClusterManager.NodeExit exit = new EksClusterManager.NodeExit(captured, "existing-container", 1);
+        // What a decision on the captured cluster would give.
+        when(clusterManager.restartExitedNode(exit, captured))
+                .thenReturn(EksClusterManager.NodeExitOutcome.LEFT_STOPPED);
+
+        service.onNodeExit(exit);
+
+        verify(clusterManager).restartExitedNode(same(exit), same(stored));
+        assertEquals(ClusterStatus.ACTIVE, service.describeCluster("read-again").getStatus());
     }
 
     /**
@@ -3160,7 +3241,7 @@ class EksServiceTest {
         }
 
         assertNull(deleteError.get());
-        verify(clusterManager, never()).restartExitedNode(any());
+        verify(clusterManager, never()).restartExitedNode(any(), any());
     }
 
     @Test

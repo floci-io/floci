@@ -255,7 +255,7 @@ class EksClusterVpcRoutesTest {
         manager.configureVpcRoutes(peered, CONTAINER_ID);
         when(lifecycleManager.probeContainer(CONTAINER_ID)).thenReturn(ContainerLiveness.UNKNOWN);
 
-        manager.restartExitedNode(new EksClusterManager.NodeExit(peered, CONTAINER_ID, 137));
+        manager.restartExitedNode(new EksClusterManager.NodeExit(peered, CONTAINER_ID, 137), peered);
 
         assertEquals(Optional.empty(), manager.programmedVpcRoutes(peered), "left stopped");
         manager.configureVpcRoutes(peered, CONTAINER_ID);
