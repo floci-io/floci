@@ -73,8 +73,14 @@ public final class CloudFormationServiceFixture {
     /** Runs {@code template} as a change set of {@code type}, CREATE or UPDATE, and waits until the operation ends. */
     public static void deploy(CloudFormationService service, String stackName, String type, String template)
             throws Exception {
+        deploy(service, stackName, type, template, Map.of());
+    }
+
+    /** As above, with values for the template's parameters. */
+    static void deploy(CloudFormationService service, String stackName, String type, String template,
+            Map<String, String> parameters) throws Exception {
         String changeSet = "change-" + UUID.randomUUID();
-        service.createChangeSet(stackName, changeSet, type, template, null, Map.of(), List.of(), Map.of(), REGION,
+        service.createChangeSet(stackName, changeSet, type, template, null, parameters, List.of(), Map.of(), REGION,
                 ACCOUNT);
         service.executeChangeSet(stackName, changeSet, REGION, ACCOUNT).get(30, TimeUnit.SECONDS);
     }

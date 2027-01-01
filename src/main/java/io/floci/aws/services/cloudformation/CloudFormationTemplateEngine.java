@@ -45,6 +45,8 @@ public class CloudFormationTemplateEngine {
 
     private static final int IPV6_BITS = 128;
 
+    private static final int MAX_CIDR_COUNT = 256;
+
     /**
      * Reads an output of another stack for {@code Fn::GetStackOutput}, the way CloudFormation does
      * with DescribeStacks in the referenced account and Region.
@@ -116,6 +118,7 @@ public class CloudFormationTemplateEngine {
      * including nested intrinsic calls.
      */
     private int dynamicReferencesSuspended;
+    private boolean readsDeployedTemplate;
 
     /**
      * A minimal engine for a resource provisioned outside any stack (Cloud Control CreateResource).
@@ -985,7 +988,7 @@ public class CloudFormationTemplateEngine {
             return List.of();
         }
         String ipBlock = resolve(args.get(0));
-        int count = parseInt(resolve(args.get(1)), 0);
+        int count = cidrCount(args.get(1));
         int cidrBits = args.size() > 2 ? parseInt(resolve(args.get(2)), 8) : 8;
         int slash = ipBlock.indexOf('/');
         if (slash < 0 || count <= 0 || cidrBits <= 0) {
@@ -1008,6 +1011,55 @@ public class CloudFormationTemplateEngine {
             out.add(longToIpv4(base + (long) i * step) + "/" + newPrefix);
         }
         return out;
+    }
+
+    /**
+     * The count of a {@code Fn::Cidr}, refused outside the documented 1 to 256. AWS's emulator evaluation suite
+     * holds the message for 300 on CreateStack, its doubled prefix included
+     * (<a href="https://github.com/aws/aws-emulator-evaluation-suite/blob/main/behavioral/cloudformation__ec2/check_cfn_cidr_computed_blocks_accepted_by_ec2_and_bad_count_rejected.py">check</a>).
+     * A count that is not known yet (it reads a resource without a value, or a dynamic reference this engine
+     * leaves as written) is 0, which gives no blocks.
+     */
+    private int cidrCount(JsonNode node) {
+        int unresolvedBefore = unresolvedIntrinsics.size();
+        String text = resolve(node);
+        int count = parseInt(text, 0);
+        if (readsDeployedTemplate || (count >= 1 && count <= MAX_CIDR_COUNT)) {
+            return count;
+        }
+        if (unresolvedIntrinsics.size() > unresolvedBefore || CfnDynamicReferences.holdsDynamicReference(text)) {
+            return 0;
+        }
+        throw new AwsException("ValidationError", "Template error: Template error: invalid count (" + text
+                + ") of subnets requested. Count must be 1 to " + MAX_CIDR_COUNT, 400);
+    }
+
+    /**
+     * Refuses a {@code Fn::Cidr} anywhere in {@code node} whose count is out of range, leaving out the branches its
+     * conditions do not choose. A count that reads an export or another stack's output is left to the deployment.
+     */
+    void requireValidCidrCounts(JsonNode node) {
+        if (node == null) {
+            return;
+        }
+        if (node.has("Fn::If")) {
+            requireValidCidrCounts(selectIfBranch(node.get("Fn::If")));
+            return;
+        }
+        JsonNode count = node.path("Fn::Cidr").path(1);
+        if (!count.isMissingNode() && count.findValue("Fn::ImportValue") == null && !containsGetStackOutput(count)) {
+            cidrCount(count);
+        }
+        node.forEach(this::requireValidCidrCounts);
+    }
+
+    /**
+     * Makes this engine resolve a template that is deployed already. A stack an older Floci created may hold a
+     * {@code Fn::Cidr} count that is refused now, and has to stay updatable.
+     */
+    CloudFormationTemplateEngine readingDeployedTemplate() {
+        readsDeployedTemplate = true;
+        return this;
     }
 
     /**

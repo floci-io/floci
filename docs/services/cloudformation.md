@@ -16,6 +16,14 @@ key is not in the mapping, with or without the `AWS::LanguageExtensions` transfo
 default may be a string, a list or another intrinsic function, as described in the
 [Fn::FindInMap reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/intrinsic-function-reference-findinmap.html).
 
+## CIDR block count
+
+The `count` of `Fn::Cidr` must be 1 to 256, for IPv4 and IPv6 blocks, as the
+[Fn::Cidr reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/intrinsic-function-reference-cidr.html)
+documents. `CreateStack`, `UpdateStack` and `CreateChangeSet` refuse any other count with a
+`ValidationError`. A count that is only known during the deployment, such as one read from a
+resource or from Parameter Store, fails the stack with the same message.
+
 ## IAM role session duration
 
 `AWS::IAM::Role` applies `MaxSessionDuration` on creation and update, including
