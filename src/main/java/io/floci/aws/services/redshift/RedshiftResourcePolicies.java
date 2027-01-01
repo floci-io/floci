@@ -102,7 +102,7 @@ public class RedshiftResourcePolicies {
      * provisioned cluster, and those are the resources that take a policy, in the caller's Region.
      */
     private Kind kind(String resourceArn) {
-        if (!AwsArnUtils.looksLikeArn(resourceArn)) {
+        if (!AwsArnUtils.isArn(resourceArn)) {
             throw resourceNotFound(null);
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
