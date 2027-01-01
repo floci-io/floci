@@ -860,6 +860,23 @@ class SageMakerServiceTest {
     }
 
     @Test
+    void stoppingATrainingJobLeavesItsEndToTheRunner() throws Exception {
+        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
+        SageMakerTrainingRunner runner = mock(SageMakerTrainingRunner.class);
+        TrainingJobResource job = trainingJob("InProgress");
+        jobs.put("us-east-1::demo-job", job);
+        SageMakerService service = service(jobs, runner);
+
+        service.stopTrainingJob(mapper.readTree("{\"TrainingJobName\":\"demo-job\"}"), "us-east-1");
+        service.stopTrainingJob(mapper.readTree("{\"TrainingJobName\":\"demo-job\"}"), "us-east-1");
+
+        assertEquals("Stopping", job.trainingJobStatus);
+        assertEquals("Stopping", job.secondaryStatus);
+        assertEquals(0, job.trainingEndTime);
+        verify(runner).stop(job);
+    }
+
+    @Test
     void restartFinishesARequestedStop() {
         InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
         TrainingJobResource job = trainingJob("Stopping");
@@ -923,11 +940,16 @@ class SageMakerServiceTest {
     }
 
     private SageMakerService service(StorageBackend<String, TrainingJobResource> trainingJobs) {
+        return service(trainingJobs, mock(SageMakerTrainingRunner.class));
+    }
+
+    private SageMakerService service(StorageBackend<String, TrainingJobResource> trainingJobs,
+                                     SageMakerTrainingRunner runner) {
         return new SageMakerService(new InMemoryStorage<String, ModelResource>(),
                 new InMemoryStorage<String, EndpointConfigResource>(),
                 new InMemoryStorage<String, EndpointResource>(),
                 trainingJobs,
                 new RegionResolver("us-east-1", "000000000000"), mapper,
-                mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class));
+                mock(SageMakerEndpointManager.class), runner);
     }
 }

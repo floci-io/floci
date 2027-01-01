@@ -29,6 +29,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -43,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -53,6 +55,7 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -92,6 +95,7 @@ class SageMakerTrainingRunnerTest {
 
         TrainingJobResource job = new TrainingJobResource();
         job.trainingJobName = "after-reset";
+        job.trainingJobArn = "arn:aws:sagemaker:us-east-1:000000000000:training-job/after-reset";
         job.region = "us-east-1";
         job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
 
@@ -279,6 +283,156 @@ class SageMakerTrainingRunnerTest {
         return out.toByteArray();
     }
 
+    @Test
+    void aJobPastItsTimeLimitEndsStoppedWithItsModel(@TempDir Path directory) throws Exception {
+        TrainingRun run = new TrainingRun(directory);
+        run.job.stoppingCondition = Map.of("MaxRuntimeInSeconds", 1);
+
+        run.start();
+        run.awaitEnd();
+
+        assertEquals("Stopped", run.job.trainingJobStatus);
+        assertEquals("MaxRuntimeExceeded", run.job.secondaryStatus);
+        assertNull(run.job.failureReason);
+        run.assertModelSavedAfterAGracefulStop();
+    }
+
+    @Test
+    void aJobThatFinishesAtItsTimeLimitIsCompleted(@TempDir Path directory) throws Exception {
+        TrainingRun run = new TrainingRun(directory);
+        run.job.stoppingCondition = Map.of("MaxRuntimeInSeconds", 1);
+        // The container is polled at 0 and 500 ms, and once more when the second is over.
+        when(run.docker.inspectContainerCmd("container").exec().getState().getRunning())
+                .thenReturn(true, true, false);
+
+        run.start();
+        run.awaitEnd();
+
+        assertEquals("Completed", run.job.trainingJobStatus);
+        verify(run.lifecycle, never()).stop(any(), anyInt());
+    }
+
+    @Test
+    void aContainerThatCannotBeStoppedDoesNotPublishItsModel(@TempDir Path directory) throws Exception {
+        TrainingRun run = new TrainingRun(directory);
+        run.job.stoppingCondition = Map.of("MaxRuntimeInSeconds", 1);
+        when(run.lifecycle.stop("container", 120)).thenReturn(false);
+
+        run.start();
+        run.awaitEnd();
+
+        assertEquals("Failed", run.job.trainingJobStatus);
+        assertNull(run.job.modelArtifactsS3ModelArtifacts);
+    }
+
+    @Test
+    void aRequestedStopEndsStoppedWithTheModel(@TempDir Path directory) throws Exception {
+        TrainingRun run = new TrainingRun(directory);
+
+        run.start();
+        assertTrue(run.training.await(5, TimeUnit.SECONDS));
+        run.runner.stop(run.job);
+        run.awaitEnd();
+
+        assertEquals("Stopped", run.job.trainingJobStatus);
+        assertEquals("Stopped", run.job.secondaryStatus);
+        run.assertModelSavedAfterAGracefulStop();
+    }
+
+    @Test
+    void aRequestedStopWhoseModelCannotBeSavedIsNotAFailure(@TempDir Path directory) throws Exception {
+        TrainingRun run = new TrainingRun(directory);
+        run.job.outputDataConfig = Map.of("S3OutputPath", "s3://missing-bucket/output");
+
+        run.start();
+        assertTrue(run.training.await(5, TimeUnit.SECONDS));
+        run.runner.stop(run.job);
+        run.awaitEnd();
+
+        assertEquals("Stopped", run.job.trainingJobStatus);
+        assertNull(run.job.failureReason);
+        assertNull(run.job.modelArtifactsS3ModelArtifacts);
+    }
+
+    @Test
+    void aStopRequestedBeforeTheContainerStartsNeverStartsIt(@TempDir Path directory) throws Exception {
+        TrainingRun run = new TrainingRun(directory);
+
+        run.runner.stop(run.job);
+        run.start();
+        run.awaitEnd();
+
+        assertEquals("Stopped", run.job.trainingJobStatus);
+        verify(run.lifecycle, never()).startCreated(any(), any());
+        verify(run.lifecycle).stopAndRemove("container", null);
+    }
+
+    /** A job whose mocked container runs until it is stopped and leaves one file in /opt/ml/model. */
+    private static final class TrainingRun {
+        final TrainingJobResource job = new TrainingJobResource();
+        final CountDownLatch training = new CountDownLatch(1);
+        final CountDownLatch ended = new CountDownLatch(1);
+        final DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
+        final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        final SageMakerService service = mock(SageMakerService.class);
+        final S3Service s3;
+        final SageMakerTrainingRunner runner;
+
+        TrainingRun(Path directory) throws Exception {
+            s3 = channelStorage(directory);
+            job.trainingJobName = "job";
+            job.trainingJobArn = "arn:aws:sagemaker:us-east-1:000000000000:training-job/job";
+            job.region = "us-east-1";
+            job.algorithmSpecification = Map.of("TrainingImage", "busybox:stable");
+            job.outputDataConfig = Map.of("S3OutputPath", "s3://bucket/output");
+
+            new DockerArchiveUploadFixture(docker, "container");
+            when(docker.inspectContainerCmd("container").exec().getState().getRunning()).thenReturn(true);
+            ByteArrayOutputStream model = new ByteArrayOutputStream();
+            try (TarArchiveOutputStream tar = new TarArchiveOutputStream(model)) {
+                SageMakerEndpointManager.addFile(tar, "model/weights", new byte[]{1});
+            }
+            when(docker.copyArchiveFromContainerCmd("container", "/opt/ml/model").exec())
+                    .thenReturn(new ByteArrayInputStream(model.toByteArray()));
+            when(lifecycle.getDockerClient()).thenReturn(docker);
+            when(lifecycle.create(any())).thenReturn("container");
+            when(lifecycle.stop("container", 120)).thenReturn(true);
+            doAnswer(invocation -> {
+                if ("Training".equals(job.secondaryStatus)) {
+                    training.countDown();
+                }
+                if (job.trainingEndTime > 0) {
+                    ended.countDown();
+                }
+                return true;
+            }).when(service).updateTrainingJob(job);
+            ContainerBuilder containers = mock(ContainerBuilder.class);
+            ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+            when(containers.newContainer("busybox:stable")).thenReturn(builder);
+            runner = runner(containers, lifecycle, s3);
+        }
+
+        void start() {
+            runner.runAsync(job, service, 0);
+        }
+
+        void awaitEnd() throws InterruptedException {
+            try {
+                assertTrue(ended.await(10, TimeUnit.SECONDS));
+            } finally {
+                runner.stopManagedContainers();
+            }
+        }
+
+        void assertModelSavedAfterAGracefulStop() {
+            InOrder order = inOrder(lifecycle);
+            order.verify(lifecycle).stop("container", 120);
+            order.verify(lifecycle).stopAndRemove(eq("container"), any());
+            assertEquals("s3://bucket/output/job/output/model.tar.gz", job.modelArtifactsS3ModelArtifacts);
+            assertTrue(s3.getObject("bucket", "output/job/output/model.tar.gz").getData().length > 0);
+        }
+    }
+
     private static S3Service channelStorage(Path directory) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(directory.toString());
@@ -349,7 +503,12 @@ class SageMakerTrainingRunnerTest {
     }
 
     private static SageMakerTrainingRunner runner(ContainerLifecycleManager lifecycle, S3Service s3) {
-        return new SageMakerTrainingRunner(mock(ContainerBuilder.class), lifecycle,
+        return runner(mock(ContainerBuilder.class), lifecycle, s3);
+    }
+
+    private static SageMakerTrainingRunner runner(ContainerBuilder containers, ContainerLifecycleManager lifecycle,
+                                                  S3Service s3) {
+        return new SageMakerTrainingRunner(containers, lifecycle,
                 mock(ContainerLogStreamer.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
                 mock(ContainerDetector.class), s3, JacksonConfig.jsonMapper(),
                 mock(SageMakerGpuResolver.class));
