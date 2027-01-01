@@ -1221,7 +1221,8 @@ another service fails with `Unsupported resource`.
 
 - `Parameters` or `Arguments` that do not read as the request fail the execution with `States.Runtime`.
 - An object or an array given to a text member is sent as its JSON text.
-- A blob in the response is its decoded text.
+- A blob in the response is its decoded text. As on AWS, bytes that are not UTF-8 become U+FFFD, so a later task
+  cannot use the `CiphertextBlob` of a `kms:encrypt`.
 - An error the service's model does not have is named after the service, such as `Kms.KmsException`.
 - With [IAM enforcement](iam.md#resource-based-policies) on, the execution role has to trust Step Functions, and the
   service decides what the task's role may do, as for a client's request.
