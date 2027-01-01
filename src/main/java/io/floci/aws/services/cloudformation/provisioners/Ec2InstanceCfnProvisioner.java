@@ -103,6 +103,15 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         return Set.of(INSTANCE);
     }
 
+    /**
+     * {@link #canUpdateMappings} keeps the instance for a changed DeleteOnTermination and replaces it for
+     * the rest. The registry schema lists the property under {@code conditionalCreateOnlyProperties}.
+     */
+    @Override
+    public Set<String> conditionallyReplacingProperties(String resourceType) {
+        return Set.of("BlockDeviceMappings");
+    }
+
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         Map<String, String> desiredTags = ctx.resolveTags(props, "Tags");

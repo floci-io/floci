@@ -89,6 +89,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -1361,6 +1362,9 @@ public class CloudFormationService implements ResourceProvider {
                     stableState.resources(), newTemplate, newResolvedParams, newConditions);
             Function<String, Deployment> comparedWith = id -> pendingIds.contains(id) ? stable : deployed;
             Set<String> replacedResourceIds = new HashSet<>();
+            // The resources the update may replace, for the preview only: execution adds what reads a
+            // replaced resource once it knows that the resource was replaced.
+            Set<String> conditionalResourceIds = new HashSet<>();
             List<ResourceChange> changes = new ArrayList<>();
             newResources.properties().iterator().forEachRemaining(e -> {
                 String logicalId = e.getKey();
@@ -1429,9 +1433,15 @@ public class CloudFormationService implements ResourceProvider {
                             : changeDetails(resourceType, logicalId, oldDef, newDef, comparedOld, comparedNew,
                                     deployment.changedParams(), deployment.changedConditions(),
                                     deployment.replacementDecider());
+                    boolean conditional = !replacement && details.stream()
+                            .anyMatch(detail -> RECREATION_CONDITIONALLY.equals(detail.requiresRecreation()));
+                    if (conditional) {
+                        conditionalResourceIds.add(logicalId);
+                    }
                     changes.add(new ResourceChange("Modify", logicalId,
                             resourcePhysicalId(stack, logicalId), resourceType,
-                            replacement ? REPLACEMENT_TRUE : REPLACEMENT_FALSE,
+                            replacement ? REPLACEMENT_TRUE
+                                    : conditional ? REPLACEMENT_CONDITIONAL : REPLACEMENT_FALSE,
                             changeScope(details), details));
                 }
             });
@@ -1465,7 +1475,8 @@ public class CloudFormationService implements ResourceProvider {
                 }
             }
 
-            if (!replacedResourceIds.isEmpty() || !inPlaceChangedAttributes.isEmpty() || !pendingIds.isEmpty()) {
+            if (!replacedResourceIds.isEmpty() || !conditionalResourceIds.isEmpty()
+                    || !inPlaceChangedAttributes.isEmpty() || !pendingIds.isEmpty()) {
                 Set<String> allResourceIds = new LinkedHashSet<>();
                 newResources.propertyNames().iterator().forEachRemaining(allResourceIds::add);
                 Map<String, String> physicalIds = new HashMap<>();
@@ -1514,22 +1525,26 @@ public class CloudFormationService implements ResourceProvider {
                         }
 
                         boolean dependsOnReplaced = propertyDependencies.stream().anyMatch(replacedResourceIds::contains);
+                        boolean dependsOnConditional = propertyDependencies.stream()
+                                .anyMatch(conditionalResourceIds::contains);
                         boolean referencesChangedAttr = !dependsOnReplaced && referencesAnyAttribute(
                                 newDef.path("Properties"), changedAttributes.apply(logicalId), newConditions,
                                 dependencyEngine);
 
-                        if (dependsOnReplaced || referencesChangedAttr) {
+                        if (dependsOnReplaced || dependsOnConditional || referencesChangedAttr) {
                             String resourceType = JsonNodes.asText(newDef.path("Type"));
                             Deployment deployment = comparedWith.apply(logicalId);
                             JsonNode oldDef = deployment.resources().get(logicalId);
                             boolean typeChanged = oldDef != null && !JsonNodes.asText(oldDef.path("Type")).equals(resourceType);
 
                             JsonNode props = newDef.path("Properties");
-                            boolean createOnlyReferencesReplaced = anyCreateOnlyValue(resourceType, props, subtree -> {
+                            BiPredicate<JsonNode, Set<String>> readsAnyOf = (subtree, ids) -> {
                                 Set<String> fieldDeps = new LinkedHashSet<>();
                                 collectDependencies(subtree, allResourceIds, fieldDeps, newConditions);
-                                return fieldDeps.stream().anyMatch(replacedResourceIds::contains);
-                            });
+                                return fieldDeps.stream().anyMatch(ids::contains);
+                            };
+                            boolean createOnlyReferencesReplaced = anyCreateOnlyValue(resourceType, props,
+                                    subtree -> readsAnyOf.test(subtree, replacedResourceIds));
 
                             ReplacementDecider decider = deployment.replacementDecider();
                             boolean differs = oldDef != null
@@ -1540,17 +1555,26 @@ public class CloudFormationService implements ResourceProvider {
                                     && !decider.decideUnmoved(resourceType, logicalId, oldDef, newDef);
                             boolean replacement = typeChanged || differs && !mayReturn
                                     || createOnlyReferencesReplaced;
-                            // A create-only value that reads an attribute the update changes in place may
-                            // or may not move: only the update knows, as AWS's Conditional says.
-                            boolean conditional = !replacement && (mayReturn || anyCreateOnlyValue(resourceType, props,
-                                    subtree -> referencesAnyAttribute(subtree, inPlaceChangedAttributes,
-                                            newConditions, dependencyEngine)));
+                            // A create-only value that reads an attribute the update changes in place, or a
+                            // resource the update may replace, may or may not move: only the update knows, as
+                            // AWS's Conditional says.
+                            Predicate<JsonNode> mayMove = subtree -> readsAnyOf.test(subtree, conditionalResourceIds)
+                                    || referencesAnyAttribute(subtree, inPlaceChangedAttributes, newConditions,
+                                            dependencyEngine);
+                            boolean conditional = !replacement && (mayReturn
+                                    || anyCreateOnlyValue(resourceType, props, mayMove)
+                                    || dispatcher.conditionallyReplacingProperties(resourceType).stream()
+                                            .map(props::path)
+                                            .anyMatch(mayMove.or(value -> readsAnyOf.test(value, replacedResourceIds))));
                             String replacementState = replacement ? REPLACEMENT_TRUE
                                     : conditional ? REPLACEMENT_CONDITIONAL : REPLACEMENT_FALSE;
                             if (comparedProperties == null && oldDef != null && !typeChanged) {
                                 dependencyDetailIds.add(logicalId);
                             }
                             if (replacement && replacedResourceIds.add(logicalId)) {
+                                anyNewChange = true;
+                            }
+                            if (conditional && comparedProperties == null && conditionalResourceIds.add(logicalId)) {
                                 anyNewChange = true;
                             }
                             if (alreadyChangedIds.contains(logicalId)) {
@@ -1722,6 +1746,9 @@ public class CloudFormationService implements ResourceProvider {
     private static final String REPLACEMENT_TRUE = "True";
     private static final String REPLACEMENT_FALSE = "False";
     private static final String REPLACEMENT_CONDITIONAL = "Conditional";
+
+    /** The value of {@code ResourceTargetDefinition.RequiresRecreation} for a property that may replace. */
+    private static final String RECREATION_CONDITIONALLY = "Conditionally";
 
     /**
      * Raises the Replacement of a change already in the list when a later pass of the dependency
@@ -1939,7 +1966,8 @@ public class CloudFormationService implements ResourceProvider {
                 boolean tags = "Tags".equals(property);
                 for (ResourceRead cause : causes) {
                     details.add(new ChangeDetail(tags ? "Tags" : "Properties", tags ? null : property,
-                            recreates ? "Always" : "Never", cause.evaluation(), cause.source(), cause.entity()));
+                            requiresRecreation(resourceType, property, recreates), cause.evaluation(),
+                            cause.source(), cause.entity()));
                 }
             });
             return details;
@@ -2233,9 +2261,8 @@ public class CloudFormationService implements ResourceProvider {
      * {@code comparedNew}, null when the template did not resolve and the definitions as written were diffed).
      * See {@link #addDetails}.
      * {@code RequiresRecreation} is {@code Always} when the replacement decision's rule for the create-only
-     * pointers at and under the property says the update recreates, and {@code Never} otherwise.
-     * {@code Conditionally} is not produced: floci's create-only table records no conditional replacement,
-     * which AWS has.
+     * pointers at and under the property says the update recreates, {@code Conditionally} when the type's
+     * provisioner decides it from what changed in the property, and {@code Never} otherwise.
      */
     private List<ChangeDetail> changeDetails(String resourceType, String logicalId, JsonNode oldDef,
                                              JsonNode newDef, JsonNode comparedOld, JsonNode comparedNew,
@@ -2254,8 +2281,9 @@ public class CloudFormationService implements ResourceProvider {
                 .forEach(c -> {
                     boolean tags = "Tags".equals(c.name());
                     addDetails(details, tags ? "Tags" : "Properties", tags ? null : c.name(),
-                            decider.recreates(resourceType, logicalId, c.name(), oldDef, newDef)
-                                    ? "Always" : "Never", c.prior(), c.current(), changedParams);
+                            requiresRecreation(resourceType, c.name(),
+                                    decider.recreates(resourceType, logicalId, c.name(), oldDef, newDef)),
+                            c.prior(), c.current(), changedParams);
                 });
         for (String attribute : RESOURCE_ATTRIBUTES) {
             JsonNode before = (comparedOld != null ? comparedOld : oldDef).path(attribute);
@@ -2267,6 +2295,14 @@ public class CloudFormationService implements ResourceProvider {
             }
         }
         return details;
+    }
+
+    private String requiresRecreation(String resourceType, String property, boolean recreates) {
+        if (recreates) {
+            return "Always";
+        }
+        return dispatcher.conditionallyReplacingProperties(resourceType).contains(property)
+                ? RECREATION_CONDITIONALLY : "Never";
     }
 
     private boolean readsChange(JsonNode written, Set<String> changedParams, Set<String> changedConditions) {

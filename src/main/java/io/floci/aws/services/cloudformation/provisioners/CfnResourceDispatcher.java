@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -74,6 +75,12 @@ public class CfnResourceDispatcher {
 
     public boolean createsInParallel(String resourceType) {
         return registry.forType(resourceType).map(owner -> owner.createsInParallel(resourceType)).orElse(false);
+    }
+
+    /** See {@link CfnResourceProvisioner#conditionallyReplacingProperties}; none for a type nothing serves. */
+    public Set<String> conditionallyReplacingProperties(String resourceType) {
+        return registry.forType(resourceType)
+                .map(owner -> owner.conditionallyReplacingProperties(resourceType)).orElse(Set.of());
     }
 
     /** Resolve an attribute using its resource owner's declared type. */

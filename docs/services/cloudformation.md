@@ -658,6 +658,11 @@ to EC2. You can inspect the attached EBS volumes with `DescribeInstances` and
 attachment in place. Other mapping changes, such as a new `VolumeSize`, replace the
 instance. EC2 uses the old attachments' flags to delete or retain their volumes.
 
+A change set reports any change to `BlockDeviceMappings` as `Replacement: Conditional` with
+`RequiresRecreation: Conditionally`, as AWS does for a changed `VolumeSize`, whether or not the
+update then replaces the instance. Resources that read the instance are listed too, with a
+`Dynamic` evaluation.
+
 ## EC2 instance user data
 
 An update that changes the `UserData` of a running `AWS::EC2::Instance` stops the instance, writes the
@@ -742,7 +747,8 @@ value the stack never recorded (a stack persisted before digests were kept) give
 the old value: its `Replacement` follows the template text, while the update still converges the
 stack and records the digests. A resource whose create-only property reads an attribute that changes
 in place gets `Replacement: Conditional`, as on AWS, and `ExecuteChangeSet` replaces it only if
-the resolved value changed. A property that cannot be resolved is logged at `WARN` with its
+the resolved value changed. A create-only property that reads a resource which may itself be replaced
+gets `Conditional` too. A property that cannot be resolved is logged at `WARN` with its
 logical id, and the preview falls back to the template text.
 
 A `CreateChangeSet` for such an update is created `FAILED`, `UNAVAILABLE`, with `The submitted
