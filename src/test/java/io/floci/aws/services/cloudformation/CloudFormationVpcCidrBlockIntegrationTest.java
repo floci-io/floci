@@ -18,7 +18,6 @@ import software.amazon.awssdk.services.ec2.model.VpcCidrBlockAssociation;
 import software.amazon.awssdk.services.ec2.model.VpcIpv6CidrBlockAssociation;
 
 import java.util.List;
-import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -143,7 +142,7 @@ class CloudFormationVpcCidrBlockIntegrationTest {
                 output(created, "Rule"))).securityGroupRules().getFirst().cidrIpv6());
         assertEquals(2, stackVpc.cidrBlockAssociationSet().size());
         assertEquals(stackVpc.cidrBlockAssociationSet().stream().map(VpcCidrBlockAssociation::associationId)
-                .collect(Collectors.joining(",")), output(created, "Associations"));
+                .toList(), List.of(output(created, "Associations").split(",")));
         String second = output(created, "Second");
         assertTrue(second.endsWith(":0:0:0:0/64"), second);
         assertTrue(CidrCanonicalizer.contains(block, second.substring(0, second.indexOf('/'))), second);

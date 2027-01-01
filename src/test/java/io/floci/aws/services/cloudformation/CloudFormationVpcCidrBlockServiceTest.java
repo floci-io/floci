@@ -17,7 +17,6 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.deploy;
 import static io.floci.aws.services.cloudformation.CloudFormationServiceFixture.stack;
@@ -133,7 +132,7 @@ class CloudFormationVpcCidrBlockServiceTest {
         assertEquals(vpc().getIpv6CidrBlockAssociationSet().stream().map(VpcIpv6CidrBlockAssociation::getIpv6CidrBlock)
                 .toList(), List.of(outputs.get("Ipv6Block")));
         assertEquals(vpc().getCidrBlockAssociationSet().stream().map(VpcCidrBlockAssociation::getAssociationId)
-                .collect(Collectors.joining(",")), outputs.get("Associations"));
+                .toList(), List.of(outputs.get("Associations").split(",")));
         return outputs;
     }
 
