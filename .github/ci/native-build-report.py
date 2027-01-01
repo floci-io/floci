@@ -35,7 +35,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("label")
     parser.add_argument("--warn-gc-percent", type=float, default=30.0)
-    parser.add_argument("--warn-rss-percent", type=float, default=95.0)
+    parser.add_argument("--warn-rss-percent", type=float, default=90.0)
     args = parser.parse_args()
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "/dev/stdout")
 

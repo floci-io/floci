@@ -14,6 +14,8 @@ on:
       - '.github/workflows/nightly.yml'
       - '.github/release-tooling/contributors*'
       - '.github/workflows/build-images.yml'
+      - '.github/workflows/compatibility.yml'
+      - '.github/workflows/release.yml'
       - '.github/workflows/ci.yml'
   pull_request:
     # ready_for_review is not a default type: without it, marking a draft ready
@@ -29,6 +31,8 @@ on:
       - '.github/workflows/nightly.yml'
       - '.github/release-tooling/contributors*'
       - '.github/workflows/build-images.yml'
+      - '.github/workflows/compatibility.yml'
+      - '.github/workflows/release.yml'
       - '.github/workflows/ci.yml'
 
 permissions:
