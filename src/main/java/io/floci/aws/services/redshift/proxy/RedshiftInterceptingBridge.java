@@ -140,7 +140,7 @@ public class RedshiftInterceptingBridge {
                                       SpectrumInterceptor spectrumInterceptor, String clusterKey, String databaseName,
                                       String defaultIamRoleArn) {
         this(client, backend, s3Service, iamService, clusterAccountId, iamRoleArns, spectrumInterceptor,
-                clusterKey, databaseName, defaultIamRoleArn, null, null, null, null);
+                clusterKey, databaseName, defaultIamRoleArn, null, null, null, null, () -> null);
     }
 
     public RedshiftInterceptingBridge(Socket client, Socket backend, S3Service s3Service, IamService iamService,
@@ -148,17 +148,7 @@ public class RedshiftInterceptingBridge {
                                       SpectrumInterceptor spectrumInterceptor, String clusterKey, String databaseName,
                                       String defaultIamRoleArn, RedshiftAuditLogPublisher auditLogPublisher) {
         this(client, backend, s3Service, iamService, clusterAccountId, iamRoleArns, spectrumInterceptor,
-                clusterKey, databaseName, defaultIamRoleArn, auditLogPublisher, null, null, null);
-    }
-
-    public RedshiftInterceptingBridge(Socket client, Socket backend, S3Service s3Service, IamService iamService,
-                                      String clusterAccountId, List<String> iamRoleArns,
-                                      SpectrumInterceptor spectrumInterceptor, String clusterKey, String databaseName,
-                                      String defaultIamRoleArn, RedshiftAuditLogPublisher auditLogPublisher,
-                                      String databaseUser, String resourceArn, RedshiftParquetWriter parquetWriter) {
-        this(client, backend, s3Service, iamService, clusterAccountId, iamRoleArns, spectrumInterceptor,
-                clusterKey, databaseName, defaultIamRoleArn, auditLogPublisher, databaseUser, resourceArn,
-                parquetWriter, () -> null);
+                clusterKey, databaseName, defaultIamRoleArn, auditLogPublisher, null, null, null, () -> null);
     }
 
     /** @param callerAccessKeyId gives each statement its {@link RedshiftRoleCaller#callerAccessKeyId()} */

@@ -231,8 +231,7 @@ class RedshiftDataResourceResolver {
             String iamUser = resolveIamDbUser(principal);
             return asDatabaseRole(clusterId, region, cluster, database, needsProxy, iamUser,
                     new DbIdentity(iamUser, true, List.of(),
-                            new DataApiConnection(needsProxy && cluster.getProxyPort() > 0
-                                    ? callerAccessKeyId(principal) : null)));
+                            new DataApiConnection(usesProxy(cluster, needsProxy) ? callerAccessKeyId(principal) : null)));
         }
         String dbUser = text(request, "DbUser");
 
@@ -270,12 +269,15 @@ class RedshiftDataResourceResolver {
         }
     }
 
+    private static boolean usesProxy(Cluster cluster, boolean needsProxy) {
+        return needsProxy && cluster.getProxyPort() > 0;
+    }
+
     private static DatabaseTarget target(String arn, Cluster cluster, String database, String user, String password,
                                          boolean needsProxy) {
-        int proxyPort = cluster.getProxyPort();
-        boolean hasProxy = needsProxy && proxyPort > 0;
+        boolean hasProxy = usesProxy(cluster, needsProxy);
         String host = hasProxy ? "127.0.0.1" : cluster.getContainerHost();
-        int port = hasProxy ? proxyPort : cluster.getContainerPort();
+        int port = hasProxy ? cluster.getProxyPort() : cluster.getContainerPort();
         if (host == null || host.isBlank() || port <= 0) {
             throw validation("Cluster runtime is not available for Data API execution.");
         }

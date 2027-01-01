@@ -91,10 +91,14 @@ class RedshiftIamRoleSessionIntegrationTest {
     }
 
     private String userKey(String name, List<String> actions) {
-        String auth = EnforcementFixtures.auth(USER_ACCOUNT, "iam");
-        String accessKeyId = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), auth, name).accessKeyId();
-        EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth, name, "s3",
+        return userKey(USER_ACCOUNT, name,
                 EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", actions, "*")));
+    }
+
+    private String userKey(String account, String name, String policy) {
+        String auth = EnforcementFixtures.auth(account, "iam");
+        String accessKeyId = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), auth, name).accessKeyId();
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth, name, "s3", policy);
         return accessKeyId;
     }
 
@@ -244,13 +248,10 @@ class RedshiftIamRoleSessionIntegrationTest {
     }
 
     private String userKeyWithPolicy(String condition) {
-        String auth = EnforcementFixtures.auth(CLUSTER_ACCOUNT, "iam");
-        String name = EnforcementFixtures.uniqueName("conditional");
-        String accessKeyId = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), auth, name).accessKeyId();
-        EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth, name, "s3", EnforcementFixtures.policyOf("""
+        return userKey(CLUSTER_ACCOUNT, EnforcementFixtures.uniqueName("conditional"),
+                EnforcementFixtures.policyOf("""
                 {"Effect":"Allow","Action":["s3:ListBucket","s3:GetObject"],"Resource":"*","Condition":%s}"""
                 .formatted(condition)));
-        return accessKeyId;
     }
 
     private void putBucketPolicy(String bucket, String condition) {

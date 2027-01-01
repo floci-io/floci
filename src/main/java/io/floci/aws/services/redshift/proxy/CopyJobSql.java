@@ -162,6 +162,7 @@ public final class CopyJobSql {
             return reject("0A000", "A copy job needs a COPY from an Amazon S3 location");
         }
         String role = null;
+        boolean seenRole = false;
         for (int i = from + 2; i < job; i++) {
             Token token = tokens.get(i);
             if (token.keyword("MAXERROR") || token.keyword("IGNOREALLERRORS")) {
@@ -175,6 +176,10 @@ public final class CopyJobSql {
                 return reject("0A000", "A copy job authorizes with IAM_ROLE, not access keys");
             }
             if (token.keyword("IAM_ROLE")) {
+                if (seenRole) {
+                    return reject("0A000", "A copy job can specify only one IAM_ROLE");
+                }
+                seenRole = true;
                 int value = i + 1;
                 if (value < job && tokens.get(value).keyword("AS")) {
                     value++;
