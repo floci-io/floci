@@ -15,11 +15,11 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Decides whether the IAM role of a scheduled action may pause or resume its cluster. The role has to
+ * Decides whether the IAM role of a scheduled action may pause, resume, or resize its cluster. The role has to
  * trust the Redshift scheduler principal, and its identity policies, boundary and SCPs have to allow
- * {@code redshift:PauseCluster} or {@code redshift:ResumeCluster} on the cluster. Only active with IAM
- * enforcement on, as for every other API call. The action and the cluster resource come from the same
- * generated tables a direct request to the operation is checked with.
+ * {@code redshift:PauseCluster}, {@code redshift:ResumeCluster}, or {@code redshift:ResizeCluster} on the cluster.
+ * Only active with IAM enforcement on, as for every other API call. The action and the cluster resource come from
+ * the same generated tables a direct request to the operation is checked with.
  */
 @ApplicationScoped
 public class RedshiftScheduledActionAuthorizer {
@@ -36,8 +36,8 @@ public class RedshiftScheduledActionAuthorizer {
     }
 
     /**
-     * Returns why {@code roleArn} may not run {@code operation}, {@code PauseCluster} or {@code ResumeCluster},
-     * on the cluster {@code clusterIdentifier} of {@code region}, or nothing when it may.
+     * Returns why {@code roleArn} may not run {@code operation} ({@code PauseCluster}, {@code ResumeCluster}, or
+     * {@code ResizeCluster}) on the cluster {@code clusterIdentifier} of {@code region}, or nothing when it may.
      */
     public Optional<String> refusal(String roleArn, String accountId, String region, String operation,
                                     String clusterIdentifier) {

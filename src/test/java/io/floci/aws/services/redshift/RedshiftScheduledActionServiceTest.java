@@ -97,9 +97,6 @@ class RedshiftScheduledActionServiceTest {
         assertEquals("ClusterNotFound", assertThrows(AwsException.class, () -> service.createScheduledAction(
                 request("a", ScheduledAction.PAUSE_CLUSTER, "cron(0 22 * * ? *)"))).getErrorCode());
 
-        assertEquals("ScheduledActionTypeUnsupported", assertThrows(AwsException.class,
-                () -> service.createScheduledAction(request("b", "ResizeCluster", "cron(0 22 * * ? *)")))
-                .getErrorCode());
         assertEquals("InvalidScheduledAction", assertThrows(AwsException.class, () -> service.createScheduledAction(
                 request("d", "RebootCluster", "cron(0 22 * * ? *)"))).getErrorCode());
 
@@ -384,5 +381,113 @@ class RedshiftScheduledActionServiceTest {
         service.runScheduledActions(BASE_TIME.plusSeconds(7200));
         assertTrue(store.get("again").isEmpty());
         verify(redshift, never()).pauseCluster(anyString());
+    }
+
+    @Test
+    void resizeTargetStoresEveryMemberModifiesSwitchesAndRunsResizeCluster() {
+        ScheduledAction resize = request("scale-up", ScheduledAction.RESIZE_CLUSTER, "cron(0 22 * * ? *)");
+        resize.setResizeClusterType("multi-node");
+        resize.setResizeNodeType("ra3.xlplus");
+        resize.setResizeNumberOfNodes(4);
+        resize.setResizeClassic(Boolean.FALSE);
+        resize.setResizeReservedNodeId("res-1");
+        resize.setResizeTargetReservedNodeOfferingId("off-1");
+
+        ScheduledAction created = service.createScheduledAction(resize);
+        assertEquals(ScheduledAction.RESIZE_CLUSTER, created.getTargetActionType());
+        assertEquals("multi-node", created.getResizeClusterType());
+        assertEquals("ra3.xlplus", created.getResizeNodeType());
+        assertEquals(4, created.getResizeNumberOfNodes());
+        assertEquals(Boolean.FALSE, created.getResizeClassic());
+        assertEquals("res-1", created.getResizeReservedNodeId());
+        assertEquals("off-1", created.getResizeTargetReservedNodeOfferingId());
+
+        assertEquals(List.of("scale-up"), service.describeScheduledActions(
+                null, ScheduledAction.RESIZE_CLUSTER, null, null, null, List.of(), List.of(), null, null)
+                .items().stream().map(ScheduledAction::getScheduledActionName).toList());
+
+        service.runScheduledActions(BASE_TIME.plusSeconds(12 * 3_600));
+        verify(authorizer).refusal(ROLE_ARN, ACCOUNT_ID, REGION, ScheduledAction.RESIZE_CLUSTER, "analytics");
+        verify(redshift).resizeCluster("analytics", "multi-node", "ra3.xlplus", 4, Boolean.FALSE);
+
+        ScheduledAction descriptionOnly = new ScheduledAction();
+        descriptionOnly.setScheduledActionName("scale-up");
+        descriptionOnly.setDescription("nightly scale up");
+        ScheduledAction preserved = service.modifyScheduledAction(descriptionOnly, null);
+        assertEquals(ScheduledAction.RESIZE_CLUSTER, preserved.getTargetActionType());
+        assertEquals("multi-node", preserved.getResizeClusterType());
+        assertEquals("ra3.xlplus", preserved.getResizeNodeType());
+        assertEquals(4, preserved.getResizeNumberOfNodes());
+        assertEquals(Boolean.FALSE, preserved.getResizeClassic());
+        assertEquals("res-1", preserved.getResizeReservedNodeId());
+        assertEquals("off-1", preserved.getResizeTargetReservedNodeOfferingId());
+
+        ScheduledAction toPause = request("scale-up", ScheduledAction.PAUSE_CLUSTER, null);
+        ScheduledAction switched = service.modifyScheduledAction(toPause, null);
+        assertEquals(ScheduledAction.PAUSE_CLUSTER, switched.getTargetActionType());
+        assertNull(switched.getResizeClusterType());
+        assertNull(switched.getResizeNodeType());
+        assertNull(switched.getResizeNumberOfNodes());
+        assertNull(switched.getResizeClassic());
+        assertNull(switched.getResizeReservedNodeId());
+        assertNull(switched.getResizeTargetReservedNodeOfferingId());
+
+        ScheduledAction restored = service.restoreScheduledAction(created);
+        assertEquals(ScheduledAction.RESIZE_CLUSTER, restored.getTargetActionType());
+        assertEquals("multi-node", restored.getResizeClusterType());
+        assertEquals("ra3.xlplus", restored.getResizeNodeType());
+        assertEquals(4, restored.getResizeNumberOfNodes());
+        assertEquals(Boolean.FALSE, restored.getResizeClassic());
+        assertEquals("res-1", restored.getResizeReservedNodeId());
+        assertEquals("off-1", restored.getResizeTargetReservedNodeOfferingId());
+    }
+
+    @Test
+    void resizeValidationRejectsInvalidStaticTopologiesAndEmptySpecs() {
+        assertEquals("InvalidScheduledAction", assertThrows(AwsException.class, () ->
+                service.createScheduledAction(request("empty", ScheduledAction.RESIZE_CLUSTER, "cron(0 22 * * ? *)")))
+                .getErrorCode());
+
+        ScheduledAction badType = request("bad-type", ScheduledAction.RESIZE_CLUSTER, "cron(0 22 * * ? *)");
+        badType.setResizeClusterType("bogus");
+        assertEquals("InvalidScheduledAction", assertThrows(AwsException.class,
+                () -> service.createScheduledAction(badType)).getErrorCode());
+
+        ScheduledAction zeroNodes = request("zero-nodes", ScheduledAction.RESIZE_CLUSTER, "cron(0 22 * * ? *)");
+        zeroNodes.setResizeNumberOfNodes(0);
+        assertEquals("InvalidScheduledAction", assertThrows(AwsException.class,
+                () -> service.createScheduledAction(zeroNodes)).getErrorCode());
+
+        ScheduledAction singleTooMany = request("single-2", ScheduledAction.RESIZE_CLUSTER, "cron(0 22 * * ? *)");
+        singleTooMany.setResizeClusterType("single-node");
+        singleTooMany.setResizeNumberOfNodes(2);
+        assertEquals("InvalidScheduledAction", assertThrows(AwsException.class,
+                () -> service.createScheduledAction(singleTooMany)).getErrorCode());
+
+        ScheduledAction multiTooFew = request("multi-1", ScheduledAction.RESIZE_CLUSTER, "cron(0 22 * * ? *)");
+        multiTooFew.setResizeClusterType("multi-node");
+        multiTooFew.setResizeNumberOfNodes(1);
+        assertEquals("InvalidScheduledAction", assertThrows(AwsException.class,
+                () -> service.createScheduledAction(multiTooFew)).getErrorCode());
+    }
+
+    @Test
+    void resizeSweepRecordsFailureWhenUnauthorizedOrResizeFails() {
+        ScheduledAction resize = request("scale-up", ScheduledAction.RESIZE_CLUSTER, "cron(0 * * * ? *)");
+        resize.setResizeNodeType("ra3.xlplus");
+        service.createScheduledAction(resize);
+
+        when(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, REGION, ScheduledAction.RESIZE_CLUSTER, "analytics"))
+                .thenReturn(Optional.of("missing redshift:ResizeCluster"));
+        service.runScheduledActions(BASE_TIME.plusSeconds(3 * 3_600));
+        verify(redshift, never()).resizeCluster(any(), any(), any(), any(), any());
+        assertEquals("missing redshift:ResizeCluster", store.get("scale-up").orElseThrow().getLastFailure());
+
+        when(authorizer.refusal(ROLE_ARN, ACCOUNT_ID, REGION, ScheduledAction.RESIZE_CLUSTER, "analytics"))
+                .thenReturn(Optional.empty());
+        doThrow(new AwsException("InvalidClusterState", "not available", 400))
+                .when(redshift).resizeCluster("analytics", null, "ra3.xlplus", null, null);
+        service.runScheduledActions(BASE_TIME.plusSeconds(4 * 3_600));
+        assertEquals("not available", store.get("scale-up").orElseThrow().getLastFailure());
     }
 }

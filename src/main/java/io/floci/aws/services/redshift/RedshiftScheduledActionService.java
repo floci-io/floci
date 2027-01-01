@@ -30,9 +30,9 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 /**
- * Redshift scheduled actions of provisioned clusters, which pause or resume a cluster on an {@code at}
+ * Redshift scheduled actions of provisioned clusters, which pause, resume, or resize a cluster on an {@code at}
  * or {@code cron} schedule. A sweep ({@link #runScheduledActions}) runs the latest invocation of every
- * action whose schedule came due since it last looked. Resizing on a schedule is not supported.
+ * action whose schedule came due since it last looked.
  *
  * <p>An action belongs to a cluster but lives in its own store, kept in step with the cluster by
  * {@link ClusterOwnedRecords}, so a cluster recreated under the same identifier never inherits its
@@ -50,7 +50,6 @@ import java.util.function.Supplier;
 public class RedshiftScheduledActionService implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(RedshiftScheduledActionService.class);
-    private static final String RESIZE_CLUSTER = "ResizeCluster";
 
     private final AccountAwareStorageBackend<ScheduledAction> actions;
     private final ClusterOwnedRecords<ScheduledAction> owned;
@@ -163,6 +162,7 @@ public class RedshiftScheduledActionService implements Resettable {
             if (changes.getTargetActionType() != null) {
                 updated.setTargetActionType(changes.getTargetActionType());
                 updated.setClusterIdentifier(changes.getClusterIdentifier());
+                updated.copyResizeTargetFrom(changes);
             }
             if (changes.getStartTime() != null) {
                 updated.setStartTime(changes.getStartTime());
@@ -197,6 +197,7 @@ public class RedshiftScheduledActionService implements Resettable {
             restored.setDescription(prior.getDescription());
             restored.setTargetActionType(prior.getTargetActionType());
             restored.setClusterIdentifier(prior.getClusterIdentifier());
+            restored.copyResizeTargetFrom(prior);
             restored.setEnabled(prior.isEnabled());
             restored.setStartTime(prior.getStartTime());
             restored.setEndTime(prior.getEndTime());
@@ -291,10 +292,17 @@ public class RedshiftScheduledActionService implements Resettable {
         if (refusal.isPresent()) {
             throw new AwsException("UnauthorizedOperation", refusal.get(), 400);
         }
-        if (ScheduledAction.PAUSE_CLUSTER.equals(action.getTargetActionType())) {
-            redshift.pauseCluster(action.getClusterIdentifier());
-        } else {
-            redshift.resumeCluster(action.getClusterIdentifier());
+        switch (action.getTargetActionType()) {
+            case ScheduledAction.PAUSE_CLUSTER -> redshift.pauseCluster(action.getClusterIdentifier());
+            case ScheduledAction.RESUME_CLUSTER -> redshift.resumeCluster(action.getClusterIdentifier());
+            case ScheduledAction.RESIZE_CLUSTER -> redshift.resizeCluster(
+                    action.getClusterIdentifier(),
+                    action.getResizeClusterType(),
+                    action.getResizeNodeType(),
+                    action.getResizeNumberOfNodes(),
+                    action.getResizeClassic());
+            default -> throw new AwsException("InvalidScheduledAction",
+                    "TargetAction must be PauseCluster, ResumeCluster, or ResizeCluster.", 400);
         }
     }
 
@@ -377,15 +385,22 @@ public class RedshiftScheduledActionService implements Resettable {
                 && !action.getEndTime().isAfter(action.getStartTime())) {
             throw new AwsException("InvalidSchedule", "EndTime must be after StartTime.", 400);
         }
-        if (RESIZE_CLUSTER.equals(action.getTargetActionType())) {
-            throw new AwsException("ScheduledActionTypeUnsupported",
-                    "Scheduled ResizeCluster actions are not supported.", 400);
-        }
         if (!ScheduledAction.PAUSE_CLUSTER.equals(action.getTargetActionType())
-                && !ScheduledAction.RESUME_CLUSTER.equals(action.getTargetActionType())) {
-            throw new AwsException("InvalidScheduledAction", "TargetAction must be PauseCluster or ResumeCluster.", 400);
+                && !ScheduledAction.RESUME_CLUSTER.equals(action.getTargetActionType())
+                && !ScheduledAction.RESIZE_CLUSTER.equals(action.getTargetActionType())) {
+            throw new AwsException("InvalidScheduledAction",
+                    "TargetAction must be PauseCluster, ResumeCluster, or ResizeCluster.", 400);
         }
         // Throws ClusterNotFound for a cluster the account does not have.
         redshift.describeClusters(action.getClusterIdentifier());
+        if (ScheduledAction.RESIZE_CLUSTER.equals(action.getTargetActionType())) {
+            String normalizedClusterType = RedshiftService.validateClusterTopology(
+                    action.getResizeClusterType(), action.getResizeNumberOfNodes(), "InvalidScheduledAction");
+            boolean hasNodeType = action.getResizeNodeType() != null && !action.getResizeNodeType().isBlank();
+            if (normalizedClusterType == null && !hasNodeType && action.getResizeNumberOfNodes() == null) {
+                throw new AwsException("InvalidScheduledAction",
+                        "At least one of ClusterType, NodeType, or NumberOfNodes must be specified.", 400);
+            }
+        }
     }
 }

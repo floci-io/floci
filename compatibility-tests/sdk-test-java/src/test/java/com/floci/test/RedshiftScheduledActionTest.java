@@ -6,7 +6,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.redshift.RedshiftClient;
 import software.amazon.awssdk.services.redshift.model.CreateScheduledActionResponse;
+import software.amazon.awssdk.services.redshift.model.ModifyScheduledActionResponse;
 import software.amazon.awssdk.services.redshift.model.RedshiftException;
+import software.amazon.awssdk.services.redshift.model.ResizeClusterMessage;
 import software.amazon.awssdk.services.redshift.model.ScheduledAction;
 import software.amazon.awssdk.services.redshift.model.ScheduledActionAlreadyExistsException;
 import software.amazon.awssdk.services.redshift.model.ScheduledActionNotFoundException;
@@ -18,7 +20,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Scheduled actions that pause and resume a provisioned Redshift cluster, through the AWS SDK for Java v2. */
+/** Scheduled actions that pause, resume, and resize a provisioned Redshift cluster, through the AWS SDK for Java v2. */
 @DisplayName("Redshift scheduled actions")
 class RedshiftScheduledActionTest {
 
@@ -108,13 +110,54 @@ class RedshiftScheduledActionTest {
     }
 
     @Test
-    @DisplayName("a resize target and a malformed schedule are refused")
-    void unsupportedTargetAndInvalidSchedule() {
-        assertThatThrownBy(() -> owner.createScheduledAction(r -> r.scheduledActionName("sched-resize-" + SUFFIX)
+    @DisplayName("create, describe, modify and delete a resize action")
+    void resizeTargetLifecycle() {
+        String name = "sched-resize-" + SUFFIX;
+        CreateScheduledActionResponse created = owner.createScheduledAction(r -> r.scheduledActionName(name)
                 .iamRole(ROLE).schedule("cron(0 22 * * ? *)")
-                .targetAction(t -> t.resizeCluster(c -> c.clusterIdentifier(CLUSTER).numberOfNodes(2)))))
-                .isInstanceOf(RedshiftException.class)
-                .hasMessageContaining("ResizeCluster");
+                .targetAction(t -> t.resizeCluster(c -> c.clusterIdentifier(CLUSTER)
+                        .clusterType("multi-node")
+                        .nodeType("ra3.xlplus")
+                        .numberOfNodes(4)
+                        .classic(false)
+                        .reservedNodeId("res-1")
+                        .targetReservedNodeOfferingId("off-1"))));
+        try {
+            ResizeClusterMessage resize = created.targetAction().resizeCluster();
+            assertThat(resize.clusterIdentifier()).isEqualTo(CLUSTER);
+            assertThat(resize.clusterType()).isEqualTo("multi-node");
+            assertThat(resize.nodeType()).isEqualTo("ra3.xlplus");
+            assertThat(resize.numberOfNodes()).isEqualTo(4);
+            assertThat(resize.classic()).isFalse();
+            assertThat(resize.reservedNodeId()).isEqualTo("res-1");
+            assertThat(resize.targetReservedNodeOfferingId()).isEqualTo("off-1");
+
+            List<ScheduledAction> described = owner.describeScheduledActions(r -> r
+                    .scheduledActionName(name)
+                    .targetActionType("ResizeCluster")).scheduledActions();
+            assertThat(described).hasSize(1);
+            assertThat(described.getFirst().targetAction().resizeCluster()).isEqualTo(resize);
+
+            ModifyScheduledActionResponse modified = owner.modifyScheduledAction(r -> r.scheduledActionName(name)
+                    .targetAction(t -> t.resizeCluster(c -> c.clusterIdentifier(CLUSTER)
+                            .clusterType("single-node")
+                            .nodeType("ra3.large")
+                            .numberOfNodes(1)
+                            .classic(true))));
+            assertThat(modified.targetAction().resizeCluster().clusterType()).isEqualTo("single-node");
+            assertThat(modified.targetAction().resizeCluster().nodeType()).isEqualTo("ra3.large");
+            assertThat(modified.targetAction().resizeCluster().numberOfNodes()).isEqualTo(1);
+            assertThat(modified.targetAction().resizeCluster().classic()).isTrue();
+            assertThat(modified.targetAction().resizeCluster().reservedNodeId()).isNull();
+            assertThat(modified.targetAction().resizeCluster().targetReservedNodeOfferingId()).isNull();
+        } finally {
+            owner.deleteScheduledAction(r -> r.scheduledActionName(name));
+        }
+    }
+
+    @Test
+    @DisplayName("a malformed schedule is refused")
+    void invalidScheduleIsRefused() {
         assertThatThrownBy(() -> owner.createScheduledAction(r -> r.scheduledActionName("sched-bad-" + SUFFIX)
                 .iamRole(ROLE).schedule("rate(1 hour)")
                 .targetAction(t -> t.pauseCluster(p -> p.clusterIdentifier(CLUSTER)))))
