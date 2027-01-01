@@ -18,6 +18,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elb.model.ClassicHealthCheck;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
+import io.floci.aws.services.elb.model.ClassicPolicy;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
 import io.floci.core.storage.StorageBackedMap;
@@ -49,16 +50,26 @@ import java.util.stream.Collectors;
  * one structured attribute record instead of a key/value list. Answering a Classic request from
  * the v2 store is exactly the defect this class exists to remove.
  *
- * <p>Scope is deliberately the operations the AWS provider drives for {@code aws_elb} and for an
- * Auto Scaling group attached to one. Stickiness and backend-server policies are not implemented;
- * {@code ElbClassicQueryHandler} answers those with {@code UnsupportedOperation} rather than
- * inventing a result.
+ * <p>Scope is deliberately the operations the AWS provider drives for {@code aws_elb}, for its
+ * cookie stickiness policies and for an Auto Scaling group attached to one. The stickiness policies
+ * are stored and reported only, as Floci forwards no Classic traffic. Policies of any other type,
+ * and those of a backend server, are not implemented; {@code ElbClassicQueryHandler} answers those
+ * with {@code UnsupportedOperation} rather than inventing a result.
  */
 @ApplicationScoped
 public class ElbClassicService implements ServerCertificateReferenceProvider {
 
     private static final Logger LOG = Logger.getLogger(ElbClassicService.class);
     private static final SecureRandom RANDOM = new SecureRandom();
+
+    /**
+     * The sample policies {@code DescribeLoadBalancerPolicies} answers when no load balancer is
+     * named, as the Classic Load Balancers Guide lists them. AWS publishes their names and their
+     * type and not their attributes, so none are reported.
+     */
+    private static final List<ClassicPolicy> SAMPLE_POLICIES = List.of(
+            new ClassicPolicy("ELBSample-ELBDefaultCipherPolicy", ClassicPolicy.SSL_NEGOTIATION),
+            new ClassicPolicy("ELBSample-OpenSSLDefaultCipherPolicy", ClassicPolicy.SSL_NEGOTIATION));
 
     private final Ec2Service ec2Service;
     private final ElbClassicHealthChecker healthChecker;
@@ -73,7 +84,10 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
     // without a StorageFactory, when loadBalancers is a plain in-memory map
     private final AccountAwareStorageBackend<Map<String, ClassicLoadBalancer>> loadBalancerStore;
 
-    /** Serializes listener writes against each other; see {@link #createLoadBalancerListeners}. */
+    /**
+     * Serializes listener and policy writes against each other; see
+     * {@link #createLoadBalancerListeners} and {@link #deleteLoadBalancerPolicy}.
+     */
     private final Object listenerLock = new Object();
 
     public ElbClassicService(Ec2Service ec2Service,
@@ -384,6 +398,172 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
         synchronized (listenerLock) {
             lb.getListeners().removeIf(l -> loadBalancerPorts.contains(l.getLoadBalancerPort()));
             persist(region);
+        }
+    }
+
+    // ── Policies ──────────────────────────────────────────────────────────────
+
+    /**
+     * Stores a duration-based stickiness policy. A null {@code cookieExpirationPeriod} is a policy
+     * without one, whose session lasts as long as the browser's.
+     */
+    public void createLbCookieStickinessPolicy(String region, String name, String policyName,
+                                               Long cookieExpirationPeriod) {
+        validatePolicyName(policyName);
+        if (cookieExpirationPeriod != null && cookieExpirationPeriod < 0) {
+            throw new AwsException("ValidationError",
+                    "CookieExpirationPeriod must not be negative.", 400);
+        }
+        ClassicPolicy policy = new ClassicPolicy(policyName, ClassicPolicy.LB_COOKIE_STICKINESS);
+        if (cookieExpirationPeriod != null) {
+            policy.getAttributes().put(ClassicPolicy.COOKIE_EXPIRATION_PERIOD,
+                    String.valueOf(cookieExpirationPeriod));
+        }
+        addPolicy(region, name, policy);
+    }
+
+    /** Stores an application-controlled stickiness policy, which follows the cookie {@code cookieName}. */
+    public void createAppCookieStickinessPolicy(String region, String name, String policyName,
+                                                String cookieName) {
+        validatePolicyName(policyName);
+        if (cookieName == null || cookieName.isEmpty()) {
+            throw new AwsException("ValidationError", "CookieName is required.", 400);
+        }
+        ClassicPolicy policy = new ClassicPolicy(policyName, ClassicPolicy.APP_COOKIE_STICKINESS);
+        policy.getAttributes().put(ClassicPolicy.COOKIE_NAME, cookieName);
+        addPolicy(region, name, policy);
+    }
+
+    private void addPolicy(String region, String name, ClassicPolicy policy) {
+        ClassicLoadBalancer lb = requireLoadBalancer(region, name);
+        synchronized (listenerLock) {
+            if (lb.getPolicies().containsKey(policy.getPolicyName())) {
+                throw new AwsException("DuplicatePolicyName",
+                        "Policy with name " + policy.getPolicyName() + " already exists for load balancer "
+                                + name, 400);
+            }
+            Map<String, ClassicPolicy> policies = new LinkedHashMap<>(lb.getPolicies());
+            policies.put(policy.getPolicyName(), policy);
+            lb.setPolicies(policies);
+            persist(region);
+        }
+    }
+
+    /**
+     * Deletes a policy, unless a listener has it enabled. Deleting one the load balancer does not
+     * have succeeds: the operation declares no error for it.
+     */
+    public void deleteLoadBalancerPolicy(String region, String name, String policyName) {
+        if (policyName == null || policyName.isEmpty()) {
+            throw new AwsException("ValidationError", "PolicyName is required.", 400);
+        }
+        ClassicLoadBalancer lb = requireLoadBalancer(region, name);
+        // Under the monitor SetLoadBalancerPoliciesOfListener enables a policy under, so the policy
+        // cannot be enabled between the look at the listeners and its removal.
+        synchronized (listenerLock) {
+            for (ClassicListener listener : lb.getListeners()) {
+                if (listener.getPolicyNames().contains(policyName)) {
+                    throw new AwsException("InvalidConfigurationRequest",
+                            "Policy " + policyName + " is enabled for the listener on port "
+                                    + listener.getLoadBalancerPort() + " of load balancer " + name
+                                    + " and cannot be deleted.", 409);
+                }
+            }
+            if (!lb.getPolicies().containsKey(policyName)) {
+                return;
+            }
+            Map<String, ClassicPolicy> policies = new LinkedHashMap<>(lb.getPolicies());
+            policies.remove(policyName);
+            lb.setPolicies(policies);
+            persist(region);
+        }
+    }
+
+    /**
+     * The policies of the load balancer {@code name}, every one or those {@code policyNames} gives.
+     * Without a load balancer name, the sample policies instead, read the same way.
+     */
+    public List<ClassicPolicy> describeLoadBalancerPolicies(String region, String name,
+                                                            List<String> policyNames) {
+        boolean samples = name == null || name.isEmpty();
+        Map<String, ClassicPolicy> policies = new LinkedHashMap<>();
+        if (samples) {
+            SAMPLE_POLICIES.forEach(policy -> policies.put(policy.getPolicyName(), policy));
+        } else {
+            policies.putAll(requireLoadBalancer(region, name).getPolicies());
+        }
+        if (policyNames == null || policyNames.isEmpty()) {
+            return new ArrayList<>(policies.values());
+        }
+        List<ClassicPolicy> result = new ArrayList<>();
+        for (String policyName : new LinkedHashSet<>(policyNames)) {
+            ClassicPolicy policy = policies.get(policyName);
+            if (policy == null) {
+                throw samples
+                        ? new AwsException("PolicyNotFound",
+                                "There is no sample policy with name " + policyName, 400)
+                        : policyNotFound(policyName, name);
+            }
+            result.add(policy);
+        }
+        return result;
+    }
+
+    /**
+     * Replaces the policies enabled for the listener on {@code loadBalancerPort} with
+     * {@code policyNames}; an empty list disables them all.
+     */
+    public void setLoadBalancerPoliciesOfListener(String region, String name, Integer loadBalancerPort,
+                                                  List<String> policyNames) {
+        if (loadBalancerPort == null) {
+            throw new AwsException("ValidationError", "LoadBalancerPort is required.", 400);
+        }
+        ClassicLoadBalancer lb = requireLoadBalancer(region, name);
+        synchronized (listenerLock) {
+            ClassicListener listener = lb.getListeners().stream()
+                    .filter(l -> loadBalancerPort.equals(l.getLoadBalancerPort()))
+                    .findFirst()
+                    .orElseThrow(() -> new AwsException("ListenerNotFound",
+                            "Load balancer " + name + " does not have a listener configured at port "
+                                    + loadBalancerPort, 400));
+            Set<String> enabled = new LinkedHashSet<>(policyNames);
+            for (String policyName : enabled) {
+                ClassicPolicy policy = lb.getPolicies().get(policyName);
+                if (policy == null) {
+                    throw policyNotFound(policyName, name);
+                }
+                if (policy.stickiness() && !servesHttp(listener)) {
+                    throw new AwsException("InvalidConfigurationRequest",
+                            "Policy " + policyName + " of type " + policy.getPolicyTypeName()
+                                    + " can be associated only with HTTP/HTTPS listeners; the listener on port "
+                                    + loadBalancerPort + " uses " + listener.getProtocol() + ".", 409);
+                }
+            }
+            listener.setPolicyNames(new ArrayList<>(enabled));
+            persist(region);
+        }
+    }
+
+    private static AwsException policyNotFound(String policyName, String loadBalancerName) {
+        return new AwsException("PolicyNotFound",
+                "There is no policy with name " + policyName + " for load balancer " + loadBalancerName, 400);
+    }
+
+    private static boolean servesHttp(ClassicListener listener) {
+        return "HTTP".equalsIgnoreCase(listener.getProtocol()) || "HTTPS".equalsIgnoreCase(listener.getProtocol());
+    }
+
+    /**
+     * Rejects a policy name AWS would reject: the API reference allows "alphanumeric characters and
+     * dashes (-)" and requires the member.
+     */
+    private static void validatePolicyName(String policyName) {
+        if (policyName == null || policyName.isEmpty()) {
+            throw new AwsException("ValidationError", "PolicyName is required.", 400);
+        }
+        if (!policyName.matches("[a-zA-Z0-9-]+")) {
+            throw new AwsException("ValidationError",
+                    "Policy name cannot contain characters that are not letters, or digits or the dash.", 400);
         }
     }
 

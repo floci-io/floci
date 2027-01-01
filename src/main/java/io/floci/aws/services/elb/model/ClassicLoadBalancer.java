@@ -51,6 +51,8 @@ public class ClassicLoadBalancer {
     private ClassicHealthCheck healthCheck = ClassicHealthCheck.defaults();
     private ClassicLoadBalancerAttributes attributes = new ClassicLoadBalancerAttributes();
     private volatile Map<String, String> tags = new LinkedHashMap<>();
+    /** By policy name, in the order created. Replaced whole by each write, as {@link #tags} is. */
+    private volatile Map<String, ClassicPolicy> policies = new LinkedHashMap<>();
 
     public ClassicLoadBalancer() {}
 
@@ -118,4 +120,9 @@ public class ClassicLoadBalancer {
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> v) { this.tags = v; }
+
+    public Map<String, ClassicPolicy> getPolicies() { return policies; }
+    public void setPolicies(Map<String, ClassicPolicy> v) {
+        this.policies = v != null ? v : new LinkedHashMap<>();
+    }
 }

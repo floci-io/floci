@@ -37,6 +37,11 @@ selects Classic. With neither present the request goes to ELB v2.
 | DeleteLoadBalancer | Deletes a load balancer; deleting one that does not exist succeeds. |
 | CreateLoadBalancerListeners | Adds listeners. A conflicting listener on a port already in use is rejected with `DuplicateListener`. |
 | DeleteLoadBalancerListeners | Removes listeners by `LoadBalancerPorts`. |
+| CreateLBCookieStickinessPolicy | Stores a duration-based stickiness policy, with an optional `CookieExpirationPeriod` in seconds. |
+| CreateAppCookieStickinessPolicy | Stores an application-controlled stickiness policy that follows the cookie `CookieName`. |
+| SetLoadBalancerPoliciesOfListener | Replaces the policies enabled for the listener on `LoadBalancerPort`. An empty `PolicyNames` disables them all. |
+| DescribeLoadBalancerPolicies | Returns the policies of a load balancer, optionally filtered by `PolicyNames`. Without `LoadBalancerName` it returns the `ELBSample-` sample policies. |
+| DeleteLoadBalancerPolicy | Deletes a policy that no listener has enabled; deleting one that does not exist succeeds. |
 | ConfigureHealthCheck | Replaces the health check and re-arms Floci's checker. |
 | RegisterInstancesWithLoadBalancer | Registers EC2 instances and returns the full registered set. |
 | DeregisterInstancesFromLoadBalancer | Removes instances and returns the remaining set. |
@@ -54,13 +59,12 @@ selects Classic. With neither present the request goes to ELB v2.
 These Classic operations return `UnsupportedOperation` in the 2012-06-01 namespace rather than a
 fabricated result:
 
-`CreateAppCookieStickinessPolicy`, `CreateLBCookieStickinessPolicy`, `CreateLoadBalancerPolicy`,
-`DeleteLoadBalancerPolicy`, `DescribeLoadBalancerPolicies`, `DescribeLoadBalancerPolicyTypes`,
-`SetLoadBalancerPoliciesForBackendServer`, `SetLoadBalancerPoliciesOfListener`,
-`SetLoadBalancerListenerSSLCertificate`.
+`CreateLoadBalancerPolicy`, `DescribeLoadBalancerPolicyTypes`,
+`SetLoadBalancerPoliciesForBackendServer`, `SetLoadBalancerListenerSSLCertificate`.
 
 Floci also does not run a Classic **data plane**: listener ports are recorded but no socket is
-opened and no traffic is forwarded. Only the control plane and health checking are emulated.
+opened and no traffic is forwarded. Only the control plane and health checking are emulated, so a
+stickiness policy is stored and reported and no `AWSELB` cookie is ever set.
 
 ## Behavior Notes
 
@@ -100,6 +104,27 @@ opened and no traffic is forwarded. Only the control plane and health checking a
   ACM's `DeleteCertificate` returns `ResourceInUseException` and lists the load balancer under
   `InUseBy`.
 
+- Cookie stickiness policies belong to their load balancer and are deleted with it. A policy name
+  takes letters, digits and dashes and is unique among the load balancer's policies of every type:
+  a second one is refused with `DuplicatePolicyName`.
+- `DescribeLoadBalancers` lists each policy under `Policies` by its type, and the names of the
+  enabled ones under each listener's `PolicyNames`. A duration-based policy created without
+  `CookieExpirationPeriod` has no such member there, and `DescribeLoadBalancerPolicies` reports its
+  one attribute, `CookieExpirationPeriod`, with the API's default of `0`: the session lasts as long
+  as the browser's.
+- `SetLoadBalancerPoliciesOfListener` answers `ListenerNotFound` for a port without a listener and
+  `PolicyNotFound` for a name the load balancer has no policy of. A stickiness policy is enabled
+  only for an HTTP or HTTPS listener: a TCP or SSL listener is refused with
+  `InvalidConfigurationRequest` (409).
+- A policy a listener has enabled is not deleted: `DeleteLoadBalancerPolicy` answers
+  `InvalidConfigurationRequest` (409) until `SetLoadBalancerPoliciesOfListener` disables it or the
+  listener is removed.
+- Without `LoadBalancerName`, `DescribeLoadBalancerPolicies` returns the two sample policies the
+  Classic Load Balancers Guide lists, `ELBSample-ELBDefaultCipherPolicy` and
+  `ELBSample-OpenSSLDefaultCipherPolicy`, both of type `SSLNegotiationPolicyType`. AWS does not
+  publish their attributes, so their `PolicyAttributeDescriptions` are empty, and the predefined
+  `ELBSecurityPolicy-` policies AWS returns with them are not listed.
+
 ## Configuration
 
 | Environment variable | Default | Description |
@@ -126,6 +151,18 @@ aws elb register-instances-with-load-balancer \
   --instances i-1234567890abcdef0
 
 aws elb describe-instance-health --load-balancer-name my-classic-elb
+
+aws elb create-lb-cookie-stickiness-policy \
+  --load-balancer-name my-classic-elb \
+  --policy-name my-duration-cookie-policy \
+  --cookie-expiration-period 60
+
+aws elb set-load-balancer-policies-of-listener \
+  --load-balancer-name my-classic-elb \
+  --load-balancer-port 80 \
+  --policy-names my-duration-cookie-policy
+
+aws elb describe-load-balancer-policies --load-balancer-name my-classic-elb
 
 aws elb delete-load-balancer --load-balancer-name my-classic-elb
 ```
