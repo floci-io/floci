@@ -52,7 +52,7 @@ public class Ec2GatewayEndpoints implements GatewayEndpointSource {
         return endpoints.stream()
                 .map(endpoint -> new RequestEndpoint(endpoint.getVpcEndpointId(), endpoint.getVpcId(), vpcArn,
                         instance.get().getPrivateIpAddress(), client.accountId(), null, null,
-                        endpoint.getPolicyDocument()))
+                        ec2.endpointPolicyAsKept(endpoint)))
                 .toList();
     }
 }

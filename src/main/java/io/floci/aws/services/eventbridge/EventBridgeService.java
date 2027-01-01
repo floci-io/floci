@@ -36,6 +36,7 @@ import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.core.storage.StorageBackend;
@@ -125,8 +126,26 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private final ReplayDispatcher replayDispatcher;
     private final AppSyncTargetValidator appSyncTargetValidator;
     private final Instance<EventBridgeV2Service> v2Service;
+    // Keeps the principals a bus policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     @Inject
+    public EventBridgeService(StorageFactory storageFactory,
+                              EmulatorConfig config,
+                              RegionResolver regionResolver,
+                              ObjectMapper objectMapper,
+                              RuleScheduler ruleScheduler,
+                              TargetDispatcher dispatcher,
+                              ReplayDispatcher replayDispatcher,
+                              ResourceGroupsTaggingService resourceGroupsTaggingService,
+                              AppSyncTargetValidator appSyncTargetValidator,
+                              Instance<EventBridgeV2Service> v2Service,
+                              IamService iamService) {
+        this(storageFactory, config, regionResolver, objectMapper, ruleScheduler, dispatcher, replayDispatcher,
+                resourceGroupsTaggingService, appSyncTargetValidator, v2Service);
+        this.iamService = iamService;
+    }
+
     public EventBridgeService(StorageFactory storageFactory,
                               EmulatorConfig config,
                               RegionResolver regionResolver,
@@ -1126,9 +1145,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         try {
             if (policyJson != null && !policyJson.isBlank()) {
                 parseClientJson(policyJson, "Policy");
-                bus.setPolicy(policyJson);
+                setPolicy(bus, policyJson);
             } else {
-                String currentPolicy = bus.getPolicy();
+                String currentPolicy = policyAsKept(bus);
                 ObjectNode policy;
                 if (currentPolicy != null && !currentPolicy.isBlank()) {
                     policy = (ObjectNode) objectMapper.readTree(currentPolicy);
@@ -1156,7 +1175,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                     statement.set("Condition", parseClientJson(conditionJson, "Condition"));
                 }
                 statements.add(statement);
-                bus.setPolicy(objectMapper.writeValueAsString(policy));
+                setPolicy(bus, objectMapper.writeValueAsString(policy));
             }
         } catch (AwsException e) {
             throw e;
@@ -1166,6 +1185,27 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
         busStore.put(key, bus);
         LOG.infov("Put permission on bus {0}, statement {1}", effectiveBus, statementId);
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a bus policy names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * Sets the policy of {@code bus}, keeping each role or user it names by the unique id IAM holds it under as it is
+     * saved, as the IAM User Guide says "the principal ID appears in resource-based policies" once one is deleted.
+     */
+    private void setPolicy(EventBus bus, String policy) {
+        bus.setPolicy(policy);
+        bus.setPolicyPrincipalIds(iamService == null || policy == null ? null
+                : iamService.keptPolicyPrincipals(policy));
+    }
+
+    /** The policy of {@code bus} as it is shown and decided, by the ids it keeps. */
+    public String policyAsKept(EventBus bus) {
+        return iamService == null || bus.getPolicy() == null ? bus.getPolicy()
+                : iamService.resourcePolicyAsKept(bus.getPolicy(), bus.getPolicyPrincipalIds());
     }
 
     /**
@@ -1206,13 +1246,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 .orElseThrow(() -> EventBridgeErrors.busNotFound(effectiveBus));
 
         if (removeAll) {
-            bus.setPolicy(null);
+            setPolicy(bus, null);
         } else {
             if (statementId == null || statementId.isBlank()) {
                 throw new AwsException("ValidationException", "StatementId is required.", 400);
             }
             try {
-                String currentPolicy = bus.getPolicy();
+                String currentPolicy = policyAsKept(bus);
                 if (currentPolicy == null || currentPolicy.isBlank()) {
                     throw new AwsException("ResourceNotFoundException",
                             "Statement not found: " + statementId, 400);
@@ -1232,9 +1272,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                             "Statement not found: " + statementId, 400);
                 }
                 if (statements.isEmpty()) {
-                    bus.setPolicy(null);
+                    setPolicy(bus, null);
                 } else {
-                    bus.setPolicy(objectMapper.writeValueAsString(policy));
+                    setPolicy(bus, objectMapper.writeValueAsString(policy));
                 }
             } catch (AwsException e) {
                 throw e;
@@ -2029,7 +2069,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         AwsArnUtils.Arn arn = AwsArnUtils.parse(busArn);
         String name = arn.resourceAfterType();
         return getInAccount(busStore, arn.accountId(), busKey(arn.region(), name))
-                .map(EventBus::getPolicy)
+                .filter(bus -> bus.getPolicy() != null)
+                .map(this::policyAsKept)
                 .filter(policy -> !policy.isBlank());
     }
 

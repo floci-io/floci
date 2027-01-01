@@ -24,6 +24,7 @@ import io.floci.aws.services.codeartifact.model.PackageAsset;
 import io.floci.aws.services.codeartifact.model.PackageGroup;
 import io.floci.aws.services.codeartifact.model.PackageGroupRestriction;
 import io.floci.aws.services.codeartifact.model.PackageOriginConfig;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.TokenCreator;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -400,6 +401,8 @@ public class CodeArtifactService implements Resettable {
     // its own identity a same-named replacement can never share, so a finish call can only ever
     // affect the exact episode it was issued for.
     private final AtomicLong retainedVersionOriginEpisodeCounter = new AtomicLong();
+    // Keeps the principals a domain or repository policy names by unique id; none outside a running emulator.
+    private IamService iamService;
 
     /**
      * One version's current claim on {@code originName} (an external connection's name, or a
@@ -483,6 +486,13 @@ public class CodeArtifactService implements Resettable {
             List<String> pendingAssetNames) {}
 
     @Inject
+    public CodeArtifactService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config,
+                                ServiceConfigAccess serviceConfigAccess, CodeArtifactSidecarRegistry sidecarRegistry,
+                                IamService iamService) {
+        this(storageFactory, regionResolver, config, serviceConfigAccess, sidecarRegistry);
+        this.iamService = iamService;
+    }
+
     public CodeArtifactService(StorageFactory storageFactory, RegionResolver regionResolver, EmulatorConfig config,
                                 ServiceConfigAccess serviceConfigAccess, CodeArtifactSidecarRegistry sidecarRegistry) {
         this(
@@ -628,13 +638,34 @@ public class CodeArtifactService implements Resettable {
 
     /** The policy document of the domain of that name {@code account} holds in the Region; empty for none. */
     public Optional<String> domainPolicyDocument(String account, String region, String domain) {
-        return domains.getForAccount(account, domainKey(region, domain)).map(CodeArtifactDomain::getPolicyDocument);
+        return domains.getForAccount(account, domainKey(region, domain))
+                .filter(d -> d.getPolicyDocument() != null)
+                .map(d -> policyAsKept(d.getPolicyDocument(), d.getPolicyPrincipalIds()));
     }
 
     /** The policy document of the repository of that name {@code account} holds in the domain; empty for none. */
     public Optional<String> repositoryPolicyDocument(String account, String region, String domain, String repository) {
         return repositories.getForAccount(account, repositoryKey(region, domain, repository))
-                .map(CodeArtifactRepository::getPolicyDocument);
+                .filter(r -> r.getPolicyDocument() != null)
+                .map(r -> policyAsKept(r.getPolicyDocument(), r.getPolicyPrincipalIds()));
+    }
+
+    /** Package-private for tests: the IAM that keeps the principals a domain or repository policy names by id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /** The unique id {@code policy} keeps each role or user it names by, as IAM reads them as it is saved. */
+    private Map<String, String> keptPolicyPrincipals(String policy) {
+        return iamService == null ? null : iamService.keptPolicyPrincipals(policy);
+    }
+
+    /**
+     * {@code policy} as it is shown and decided, by the ids it {@code kept}: a role or user deleted since by its unique
+     * id, as the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    private String policyAsKept(String policy, Map<String, String> kept) {
+        return iamService == null ? policy : iamService.resourcePolicyAsKept(policy, kept);
     }
 
     public DomainView describeDomain(String region, String domain, String domainOwner) {
@@ -666,9 +697,11 @@ public class CodeArtifactService implements Resettable {
         checkRevision(d.getPolicyRevision(), policyRevision, domain, "domain");
         validatePolicyDocument(policyDocument);
         d.setPolicyDocument(policyDocument);
+        d.setPolicyPrincipalIds(keptPolicyPrincipals(policyDocument));
         d.setPolicyRevision(newRevision());
         domains.putForAccount(owner, key, d);
-        return new ResourcePolicy(d.getArn(), d.getPolicyRevision(), d.getPolicyDocument());
+        return new ResourcePolicy(d.getArn(), d.getPolicyRevision(),
+                policyAsKept(d.getPolicyDocument(), d.getPolicyPrincipalIds()));
     }
 
     public ResourcePolicy getDomainPermissionsPolicy(String region, String domain, String domainOwner) {
@@ -677,7 +710,8 @@ public class CodeArtifactService implements Resettable {
         if (d.getPolicyDocument() == null) {
             throw notFound("No resource policy is associated with domain '" + domain + "'.", domain, "domain");
         }
-        return new ResourcePolicy(d.getArn(), d.getPolicyRevision(), d.getPolicyDocument());
+        return new ResourcePolicy(d.getArn(), d.getPolicyRevision(),
+                policyAsKept(d.getPolicyDocument(), d.getPolicyPrincipalIds()));
     }
 
     public synchronized ResourcePolicy deleteDomainPermissionsPolicy(String region, String domain, String domainOwner,
@@ -689,8 +723,10 @@ public class CodeArtifactService implements Resettable {
             throw notFound("No resource policy is associated with domain '" + domain + "'.", domain, "domain");
         }
         checkRevision(d.getPolicyRevision(), policyRevision, domain, "domain");
-        ResourcePolicy removed = new ResourcePolicy(d.getArn(), d.getPolicyRevision(), d.getPolicyDocument());
+        ResourcePolicy removed = new ResourcePolicy(d.getArn(), d.getPolicyRevision(),
+                policyAsKept(d.getPolicyDocument(), d.getPolicyPrincipalIds()));
         d.setPolicyDocument(null);
+        d.setPolicyPrincipalIds(null);
         d.setPolicyRevision(null);
         domains.putForAccount(owner, key, d);
         return removed;
@@ -976,9 +1012,11 @@ public class CodeArtifactService implements Resettable {
         checkRevision(r.getPolicyRevision(), policyRevision, repository, "repository");
         validatePolicyDocument(policyDocument);
         r.setPolicyDocument(policyDocument);
+        r.setPolicyPrincipalIds(keptPolicyPrincipals(policyDocument));
         r.setPolicyRevision(newRevision());
         repositories.putForAccount(owner, key, r);
-        return new ResourcePolicy(r.getArn(), r.getPolicyRevision(), r.getPolicyDocument());
+        return new ResourcePolicy(r.getArn(), r.getPolicyRevision(),
+                policyAsKept(r.getPolicyDocument(), r.getPolicyPrincipalIds()));
     }
 
     public ResourcePolicy getRepositoryPermissionsPolicy(String region, String domain, String domainOwner,
@@ -990,7 +1028,8 @@ public class CodeArtifactService implements Resettable {
             throw notFound("No resource policy is associated with repository '" + repository + "'.",
                     repository, "repository");
         }
-        return new ResourcePolicy(r.getArn(), r.getPolicyRevision(), r.getPolicyDocument());
+        return new ResourcePolicy(r.getArn(), r.getPolicyRevision(),
+                policyAsKept(r.getPolicyDocument(), r.getPolicyPrincipalIds()));
     }
 
     public synchronized ResourcePolicy deleteRepositoryPermissionsPolicy(String region, String domain,
@@ -1005,8 +1044,10 @@ public class CodeArtifactService implements Resettable {
                     repository, "repository");
         }
         checkRevision(r.getPolicyRevision(), policyRevision, repository, "repository");
-        ResourcePolicy removed = new ResourcePolicy(r.getArn(), r.getPolicyRevision(), r.getPolicyDocument());
+        ResourcePolicy removed = new ResourcePolicy(r.getArn(), r.getPolicyRevision(),
+                policyAsKept(r.getPolicyDocument(), r.getPolicyPrincipalIds()));
         r.setPolicyDocument(null);
+        r.setPolicyPrincipalIds(null);
         r.setPolicyRevision(null);
         repositories.putForAccount(owner, key, r);
         return removed;

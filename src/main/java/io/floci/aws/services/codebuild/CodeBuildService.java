@@ -17,6 +17,7 @@ import io.floci.aws.services.codebuild.model.ProjectSource;
 import io.floci.aws.services.codebuild.model.ReportGroup;
 import io.floci.aws.services.codebuild.model.SourceCredential;
 import io.floci.aws.services.codebuild.model.Webhook;
+import io.floci.aws.services.iam.IamService;
 import io.floci.core.storage.StorageBackedMap;
 import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
@@ -67,6 +68,10 @@ public class CodeBuildService {
     // key: region -> arn of a project or report group -> resource policy
     private Map<String, Map<String, String>> resourcePolicies = new ConcurrentHashMap<>();
     private StorageBackend<String, Map<String, String>> resourcePolicyStorage;
+    // key: region -> arn of a project or report group -> the unique id its policy keeps each role or user it names by,
+    // by the ARN it names it with, as IAM reads them when the policy is saved
+    private Map<String, Map<String, Map<String, String>>> resourcePolicyPrincipals = new ConcurrentHashMap<>();
+    private StorageBackend<String, Map<String, Map<String, String>>> resourcePolicyPrincipalStorage;
     /** Held while a webhook or a policy is changed, and while the project or report group it belongs to is deleted. */
     private final Object ownedLock = new Object();
     // key: account:region -> buildId -> build (transient: builds are runtime state)
@@ -81,12 +86,20 @@ public class CodeBuildService {
     private final CodeBuildRunner runner;
     private final EmulatorConfig config;
     private final StorageFactory storageFactory;
+    /** Keeps the principals a resource policy names by unique id; none outside a running emulator. */
+    private final IamService iamService;
+
+    public CodeBuildService(CodeBuildRunner runner, EmulatorConfig config, StorageFactory storageFactory) {
+        this(runner, config, storageFactory, null);
+    }
 
     @Inject
-    public CodeBuildService(CodeBuildRunner runner, EmulatorConfig config, StorageFactory storageFactory) {
+    public CodeBuildService(CodeBuildRunner runner, EmulatorConfig config, StorageFactory storageFactory,
+                            IamService iamService) {
         this.runner = runner;
         this.config = config;
         this.storageFactory = storageFactory;
+        this.iamService = iamService;
     }
 
     @PostConstruct
@@ -110,11 +123,16 @@ public class CodeBuildService {
         this.resourcePolicyStorage = storageFactory.create("codebuild", "codebuild-resource-policies.json",
                 new TypeReference<Map<String, Map<String, String>>>() {});
         this.resourcePolicies = new StorageBackedMap<>(resourcePolicyStorage);
+        this.resourcePolicyPrincipalStorage = storageFactory.create("codebuild",
+                "codebuild-resource-policy-principals.json",
+                new TypeReference<Map<String, Map<String, Map<String, String>>>>() {});
+        this.resourcePolicyPrincipals = new StorageBackedMap<>(resourcePolicyPrincipalStorage);
         normalizeRegionMaps(projects);
         normalizeRegionMaps(reportGroups);
         normalizeRegionMaps(sourceCredentials);
         normalizeRegionMaps(webhookSecrets);
         normalizeRegionMaps(resourcePolicies);
+        normalizeRegionMaps(resourcePolicyPrincipals);
     }
 
     private <V> Map<String, V> storageBacked(String fileName, TypeReference<Map<String, V>> typeReference) {
@@ -313,6 +331,7 @@ public class CodeBuildService {
             persistRegion(projects, region);
             forget(webhookSecrets, region, name);
             forget(resourcePolicies, region, project.getArn());
+            forget(resourcePolicyPrincipals, region, project.getArn());
         }
     }
 
@@ -496,6 +515,12 @@ public class CodeBuildService {
         synchronized (ownedLock) {
             requireStored(region, arn);
             remember(resourcePolicies, region, arn, policy);
+            Map<String, String> kept = iamService == null ? Map.of() : iamService.keptPolicyPrincipals(policy);
+            if (kept.isEmpty()) {
+                forget(resourcePolicyPrincipals, region, arn);
+            } else {
+                remember(resourcePolicyPrincipals, region, arn, kept);
+            }
         }
     }
 
@@ -505,21 +530,32 @@ public class CodeBuildService {
         if (policy == null) {
             throw new AwsException("ResourceNotFoundException", "Resource ARN resource policy does not exist", 400);
         }
-        return policy;
+        return policyAsKept(policy, resourcePolicyPrincipals.getOrDefault(region, Map.of()).get(arn));
+    }
+
+    /**
+     * {@code policy} as it is shown and decided, by the ids it keeps: a role or user deleted since by its unique id, as
+     * the IAM User Guide says "the principal ID appears in resource-based policies".
+     */
+    private String policyAsKept(String policy, Map<String, String> kept) {
+        return iamService == null || policy == null ? policy : iamService.resourcePolicyAsKept(policy, kept);
     }
 
     public void deleteResourcePolicy(String region, String arn) {
         synchronized (ownedLock) {
             requireStored(region, arn);
             forget(resourcePolicies, region, arn);
+            forget(resourcePolicyPrincipals, region, arn);
         }
     }
 
     /** The policy stored on {@code arn} in the account and Region it names, read in place. */
     Optional<String> storedResourcePolicy(String arn) {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        Map<String, String> kept = inRegion(resourcePolicyPrincipalStorage, resourcePolicyPrincipals,
+                parsed.accountId(), parsed.region()).map(byArn -> byArn.get(arn)).orElse(null);
         return inRegion(resourcePolicyStorage, resourcePolicies, parsed.accountId(), parsed.region())
-                .map(byArn -> byArn.get(arn));
+                .map(byArn -> byArn.get(arn)).map(policy -> policyAsKept(policy, kept));
     }
 
     private void requireStored(String region, String arn) {
@@ -536,13 +572,13 @@ public class CodeBuildService {
         }
     }
 
-    private void remember(Map<String, Map<String, String>> resources, String region, String key, String value) {
+    private <V> void remember(Map<String, Map<String, V>> resources, String region, String key, V value) {
         resources.computeIfAbsent(region, r -> new ConcurrentHashMap<>()).put(key, value);
         persistRegion(resources, region);
     }
 
-    private void forget(Map<String, Map<String, String>> resources, String region, String key) {
-        Map<String, String> byKey = resources.get(region);
+    private <V> void forget(Map<String, Map<String, V>> resources, String region, String key) {
+        Map<String, V> byKey = resources.get(region);
         if (byKey != null && byKey.remove(key) != null) {
             persistRegion(resources, region);
         }
@@ -646,6 +682,7 @@ public class CodeBuildService {
             }
             persistRegion(reportGroups, region);
             forget(resourcePolicies, region, arn);
+            forget(resourcePolicyPrincipals, region, arn);
         }
     }
 

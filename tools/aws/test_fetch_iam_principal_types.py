@@ -7,6 +7,9 @@ import pytest
 import fetch_iam_principal_types as f
 
 PAGE = ('<pre class="programlisting"><code class="nohighlight">'
+        '&lt;version_block&gt; = "Version" : ("2008-10-17" | "2012-10-17")\n\n'
+        "&lt;statement_block&gt; = \"Statement\" : [ &lt;statement&gt;, &lt;statement&gt;, ... ]\n\n"
+        '&lt;principal_block&gt; = ("Principal" | "NotPrincipal") : ("*" | &lt;principal_map&gt;)\n\n'
         "&lt;principal_map&gt; = <span>{</span> &lt;principal_map_entry&gt;, &lt;principal_map_entry&gt;, ... }\n\n"
         '&lt;principal_map_entry&gt; = ("AWS" | "Federated" | "Service" | "CanonicalUser") :   \n'
         "    [&lt;principal_id_string&gt;, &lt;principal_id_string&gt;, ...]\n</code></pre>")
@@ -60,6 +63,38 @@ def test_the_types_are_read_in_the_grammar_order_with_their_rule():
     assert built["principalTypes"] == {
         "types": ["AWS", "Federated", "Service", "CanonicalUser"],
         "rule": '<principal_map_entry> = ("AWS" | "Federated" | "Service" | "CanonicalUser") :'}
+
+
+def test_each_block_is_read_with_its_elements_and_the_values_the_grammar_allows():
+    assert f.build(page())["blocks"] == {
+        "version": {"elements": ["Version"], "values": ["2008-10-17", "2012-10-17"],
+                    "rule": '<version_block> = "Version" : ("2008-10-17" | "2012-10-17")'},
+        "statement": {"elements": ["Statement"], "rule": '<statement_block> = "Statement" :'},
+        "principal": {"elements": ["Principal", "NotPrincipal"],
+                      "rule": '<principal_block> = ("Principal" | "NotPrincipal") :'}}
+
+
+MAP = "&lt;principal_map&gt; = <span>"
+
+
+def before_map(rule: str) -> str:
+    """The page with `rule` written again before the principal map's."""
+    return PAGE.replace(MAP, rule + "\n" + MAP)
+
+
+def test_a_block_given_twice_the_same_is_read_once():
+    again = before_map('&lt;version_block&gt; = "Version" : ("2008-10-17" | "2012-10-17" )')
+    assert f.build(page(again))["blocks"]["version"]["values"] == ["2008-10-17", "2012-10-17"]
+
+
+@pytest.mark.parametrize("served, message", [
+    (before_map('&lt;principal_block&gt; = ("Principal") :'), "principal block twice"),
+    (before_map('&lt;version_block&gt; = "Version" : ("2012-10-17")'), "version block twice"),
+    (PAGE.replace("_block&gt; =", "_block&gt; :="), "no rule for a block"),
+])
+def test_a_page_giving_a_block_twice_otherwise_or_none_is_refused(served, message):
+    with pytest.raises(ValueError, match=message):
+        f.build(page(served))
 
 
 @pytest.mark.parametrize("served", [

@@ -39,10 +39,14 @@ call `LeaveOrganization`. An account in no organization gets
   List rendering reuses request-local parent IDs rather than re-reading each selected resource.
   Concurrent removals do not invalidate an already selected page; a stale row with an ancestor
   that is no longer available is omitted only after confirming that the row was removed or moved.
-- Management policy types include `INSPECTOR_POLICY`, `UPGRADE_ROLLOUT_POLICY`, `BEDROCK_POLICY`,
-  `S3_POLICY`, `NETWORK_SECURITY_DIRECTOR_POLICY`, and `GUARDDUTY_POLICY`. They use the existing
-  enable, create, attach, list, effective-policy, detach, delete, and disable flows. Policy content
-  is not validated against a per-type schema, and these policies do not configure the backing AWS services.
+- The policy types accepted are those of botocore's `PolicyType` enum, and those
+  `DescribeEffectivePolicy` takes those of its `EffectivePolicyType` enum, both read from the
+  generated request shapes, so a type botocore adds is accepted once botocore is bumped.
+  Management policy types such as `INSPECTOR_POLICY`, `UPGRADE_ROLLOUT_POLICY`, `BEDROCK_POLICY`,
+  `S3_POLICY`, `NETWORK_SECURITY_DIRECTOR_POLICY`, `SECURITYHUB_CSPM_POLICY` and `GUARDDUTY_POLICY`
+  use the existing enable, create, attach, list, effective-policy, detach, delete, and disable
+  flows. Policy content is not validated against a per-type schema, and these policies do not
+  configure the backing AWS services.
 - The AWS-managed `p-FullAWSAccess` SCP is created with the organization and attached to the
   root, every new OU and every new account. Detaching the last service control policy from a
   target is rejected with `ConstraintViolationException`, as on AWS. Its ARN is AWS's own,
@@ -50,6 +54,19 @@ call `LeaveOrganization`. An account in no organization gets
   organization: with IAM enforcement on, a member account's request on it needs the delegation
   policy of its own organization to allow it, as for the organization's own policies. An
   organization stored by an earlier version keeps the ARN it was stored with.
+- Enabling `RESOURCE_CONTROL_POLICY` attaches the AWS-managed `p-RCPFullAWSAccess` RCP to the
+  root, every OU and every account, and to each OU and account created while the type stays
+  enabled, the guide saying it "is automatically attached to the organization root, every OU,
+  and every account in your organization, when you enable resource control policies (RCPs)".
+  Its summary is the one the API Reference's example of `ListPolicies` gives. `DetachPolicy` of
+  it fails with `InvalidInputException` and the reason `NON_DETACHABLE_POLICY`, the guide saying
+  "You cannot detach this policy", and `DeletePolicy` fails as for any policy AWS manages. No
+  AWS page prints its document, so `DescribePolicy` answers it without `Content`. Floci does
+  not evaluate RCPs.
+- `DisablePolicyType` detaches every policy of that type from every entity and deletes none,
+  as the guide says. Enabling `SERVICE_CONTROL_POLICY` again attaches `p-FullAWSAccess` to every
+  entity, the guide saying "all entities in the organization root are initially attached to
+  only the default FullAWSAccess SCP".
 - A new root has no policy types enabled, whatever the feature set; `ListRoots` reports an
   empty `PolicyTypes` until `EnablePolicyType` is called, and `CreatePolicy` / `AttachPolicy`
   for a type that is not enabled fail with `PolicyTypeNotEnabledException`. SCPs only apply to

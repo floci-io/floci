@@ -10,7 +10,7 @@
     "formats": "src/main/resources/aws/iam-action-resources.json",
     "resourceFormats": "src/main/resources/aws/iam-request-resources.json",
     "generator": "tools/aws/regen_iam_principal_types.py",
-    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them, and the IAM resource type of each principal its page on the Principal element says IAM resolves the ARN of when the policy is saved, and of each entity it says a policy cannot name as a principal; and the principal a CloudFront origin access identity is named by, as the CloudFront Developer Guide gives it, with the variable of its id."
+    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them; each block of the grammar, with the elements it names and the values it allows where it gives them; and the IAM resource type of each principal its page on the Principal element says IAM resolves the ARN of when the policy is saved, and of each entity it says a policy cannot name as a principal; and the principal a CloudFront origin access identity is named by, as the CloudFront Developer Guide gives it, with the variable of its id."
   },
   "principalTypes": [
     "AWS",
@@ -18,6 +18,64 @@
     "Service",
     "CanonicalUser"
   ],
+  "policyBlocks": {
+    "version": {
+      "elements": [
+        "Version"
+      ],
+      "values": [
+        "2008-10-17",
+        "2012-10-17"
+      ]
+    },
+    "id": {
+      "elements": [
+        "Id"
+      ]
+    },
+    "statement": {
+      "elements": [
+        "Statement"
+      ]
+    },
+    "sid": {
+      "elements": [
+        "Sid"
+      ]
+    },
+    "effect": {
+      "elements": [
+        "Effect"
+      ],
+      "values": [
+        "Allow",
+        "Deny"
+      ]
+    },
+    "principal": {
+      "elements": [
+        "Principal",
+        "NotPrincipal"
+      ]
+    },
+    "action": {
+      "elements": [
+        "Action",
+        "NotAction"
+      ]
+    },
+    "resource": {
+      "elements": [
+        "Resource",
+        "NotResource"
+      ]
+    },
+    "condition": {
+      "elements": [
+        "Condition"
+      ]
+    }
+  },
   "resolvedOnSave": [
     "role",
     "user"

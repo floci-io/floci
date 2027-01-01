@@ -67,7 +67,7 @@ class ApiGatewayTaskInvokerTest {
     private static final String ALLOW = "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"execute-api:Invoke\","
             + "\"Resource\":\"arn:aws:execute-api:eu-west-1:111111111111:owned/gamma/POST/create-workflow-execution\"}]}";
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private final IamService iam = mock(IamService.class);
+    private final IamService iam = iamMock();
     private final ApiGatewayService api = mock(ApiGatewayService.class);
     private final AtomicReference<String[]> credentials = new AtomicReference<>();
     private final AtomicReference<JsonNode> received = new AtomicReference<>();
@@ -362,5 +362,13 @@ class ApiGatewayTaskInvokerTest {
         AslExecutor.FailStateException error = assertThrows(AslExecutor.FailStateException.class,
                 () -> invoker.invoke(request, machine, null));
         assertEquals(expected, error.error);
+    }
+
+    /** A mock of IAM deciding a role's trust by the document the role holds, as IAM does keeping no principal's id. */
+    private static IamService iamMock() {
+        IamService iam = mock(IamService.class);
+        when(iam.decidedTrustPolicy(any()))
+                .thenAnswer(call -> call.<IamRole>getArgument(0).getAssumeRolePolicyDocument());
+        return iam;
     }
 }

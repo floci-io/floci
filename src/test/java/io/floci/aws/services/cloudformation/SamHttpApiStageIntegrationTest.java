@@ -21,11 +21,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * The stage an {@code AWS::Serverless::HttpApi} is served from: the one its {@code StageName} names,
- * under that name in the path, and {@code $default}, at the root, without one. The API's one route
+ * under that name in the path, and {@code $default}, at the root, without one. A stage the template
+ * declares next to it is served until the template drops it. The API's one route
  * proxies to Floci's own health endpoint, so the test needs no backend.
  */
 @QuarkusTest
 class SamHttpApiStageIntegrationTest {
+
+    /** A stage the template declares on the SAM API, next to the one SAM generates. */
+    private static final String BETA_STAGE = """
+              Beta:
+                Type: AWS::ApiGatewayV2::Stage
+                Properties: {ApiId: !Ref Api, StageName: beta, AutoDeploy: true}
+            """;
 
     @TestHTTPResource("/_floci/health")
     URI backend;
@@ -76,6 +84,18 @@ class SamHttpApiStageIntegrationTest {
 
         assertOnlyStage(apiId, "$default");
         assertServed(apiId, "/hello");
+    }
+
+    @Test
+    void aStageRemovedFromTheTemplateIsNoLongerServed() {
+        String apiId = CfnStackWaits.output(stack.create(template("", BETA_STAGE)), "ApiId");
+        assertServed(apiId, "/beta/hello");
+
+        stack.update(template("", ""), "UPDATE_COMPLETE");
+
+        assertOnlyStage(apiId, "$default");
+        assertServed(apiId, "/hello");
+        invoke(apiId, "/beta/hello").statusCode(404);
     }
 
     private void assertOnlyStage(String apiId, String stageName) {

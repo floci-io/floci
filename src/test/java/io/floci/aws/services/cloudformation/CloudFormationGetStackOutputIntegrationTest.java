@@ -194,8 +194,11 @@ class CloudFormationGetStackOutputIntegrationTest {
         String cdkShape = name("cdk-shape");
         String lambdaOnly = name("lambda-only");
         String producer = name("trust-producer");
-        createRole(OTHER_ACCOUNT, cdkShape, "{\"AWS\":\"arn:aws:iam::" + DEFAULT_ACCOUNT
-                + ":role/cdk-hnb659fds-cfn-exec-role-" + DEFAULT_ACCOUNT + "-us-east-1\"}");
+        // IAM refuses a trust policy naming a role it does not hold, so the CDK's execution role exists.
+        String cdkExecRole = "cdk-hnb659fds-cfn-exec-role-" + DEFAULT_ACCOUNT + "-us-east-1";
+        createRole(DEFAULT_ACCOUNT, cdkExecRole, "{\"Service\":\"cloudformation.amazonaws.com\"}");
+        createRole(OTHER_ACCOUNT, cdkShape, "{\"AWS\":\"arn:aws:iam::" + DEFAULT_ACCOUNT + ":role/" + cdkExecRole
+                + "\"}");
         createRole(OTHER_ACCOUNT, lambdaOnly, "{\"Service\":\"lambda.amazonaws.com\"}");
         createProducer(OTHER_ACCOUNT, US_EAST_1, producer, "vpc-trust");
 

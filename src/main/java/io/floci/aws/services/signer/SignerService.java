@@ -13,6 +13,7 @@ import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.signer.model.SigningJob;
 import io.floci.aws.services.signer.model.SigningProfile;
 import io.floci.core.lifecycle.Resettable;
@@ -93,9 +94,17 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
     private final AccountAwareStorageBackend<SigningJob> jobs;
     private final boolean mockSigningJobs;
     private final NotationSigner notationSigner;
+    // Keeps the principal a permission names by unique id; none outside a running emulator.
+    private IamService iamService;
     private final SecureRandom random = new SecureRandom();
 
     @Inject
+    public SignerService(StorageFactory storageFactory, EmulatorConfig config, NotationSigner notationSigner,
+                         IamService iamService) {
+        this(storageFactory, config, notationSigner);
+        this.iamService = iamService;
+    }
+
     public SignerService(StorageFactory storageFactory, EmulatorConfig config, NotationSigner notationSigner) {
         this(storageFactory.create(SERVICE, "signer-signing-profiles.json",
                         new TypeReference<Map<String, SigningProfile>>() {}),
@@ -358,8 +367,10 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
         if (profile.getPermissions().size() >= 20) {
             throw validation("A signing profile supports at most 20 permissions.");
         }
-        profile.getPermissions().add(new SigningProfile.ProfilePermission(
-                action, principal, statementId, profile.getProfileVersion()));
+        SigningProfile.ProfilePermission added = new SigningProfile.ProfilePermission(
+                action, principal, statementId, profile.getProfileVersion());
+        added.setPrincipalId(iamService == null ? null : iamService.keptPrincipalId(principal).orElse(null));
+        profile.getPermissions().add(added);
         profile.setRevisionId(newRevisionId());
         profiles.put(storageKey(region, profileName), profile);
         return profile.getRevisionId();
@@ -368,7 +379,26 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
     public List<SigningProfile.ProfilePermission> listProfilePermissions(String profileName,
                                                                          String region) {
         validateProfileName(profileName);
-        return requireProfile(profileName, region).getPermissions();
+        return requireProfile(profileName, region).getPermissions().stream().map(this::asKept).toList();
+    }
+
+    /** Package-private for tests: the IAM that keeps the principal a permission names by unique id. */
+    void useIamService(IamService iamService) {
+        this.iamService = iamService;
+    }
+
+    /**
+     * {@code permission} as it is shown and decided, by the id it keeps its principal by: a role or user deleted since
+     * by its unique id, as the IAM User Guide says "the principal ID appears in resource-based policies", and one
+     * renamed by its new ARN.
+     */
+    private SigningProfile.ProfilePermission asKept(SigningProfile.ProfilePermission permission) {
+        if (iamService == null || permission.getPrincipalId() == null) {
+            return permission;
+        }
+        return new SigningProfile.ProfilePermission(permission.getAction(),
+                iamService.principalAsKept(permission.getPrincipal(), permission.getPrincipalId()),
+                permission.getStatementId(), permission.getProfileVersion());
     }
 
     public String removeProfilePermission(String profileName, String statementId, String revisionId,
@@ -791,6 +821,7 @@ public class SignerService implements Resettable, TagHandler, StoredResourceArns
                     return profile.getPermissions().stream()
                             .filter(permission -> permission.getProfileVersion() == null
                                     || permission.getProfileVersion().equals(held))
+                            .map(this::asKept)
                             .toList();
                 })
                 .orElse(List.of());

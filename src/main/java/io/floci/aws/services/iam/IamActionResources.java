@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestResources;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -13,6 +14,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -84,6 +86,21 @@ public final class IamActionResources {
     /** Every resource type AWS publishes an ARN format for, with those formats. */
     public static Map<String, List<String>> arnFormats() {
         return Holder.CATALOG.resourceArnFormats();
+    }
+
+    /**
+     * The one IAM resource type whose ARN format describes {@code arn}, as the Service Reference gives the formats;
+     * empty for an ARN no format, or more than one type's, describes.
+     */
+    public static Optional<String> typeOfArn(String arn) {
+        if (arn == null) {
+            return Optional.empty();
+        }
+        List<String> types = arnFormats().entrySet().stream()
+                .filter(type -> type.getValue().stream().anyMatch(format -> RequestResources.describes(format, arn)))
+                .map(Map.Entry::getKey)
+                .toList();
+        return types.size() == 1 ? Optional.of(types.get(0)) : Optional.empty();
     }
 
     /** Whether AWS gives {@code action} the Read or List access level; false for one it does not publish. */

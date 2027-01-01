@@ -214,9 +214,6 @@ public class SqsQueryHandler {
             if (name == null) break;
             attributeNames.add(name);
         }
-        if (attributeNames.isEmpty()) {
-            attributeNames.add("All");
-        }
 
         Map<String, String> attributes = sqsService.getQueueAttributes(queueUrl, attributeNames, region);
 

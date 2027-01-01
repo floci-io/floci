@@ -764,7 +764,7 @@ public class EcrJsonHandler {
         response.put("registryId", r.getRegistryId());
         response.put("repositoryName", r.getRepositoryName());
         if (r.getRepositoryPolicyText() != null) {
-            response.put("policyText", r.getRepositoryPolicyText());
+            response.put("policyText", service.repositoryPolicyAsKept(r));
         }
         return Response.ok(response).build();
     }

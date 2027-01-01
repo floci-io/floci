@@ -7,6 +7,7 @@ import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyAlias;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyMpaTeamAssociation;
+import io.floci.aws.testing.KeptPrincipalFixture;
 import io.floci.aws.testing.ManualClock;
 import io.floci.core.storage.InMemoryStorage;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
@@ -15,6 +16,7 @@ import org.bouncycastle.asn1.x500.style.BCStyle;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -24,6 +26,7 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.security.Signature;
@@ -637,6 +640,20 @@ class PaymentCryptographyServiceTest {
         assertEquals(policy, service.resourcePolicy(key).policy());
         assertEquals(TWO_ACCOUNTS_POLICY,
                 service.putResourcePolicy(key, TWO_ACCOUNTS_POLICY).policy());
+    }
+
+    /** A key policy keeps each role or user it names by unique id ({@link KeptPrincipalFixture}). */
+    @Test
+    void aKeyPolicyKeepsItsPrincipalsByUniqueId(@TempDir Path dir) {
+        KeptPrincipalFixture fixture = new KeptPrincipalFixture(dir);
+        service.useIamService(fixture.iam());
+        PaymentCryptographyKey key = createKey("us-east-1");
+        String policy = KeptPrincipalFixture.policy("payment-cryptography:GenerateCardValidationData", key.getArn());
+        assertEquals(policy, service.putResourcePolicy(key, policy).policy());
+
+        String kept = fixture.recreateRole(policy);
+        assertEquals(kept, service.resourcePolicy(key).policy());
+        assertEquals(Optional.of(kept), service.storedResourcePolicy(key.getArn()));
     }
 
     @Test

@@ -28,6 +28,10 @@ public class DsqlCluster {
     private String clientToken;
     private String clientRequest;
     private String policy;
+    // The unique id the policy keeps each role or user it names by, by the ARN it names it with, as IAM reads them when
+    // the policy is saved. Left out of a stored record when empty.
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    private Map<String, String> policyPrincipalIds;
     private String policyVersion;
     private String witnessRegion;
     private List<String> linkedClusterArns;
@@ -61,6 +65,11 @@ public class DsqlCluster {
     public void setClientToken(String clientToken) { this.clientToken = clientToken; }
     public String getClientRequest() { return clientRequest; }
     public void setClientRequest(String clientRequest) { this.clientRequest = clientRequest; }
+    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
+
     public String getPolicy() { return policy; }
     public void setPolicy(String policy) { this.policy = policy; }
     public String getPolicyVersion() { return policyVersion; }

@@ -29,6 +29,11 @@ public final class IamQuotas {
                 IamQuotas::inlinePolicySizes);
     }
 
+    private static final class AccountQuotas {
+        static final Map<String, Integer> DEFAULTS = VendoredResources.read(RESOURCE_NAME, "IAM account quotas",
+                IamQuotas::accountQuotas);
+    }
+
     private IamQuotas() {
     }
 
@@ -47,6 +52,36 @@ public final class IamQuotas {
             byEntity.put(size.getKey(), size.getValue().asInt());
         }
         return new InlinePolicySizes(Map.copyOf(byEntity), counted.asBoolean());
+    }
+
+    private static Map<String, Integer> accountQuotas(InputStream input) throws IOException {
+        JsonNode rows = JacksonConfig.jsonMapper().readTree(input).path("accountQuotas");
+        if (!rows.isArray() || rows.isEmpty()) {
+            throw new IllegalStateException("Malformed IAM quota table: no accountQuotas");
+        }
+        Map<String, Integer> defaults = new HashMap<>();
+        for (JsonNode row : rows) {
+            JsonNode value = row.path("default");
+            if (!row.path("name").isString() || !value.isInt() || value.asInt() <= 0) {
+                throw new IllegalStateException("Malformed IAM quota table: " + row);
+            }
+            defaults.put(row.path("name").asString(), value.asInt());
+        }
+        return Map.copyOf(defaults);
+    }
+
+    /**
+     * The default the General Reference's table of IAM quotas gives the quota it names {@code name}, as it writes the
+     * name ({@code "MFA devices per user"}).
+     *
+     * @throws IllegalStateException when the table has no such row
+     */
+    public static int accountQuota(String name) {
+        Integer value = AccountQuotas.DEFAULTS.get(name);
+        if (value == null) {
+            throw new IllegalStateException("The IAM quota table has no quota " + name);
+        }
+        return value;
     }
 
     /**
