@@ -1,7 +1,7 @@
 package io.floci.aws.services.sqs;
 
-import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.SqsSdkQueues;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
@@ -11,20 +11,19 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.ListMessageMoveTasksResultEntry;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import software.amazon.awssdk.services.sqs.model.SendMessageBatchRequestEntry;
 
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
+import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicy;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
@@ -43,7 +42,7 @@ class SqsListMessageMoveTasksIntegrationTest {
     MutableClock clock;
 
     private final String unique = UUID.randomUUID().toString();
-    private final List<String> queueUrls = new ArrayList<>();
+    private SqsSdkQueues queues;
     private SqsClient sqs;
     private String deadLetterUrl;
     private String deadLetterArn;
@@ -51,21 +50,17 @@ class SqsListMessageMoveTasksIntegrationTest {
 
     @BeforeEach
     void createQueues() {
-        sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1);
-        deadLetterUrl = createQueue("dlq", Map.of());
-        deadLetterArn = arnOf(deadLetterUrl);
-        destinationArn = arnOf(createQueue("destination", Map.of()));
-        createQueue("source", Map.of(QueueAttributeName.REDRIVE_POLICY,
-                "{\"deadLetterTargetArn\":\"" + deadLetterArn + "\",\"maxReceiveCount\":1}"));
+        queues = new SqsSdkQueues();
+        sqs = queues.client();
+        deadLetterUrl = queues.create("dlq-" + unique, Map.of());
+        deadLetterArn = queues.arn(deadLetterUrl);
+        destinationArn = queues.arn(queues.create("destination-" + unique, Map.of()));
+        queues.create("source-" + unique, Map.of(QueueAttributeName.REDRIVE_POLICY, redrivePolicy(deadLetterArn)));
     }
 
     @AfterEach
     void deleteQueues() {
-        try {
-            queueUrls.forEach(url -> sqs.deleteQueue(r -> r.queueUrl(url)));
-        } finally {
-            sqs.close();
-        }
+        queues.close();
     }
 
     @Test
@@ -171,16 +166,5 @@ class SqsListMessageMoveTasksIntegrationTest {
                 : Map.of("Action", "ListMessageMoveTasks", "SourceArn", deadLetterArn,
                         "MaxResults", maxResults.toString());
         return given().formParams(params).when().post("/").then();
-    }
-
-    private String createQueue(String role, Map<QueueAttributeName, String> attributes) {
-        String url = sqs.createQueue(r -> r.queueName(role + "-" + unique).attributes(attributes)).queueUrl();
-        queueUrls.add(url);
-        return url;
-    }
-
-    private String arnOf(String queueUrl) {
-        return sqs.getQueueAttributes(r -> r.queueUrl(queueUrl).attributeNames(QueueAttributeName.QUEUE_ARN))
-                .attributes().get(QueueAttributeName.QUEUE_ARN);
     }
 }
