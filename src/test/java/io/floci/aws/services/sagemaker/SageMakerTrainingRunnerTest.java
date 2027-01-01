@@ -161,17 +161,33 @@ class SageMakerTrainingRunnerTest {
         verify(s3).listObjectsWithPrefixes(eq("bucket"), eq("many/"), isNull(), anyInt(),
                 nullable(String.class), isNull());
 
-        List<String> actual = new ArrayList<>();
-        try (TarArchiveInputStream tar = new TarArchiveInputStream(new ByteArrayInputStream(uploads.completed.getFirst()))) {
-            TarArchiveEntry entry;
-            while ((entry = tar.getNextEntry()) != null) {
-                if (entry.getName().startsWith("opt/ml/input/data/")) {
-                    actual.add(entry.getName());
-                }
-            }
-        }
+        List<String> actual = channelInputEntries(uploads.completed.getFirst());
         assertEquals(expected.size(), actual.size());
         assertEquals(expected, actual);
+    }
+
+    @Test
+    void trainingInputWritesS3ConsoleFolderObjectsAsDirectories(@TempDir Path directory) throws Exception {
+        S3Service s3 = channelStorage(directory);
+        // The S3 console creates a folder as a 0-byte object whose key ends in "/".
+        s3.putObject("bucket", "many/sub/", new byte[0], "application/octet-stream", Map.of());
+        s3.putObject("bucket", "many/sub/part-1", new byte[]{1}, "text/plain", Map.of());
+
+        DockerArchiveUploadFixture uploads = copyChannel(s3, "many/");
+
+        List<String> actual = channelInputEntries(uploads.completed.getFirst());
+        assertEquals(List.of("opt/ml/input/data/train/sub/", "opt/ml/input/data/train/sub/part-1"), actual);
+    }
+
+    @Test
+    void trainingInputKeepsTheChannelDirectoryForAnEmptyConsoleFolder(@TempDir Path directory) throws Exception {
+        S3Service s3 = channelStorage(directory);
+        s3.putObject("bucket", "many/sub/", new byte[0], "application/octet-stream", Map.of());
+
+        DockerArchiveUploadFixture uploads = copyChannel(s3, "many/");
+
+        assertEquals(List.of("opt/ml/input/data/train/sub/"),
+                channelInputEntries(uploads.completed.getFirst()));
     }
 
     @Test
@@ -487,6 +503,19 @@ class SageMakerTrainingRunnerTest {
             assertEquals("s3://bucket/output/job/output/model.tar.gz", job.modelArtifactsS3ModelArtifacts);
             assertTrue(s3.getObject("bucket", "output/job/output/model.tar.gz").getData().length > 0);
         }
+    }
+
+    private static List<String> channelInputEntries(byte[] tarBytes) throws Exception {
+        List<String> names = new ArrayList<>();
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(new ByteArrayInputStream(tarBytes))) {
+            TarArchiveEntry entry;
+            while ((entry = tar.getNextEntry()) != null) {
+                if (entry.getName().startsWith("opt/ml/input/data/")) {
+                    names.add(entry.getName());
+                }
+            }
+        }
+        return names;
     }
 
     static S3Service channelStorage(Path directory) {

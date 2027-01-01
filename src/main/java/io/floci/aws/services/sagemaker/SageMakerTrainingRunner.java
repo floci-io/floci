@@ -364,6 +364,11 @@ public class SageMakerTrainingRunner implements ContainerTeardown, Resettable {
                 throw new IllegalArgumentException("Multiple S3 objects map to training input "
                         + channelName + "/" + relative);
             }
+            if (object.getKey().endsWith("/")) {
+                // S3 console folder objects end in `/` and map to directory entries.
+                SageMakerEndpointManager.addDirectory(tar, "opt/ml/input/data/" + channelName + "/" + relative);
+                continue;
+            }
             S3Object full = RequestScopes.callAsService(job.accountId, job.region,
                     () -> s3Service.getObject(uri.bucket(), object.getKey()));
             SageMakerEndpointManager.addFile(tar, "opt/ml/input/data/" + channelName + "/" + relative, full.getData());
