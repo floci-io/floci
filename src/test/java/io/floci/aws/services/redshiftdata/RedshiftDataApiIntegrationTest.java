@@ -34,6 +34,7 @@ import java.util.UUID;
 
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -270,6 +271,17 @@ class RedshiftDataApiIntegrationTest {
         Object rows = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
                 "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract().path("TotalNumRows");
         assertEquals(1, asInt(rows));
+    }
+
+    @Test
+    void executeStatementRefusesAParameterTheSqlDoesNotReference() {
+        RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
+                {"Sql": "SELECT :i AS i",
+                 "ClusterIdentifier": "%s", "DbUser": "admin", "Database": "dev",
+                 "Parameters": [{"name": "i", "value": "1"}, {"name": "x", "value": "2"}]}
+                """.formatted(clusterId)).then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("Parameters list contains unused parameters. Unused parameters: [x]"));
     }
 
     @Test

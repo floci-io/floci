@@ -212,6 +212,7 @@ class Ec2VpcDryRunIntegrationTest {
                 new String[] {"CreateNatGateway", "SubnetId={freeSubnet} ConnectivityType=private"},
                 new String[] {"CreateNatGateway", "SubnetId={freeSubnet} AllocationId={address} "
                         + TAG.formatted("natgateway")},
+                new String[] {"CreateNatGateway", "VpcId={vpc} AvailabilityMode=regional"},
                 new String[] {"DeleteNatGateway", "NatGatewayId={natGateway}"},
                 new String[] {"CreateFlowLogs", FLOW_LOG},
                 new String[] {"CreateFlowLogs", FLOW_LOG + " " + TAG.formatted("vpc-flow-log")},
@@ -297,8 +298,8 @@ class Ec2VpcDryRunIntegrationTest {
             "CreateNatGateway | SubnetId=" + MISSING_SUBNET + " ConnectivityType=private | InvalidSubnetID.NotFound",
             "CreateNatGateway | SubnetId={freeSubnet} AllocationId=" + MISSING_ALLOCATION
                     + " | InvalidAllocationID.NotFound",
-            // Floci creates zonal NAT gateways only, so it refuses a regional one before anything else.
-            "CreateNatGateway | SubnetId={freeSubnet} AvailabilityMode=regional | UnsupportedOperation",
+            // A regional one names its VPC instead of a subnet.
+            "CreateNatGateway | VpcId=" + MISSING_VPC + " AvailabilityMode=regional | InvalidVpcID.NotFound",
             // Floci's real call takes no flow log without a resource. (AWS's dry run refuses an unknown VPC too, as
             // InvalidVpcId.NotFound, but Floci's real call doesn't refuse one yet.)
             "CreateFlowLogs | ResourceType=VPC TrafficType=ALL | MissingParameter",

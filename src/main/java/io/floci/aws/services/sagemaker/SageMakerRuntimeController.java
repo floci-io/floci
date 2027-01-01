@@ -2,6 +2,7 @@ package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.core.common.AwsEventStreamWriter;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.sagemaker.SageMakerAsyncInference.Accepted;
 import io.floci.aws.services.sagemaker.SageMakerAsyncInference.Request;
@@ -123,10 +124,11 @@ public class SageMakerRuntimeController {
         try {
             ObjectNode members = objectMapper.createObjectNode().put("EndpointName", endpointName);
             for (String member : List.of("Accept", "InferenceId", "InputLocation", "S3OutputPathExtension", "Filename")) {
-                put(members, member, headers.getHeaderString(headerOf(member)));
+                JsonNodes.putIfPresent(members, member, headers.getHeaderString(headerOf(member)));
             }
-            put(members, "ContentType", headers.getHeaderString(PREFIX + "Content-Type"));
-            put(members, "CustomAttributes", headers.getHeaderString(SageMakerRuntimeInvoker.CUSTOM_ATTRIBUTES_HEADER));
+            JsonNodes.putIfPresent(members, "ContentType", headers.getHeaderString(PREFIX + "Content-Type"));
+            JsonNodes.putIfPresent(members, "CustomAttributes",
+                    headers.getHeaderString(SageMakerRuntimeInvoker.CUSTOM_ATTRIBUTES_HEADER));
             Duration timeInQueue = seconds(members, "RequestTTLSeconds", headers,
                     SageMakerAsyncInference.DEFAULT_TIME_IN_QUEUE);
             Duration timeout = seconds(members, "InvocationTimeoutSeconds", headers,
@@ -157,12 +159,6 @@ public class SageMakerRuntimeController {
 
     private static String headerOf(String member) {
         return PREFIX + ("InferenceId".equals(member) ? "Inference-Id" : member);
-    }
-
-    private static void put(ObjectNode members, String member, String value) {
-        if (value != null) {
-            members.put(member, value);
-        }
     }
 
     private static String text(ObjectNode members, String member) {

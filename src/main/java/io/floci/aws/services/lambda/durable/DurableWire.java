@@ -44,8 +44,8 @@ public final class DurableWire {
     public static byte[] functionErrorPayload(DurableErrorObject error) {
         ObjectNode body = NODES.objectNode();
         if (error != null) {
-            putIfPresent(body, "errorMessage", error.getErrorMessage());
-            putIfPresent(body, "errorType", error.getErrorType());
+            JsonNodes.putIfPresent(body, "errorMessage", error.getErrorMessage());
+            JsonNodes.putIfPresent(body, "errorType", error.getErrorType());
             if (error.getStackTrace() != null) {
                 ArrayNode stackTrace = body.putArray("stackTrace");
                 error.getStackTrace().forEach(stackTrace::add);
@@ -85,10 +85,10 @@ public final class DurableWire {
     public static ObjectNode operation(DurableOperation operation, boolean millis) {
         ObjectNode node = NODES.objectNode();
         node.put("Id", operation.getId());
-        putIfPresent(node, "ParentId", operation.getParentId());
-        putIfPresent(node, "Name", operation.getName());
+        JsonNodes.putIfPresent(node, "ParentId", operation.getParentId());
+        JsonNodes.putIfPresent(node, "Name", operation.getName());
         node.put("Type", operation.getType().name());
-        putIfPresent(node, "SubType", operation.getSubType());
+        JsonNodes.putIfPresent(node, "SubType", operation.getSubType());
         putTimestamp(node, "StartTimestamp", operation.getStartTimestamp(), millis);
         if (operation.getEndTimestamp() != null) {
             putTimestamp(node, "EndTimestamp", operation.getEndTimestamp(), millis);
@@ -97,7 +97,7 @@ public final class DurableWire {
         switch (operation.getType()) {
             case EXECUTION -> {
                 ObjectNode details = node.putObject("ExecutionDetails");
-                putIfPresent(details, "InputPayload", operation.getInputPayload());
+                JsonNodes.putIfPresent(details, "InputPayload", operation.getInputPayload());
             }
             case CONTEXT -> {
                 ObjectNode details = node.putObject("ContextDetails");
@@ -128,7 +128,7 @@ public final class DurableWire {
             case CHAINED_INVOKE -> putResultAndError(node.putObject("ChainedInvokeDetails"), operation);
             case CALLBACK -> {
                 ObjectNode details = node.putObject("CallbackDetails");
-                putIfPresent(details, "CallbackId", operation.getCallbackId());
+                JsonNodes.putIfPresent(details, "CallbackId", operation.getCallbackId());
                 putResultAndError(details, operation);
             }
             default -> {
@@ -156,8 +156,8 @@ public final class DurableWire {
         config.put("RetentionPeriodInDays", execution.getRetentionPeriodInDays());
         node.put("ExecutionDataIncluded", includeExecutionData);
         if (includeExecutionData) {
-            putIfPresent(node, "InputPayload", execution.getInputPayload());
-            putIfPresent(node, "Result", execution.getResult());
+            JsonNodes.putIfPresent(node, "InputPayload", execution.getInputPayload());
+            JsonNodes.putIfPresent(node, "Result", execution.getResult());
             if (execution.getError() != null) {
                 node.set("Error", error(execution.getError()));
             }
@@ -182,10 +182,10 @@ public final class DurableWire {
         ObjectNode node = NODES.objectNode();
         node.put("EventType", event.getEventType());
         node.put("EventId", event.getEventId());
-        putIfPresent(node, "Id", event.getId());
-        putIfPresent(node, "Name", event.getName());
-        putIfPresent(node, "SubType", event.getSubType());
-        putIfPresent(node, "ParentId", event.getParentId());
+        JsonNodes.putIfPresent(node, "Id", event.getId());
+        JsonNodes.putIfPresent(node, "Name", event.getName());
+        JsonNodes.putIfPresent(node, "SubType", event.getSubType());
+        JsonNodes.putIfPresent(node, "ParentId", event.getParentId());
         putTimestamp(node, "EventTimestamp", event.getEventTimestamp(), false);
         if (event.getDetails() != null) {
             for (Map.Entry<String, Object> detailsEntry : event.getDetails().entrySet()) {
@@ -197,9 +197,9 @@ public final class DurableWire {
 
     public static ObjectNode error(DurableErrorObject error) {
         ObjectNode node = NODES.objectNode();
-        putIfPresent(node, "ErrorMessage", error.getErrorMessage());
-        putIfPresent(node, "ErrorType", error.getErrorType());
-        putIfPresent(node, "ErrorData", error.getErrorData());
+        JsonNodes.putIfPresent(node, "ErrorMessage", error.getErrorMessage());
+        JsonNodes.putIfPresent(node, "ErrorType", error.getErrorType());
+        JsonNodes.putIfPresent(node, "ErrorData", error.getErrorData());
         if (error.getStackTrace() != null) {
             ArrayNode stackTrace = node.putArray("StackTrace");
             error.getStackTrace().forEach(stackTrace::add);
@@ -366,15 +366,9 @@ public final class DurableWire {
     }
 
     private static void putResultAndError(ObjectNode details, DurableOperation operation) {
-        putIfPresent(details, "Result", operation.getResult());
+        JsonNodes.putIfPresent(details, "Result", operation.getResult());
         if (operation.getError() != null) {
             details.set("Error", error(operation.getError()));
-        }
-    }
-
-    private static void putIfPresent(ObjectNode node, String member, String value) {
-        if (value != null) {
-            node.put(member, value);
         }
     }
 

@@ -6568,6 +6568,134 @@ def test_every_action_a_guide_says_one_request_was_refused_without_is_read():
         "StopDBInstance"]] == ["rds:CreateDBSnapshot", "rds:ModifyDBInstance"]
 
 
+RDS_GUIDE = "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/"
+AURORA_GUIDE = "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/"
+BLUE_GREEN_PAGE = "blue-green-deployments-authorizing-access.html"
+
+
+def blue_green_document() -> tuple[dict, dict]:
+    """RDS's reference listing CreateBlueGreenDeployment and SwitchoverBlueGreenDeployment for the `rds` client, each
+    authorized by the actions of the guides' lists beside its own, and botocore's model of their requests and of the
+    deployment their responses describe."""
+    creates = ["CreateBlueGreenDeployment", "AddTagsToResource", "CreateDBCluster", "CreateDBInstanceReadReplica"]
+    switches = ["SwitchoverBlueGreenDeployment", "ModifyDBCluster", "ModifyDBInstance", "PromoteReadReplica"]
+    document = {"Name": "rds", "Operations": [
+        {"Name": name, "SDK": [{"Name": "rds"}], "AuthorizedActions": [{"Service": "rds", "Name": action}
+                                                                        for action in actions]}
+        for name, actions in (("CreateBlueGreenDeployment", creates), ("SwitchoverBlueGreenDeployment", switches))],
+        "Actions": [{"Name": "CreateBlueGreenDeployment", "Resources": [{"Name": "cluster"}, {"Name": "db"},
+                                                                        {"Name": "deployment"}]},
+                    {"Name": "SwitchoverBlueGreenDeployment", "Resources": [{"Name": "deployment"}]},
+                    {"Name": "AddTagsToResource", "Resources": [{"Name": "db"}],
+                     "Annotations": {"Properties": {"IsTaggingOnly": True}}},
+                    *({"Name": name, "Resources": [{"Name": "cluster"}]}
+                      for name in ("CreateDBCluster", "ModifyDBCluster")),
+                    *({"Name": name, "Resources": [{"Name": "db"}]}
+                      for name in ("CreateDBInstanceReadReplica", "ModifyDBInstance", "PromoteReadReplica"))]}
+    deployment = {"type": "structure", "members": {"Source": {"shape": "String"}, "Target": {"shape": "String"}}}
+    model = {"operations": {
+        "CreateBlueGreenDeployment": {"input": {"shape": "CreateMessage"}, "output": {"shape": "Result"}},
+        "SwitchoverBlueGreenDeployment": {"input": {"shape": "SwitchoverMessage"}, "output": {"shape": "Result"}}},
+        "shapes": {"String": {"type": "string"}, "BlueGreenDeployment": deployment,
+                   "Result": {"type": "structure", "members": {
+                       "BlueGreenDeployment": {"shape": "BlueGreenDeployment"}}},
+                   "CreateMessage": {"type": "structure", "members": {"Source": {"shape": "String"}}},
+                   "SwitchoverMessage": {"type": "structure", "members": {
+                       "BlueGreenDeploymentIdentifier": {"shape": "String"}}}}}
+    return document, {"rds": model}
+
+
+def blue_green_sources(wildcards: bool = True) -> tuple[dict, dict, dict]:
+    """The guides' lists for a user creating and switching over a blue/green deployment, each guide's paragraph saying
+    only wildcards are supported where `wildcards`, each guide's examples of a create, and the request resources
+    table's formats and the row of the create making the deployment."""
+    lead = "The user who {} a blue/green deployment must have permissions to perform the following RDS operations:"
+    lists = [{"page": guide + BLUE_GREEN_PAGE, "lead": lead.format(deed), "deed": deed,
+              "thing": "blue/green deployment", "actions": actions}
+             for guide, deed, actions in (
+                 (AURORA_GUIDE, "creates", ["rds:CreateBlueGreenDeployment", "rds:AddTagsToResource",
+                                            "rds:CreateDBCluster"]),
+                 (AURORA_GUIDE, "switches over", ["rds:SwitchoverBlueGreenDeployment", "rds:ModifyDBCluster"]),
+                 (RDS_GUIDE, "creates", ["rds:CreateBlueGreenDeployment", "rds:CreateDBInstanceReadReplica"]),
+                 (RDS_GUIDE, "switches over", ["rds:SwitchoverBlueGreenDeployment", "rds:ModifyDBInstance",
+                                               "rds:PromoteReadReplica"]),
+                 # A list of a deed whose own action it does not name is no deed of an operation.
+                 (AURORA_GUIDE, "creates", ["rds:CreateDBCluster"]))]
+    # A list a condition leads names no deed of a user's.
+    lists.append({"page": RDS_GUIDE + BLUE_GREEN_PAGE, "lead": "To create a blue/green deployment, you need:",
+                  "actions": ["rds:CreateBlueGreenDeployment", "rds:CreateDBCluster"]})
+    paragraph = "These resources use an internally defined naming convention. Only wildcards (*) are supported."
+    source = {"namespaces": {"rds": {"lists": lists, "sentences": [], "wildcards": [
+        {"page": guide + BLUE_GREEN_PAGE, "paragraph": paragraph} for guide in (AURORA_GUIDE, RDS_GUIDE)
+        if wildcards]}}}
+    examples = {"namespaces": {"rds": {"examples": [
+        {"operation": "CreateBlueGreenDeployment", "page": guide + "blue-green-deployments-creating.html",
+         "request": {"Source": arn, "BlueGreenDeploymentName": "my-deployment"}, "response": None}
+        for guide, arn in ((AURORA_GUIDE, "arn:aws:rds:us-east-2:123456789012:cluster:auroradb"),
+                           (RDS_GUIDE, "arn:aws:rds:us-east-2:123456789012:db:mydb1"))]}}}
+    table = {"arnFormats": {"rds": {
+        "cluster": "arn:${Partition}:rds:${Region}:${Account}:cluster:${DbClusterInstanceName}",
+        "db": "arn:${Partition}:rds:${Region}:${Account}:db:${DbInstanceName}",
+        "deployment": "arn:${Partition}:rds:${Region}:${Account}:deployment:${DeploymentIdentifier}"}},
+        "operations": {"rds:CreateBlueGreenDeployment": {"resources": [{"type": "deployment", "fill": {},
+                                                                         "made": True}]}}}
+    return source, examples, table
+
+
+def test_a_guides_list_of_what_a_user_doing_a_deed_must_have_is_needed_on_star_for_what_the_guide_does_it_on():
+    document, models = blue_green_document()
+    source, examples, table = blue_green_sources()
+    assert r.guide_list_companions([document], source, examples, table, models) == {"rds": {
+        # Each guide's own examples give the types of what its create names; the tagging action is the tag-on-create
+        # table's.
+        "CreateBlueGreenDeployment": [
+            {"action": "rds:CreateDBCluster", "member": "Source", "memberTypes": ["cluster"], "anyResource": True,
+             "keys": {}, "callerPolicyWhenChained": False},
+            {"action": "rds:CreateDBInstanceReadReplica", "member": "Source", "memberTypes": ["db"],
+             "anyResource": True, "keys": {}, "callerPolicyWhenChained": False}],
+        # A switchover names the deployment alone: what its record holds of the member the create named decides.
+        "SwitchoverBlueGreenDeployment": [
+            {"action": "rds:ModifyDBCluster", "held": "Source", "types": ["cluster"], "anyResource": True,
+             "keys": {}, "callerPolicyWhenChained": False},
+            {"action": "rds:ModifyDBInstance", "held": "Source", "types": ["db"], "anyResource": True, "keys": {},
+             "callerPolicyWhenChained": False},
+            {"action": "rds:PromoteReadReplica", "held": "Source", "types": ["db"], "anyResource": True, "keys": {},
+             "callerPolicyWhenChained": False}]}}
+    # A page saying nothing of what policies name the deed's resources by gives none.
+    assert r.guide_list_companions([document], blue_green_sources(wildcards=False)[0], examples, table,
+                                   models) == {}
+    assert r.guide_list_companions([document], None, examples, table, models) == {}
+
+
+def test_a_guides_sentence_on_a_setting_needs_the_action_on_each_thing_the_resource_holds():
+    document = {"Name": "rds", "Operations": [{"Name": "ModifyDBClusterGroup", "SDK": [{"Name": "rds"}],
+                                               "AuthorizedActions": [{"Service": "rds", "Name": "ModifyDBClusterGroup"},
+                                                                     {"Service": "rds", "Name": "ModifyDBCluster"}]}],
+                "Actions": [{"Name": "ModifyDBClusterGroup", "Resources": [{"Name": "cluster-group"}]},
+                            {"Name": "ModifyDBCluster", "Resources": [{"Name": "cluster"}, {"Name": "pg"}]}]}
+    shapes = {"String": {"type": "string"},
+              "Member": {"type": "structure", "members": {"DBClusterArn": {"shape": "String"}}},
+              "Members": {"type": "list", "member": {"shape": "Member"}},
+              "DBClusterGroup": {"type": "structure", "members": {"DBClusterGroupMembers": {"shape": "Members"}}},
+              "Result": {"type": "structure", "members": {"DBClusterGroup": {"shape": "DBClusterGroup"}}},
+              "ModifyMessage": {"type": "structure", "members": {"DBClusterGroupIdentifier": {"shape": "String"},
+                                                                 "EngineVersion": {"shape": "String"}}}}
+    models = {"rds": {"operations": {"ModifyDBClusterGroup": {"input": {"shape": "ModifyMessage"},
+                                                              "output": {"shape": "Result"}}}, "shapes": shapes}}
+    sentence = {"page": AURORA_GUIDE + "databaseclustergroups-iam.html",
+                "sentence": "A ModifyDBClusterGroup call that changes the engine version also authorizes "
+                            "rds:ModifyDBCluster on each member cluster.",
+                "operation": "ModifyDBClusterGroup", "setting": "engine version", "action": "rds:ModifyDBCluster",
+                "each": "member cluster"}
+    source = {"namespaces": {"rds": {"lists": [], "sentences": [sentence], "wildcards": []}}}
+    assert r.guide_sentence_companions([document], source, models) == {"rds": {"ModifyDBClusterGroup": [
+        {"action": "rds:ModifyDBCluster", "member": "EngineVersion", "held": "DBClusterGroupMembers.DBClusterArn",
+         "types": ["cluster", "pg"], "callerPolicyWhenChained": False}]}}
+    del shapes["ModifyMessage"]["members"]["EngineVersion"]
+    with pytest.raises(ValueError, match="changing the engine version also authorizes rds:ModifyDBCluster"):
+        r.guide_sentence_companions([document], source, models)
+
+
 def test_a_refusal_whose_action_names_no_member_of_the_request_fails_the_generation():
     document, models = stop_document()
     del models["rds"]["shapes"]["StopDBInstanceMessage"]["members"]["DBSnapshotIdentifier"]

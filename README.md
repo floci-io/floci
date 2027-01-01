@@ -389,7 +389,7 @@ For operation-level compatibility, see the [Services Overview](https://floci.io/
 | OpenSearch | Real Docker | Domain CRUD, tags, versions, instance types, upgrade stubs |
 | AppConfig | In-process | Applications, environments, profiles, hosted versions, deployments |
 | AppConfigData | In-process | Configuration sessions and dynamic configuration retrieval |
-| Bedrock | In-process | Guardrail lifecycle, versions, and tags, plus a seeded foundation model and inference profile catalog, on the control plane |
+| Bedrock | In-process | Guardrail lifecycle, versions, and tags, a seeded foundation model and inference profile catalog, and batch inference jobs, on the control plane |
 | Bedrock Runtime | In-process stub, OpenAI-compatible proxy, or a local command | Converse, ConverseStream and InvokeModel; with the `cli` backend also InvokeModelWithResponseStream |
 | Bedrock AgentCore | In-process stub | Stateful control plane (agent runtimes, gateways, memory, workload identity); canned InvokeAgentRuntime responses |
 | Amazon SageMaker | Real Docker | Training jobs and hosted endpoints run your images with the `/opt/ml` contract; models, endpoint configurations, invocations |
@@ -419,7 +419,7 @@ For operation-level compatibility, see the [Services Overview](https://floci.io/
 | AWS Amplify Backend | In-process | Backend environments shared with AWS Amplify, jobs, Amplify Studio config and challenge codes; AWS refuses the other changes through its API, and so does Floci |
 | AWS Amplify Gen 3 | In-process, Docker for builds, servers and backends | Apps with their production, preview and custom environments, deployments from uploads and Git, gradual rollouts, custom domains, access control, network connectors and integrations; backends with a PostgreSQL database, migrations, Data API and user sign-in |
 | AWS Amplify UI Builder | In-process, Docker for code generation | Components, forms and themes with their exports, React code generation, feature flags and tags |
-| IAM Roles Anywhere | In-process | Control plane for trust anchors, profiles, attribute mappings, CRLs, subjects, notification settings, and tags; `CreateSession` data plane is out of scope |
+| IAM Roles Anywhere | In-process | Trust anchors, profiles, attribute mappings, CRLs, subjects, notification settings, and tags; `CreateSession` checks X.509 signatures, certificate chains, and imported CRLs, and returns working role credentials |
 | AWS Account Management | In-process | Contacts, phone number verification, account name, Regions, primary email updates and multi-party approval configuration |
 | IAM Access Analyzer | In-process | Analyzers, archive rules, tags and policy validation; no findings are produced |
 | IAM Identity Center | In-process | Permission sets that create real IAM roles, account assignments, applications, OIDC tokens, access portal credentials and SCIM |

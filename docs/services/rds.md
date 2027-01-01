@@ -384,6 +384,17 @@ the snapshot's credentials, database, port, encryption and KMS key, storage and 
 storage type of the one instance it was taken of, and Floci loads the snapshot's data into it. A cluster restored
 from a cluster snapshot takes that snapshot's KMS key too.
 
+## Instance parameter groups
+
+Instance DB parameter groups also include the read-only `default.<family>` groups AWS provides in
+every account. `DescribeDBParameterGroups` lists them, and an instance can name one. Modifying or
+resetting any `default.*` group is refused with `InvalidParameterValue`, deleting one with
+`InvalidDBParameterGroupState`. A default group is not stored, so it cannot be tagged.
+An instance created without a parameter group reports the AWS family name, for example `default.mysql8.0`,
+`default.postgres16`, `default.oracle-ee-19`, `default.sqlserver-se-15.0` and `default.db2-ae-11.5`.
+A default group of another version family is refused on create and modify with `InvalidParameterCombination`,
+except for SQL Server, where the family is not checked.
+
 ## Cluster parameter groups
 
 `DescribeDBClusterParameterGroups` includes `DBClusterParameterGroupArn` for managed `default.*`

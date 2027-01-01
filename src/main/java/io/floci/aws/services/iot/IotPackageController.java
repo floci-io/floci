@@ -1,6 +1,7 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -56,7 +57,7 @@ public class IotPackageController {
         ObjectNode response = objectMapper.createObjectNode()
                 .put("packageName", created.packageName())
                 .put("packageArn", created.packageArn());
-        putIfPresent(response, "description", created.description());
+        JsonNodes.putIfPresent(response, "description", created.description());
         return Response.ok(response).build();
     }
 
@@ -65,7 +66,7 @@ public class IotPackageController {
     public Response getPackage(@Context HttpHeaders headers, @PathParam("packageName") String packageName) {
         IotPackage found = packageService.getPackage(packageName, regionResolver.resolveRegion(headers));
         ObjectNode response = summary(found).put("packageArn", found.packageArn());
-        putIfPresent(response, "description", found.description());
+        JsonNodes.putIfPresent(response, "description", found.description());
         return Response.ok(response).build();
     }
 
@@ -78,7 +79,7 @@ public class IotPackageController {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode summaries = response.putArray("packageSummaries");
         page.items().forEach(item -> summaries.add(summary(item)));
-        putIfPresent(response, "nextToken", page.nextToken());
+        JsonNodes.putIfPresent(response, "nextToken", page.nextToken());
         return Response.ok(response).build();
     }
 
@@ -119,11 +120,11 @@ public class IotPackageController {
                 .put("lastModifiedDate", EpochSeconds.fromInstant(found.lastModifiedDate()));
         if (found.artifact() != null) {
             ObjectNode location = response.putObject("artifact").putObject("s3Location");
-            putIfPresent(location, "bucket", found.artifact().bucket());
-            putIfPresent(location, "key", found.artifact().key());
-            putIfPresent(location, "version", found.artifact().version());
+            JsonNodes.putIfPresent(location, "bucket", found.artifact().bucket());
+            JsonNodes.putIfPresent(location, "key", found.artifact().key());
+            JsonNodes.putIfPresent(location, "version", found.artifact().version());
         }
-        putIfPresent(response, "recipe", found.recipe());
+        JsonNodes.putIfPresent(response, "recipe", found.recipe());
         return Response.ok(response).build();
     }
 
@@ -143,7 +144,7 @@ public class IotPackageController {
                 .put("status", item.status())
                 .put("creationDate", EpochSeconds.fromInstant(item.creationDate()))
                 .put("lastModifiedDate", EpochSeconds.fromInstant(item.lastModifiedDate())));
-        putIfPresent(response, "nextToken", page.nextToken());
+        JsonNodes.putIfPresent(response, "nextToken", page.nextToken());
         return Response.ok(response).build();
     }
 
@@ -172,7 +173,7 @@ public class IotPackageController {
                 regionResolver.resolveRegion(headers));
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode jobs = response.putObject("versionUpdateByJobsConfig").put("enabled", configuration.enabled());
-        putIfPresent(jobs, "roleArn", configuration.roleArn());
+        JsonNodes.putIfPresent(jobs, "roleArn", configuration.roleArn());
         return Response.ok(response).build();
     }
 
@@ -190,7 +191,7 @@ public class IotPackageController {
 
     private ObjectNode summary(IotPackage item) {
         ObjectNode node = objectMapper.createObjectNode().put("packageName", item.packageName());
-        putIfPresent(node, "defaultVersionName", item.defaultVersionName());
+        JsonNodes.putIfPresent(node, "defaultVersionName", item.defaultVersionName());
         return node.put("creationDate", EpochSeconds.fromInstant(item.creationDate()))
                 .put("lastModifiedDate", EpochSeconds.fromInstant(item.lastModifiedDate()));
     }
@@ -202,7 +203,7 @@ public class IotPackageController {
                 .put("packageName", item.packageName())
                 .put("versionName", item.versionName())
                 .put("status", item.status());
-        putIfPresent(node, "description", item.description());
+        JsonNodes.putIfPresent(node, "description", item.description());
         ObjectNode attributes = node.putObject("attributes");
         item.attributes().forEach(attributes::put);
         return node;
@@ -210,11 +211,5 @@ public class IotPackageController {
 
     private Response empty() {
         return Response.ok(objectMapper.createObjectNode()).build();
-    }
-
-    private static void putIfPresent(ObjectNode node, String member, String value) {
-        if (value != null) {
-            node.put(member, value);
-        }
     }
 }

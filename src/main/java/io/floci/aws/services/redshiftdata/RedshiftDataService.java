@@ -178,6 +178,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         String token = RedshiftDataIdempotencyStore.clientToken(request);
         int waitSeconds = waitSeconds(request);
         RedshiftDataSessions.validate(request);
+        String resultFormat = parseResultFormat(request);
         boolean retained = request.has("SessionId") || JsonNodes.asInt(request.path("SessionKeepAliveSeconds"), 0) > 0;
         RedshiftDataSessions.Scope owner = retained ? sessionScope(region, principal)
                 : new RedshiftDataSessions.Scope(store.accountId(), region, null);
@@ -192,14 +193,25 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                 return awaitAdmission(replay, waitSeconds);
             }
         }
-        PendingStatement pending = batch ? prepareBatch(request, region, owner, principal)
-                : prepareStatement(request, region, owner, principal);
+        PendingStatement pending = batch ? prepareBatch(request, region, owner, principal, resultFormat)
+                : prepareStatement(request, region, owner, principal, resultFormat);
         RedshiftDataStatementStore.StoredStatement stored = pending.statement();
         RedshiftDataIdempotencyStore.Scope scope = token == null ? null : new RedshiftDataIdempotencyStore.Scope(
                 stored.accountId, region, batch ? "BatchExecuteStatement" : "ExecuteStatement", token);
         Admission admission = executor.admitting(() -> scope == null ? submit(pending, principal, null)
                 : admitScoped(pending, principal, scope));
         return awaitAdmission(admission, waitSeconds);
+    }
+
+    private static String parseResultFormat(JsonNode request) {
+        String format = JsonNodes.asText(request.path("ResultFormat"), "JSON");
+        if ("JSON".equalsIgnoreCase(format)) {
+            return "JSON";
+        }
+        if ("CSV".equalsIgnoreCase(format)) {
+            return "CSV";
+        }
+        throw new AwsException("ValidationException", "ResultFormat must be JSON or CSV.", 400);
     }
 
     private ObjectNode awaitAdmission(Admission admission, int waitSeconds) {
@@ -257,6 +269,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         }
         String id = JsonNodes.asText(receipt.response.path("Id"));
         RedshiftDataStatementStore.StoredStatement current = store.getForAccount(scope.accountId(), id);
+        if (current == null) {
+            // The statement ended and expired, so the status it was admitted with is no longer true.
+            receipt.response.remove("Status");
+        }
         return new Admission(scope.accountId(), id, current == null ? receipt.response : executeResponse(current),
                 executor.execution(scope.accountId(), id));
     }
@@ -409,6 +425,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         stored.accountId = arn.accountId();
         stored.region = region;
         stored.resourceArn = target.arn();
+        stored.targetWorkgroup = target.workgroupName();
         stored.withEvent = JsonNodes.asBoolean(request.path("WithEvent"), false);
         stored.expiresAt = store.expiresAt(stored.createdAt);
         if (stored.withEvent && requestContext != null && requestContext.getAccessKeyId() != null) {
@@ -423,10 +440,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     }
 
     private PendingStatement prepareStatement(JsonNode request, String region, RedshiftDataSessions.Scope owner,
-                                              String principal) {
+                                              String principal, String resultFormat) {
         String sql = requiredText(request, "Sql");
         rejectMultiStatement(sql);
-        Map<String, String> parameters = RedshiftDataSqlParameters.parseParameters(request, "Parameters");
+        Map<String, String> parameters = RedshiftDataSqlParameters.parseParameters(request, List.of(sql));
 
         ResolvedTarget resolved = resolveTarget(request, region, owner, principal);
         RedshiftDataResourceResolver.DatabaseTarget target = resolved.target();
@@ -438,7 +455,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         stored.workgroupName = workgroupNameOrNull(resolved.parameters());
         stored.dbUser = target.auditUser() != null ? target.auditUser() : target.user();
         stored.database = target.database();
-        stored.resultFormat = JsonNodes.asText(request.path("ResultFormat"), "JSON");
+        stored.resultFormat = resultFormat;
         stored.queryParameters = storedParameters(parameters);
         capture(stored, target, region, request);
 
@@ -847,6 +864,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
             }
         }
         putWorkgroupName(response, stored);
+        response.put("Status", stored.status.name());
         response.put("HasResultSet", stored.hasResultSet);
         if (stored.sessionId == null) {
             response.putNull("SessionId");
@@ -914,7 +932,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     // ── GetStatementResult / GetStatementResultV2 ───────────────────────────
 
     public ObjectNode getStatementResult(JsonNode request) {
-        RedshiftDataStatementStore.StoredStatement stored = resultBearing(request);
+        RedshiftDataStatementStore.StoredStatement stored = resultBearing(request, "JSON");
         int offset = decodeToken(textOrNull(request, "NextToken"));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ColumnMetadata", stored.columnMetadata);
@@ -931,21 +949,16 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     }
 
     public ObjectNode getStatementResultV2(JsonNode request) {
-        RedshiftDataStatementStore.StoredStatement stored = resultBearing(request);
+        RedshiftDataStatementStore.StoredStatement stored = resultBearing(request, "CSV");
         int offset = decodeToken(textOrNull(request, "NextToken"));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ColumnMetadata", stored.columnMetadata);
         int end = Math.min(offset + PAGE_SIZE, stored.rows.size());
-        boolean csv = "CSV".equalsIgnoreCase(stored.resultFormat);
         ArrayNode records = response.putArray("Records");
         for (int i = offset; i < end; i++) {
-            if (csv) {
-                records.addObject().put("CSVRecords", toCsvLine(stored.rows.get(i)));
-            } else {
-                records.add(stored.rows.get(i));
-            }
+            records.addObject().put("CSVRecords", toCsvLine(stored.rows.get(i)));
         }
-        response.put("ResultFormat", csv ? "CSV" : "JSON");
+        response.put("ResultFormat", "CSV");
         response.put("TotalNumRows", (long) stored.rows.size());
         if (end < stored.rows.size()) {
             response.put("NextToken", encodeToken(end));
@@ -1007,7 +1020,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     }
 
     private PendingStatement prepareBatch(JsonNode request, String region, RedshiftDataSessions.Scope owner,
-                                          String principal) {
+                                          String principal, String resultFormat) {
         JsonNode sqlsNode = request.get("Sqls");
         if (sqlsNode == null || !sqlsNode.isArray() || sqlsNode.isEmpty()) {
             throw new AwsException("ValidationException", "Sqls must be a non-empty array of SQL statements.", 400);
@@ -1021,7 +1034,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notInEnum(executionMode, "executionMode", EXECUTION_MODES));
         }
-        Map<String, String> parameters = RedshiftDataSqlParameters.parseBatchParameters(request, sqls);
+        Map<String, String> parameters = RedshiftDataSqlParameters.parseParameters(request, sqls);
 
         ResolvedTarget resolved = resolveTarget(request, region, owner, principal);
         RedshiftDataResourceResolver.DatabaseTarget target = resolved.target();
@@ -1035,7 +1048,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         parent.workgroupName = workgroupNameOrNull(resolved.parameters());
         parent.dbUser = target.auditUser() != null ? target.auditUser() : target.user();
         parent.database = target.database();
-        parent.resultFormat = JsonNodes.asText(request.path("ResultFormat"), "JSON");
+        parent.resultFormat = resultFormat;
         parent.subStatements = new ArrayList<>();
         parent.queryParameters = storedParameters(parameters);
         capture(parent, target, region, request);
@@ -1280,6 +1293,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
     public ObjectNode listStatements(JsonNode request) {
         String nameFilter = textOrNull(request, "StatementName");
         String statusFilter = textOrNull(request, "Status");
+        String cluster = clusterIdentifierOrNull(request);
+        String workgroup = workgroupNameOrNull(request);
+        String database = textOrNull(request, "Database");
+        RedshiftDataResourceResolver.refuseClusterWithWorkgroup(cluster != null, workgroup != null);
         // AWS treats 0 or absent as the default and rejects anything above the documented
         // maximum of 100. Clamping 0 up also stops a follower looping on a static NextToken.
         int maxResults = JsonNodes.asInt(request.path("MaxResults"), 100);
@@ -1293,6 +1310,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         List<RedshiftDataStatementStore.StoredStatement> all = store.values().stream()
                 .filter(s -> nameFilter == null || nameFilter.equals(s.statementName))
                 .filter(s -> statusFilter == null || statusFilter.equalsIgnoreCase(s.status.name()))
+                .filter(s -> cluster == null || cluster.equals(s.clusterIdentifier))
+                .filter(s -> workgroup == null || workgroup.equals(s.workgroupName) || workgroup.equals(s.targetWorkgroup)
+                        || (s.clusterIdentifier == null && workgroup.equals(s.resourceArn)))
+                .filter(s -> database == null || database.equals(s.database))
                 .sorted(Comparator.comparing((RedshiftDataStatementStore.StoredStatement s) -> s.createdAt).reversed())
                 .toList();
 
@@ -1540,7 +1561,7 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         return stored;
     }
 
-    private RedshiftDataStatementStore.StoredStatement resultBearing(JsonNode request) {
+    private RedshiftDataStatementStore.StoredStatement resultBearing(JsonNode request, String expectedFormat) {
         RedshiftDataStatementStore.StoredStatement stored = require(request);
         int childSuffix = stored.id.indexOf(':');
         if (childSuffix >= 0) {
@@ -1552,6 +1573,10 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
         }
         if (stored.status != RedshiftDataStatementStore.Status.FINISHED || !stored.hasResultSet || stored.rows == null) {
             throw new AwsException("ValidationException", "Statement has no result set", 400);
+        }
+        // Older persisted statements may carry an unsupported label; V1 historically returned their typed rows.
+        if ("CSV".equalsIgnoreCase(expectedFormat) != "CSV".equalsIgnoreCase(stored.resultFormat)) {
+            throw new AwsException("ValidationException", "Statement result format must be " + expectedFormat + ".", 400);
         }
         return stored;
     }

@@ -898,13 +898,15 @@ public final class IamAuthorizedActions {
      * role must have the following permissions for an HTTP Task to call an HTTPS API"), in their order; and the action
      * Step Functions assumes a task's role with and the resource whose ARN each condition key it gives that request
      * holds ("The sts:ExternalId field further controls who can assume the role", the state machine's); and what a
-     * Distributed Map state needs, by what the guide's policy for it is for ("running", each action on a type).
+     * Distributed Map state needs, by what the guide's policy for it is for ("running", each action on a type); and
+     * what cancels the job of a {@code .sync} task, keyed by the operation that starts it.
      */
     /** The purpose of the guide's policy "for running a Distributed Map state", by its heading. */
     private static final String DISTRIBUTED_MAP_RUN = "running";
 
     record StepFunctionsTasks(Map<String, List<String>> calls, List<TaskCheck> httpChecks, String assumeRoleAction,
-                              Map<String, ArnOfType> assumeRoleKeys, Map<String, List<TaskCheck>> distributedMap) {
+                              Map<String, ArnOfType> assumeRoleKeys, Map<String, List<TaskCheck>> distributedMap,
+                              Map<String, List<String>> cancels) {
     }
 
     /**
@@ -1261,7 +1263,12 @@ public final class IamAuthorizedActions {
      * record holds there of those types: a PublishPortal needs {@code apigateway:GetPortalProduct} on each portal
      * product its portal includes. With a {@code member} and its {@code values} too, only a request setting that flag
      * needs it: an RDS DeleteDBCluster setting {@code DeleteDBInstances} needs {@code rds:DeleteDBInstance} on each DB
-     * instance its cluster's {@code DBClusterMembers} name.
+     * instance its cluster's {@code DBClusterMembers} name; with a {@code member} alone, a request giving it any value:
+     * a ModifyDBClusterGroup giving an {@code EngineVersion} needs {@code rds:ModifyDBCluster} on each member cluster.
+     * With {@code anyResource} too, the action is checked on {@code *} where the record holds a resource of those types
+     * there: an RDS SwitchoverBlueGreenDeployment of a deployment whose {@code Source} is a DB instance needs
+     * {@code rds:PromoteReadReplica}, as the Amazon RDS user guide lists it for a user who switches over a blue/green
+     * deployment, of resources it names alone ("Only wildcards (*) are supported").
      *
      * <p>With {@code keyResource}, the action is checked on the resource that condition key holds the ARN of, where
      * the request names one: a Converse applying a guardrail needs {@code bedrock:ApplyGuardrail} on it.
@@ -2178,6 +2185,15 @@ public final class IamAuthorizedActions {
      */
     public static List<String> stepFunctionsCalls(String service, String api) {
         return Holder.TABLE.stepFunctionsTasks().calls().getOrDefault(service + ":" + api, List.of());
+    }
+
+    /**
+     * The operations that cancel the job {@code operation} started for a {@code .sync} task, as the guide's policy for
+     * that task grants them: {@code sagemaker:StopTrainingJob} for {@code sagemaker:CreateTrainingJob}. None for an
+     * operation whose job is not cancelled.
+     */
+    public static List<String> stepFunctionsCancels(String operation) {
+        return Holder.TABLE.stepFunctionsTasks().cancels().getOrDefault(operation, List.of());
     }
 
     /** What an HTTP Task's role is checked for, each action on the resource of its type the task names. */
@@ -3957,17 +3973,22 @@ public final class IamAuthorizedActions {
                     JsonNodes.asText(check.path("type"), ""), Map.of())));
             distributedMap.put(purpose.getKey(), List.copyOf(needs));
         });
+        Map<String, List<String>> cancels = new LinkedHashMap<>();
+        tasks.path("sync").properties().forEach(own -> cancels.put(own.getKey(), own.getValue().path("cancel")
+                .valueStream().map(action -> JsonNodes.asText(action, "")).toList()));
         if (calls.isEmpty() || checks.isEmpty() || assumeRole.indexOf(':') <= 0 || keys.isEmpty()
                 || keys.values().stream().anyMatch(arn -> arn.namespace().isEmpty() || arn.type().isEmpty())
                 || distributedMap.getOrDefault(DISTRIBUTED_MAP_RUN, List.of()).isEmpty()
                 || distributedMap.values().stream().flatMap(List::stream)
-                        .anyMatch(check -> check.action().indexOf(':') <= 0 || check.type().isEmpty())) {
+                        .anyMatch(check -> check.action().indexOf(':') <= 0 || check.type().isEmpty())
+                || cancels.isEmpty() || cancels.values().stream().flatMap(List::stream)
+                        .anyMatch(action -> action.indexOf(':') <= 0)) {
             throw new IllegalStateException(RESOURCE_NAME + " gives stepFunctionsTasks " + tasks
-                    + ", which is not the calls, the HTTP Task's checks, the keys of a task's role and what a "
-                    + "Distributed Map needs, its run among them");
+                    + ", which is not the calls, the HTTP Task's checks, the keys of a task's role, what a "
+                    + "Distributed Map needs, its run among them, and what cancels a .sync task's job");
         }
         return new StepFunctionsTasks(Map.copyOf(calls), List.copyOf(checks), assumeRole, Map.copyOf(keys),
-                Map.copyOf(distributedMap));
+                Map.copyOf(distributedMap), Map.copyOf(cancels));
     }
 
     /** What each namespace's kinds of execution need of their role, keyed {@code <namespace>:<kind>}. */
@@ -4728,15 +4749,18 @@ public final class IamAuthorizedActions {
                     continue;
                 }
                 if (held != null) {
-                    // One the resource's record calls for, with nothing of the request beside it but a flag a member
-                    // named on its own sets to one of its values.
+                    // One the resource's record calls for, with nothing of the request beside it but a member named
+                    // on its own it gives a value, or one of its values; or, checked on *, one what the record holds
+                    // there calls for by being of some types.
                     List<String> values = texts(companion.path("values"));
                     if (held.isEmpty() || attribute != null || claim != null || key != null
-                            || carried != null || always || anyResource || companion.has("header")
-                            || (member == null) != values.isEmpty() || member != null && (member.indexOf('.') >= 0
+                            || carried != null || always || companion.has("header")
+                            || member == null && !values.isEmpty() || member != null && (member.indexOf('.') >= 0
                             || member.startsWith("/") || member.startsWith("?") || !companion.has("types"))
                             || companion.has("on")
-                            || companion.has("types") && texts(companion.path("types")).isEmpty()) {
+                            || companion.has("types") && texts(companion.path("types")).isEmpty()
+                            || anyResource && (member != null || texts(companion.path("types")).isEmpty()
+                            || held.indexOf('.') >= 0)) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                                 + operation.getKey() + " a companion a resource's record calls for that names "
                                 + "another source or no type");
@@ -4744,7 +4768,7 @@ public final class IamAuthorizedActions {
                     needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
                             member, null, null, null, null,
                             JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
-                            texts(companion.path("types")), null, values, false, null, false, false,
+                            texts(companion.path("types")), null, values, false, null, false, anyResource,
                             companion.has("keys") ? companionKeys(namespace.getKey() + ":" + operation.getKey(),
                                     companion.path("keys")) : Map.of(),
                             List.of(), held, null));

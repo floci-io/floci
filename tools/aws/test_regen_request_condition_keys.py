@@ -1454,10 +1454,12 @@ def test_a_restore_or_a_replica_takes_the_rds_keys_of_what_it_names():
                  {"type": "snapshot", "fill": {"SnapshotName": "DBSnapshotIdentifier"}}]
     sources = json.loads(OUTPUT.read_text())["sourceMembers"]
     cluster = {"type": "cluster", "fill": {"DbClusterInstanceName": "SourceDBClusterIdentifier"}}
+    # A source DB instance in another Region is named by its ARN, as the AWS CLI's examples show it.
+    source_arn = {"types": ["db"], "arn": "SourceDBInstanceIdentifier"}
     assert sources["rds:CreateDBInstanceReadReplica"] == {
-        "rds:DatabaseClass": {"member": "DBInstanceClass", "sources": [db]},
-        "rds:Piops": {"member": "Iops", "unset": "0", "sources": [cluster, db]},
-        "rds:StorageSize": {"member": "AllocatedStorage", "sources": [cluster, db]}}
+        "rds:DatabaseClass": {"member": "DBInstanceClass", "sources": [db, source_arn]},
+        "rds:Piops": {"member": "Iops", "unset": "0", "sources": [cluster, db, source_arn]},
+        "rds:StorageSize": {"member": "AllocatedStorage", "sources": [cluster, db, source_arn]}}
     # A cluster restore takes the storage of what it restores, its request carrying no member of it, from a DB cluster
     # snapshot named by its name or ARN or a DB snapshot named by its ARN.
     snapshot = [{"type": "cluster-snapshot", "fill": {"ClusterSnapshotName": "SnapshotIdentifier"}},

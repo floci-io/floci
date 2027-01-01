@@ -12,12 +12,15 @@ import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.ManagedPrefixList;
 import io.floci.aws.services.ec2.model.NatGateway;
 import io.floci.aws.services.ec2.model.NatGatewayAddress;
+import io.floci.aws.services.ec2.model.NatGatewayZoneAddress;
 import io.floci.aws.services.ec2.model.PrefixListEntry;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.RouteTableAssociation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
+import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -29,7 +32,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -40,8 +44,8 @@ import java.util.stream.Stream;
 
 /**
  * CloudFormation provisioning for the EC2 networking types: {@code AWS::EC2::Subnet},
- * {@code InternetGateway}, {@code EgressOnlyInternetGateway}, {@code RouteTable}, {@code Route}, {@code NatGateway}, {@code EIP}, {@code PrefixList} and
- * {@code SubnetRouteTableAssociation}. Extracted from the former CloudFormation monolith as
+ * {@code InternetGateway}, {@code EgressOnlyInternetGateway}, {@code RouteTable}, {@code Route}, {@code NatGateway}, {@code EIP}, {@code PrefixList},
+ * {@code SubnetRouteTableAssociation} and {@code VPCCidrBlock}. Extracted from the former CloudFormation monolith as
  * part of the per-service decomposition. The physical id is the EC2 id the service assigns, except
  * for a Route, whose id is the registry primary identifier {@code <RouteTableId>|<destination>} (what
  * Ref returns on AWS and what a delete needs), and an EIP, whose Ref is its public IP.
@@ -68,6 +72,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     private static final String EIP = "AWS::EC2::EIP";
     private static final String PREFIX_LIST = "AWS::EC2::PrefixList";
     private static final String SUBNET_ROUTE_TABLE_ASSOCIATION = "AWS::EC2::SubnetRouteTableAssociation";
+    private static final String VPC_CIDR_BLOCK = "AWS::EC2::VPCCidrBlock";
     private static final String ROUTE_ID_SEPARATOR = "|";
     private static final Logger LOG = Logger.getLogger(Ec2NetworkCfnProvisioner.class);
     /**
@@ -91,7 +96,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public Set<String> resourceTypes() {
         return Set.of(SUBNET, INTERNET_GATEWAY, EGRESS_ONLY_INTERNET_GATEWAY, ROUTE_TABLE, ROUTE, NAT_GATEWAY, EIP,
-                PREFIX_LIST, SUBNET_ROUTE_TABLE_ASSOCIATION);
+                PREFIX_LIST, SUBNET_ROUTE_TABLE_ASSOCIATION, VPC_CIDR_BLOCK);
     }
 
     @Override
@@ -111,6 +116,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             case EIP -> provisionEip(r, props, ctx);
             case PREFIX_LIST -> provisionPrefixList(r, props, ctx);
             case SUBNET_ROUTE_TABLE_ASSOCIATION -> provisionSubnetRouteTableAssociation(r, props, ctx);
+            case VPC_CIDR_BLOCK -> provisionVpcCidrBlock(r, props, ctx);
             default -> throw new IllegalStateException("Ec2NetworkCfnProvisioner cannot handle " + r.getResourceType());
         }
     }
@@ -277,6 +283,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                     () -> ec2Service.deleteManagedPrefixList(region, physicalId), "InvalidPrefixListID.NotFound");
             case SUBNET_ROUTE_TABLE_ASSOCIATION -> CfnDeletes.safeDelete("route table association", physicalId,
                     () -> ec2Service.disassociateRouteTable(region, physicalId), "InvalidAssociationID.NotFound");
+            // Answers an association that is already gone, or whose VPC is, as success.
+            case VPC_CIDR_BLOCK -> ec2Service.disassociateVpcCidrBlock(region, physicalId);
             default -> { }
         }
     }
@@ -596,6 +604,45 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("Id", assoc.getRouteTableAssociationId());
     }
 
+    /**
+     * Associates the block as {@code AssociateVpcCidrBlock} does, with its checks. Every property is createOnly: an
+     * unchanged resource keeps its association, a changed one is a new association and the prior one is removed once
+     * the update commits.
+     */
+    private void provisionVpcCidrBlock(StackResource r, JsonNode props, ProvisionContext ctx) {
+        String vpcId = ctx.resolveOptional(props, "VpcId");
+        String cidrBlock = ctx.resolveOptionalWritten(props, "CidrBlock");
+        boolean amazonProvidedIpv6 = Boolean.parseBoolean(ctx.resolveOptional(props, "AmazonProvidedIpv6CidrBlock"));
+        require(VPC_CIDR_BLOCK, "VpcId", vpcId);
+        boolean reuse = ctx.isUpdate() && !ctx.changes(VPC_CIDR_BLOCK, props).requiresReplacement()
+                && holdsCidrBlockAssociation(vpcId, ctx.priorPhysicalId(), ctx.region());
+        String associationId;
+        if (reuse) {
+            associationId = ctx.priorPhysicalId();
+        } else if (amazonProvidedIpv6) {
+            associationId = ec2Service.associateAmazonProvidedIpv6CidrBlock(ctx.region(), vpcId).getAssociationId();
+        } else {
+            associationId = ec2Service.associateVpcCidrBlock(ctx.region(), vpcId, cidrBlock).getAssociationId();
+        }
+        r.setPhysicalId(associationId);
+        r.getAttributes().put("Id", associationId);
+        if (amazonProvidedIpv6) {
+            r.getAttributes().put("IpSource", "amazon");
+            r.getAttributes().put("Ipv6AddressAttribute", "public");
+        } else {
+            r.getAttributes().remove("IpSource");
+            r.getAttributes().remove("Ipv6AddressAttribute");
+        }
+    }
+
+    private boolean holdsCidrBlockAssociation(String vpcId, String associationId, String region) {
+        return ec2Service.describeVpcs(region, List.of(vpcId), Map.of()).stream()
+                .flatMap(vpc -> Stream.concat(
+                        vpc.getCidrBlockAssociationSet().stream().map(VpcCidrBlockAssociation::getAssociationId),
+                        vpc.getIpv6CidrBlockAssociationSet().stream().map(VpcIpv6CidrBlockAssociation::getAssociationId)))
+                .anyMatch(associationId::equals);
+    }
+
     private void provisionRoute(StackResource r, JsonNode props, ProvisionContext ctx) {
         String routeTableId = ctx.resolveOptional(props, "RouteTableId");
         String destinationCidr = ctx.resolveOptional(props, "DestinationCidrBlock");
@@ -675,7 +722,10 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void provisionNatGateway(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Ec2Service.requireZonalNatGateway(ctx.resolveOptional(props, "AvailabilityMode"));
+        if (Ec2Service.isRegionalNatGateway(ctx.resolveOptional(props, "AvailabilityMode"))) {
+            provisionRegionalNatGateway(r, props, ctx);
+            return;
+        }
         List<String> secondaryAllocationIds = ctx.resolveStringList(props, "SecondaryAllocationIds");
         List<String> secondaryPrivateIps = ctx.resolveStringList(props, "SecondaryPrivateIpAddresses");
         String secondaryCount = ctx.resolveOptional(props, "SecondaryPrivateIpAddressCount");
@@ -737,6 +787,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             });
         }
         r.setPhysicalId(nat.getNatGatewayId());
+        clearNatGatewayAttributes(r);
         r.getAttributes().put("NatGatewayId", nat.getNatGatewayId());
         nat.getNatGatewayAddresses().stream()
                 .filter(NatGatewayAddress::isPrimary)
@@ -750,7 +801,6 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             r.getAttributes().put(CfnRollback.USES_ATTR_PREFIX + "SubnetId", nat.getSubnetId());
         }
         // Each secondary Elastic IP is held as the primary one is.
-        r.getAttributes().keySet().removeIf(k -> k.startsWith(CfnRollback.USES_ATTR_PREFIX + "SecondaryPublicIp."));
         List<String> secondaryPublicIps = current[0].getNatGatewayAddresses().stream()
                 .filter(a -> !a.isPrimary() && a.getPublicIp() != null)
                 .map(NatGatewayAddress::getPublicIp)
@@ -761,9 +811,100 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         Address eip = allocationId == null || allocationId.isBlank() ? null : findAddress(allocationId, null, ctx.region());
         if (eip != null && eip.getPublicIp() != null) {
             r.getAttributes().put(CfnRollback.USES_ATTR_PREFIX + "PublicIp", eip.getPublicIp());
-        } else {
-            r.getAttributes().remove(CfnRollback.USES_ATTR_PREFIX + "PublicIp");
         }
+    }
+
+    /** Drops what an earlier provision recorded, so a gateway replaced by one of the other mode leaves nothing. */
+    private static void clearNatGatewayAttributes(StackResource r) {
+        List.of("EniId", "RouteTableId", "AutoProvisionZones", "AutoScalingIps").forEach(r.getAttributes()::remove);
+        for (String used : List.of("SubnetId", "PublicIp", "SecondaryPublicIp.", "VpcId", "ZonePublicIp.")) {
+            r.getAttributes().keySet().removeIf(k -> k.startsWith(CfnRollback.USES_ATTR_PREFIX + used));
+        }
+    }
+
+    /**
+     * A regional gateway: AvailabilityMode and VpcId are createOnly, so a change to either replaces it.
+     * AvailabilityZoneAddresses is not, but the EC2 calls that change it in place are not emulated, so an update
+     * that changes it fails rather than leaving the gateway on its old addresses.
+     */
+    private void provisionRegionalNatGateway(StackResource r, JsonNode props, ProvisionContext ctx) {
+        Ec2Service.requireRegionalNatGatewayRequest(ctx.resolveOptional(props, "ConnectivityType"),
+                ctx.resolveOptional(props, "SubnetId"), ctx.resolveOptional(props, "AllocationId"),
+                ctx.resolveOptional(props, "PrivateIpAddress"),
+                ctx.resolveOptional(props, "SecondaryPrivateIpAddressCount"),
+                ctx.resolveStringList(props, "SecondaryAllocationIds"),
+                ctx.resolveStringList(props, "SecondaryPrivateIpAddresses"));
+        String vpcId = ctx.resolveOptional(props, "VpcId");
+        require(NAT_GATEWAY, "VpcId", vpcId);
+        List<NatGatewayZoneAddress> zoneAddresses = zoneAddresses(props, ctx);
+        NatGateway existing = ctx.isUpdate() ? findNatGateway(ctx.priorPhysicalId(), ctx.region()) : null;
+        boolean reuse = existing != null && "regional".equals(existing.getAvailabilityMode())
+                && vpcId.equals(existing.getVpcId());
+        if (reuse && !holdsZoneAddresses(ctx.region(), existing, zoneAddresses)) {
+            throw new AwsException("UnsupportedOperation", "Changing the AvailabilityZoneAddresses of a regional NAT "
+                    + "gateway in place is not supported.", 400);
+        }
+        NatGateway nat = reuse ? existing
+                : ec2Service.createRegionalNatGateway(ctx.region(), vpcId, zoneAddresses, tagList(props, ctx), null, false);
+        if ("failed".equals(nat.getState())) {
+            ec2Service.deleteNatGateway(ctx.region(), nat.getNatGatewayId());
+            throw new AwsException(nat.getFailureCode(), nat.getFailureMessage(), 400);
+        }
+        if (reuse) {
+            CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r),
+                    () -> applyTags(r, true, nat.getNatGatewayId(), props, ctx));
+        } else {
+            Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, ctx.resolveTags(props, "Tags"));
+        }
+        r.setPhysicalId(nat.getNatGatewayId());
+        clearNatGatewayAttributes(r);
+        String automatic = nat.isAutoProvisionZones() ? "enabled" : "disabled";
+        r.getAttributes().put("NatGatewayId", nat.getNatGatewayId());
+        r.getAttributes().put("RouteTableId", nat.getRouteTableId());
+        r.getAttributes().put("AutoProvisionZones", automatic);
+        r.getAttributes().put("AutoScalingIps", automatic);
+        r.getAttributes().put(CfnRollback.USES_ATTR_PREFIX + "VpcId", vpcId);
+        if (!nat.isAutoProvisionZones()) {
+            // An EIP's physical id is its public IP; an automatic gateway's are its own.
+            int i = 0;
+            for (NatGatewayAddress address : nat.getNatGatewayAddresses()) {
+                r.getAttributes().put(CfnRollback.USES_ATTR_PREFIX + "ZonePublicIp." + i++, address.getPublicIp());
+            }
+        }
+    }
+
+    private static List<NatGatewayZoneAddress> zoneAddresses(JsonNode props, ProvisionContext ctx) {
+        JsonNode rows = props.has("AvailabilityZoneAddresses")
+                ? ctx.engine().resolveNodeOmittingNoValue(props.get("AvailabilityZoneAddresses")) : null;
+        if (rows == null || rows.isNull() || rows.isMissingNode()) {
+            return List.of();
+        }
+        if (!rows.isArray()) {
+            throw new AwsException("ValidationError", NAT_GATEWAY + " AvailabilityZoneAddresses must be a list", 400);
+        }
+        List<NatGatewayZoneAddress> zones = new ArrayList<>();
+        for (JsonNode row : rows) {
+            List<String> allocationIds = new ArrayList<>();
+            row.path("AllocationIds").forEach(id -> allocationIds.add(id.asText()));
+            zones.add(new NatGatewayZoneAddress(JsonNodes.asText(row.path("AvailabilityZone"), null),
+                    JsonNodes.asText(row.path("AvailabilityZoneId"), null), allocationIds));
+        }
+        return zones;
+    }
+
+    /** Whether the gateway already has the Elastic IPs the template lists for each zone, or neither lists any. */
+    private static boolean holdsZoneAddresses(String region, NatGateway nat,
+                                              List<NatGatewayZoneAddress> zoneAddresses) {
+        if (nat.isAutoProvisionZones() || zoneAddresses.isEmpty()) {
+            return nat.isAutoProvisionZones() && zoneAddresses.isEmpty();
+        }
+        Map<String, Set<String>> held = new HashMap<>();
+        nat.getNatGatewayAddresses().forEach(address -> held
+                .computeIfAbsent(address.getAvailabilityZone(), zone -> new HashSet<>()).add(address.getAllocationId()));
+        Map<String, Set<String>> listed = new HashMap<>();
+        Ec2Service.natGatewayZones(region, zoneAddresses)
+                .forEach((zone, allocationIds) -> listed.put(zone, new HashSet<>(allocationIds)));
+        return held.equals(listed);
     }
 
     private void provisionEip(StackResource r, JsonNode props, ProvisionContext ctx) {

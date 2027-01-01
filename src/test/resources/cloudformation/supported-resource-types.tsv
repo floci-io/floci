@@ -124,6 +124,7 @@ AWS::EC2::Subnet	Ec2NetworkCfnProvisioner
 AWS::EC2::SubnetNetworkAclAssociation	Ec2NetworkAclCfnProvisioner
 AWS::EC2::SubnetRouteTableAssociation	Ec2NetworkCfnProvisioner
 AWS::EC2::VPC	Ec2VpcCfnProvisioner
+AWS::EC2::VPCCidrBlock	Ec2NetworkCfnProvisioner
 AWS::EC2::VPCEndpoint	Ec2VpcEndpointCfnProvisioner
 AWS::EC2::VPCGatewayAttachment	Ec2VpcGatewayAttachmentCfnProvisioner
 AWS::ECR::PullTimeUpdateExclusion	EcrRegistryCfnProvisioner

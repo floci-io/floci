@@ -53,6 +53,22 @@ aws --endpoint-url http://localhost:4566 redshift pause-cluster --cluster-identi
 aws --endpoint-url http://localhost:4566 redshift resume-cluster --cluster-identifier warehouse
 ```
 
+## Resizing provisioned clusters
+
+`ResizeCluster` accepts an `available` cluster and updates its `NodeType` and
+`NumberOfNodes` metadata synchronously without replacing the underlying PostgreSQL
+container or touching its data. Omitting `Classic` or setting `Classic=false` records
+an `ElasticResize`; setting `Classic=true` records a `ClassicResize`. Invalid target
+options, missing target fields, or a target matching the current cluster configuration
+return `UnsupportedOptionFault`.
+
+`DescribeResize` returns the latest resize status (`Status`, `ResizeType`,
+`TargetNodeType`, `TargetNumberOfNodes`, `TargetClusterType`, and progress fields), or
+`ResizeNotFound` when the cluster has not been resized. `CancelResize` cancels an
+in-progress resize when allowed; after a synchronous resize completes, it returns
+`InvalidClusterState`. An unknown cluster identifier returns `ClusterNotFound` for all
+three actions.
+
 ## Events and notifications
 
 `DescribeEvents` returns the last hour by default, accepts `StartTime`, `EndTime`,
@@ -70,7 +86,8 @@ come from the [AWS event catalog](https://docs.aws.amazon.com/redshift/latest/mg
 `DescribeEventCategories` lists the event IDs implemented by Floci, grouped by source
 type. It does not advertise hardware failures, maintenance or other conditions Floci
 does not simulate. Security-group and scheduled-action source types are accepted as
-filters, but Floci does not model resources or generate events for those source types.
+filters, but Floci does not generate events for those source types. A subscription can name
+the scheduled actions of its Region in `SourceIds`; cluster security groups are not modeled.
 
 Use `CreateEventSubscription`, `ModifyEventSubscription`, `DescribeEventSubscriptions`
 and `DeleteEventSubscription` to manage SNS delivery. A subscription can filter source
@@ -124,7 +141,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | Action | Description |
 | --- | --- |
 | `CreateCluster` | Create a cluster and start a PostgreSQL container for it |
-| `DescribeClusters` | List clusters and their connection details |
+| `DescribeClusters` | List clusters and their connection details, paged with `MaxRecords` (20 to 100) and `Marker` |
 | `DeleteCluster` | Create the requested final snapshot, then remove the cluster; accepts `SkipFinalClusterSnapshot` to delete without a backup |
 | `CreateClusterSnapshot` | Back up a cluster to a SQL dump via `pg_dump` |
 | `DescribeClusterSnapshots` | List snapshots, optionally filtered by snapshot or cluster identifier and SnapshotType (manual or automated). Every snapshot reports `OwnerAccount` and `AccountsWithRestoreAccess`. With `OwnerAccount` set to another account, only the snapshots that account has authorized the caller to restore are listed, and naming one that is not shared is `ClusterSnapshotNotFound` |
@@ -171,7 +188,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `CreateScheduledAction` | Create a scheduled action that runs `PauseCluster` or `ResumeCluster` on a cluster at an `at(...)` time or on a six-field `cron(...)` schedule, in UTC, with an optional `StartTime`/`EndTime` window, `Enable` and description. A `ResizeCluster` target is refused with `ScheduledActionTypeUnsupported` |
 | `ModifyScheduledAction` | Change the role, schedule, target, window, description or `Enable` of an action; a new schedule, or enabling a disabled action, restarts the count from now |
 | `DeleteScheduledAction` | Remove an action |
-| `DescribeScheduledActions` | List actions filtered by `ScheduledActionName`, `TargetActionType`, `Active`, `StartTime`, `EndTime` and the `cluster-identifier` and `iam-role` filters, paged with `MaxRecords` (20 to 100) and `Marker`, with `State` and `NextInvocations` |
+| `DescribeScheduledActions` | List actions filtered by `ScheduledActionName`, `TargetActionType`, `Active`, `StartTime`, `EndTime` and the `cluster-identifier` and `iam-role` filters, paged with `MaxRecords` (20 to 100) and `Marker`, with `State` and `NextInvocations`; `ScheduledActionNotFound` when no action has the given name |
 | `CreateUsageLimit` | Create a usage limit on a cluster for a `FeatureType` (`spectrum`, `concurrency-scaling`, `cross-region-datasharing`, `extra-compute-for-automatic-optimization`) with its `LimitType`, a positive `Amount`, a `Period` (`daily`, `weekly`, `monthly`; default `monthly`), a `BreachAction` (`log`, `emit-metric`, `disable`; default `log`) and tags. A limit type that does not belong to the feature is `InvalidUsageLimit`, and a second identical limit is `UsageLimitAlreadyExists` |
 | `ModifyUsageLimit` | Change the `Amount`, the `BreachAction` or both of a limit; the feature type, limit type and period stay as created. A change that would make it identical to another limit of the cluster is `InvalidUsageLimit` |
 | `DeleteUsageLimit` | Remove a limit; `UsageLimitNotFound` when there is none |
@@ -192,6 +209,9 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `DescribeLoggingStatus` | Return a cluster's stored audit-logging configuration and delivery status |
 | `EnableLogging` | Store audit-logging configuration and deliver connection, user, and user-activity audit records to CloudWatch Logs or Amazon S3 for provisioned clusters |
 | `DisableLogging` | Clear a cluster's audit-logging configuration |
+| `ResizeCluster` | Update a cluster's node type and node count metadata synchronously (elastic by default, or classic with `Classic=true`) |
+| `DescribeResize` | Return the latest resize target, type, and progress status for a cluster |
+| `CancelResize` | Cancel an in-progress resize when allowed, or return `ResizeNotFound` or `InvalidClusterState` if no resize is running |
 | `PauseCluster` | Stop a provisioned cluster and its auth proxy while retaining the container and data |
 | `ResumeCluster` | Restart a paused cluster and restore its auth proxy on the same endpoint |
 | `RebootCluster` | Restart a cluster's container |
@@ -922,7 +942,7 @@ For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyC
 
 - `Port` is ignored: Floci assigns the dynamic host proxy port returned in `Endpoint.Port`.
 - `DBName` other than `dev` is ignored: the emulated PostgreSQL container database is always `dev`.
-- `NumberOfNodes` is not stored on cluster create: every emulated cluster is backed by a single PostgreSQL container.
+- `NumberOfNodes` is stored as metadata on create, restore, modify, and resize, but every emulated cluster is still backed by a single PostgreSQL container.
 - `ManageMasterPassword` creates a Redshift-owned Secrets Manager secret. The secret contains the
   managed username, password, endpoint, port, and database name. `MasterPasswordSecretKmsKeyId`
   selects the KMS key used for the secret metadata and is validated through KMS. Switching managed
@@ -1070,7 +1090,7 @@ Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire pro
 - PartiQL navigation into a `SUPER` value, such as `doc.a[0].b`, and casts of the result are rewritten as [SUPER and VARBYTE](#super-and-varbyte) describes.
 - `QUALIFY` is rewritten into a derived table that PostgreSQL filters with `WHERE`, without adding columns to the result. It can use window functions and select-list aliases, and works in subqueries, common table expressions, `CREATE TABLE AS`, `INSERT ... SELECT`, views, and procedure and function bodies. Its limitations are:
     - `SELECT *` over `NATURAL JOIN` or `JOIN ... USING`, or over a relation whose columns the proxy cannot work out from the statement, is not rewritten, so PostgreSQL rejects the `QUALIFY`. An ordinary table is fine.
-    - When a table has a column with the same name as a select-list alias, `QUALIFY` uses the column, as Redshift does. It uses the alias instead when the alias is a constant, a window function, or an aggregate, when the query has `GROUP BY` or `HAVING`, or when `FROM` uses `JOIN ... USING`. Even then, the column still wins if the alias's own expression references it, or (without `JOIN ... USING`) when a subquery or CTE in `FROM` has a column with that name. For example, `SELECT grp, SUM(amt) AS amt FROM t GROUP BY grp QUALIFY RANK() OVER (ORDER BY amt DESC) = 1` keeps the ungrouped `amt` column and PostgreSQL rejects it; repeat `SUM(amt)` in `QUALIFY` as a workaround.
+    - When a table has a column with the same name as a select-list alias, `QUALIFY` uses the column, as Redshift does. It uses the alias instead when the alias is a constant, a window function, or an aggregate, when the query has `GROUP BY` or `HAVING`, or when `FROM` uses `NATURAL JOIN` or `JOIN ... USING`. Even then, the column still wins if the alias's own expression references it, or (without `NATURAL JOIN` or `JOIN ... USING`) when a subquery or CTE in `FROM` has a column with that name. For example, `SELECT grp, SUM(amt) AS amt FROM t GROUP BY grp QUALIFY RANK() OVER (ORDER BY amt DESC) = 1` keeps the ungrouped `amt` column and PostgreSQL rejects it; repeat `SUM(amt)` in `QUALIFY` as a workaround.
     - Checking for such a column can make PostgreSQL read every column of the `FROM` tables, so a user with only column-level `SELECT` grants can get a permission error when `QUALIFY` references an alias.
     - The proxy does not read the query of an `UNLOAD` or a string that a procedure runs with `EXECUTE`, so `QUALIFY` fails there.
 - A query that reads `pg_attrdef` has its `adsrc` column, which Redshift keeps and PostgreSQL 12 removed, read as `pg_get_expr(adbin, adrelid)`. The Spark Redshift connector looks up identity columns this way before a write.
@@ -1159,6 +1179,10 @@ its `IAM_ROLE` chain, and a query fails if that chain cannot be assumed. When a 
 reads another account's catalog and its database does not exist, the statement fails with `42P01` unless it
 creates the database.
 
+When the last role of `IAM_ROLE` and the bucket belong to different accounts, both the role's own policies and the
+bucket's policy or ACL have to allow `s3:ListBucket` and `s3:GetObject`, once access is enforced. Finding a bucket
+of another account also needs `FLOCI_SERVICES_S3_GLOBAL_BUCKET_NAMESPACE=true`.
+
 The role is checked before cached data is used. The `svv_external_*` views are filled when a statement refreshes the
 schema, and list no tables or partitions when Redshift cannot assume the role. Floci does not check whether the role's
 policies allow the Glue actions a statement needs. `IAM_ROLE 'SESSION'`, `CATALOG_ROLE 'SESSION'` and `CATALOG_ID` are
@@ -1220,7 +1244,9 @@ inside a transaction, including a Data API batch that runs as one transaction (a
 Cold loads and reloads require database privileges to maintain the materialized table and catalog;
 ordinary users with schema USAGE and table SELECT can read an existing committed cache entry.
 Role association and trust are checked before every read, cached or not, and S3 policy checks follow
-the configured enforcement mode. With `FLOCI_SERVICES_S3_ENFORCE_AUTH=true` the floci-duck transfer of
+the configured enforcement mode, so once the trust of any role in a chain is revoked, or the role no longer has access to the bucket,
+the next query fails with SQLSTATE `42501`. With `FLOCI_SERVICES_S3_ENFORCE_AUTH=true` or
+`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the floci-duck transfer of
 a cold load or reload is signed with the role's own short-lived session (access key, secret key and
 session token), so the role's identity policy and the bucket policy are evaluated for the transfer
 itself, and a deny stops it with SQLSTATE `42501`. The transfer writes its result to Floci's internal
@@ -1228,10 +1254,10 @@ scratch bucket; because AWS Spectrum performs no S3 write and realistic role pol
 boundaries or SCPs follow AWS's read-only permissions on source data, this internal scratch write
 is authorized ahead of the role's policies directly for the minted transfer session key and scratch key,
 verifying Floci's internal tag on the bucket. Reads of the scratch bucket and every other bucket stay under
-normal policy evaluation. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` alone, the role is checked for each
-listing and object before the transfer, its identity policy together with the bucket policy, but the floci-duck
-transfer itself is signed with the account's key, so it is the up-front checks that hold the role to its
-permissions. Those checks see the keys S3 offers a request on the bucket, such as `aws:ResourceAccount`, the bucket
+normal policy evaluation. The scratch bucket is always in the cluster's account: when the last role of an `IAM_ROLE`
+chain belongs to another account, the role's session reads the data and an internal session of the cluster's
+account writes the scratch object. In both modes the role is also checked for each listing and object before the
+transfer, its identity policy together with the bucket policy. Those checks see the keys S3 offers a request on the bucket, such as `aws:ResourceAccount`, the bucket
 owner's account, the bucket's tags and, for a read of an object, its tags as `s3:ExistingObjectTag/<key>`, so a policy
 matching on them decides as it would at S3.
 
@@ -1694,11 +1720,15 @@ order) through its own S3 service and streams the rows into the backing PostgreS
 - `FORMAT AS JSON 'auto'` loads JSON objects, mapping JSON keys to table columns with exact case
   sensitivity. `FORMAT AS JSON 'auto ignorecase'` performs case-insensitive key matching. Input
   objects can be separated by any whitespace, including multiline pretty-printed JSON. Non-object root
-  values abort the load. When columns are not specified in the COPY statement, table column names and
+  values abort the load. Redshift does not support `NULL AS` with JSON input. When columns are not
+  specified in the COPY statement, table column names and
   order are automatically discovered from the database catalog when the statement executes, through
   Simple Query, Extended Query and the Data API. Nested objects and arrays are serialized as JSON strings.
-  With `MAXERROR` greater than 1 or `IGNOREALLERRORS`, input is processed as JSON lines so a malformed line can be skipped;
-  multiline pretty-printed JSON is supported only without error tolerance.
+  With `MAXERROR` greater than 1 or `IGNOREALLERRORS`, multiline objects are still read as logical
+  JSON records. Malformed records can be skipped when the next boundary is unambiguous. A new
+  object starting on a later physical line can be recovered after a truncated string, including
+  within a nested object. If a new object could be a legal nested value, recovery may consume it
+  with the malformed record.
 - `MANIFEST` resolves file keys from a JSON manifest file (`{"entries": [{"url": "s3://...", "mandatory": boolean}]}`),
   compatible with output from `UNLOAD ... MANIFEST`. Missing files marked `mandatory: true` abort the load.
   When `mandatory` is omitted, it defaults to `false`. All entries in the manifest must reside in the same S3
@@ -1940,10 +1970,9 @@ These views expose the documented Redshift column names, types, and ordering map
 ## Out of Scope
 
 - Real Redshift SQL semantics: the data plane is stock PostgreSQL. Redshift-only table DDL keywords (DISTSTYLE / DISTKEY / SORTKEY / ENCODE) are stripped so CREATE TABLE / ALTER TABLE executes (see [SQL Interceptor](#sql-interceptor)), but the distribution/sort behavior they request is not; SUPER and Spectrum features outside those documented under [SUPER and VARBYTE](#super-and-varbyte) and [Redshift Spectrum](#redshift-spectrum-phase-1) are not emulated.
-- Multi-node clusters: `NodeType` is stored as metadata and `NumberOfNodes` is accepted but not stored; every cluster is a single PostgreSQL container.
+- Multi-node compute: `NodeType` and `NumberOfNodes` are stored as metadata, but every cluster is backed by a single PostgreSQL container.
 - Parameter groups apply no real engine settings; values are stored and echoed back only.
 - Subnet groups, VPC routing, and security groups are metadata only. A subnet group still records its tags, and takes its VPC and each subnet's availability zone from EC2 when the subnets exist there; subnets EC2 does not know are kept as given.
-- Resizing a cluster.
 - A role of another account is supported for COPY, UNLOAD, Spectrum external schemas and Lambda UDFs only as a later
   role of a chain, `IAM_ROLE '<cluster-account-role>,<other-account-role>'`. The first role must be associated with
   the cluster. AWS does not allow role chaining with

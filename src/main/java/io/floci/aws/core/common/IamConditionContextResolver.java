@@ -495,14 +495,65 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * The values of {@code keys}, the keys of the resource {@code resource} names, from what {@code stored}, the
+     * service holding it, holds ({@link #ownKeyValues}): of the resource itself, and for a key with an {@code of}, of
+     * the resource of that type it lies in ({@link #holderArn}: an IAM Identity Center application's
+     * {@code sso:PrimaryRegion}, its instance's {@code PrimaryRegion}).
+     */
+    private Map<String, List<String>> heldKeyValues(StoredResourceArns stored, String namespace, String resource,
+                                                    Map<String, RequestResourceMembers.ResourceKey> keys) {
+        Map<String, RequestResourceMembers.ResourceKey> own = new LinkedHashMap<>();
+        Map<String, Map<String, RequestResourceMembers.ResourceKey>> held = new LinkedHashMap<>();
+        keys.forEach((key, spec) -> {
+            if (spec.of() == null) {
+                own.put(key, spec);
+            } else {
+                holderArn(namespace, resource, key, spec.of()).ifPresent(holder ->
+                        held.computeIfAbsent(holder, ignored -> new LinkedHashMap<>()).put(key, spec));
+            }
+        });
+        Map<String, List<String>> values = new LinkedHashMap<>();
+        if (!own.isEmpty()) {
+            values.putAll(ownKeyValues(stored, namespace, resource, own));
+        }
+        held.forEach((holder, holderKeys) -> values.putAll(ownKeyValues(stored, namespace, holder, holderKeys)));
+        return values;
+    }
+
+    /**
+     * The ARN of the resource of {@code of}'s type that {@code resource} lies in, which {@code key} is read from: that
+     * type's format filled with the values the ARN gives its variables, read by the format of each type of the
+     * namespace the table gives the key through that type and the ARN fits ({@link #settled}). Empty where no one ARN
+     * is left, or the ARN leaves a variable open ({@code *}).
+     */
+    private Optional<String> holderArn(String namespace, String resource, String key,
+                                       RequestResourceMembers.TagParent of) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, RequestResourceMembers.ArnFormat> formats = table.formats().getOrDefault(namespace, Map.of());
+        Set<String> wanted = RequestResourceMembers.variableNames(of.arn());
+        Set<String> found = new LinkedHashSet<>();
+        table.resourceKeys().getOrDefault(namespace, Map.of()).forEach((type, typeKeys) -> {
+            RequestResourceMembers.ResourceKey spec = typeKeys.get(key);
+            RequestResourceMembers.ArnFormat format = formats.get(type);
+            if (spec != null && of.equals(spec.of()) && format != null
+                    && format.pattern().matcher(resource).matches()) {
+                settled(type, format.format(), resource, wanted, of.type())
+                        .filter(values -> !values.containsValue("*"))
+                        .ifPresent(values -> found.add(RequestResourceMembers.filled(of.arn(), values)));
+            }
+        });
+        return found.size() == 1 ? Optional.of(found.iterator().next()) : Optional.empty();
+    }
+
+    /**
      * The values {@link #recordedKeyValues} gives {@code keys}, the keys of the resource {@code resource} names, from
      * what {@code stored}, the service holding it, holds: its whole record where a key reads a structure
      * ({@link StoredResourceArns#heldRecord}), else each value of each member the keys read
      * ({@link StoredResourceArns#recordedValues}). In the Region and account of the ARN, the request's where it names
      * none (an EC2 image's).
      */
-    private Map<String, List<String>> heldKeyValues(StoredResourceArns stored, String namespace, String resource,
-                                                    Map<String, RequestResourceMembers.ResourceKey> keys) {
+    private Map<String, List<String>> ownKeyValues(StoredResourceArns stored, String namespace, String resource,
+                                                   Map<String, RequestResourceMembers.ResourceKey> keys) {
         Set<String> members = readMembers(keys.values());
         Optional<Object> held = keys.values().stream().anyMatch(spec -> !spec.fill().isEmpty())
                 ? stored.heldRecord(resource) : Optional.empty();
@@ -3610,11 +3661,13 @@ public class IamConditionContextResolver {
     /**
      * Each condition key the request-resources table gives the namespace's resource {@code type}, valued from
      * {@code held}, the record its service holds, or will hold once made, in the caller's account
-     * ({@link #recordedKeyValues}). No resource held leaves every key absent.
+     * ({@link #recordedKeyValues}); a key of the resource of another type it lies in ({@code of}) is not in that
+     * record. No resource held leaves every key absent.
      */
     private void putResourceKeys(Map<String, List<String>> conditions, String namespace, String region, String type,
                                  Object held) {
-        Map<String, RequestResourceMembers.ResourceKey> keys = resourceKeysOf(namespace, type);
+        Map<String, RequestResourceMembers.ResourceKey> keys = new LinkedHashMap<>(resourceKeysOf(namespace, type));
+        keys.values().removeIf(spec -> spec.of() != null);
         if (keys.isEmpty() || held == null) {
             return;
         }

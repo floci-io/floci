@@ -5781,7 +5781,7 @@ class RdsServiceTest {
                 20, false, "does-not-exist", null, null));
 
         assertEquals("DBParameterGroupNotFound", exception.getErrorCode());
-        assertEquals("DBParameterGroupName doesn't refer to an existing DB parameter group.", exception.getMessage());
+        assertEquals("DBParameterGroup not found: does-not-exist", exception.getMessage());
     }
 
     @Test
@@ -5920,6 +5920,38 @@ class RdsServiceTest {
                 () -> rdsService.getDbInstance("live-db")).getErrorCode());
         assertEquals(Optional.of(live.getDbInstanceArn()),
                 rdsService.storedInstanceArnByResourceId(resourceId, "us-east-1"));
+    }
+
+    /**
+     * The automated backup a request names by the resource ID of the DB instance or the DB cluster it was kept of is
+     * the one the Region lists of that ID, whatever its case: a live instance's, and the one a deleted cluster keeps;
+     * none for an ID the Region holds no backup of, nor in another Region.
+     */
+    @Test
+    void anAutomatedBackupNamedByTheResourceIdOfItsSourceIsTheOneTheRegionListsOfIt() {
+        DbInstance live = rdsService.createDbInstance("backed-db", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        String instanceId = live.getDbiResourceId();
+        String instanceBackup = rdsService.describeDbInstanceAutomatedBackups("us-east-1", instanceId, null, null,
+                List.of(), List.of(), List.of(), null, null).backups().getFirst().getDbInstanceAutomatedBackupsArn();
+        assertEquals(Optional.of(instanceBackup),
+                rdsService.findStoredArn("auto-backup", List.of(instanceId.toLowerCase()), "us-east-1"));
+        assertEquals(Optional.empty(), rdsService.findStoredArn("auto-backup", List.of("db-NONE"), "us-east-1"));
+        assertEquals(Optional.empty(), rdsService.findStoredArn("auto-backup", List.of(instanceId), "us-west-2"));
+
+        DbCluster cluster = rdsService.createDbCluster("backed-cluster", "postgres", "17.5", "admin", "password",
+                "dbname", false, null, null, null, false);
+        String clusterId = cluster.getDbClusterResourceId();
+        assertEquals(Optional.empty(),
+                rdsService.findStoredArn("cluster-auto-backup", List.of(clusterId), "us-east-1"));
+        rdsService.deleteDbCluster("backed-cluster", "us-east-1", false);
+        String clusterBackup = rdsService.describeDbClusterAutomatedBackups("us-east-1", clusterId, null,
+                List.of(), List.of(), List.of(), null, null).backups().getFirst().getDbClusterAutomatedBackupsArn();
+        assertEquals(Optional.of(clusterBackup),
+                rdsService.findStoredArn("cluster-auto-backup", List.of(clusterId.toLowerCase()), "us-east-1"));
+        assertEquals(Optional.empty(),
+                rdsService.findStoredArn("cluster-auto-backup", List.of(clusterId), "us-west-2"));
     }
 
     /**

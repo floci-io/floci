@@ -159,7 +159,7 @@ class CloudTrailTest {
     @Test
     @Order(9)
     void describeTrailsWithoutShadowTrailsLeavesOutAnotherRegionsMultiRegionTrail() {
-        Region otherRegion = Region.EU_WEST_1.equals(TestFixtures.region()) ? Region.US_WEST_2 : Region.EU_WEST_1;
+        Region otherRegion = PeerRegions.require();
         String shadowed = TestFixtures.uniqueName("ct-shadow");
         String local = TestFixtures.uniqueName("ct-local");
         try (CloudTrailClient elsewhere = TestFixtures.cloudTrailClient(otherRegion)) {

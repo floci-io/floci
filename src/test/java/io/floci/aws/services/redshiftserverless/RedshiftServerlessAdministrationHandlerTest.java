@@ -719,6 +719,83 @@ class RedshiftServerlessAdministrationHandlerTest {
     }
 
     @Test
+    void deleteNamespaceTakesTheFinalSnapshotItNames() {
+        namespace("final-ns");
+
+        JsonNode deleted = ok("DeleteNamespace", "{\"namespaceName\":\"final-ns\","
+                + "\"finalSnapshotName\":\"final-snap\",\"finalSnapshotRetentionPeriod\":7}").get("namespace");
+
+        assertEquals("DELETING", deleted.get("status").stringValue());
+        assertEquals("ResourceNotFoundException", errorType("GetNamespace", "{\"namespaceName\":\"final-ns\"}"));
+        JsonNode snapshot = ok("GetSnapshot", "{\"snapshotName\":\"final-snap\"}").get("snapshot");
+        assertEquals("AVAILABLE", snapshot.get("status").stringValue());
+        assertEquals("final-ns", snapshot.get("namespaceName").stringValue());
+        assertEquals(deleted.get("namespaceArn").stringValue(), snapshot.get("namespaceArn").stringValue());
+        assertEquals(7, snapshot.get("snapshotRetentionPeriod").intValue());
+        assertEquals(1, ok("ListSnapshots", "{\"namespaceName\":\"final-ns\"}").get("snapshots").size());
+    }
+
+    @Test
+    void theFinalSnapshotRestoresIntoAnotherNamespace() {
+        ok("CreateNamespace", "{\"namespaceName\":\"final-src-ns\",\"adminUsername\":\"sourceadmin\","
+                + "\"adminUserPassword\":\"Password123!\"}");
+        ok("DeleteNamespace", "{\"namespaceName\":\"final-src-ns\",\"finalSnapshotName\":\"final-snap\"}");
+        workgroup("final-dst-ns", "final-dst-wg");
+
+        JsonNode restored = ok("RestoreFromSnapshot", "{\"namespaceName\":\"final-dst-ns\","
+                + "\"workgroupName\":\"final-dst-wg\",\"snapshotName\":\"final-snap\"}");
+
+        assertEquals("final-snap", restored.get("snapshotName").stringValue());
+        assertEquals("final-dst-ns", restored.get("namespace").get("namespaceName").stringValue());
+        assertEquals("sourceadmin", restored.get("namespace").get("adminUsername").stringValue());
+    }
+
+    @Test
+    void deleteNamespaceRefusesAFinalSnapshotItCannotTakeAndKeepsTheNamespace() {
+        snapshot("final-refused-ns", "taken-snap");
+
+        assertEquals("ConflictException", errorType("DeleteNamespace",
+                "{\"namespaceName\":\"final-refused-ns\",\"finalSnapshotName\":\"taken-snap\"}"));
+        for (String name : List.of("", "ab", "UPPER", "has/slash")) {
+            String request = "{\"namespaceName\":\"final-refused-ns\",\"finalSnapshotName\":\"" + name + "\"}";
+            assertEquals("ValidationException", errorType("DeleteNamespace", request));
+            assertTrue(errorMessage("DeleteNamespace", request).startsWith("finalSnapshotName "), name);
+        }
+        for (int retention : new int[] {0, 3654, -2}) {
+            String request = "{\"namespaceName\":\"final-refused-ns\",\"finalSnapshotName\":\"final-snap\","
+                    + "\"finalSnapshotRetentionPeriod\":" + retention + "}";
+            assertEquals("ValidationException", errorType("DeleteNamespace", request));
+            assertEquals("finalSnapshotRetentionPeriod must be -1 (indefinite) or between 1 and 3653.",
+                    errorMessage("DeleteNamespace", request));
+        }
+
+        ok("GetNamespace", "{\"namespaceName\":\"final-refused-ns\"}");
+        assertEquals(1, ok("ListSnapshots", "{}").get("snapshots").size());
+    }
+
+    @Test
+    void deleteNamespaceWithAWorkgroupTakesNoFinalSnapshot() {
+        workgroup("final-busy-ns", "final-busy-wg");
+
+        assertEquals("ConflictException", errorType("DeleteNamespace",
+                "{\"namespaceName\":\"final-busy-ns\",\"finalSnapshotName\":\"final-snap\"}"));
+
+        ok("GetNamespace", "{\"namespaceName\":\"final-busy-ns\"}");
+        assertEquals(0, ok("ListSnapshots", "{}").get("snapshots").size());
+    }
+
+    @Test
+    void deleteNamespaceWithOnlyARetentionPeriodTakesNoSnapshot() {
+        namespace("retention-only-ns");
+
+        ok("DeleteNamespace", "{\"namespaceName\":\"retention-only-ns\",\"finalSnapshotRetentionPeriod\":7}");
+
+        assertEquals("ResourceNotFoundException",
+                errorType("GetNamespace", "{\"namespaceName\":\"retention-only-ns\"}"));
+        assertEquals(0, ok("ListSnapshots", "{}").get("snapshots").size());
+    }
+
+    @Test
     void aSnapshotRecreatedUnderTheSameNameDoesNotInheritItsPolicy() {
         String arn = snapshot("recreate-snap-ns", "recreate-snap");
         ok("PutResourcePolicy", "{\"resourceArn\":\"" + arn + "\",\"policy\":\"{}\"}");

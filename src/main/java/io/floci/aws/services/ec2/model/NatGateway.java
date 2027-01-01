@@ -19,6 +19,11 @@ public class NatGateway {
     private String allocationId;
     private String state = "available";
     private String connectivityType = "public";
+    // Null, as in records stored before regional gateways existed, means zonal.
+    private String availabilityMode;
+    // Regional gateways only: whether the gateway follows the VPC's subnets, and its own route table.
+    private boolean autoProvisionZones;
+    private String routeTableId;
     private String failureCode;
     private String failureMessage;
     private Instant createTime;
@@ -56,6 +61,15 @@ public class NatGateway {
 
     public String getConnectivityType() { return connectivityType; }
     public void setConnectivityType(String connectivityType) { this.connectivityType = connectivityType; }
+
+    public String getAvailabilityMode() { return availabilityMode; }
+    public void setAvailabilityMode(String availabilityMode) { this.availabilityMode = availabilityMode; }
+
+    public boolean isAutoProvisionZones() { return autoProvisionZones; }
+    public void setAutoProvisionZones(boolean autoProvisionZones) { this.autoProvisionZones = autoProvisionZones; }
+
+    public String getRouteTableId() { return routeTableId; }
+    public void setRouteTableId(String routeTableId) { this.routeTableId = routeTableId; }
 
     public Instant getCreateTime() { return createTime; }
     public void setCreateTime(Instant createTime) { this.createTime = createTime; }

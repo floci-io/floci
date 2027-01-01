@@ -96,9 +96,9 @@ public class CloudTrailJsonHandler {
         resp.put("TrailARN", trail.trailArn());
         resp.put("LogFileValidationEnabled", trail.logFileValidationEnabled());
         resp.put("IsOrganizationTrail", trail.isOrganizationTrail());
-        putIfSet(resp, "KmsKeyId", trail.kmsKeyId());
-        putIfSet(resp, "CloudWatchLogsLogGroupArn", trail.cloudWatchLogsLogGroupArn());
-        putIfSet(resp, "CloudWatchLogsRoleArn", trail.cloudWatchLogsRoleArn());
+        JsonNodes.putIfPresent(resp, "KmsKeyId", trail.kmsKeyId());
+        JsonNodes.putIfPresent(resp, "CloudWatchLogsLogGroupArn", trail.cloudWatchLogsLogGroupArn());
+        JsonNodes.putIfPresent(resp, "CloudWatchLogsRoleArn", trail.cloudWatchLogsRoleArn());
         return Response.ok(resp).build();
     }
 
@@ -111,12 +111,6 @@ public class CloudTrailJsonHandler {
     /** The member's text when present (an empty string included: UpdateTrail uses it to clear a setting). */
     private static String textOrNull(JsonNode req, String field) {
         return req.has(field) && !req.get(field).isNull() ? JsonNodes.asText(req.get(field)) : null;
-    }
-
-    private static void putIfSet(ObjectNode node, String field, String value) {
-        if (value != null) {
-            node.put(field, value);
-        }
     }
 
     private Response updateTrail(JsonNode req, String region) {
@@ -152,9 +146,9 @@ public class CloudTrailJsonHandler {
         resp.put("TrailARN", trail.trailArn());
         resp.put("LogFileValidationEnabled", trail.logFileValidationEnabled());
         resp.put("IsOrganizationTrail", trail.isOrganizationTrail());
-        putIfSet(resp, "KmsKeyId", trail.kmsKeyId());
-        putIfSet(resp, "CloudWatchLogsLogGroupArn", trail.cloudWatchLogsLogGroupArn());
-        putIfSet(resp, "CloudWatchLogsRoleArn", trail.cloudWatchLogsRoleArn());
+        JsonNodes.putIfPresent(resp, "KmsKeyId", trail.kmsKeyId());
+        JsonNodes.putIfPresent(resp, "CloudWatchLogsLogGroupArn", trail.cloudWatchLogsLogGroupArn());
+        JsonNodes.putIfPresent(resp, "CloudWatchLogsRoleArn", trail.cloudWatchLogsRoleArn());
         return Response.ok(resp).build();
     }
 

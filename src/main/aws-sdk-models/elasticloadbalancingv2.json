@@ -24,7 +24,7 @@
   "describeLoadBalancerAttributes": {"input": "DescribeLoadBalancerAttributesInput"},
   "describeLoadBalancers": {"input": "DescribeLoadBalancersInput"},
   "describeRules": {"input": "DescribeRulesInput"},
-  "describeSSLPolicies": {"input": "DescribeSSLPoliciesInput"},
+  "describeSSLPolicies": {"input": "DescribeSSLPoliciesInput", "sdkName": "DescribeSslPolicies"},
   "describeTags": {"input": "DescribeTagsInput"},
   "describeTargetGroupAttributes": {"input": "DescribeTargetGroupAttributesInput"},
   "describeTargetGroups": {"input": "DescribeTargetGroupsInput"},

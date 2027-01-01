@@ -15,13 +15,14 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.redshift.RedshiftClient;
 import software.amazon.awssdk.services.redshift.model.ScheduledAction;
+import software.amazon.awssdk.services.redshift.model.ScheduledActionNotFoundException;
 import software.amazon.awssdk.services.redshift.model.ScheduledActionState;
 
 import java.util.List;
 
 import static io.floci.aws.testing.CfnStackWaits.output;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Provisions {@code AWS::Redshift::ScheduledAction} through a stack and reads it back through Redshift:
@@ -97,11 +98,11 @@ class RedshiftScheduledActionCfnIntegrationTest {
             assertEquals(renamed, output(replaced, "Ref"));
             assertEquals("ACTIVE", output(replaced, "State"));
             assertEquals(renamed, actions(redshift, renamed).getFirst().scheduledActionName());
-            assertTrue(actions(redshift, name).isEmpty());
+            assertThrows(ScheduledActionNotFoundException.class, () -> actions(redshift, name));
 
             CfnStackWaits.deleteStack(stack.name());
 
-            assertTrue(actions(redshift, renamed).isEmpty());
+            assertThrows(ScheduledActionNotFoundException.class, () -> actions(redshift, renamed));
         } finally {
             redshift.deleteCluster(request -> request.clusterIdentifier(cluster).skipFinalClusterSnapshot(true));
         }

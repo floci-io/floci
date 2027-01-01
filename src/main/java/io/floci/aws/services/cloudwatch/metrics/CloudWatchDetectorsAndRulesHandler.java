@@ -191,9 +191,9 @@ public class CloudWatchDetectorsAndRulesHandler {
             ranges.addObject().put("StartTime", EpochSeconds.fromInstant(range.startTime()))
                     .put("EndTime", EpochSeconds.fromInstant(range.endTime()));
         }
-        putIfPresent(training, "MetricTimezone", configuration.metricTimezone());
-        putIfPresent(training, "AdaptationSpeed", configuration.adaptationSpeed());
-        putIfPresent(training, "OutlierFilteringStrength", configuration.outlierFilteringStrength());
+        JsonNodes.putIfPresent(training, "MetricTimezone", configuration.metricTimezone());
+        JsonNodes.putIfPresent(training, "AdaptationSpeed", configuration.adaptationSpeed());
+        JsonNodes.putIfPresent(training, "OutlierFilteringStrength", configuration.outlierFilteringStrength());
         if (detector.periodicSpikes() != null) {
             node.putObject("MetricCharacteristics").put("PeriodicSpikes", detector.periodicSpikes());
         }
@@ -262,7 +262,7 @@ public class CloudWatchDetectorsAndRulesHandler {
     private ObjectNode paged(String member, List<ObjectNode> items, String nextToken) {
         ObjectNode answer = mapper.createObjectNode();
         answer.putArray(member).addAll(items);
-        putIfPresent(answer, "NextToken", nextToken);
+        JsonNodes.putIfPresent(answer, "NextToken", nextToken);
         return answer;
     }
 
@@ -295,11 +295,5 @@ public class CloudWatchDetectorsAndRulesHandler {
 
     private static String text(JsonNode node, String member) {
         return JsonNodes.asText(node.path(member), null);
-    }
-
-    private static void putIfPresent(ObjectNode node, String member, String value) {
-        if (value != null) {
-            node.put(member, value);
-        }
     }
 }

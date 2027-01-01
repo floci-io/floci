@@ -373,8 +373,8 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
                                                        String containerProviderType,
                                                        Boolean eksAccessEntryIntegrated) {
         ObjectNode shape = query.shape();
-        putText(shape, "containerProviderId", containerProviderId);
-        putText(shape, "containerProviderType", containerProviderType);
+        JsonNodes.putIfPresent(shape, "containerProviderId", containerProviderId);
+        JsonNodes.putIfPresent(shape, "containerProviderType", containerProviderType);
         if (eksAccessEntryIntegrated != null) {
             shape.put("eksAccessEntryIntegrated", eksAccessEntryIntegrated);
         }
@@ -560,7 +560,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
 
     public synchronized ObjectNode listJobRuns(String virtualClusterId, ListQuery query, String name) {
         ObjectNode shape = query.shape().put("virtualClusterId", virtualClusterId);
-        putText(shape, "name", name);
+        JsonNodes.putIfPresent(shape, "name", name);
         EmrContainersRequestShapes.check("ListJobRuns", shape);
         List<ObjectNode> matching = settledRuns(virtualClusterId).stream()
                 .filter(query::matches)
@@ -1182,7 +1182,7 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
             if (maxResults != null) {
                 shape.put("maxResults", maxResults);
             }
-            putText(shape, "nextToken", nextToken);
+            JsonNodes.putIfPresent(shape, "nextToken", nextToken);
             return shape;
         }
 
@@ -1771,12 +1771,6 @@ public class EmrContainersService implements Resettable, StoredResourceArns {
         Map<String, String> tags = new HashMap<>();
         resource.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         return tags;
-    }
-
-    private static void putText(ObjectNode node, String member, String value) {
-        if (value != null) {
-            node.put(member, value);
-        }
     }
 
     private static void putList(ObjectNode node, String member, List<String> values) {

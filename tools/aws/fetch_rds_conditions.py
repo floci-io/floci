@@ -55,6 +55,19 @@ the code of each operation whose request names what it restores or replicates, r
 
     https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-rds-amazonrdsv19/src/ops (CC0-1.0)
 
+A request may make a copy of what it names: botocore documents CreateBlueGreenDeployment's `Source` as "The Amazon
+Resource Name (ARN) of the source production database. Specify the database that you want to clone.", and the emulator
+builds the green database as a copy of it, setting some fields from the request where it gives them:
+
+    let mut green = source.clone();
+    ...
+    if let Some(class) = &input.target_db_instance_class {
+        green.db_instance_class = class.clone();
+    }
+
+A field of the DB instance such a copy keeps, or sets only from the request's member where the request gives one, takes
+the value of what the request names (`cloned`), from that member of its record (`recorded`).
+
 A field the emulator gives the value of the field of what the request restores or replicates (`source.iops`), after
 the request's own where it gives one (`input.iops.or(source.iops)`), or one of two such values as a condition holds,
 takes it from that where the request leaves the member out, from each member naming it, as `code`, with the request
@@ -107,7 +120,8 @@ GUIDE = "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/"
 CREATE_PAGE = GUIDE + "security_iam_id-based-policy-examples-create-and-modify-examples.html"
 CONDITIONS_PAGE = GUIDE + "UsingWithRDS.IAM.Conditions.Examples.html"
 VPC_PAGE = GUIDE + "USER_VPC.WorkingWithRDSInstanceinaVPC.html"
-PAGES = (KEYS_PAGE, REFERENCE, CREATE_PAGE, CONDITIONS_PAGE, VPC_PAGE)
+CLUSTER_GROUP_PAGE = "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-iam.html"
+PAGES = (KEYS_PAGE, REFERENCE, CREATE_PAGE, CONDITIONS_PAGE, VPC_PAGE, CLUSTER_GROUP_PAGE)
 EMULATOR = "https://github.com/aws/aws-emulator/tree/main/services/service-com-amazonaws-rds-amazonrdsv19/src/ops"
 EMULATOR_CODE = ("https://raw.githubusercontent.com/aws/aws-emulator/main/services/"
                  "service-com-amazonaws-rds-amazonrdsv19/src/ops/")
@@ -135,19 +149,33 @@ SOURCE_DEFAULT_RE = re.compile(r"(?:Default: (?:Inherits the value from|The same
                                r"(?:source|original)|\bthe \w+ value is taken from the backup)[^.]*")
 # What botocore documents a request member naming what the request restores or replicates as.
 SOURCE_MEMBER_RE = re.compile(r"^The (?P<by>identifier|resource ID|Amazon Resource Name \(ARN\)) (?:for|of) the "
-                              r"(?P<thing>.+?) (?:to restore from|from which to restore|that will act as the source)\b")
+                              r"(?P<thing>.+?)(?: (?:to restore from|from which to restore|that will act as the source)"
+                              r"\b|\. Specify the database that you want to clone\.)")
 # A field of what AWS's emulator builds, at the start of its line, the expression giving it after it.
 FIELD_RE = re.compile(r"^[ \t]*(?P<field>[a-z][a-z0-9_]*):[ \t]*", re.M)
 # An expression giving the value a field holds in what the request restores or replicates, after the request's own
 # where it gives one, kept only where the resource the request creates has the field.
 TAKEN = (r"(?P<request>input\.{field}(?:\.clone\(\))?\.(?:or|or_else|unwrap_or|unwrap_or_else)\((?:\|\| )?)?"
          r"source\.{field}(?:\.clone\(\))?(?(request)\))(?:\.filter\(\|_\| \w+\))?")
+# What AWS's emulator builds as a copy of what the request names, before changing some of its fields.
+CLONE_RE = re.compile(r"\blet mut (?P<made>[a-z_]+) = source\.clone\(\);")
+# A field of the copy given the value of a request member, where the request gives one.
+GATED = (r"if let Some\((?P<bound>[a-z_]+)\) = &?input\.{given} \{{ "
+         r"{made}\.{field} = [^;{{}}]*\b(?P=bound)\b[^;{{}}]*; \}}")
 # An expression giving one of two such expressions, as a condition holds.
 EITHER_RE = re.compile(r"if [^{}]+ \{ (?P<then>[^{}]+) \} else \{ (?P<otherwise>[^{}]+) \}")
 # An expression giving the request's member, else a literal.
 REQUEST_DEFAULT = r"input\.{field}\.unwrap_or\((?P<value>true|false|\d+)\)"
 # What botocore documents a ModifyDBInstance `Engine` as, which is not the engine of the instance it names.
 CONVERSION_DOC_RE = re.compile(r"^The target (?:\w+ )?DB engine when you convert\b")
+# What the user guide's page on the IAM of database cluster groups says a key holds on a request leaving its setting
+# out, each before the policy relying on it: the value of the key that policy's condition gives it, or the key and the
+# value the sentence names.
+OMITTED_RE = re.compile(r"Amazon RDS evaluates an omitted setting as (?P<value>true|false)\b")
+LEFT_OUT_RE = re.compile(r"[^.]*\bleaves out (?P<member>[A-Z]\w+)\b[^.]*\bIAM evaluates the (?P<key>rds:\w+) key as "
+                         r"(?P<value>\d+) for that request\b")
+# A code block of a page, whole: a policy's ARN may hold a placeholder in code of its own.
+POLICY_BLOCK_RE = re.compile(r"<pre[^>]*>(.*?)</pre>", re.S)
 CREATE = "CreateDBInstance"
 MODIFY = "ModifyDBInstance"
 
@@ -338,22 +366,73 @@ def takes_source(expression: str, field: str) -> bool:
     return all(re.fullmatch(taken, part) for part in parts)
 
 
+def cloned(source: str, field: str, given: str | None) -> str | None:
+    """The code by which AWS's emulator builds what the request makes as a copy of what it names (`CLONE_RE`), where it
+    keeps that copy's `field`, or sets it only from the request's member `given` where the request gives one
+    (`GATED`): CreateBlueGreenDeployment's `let mut green = source.clone();`, which sets the green database's
+    `db_instance_class` only from `target_db_instance_class`. None for code building no copy, or setting the field
+    otherwise in any copy it builds."""
+    plain = " ".join(code(source).split())
+    copies = CLONE_RE.findall(plain)
+    if not copies:
+        return None
+    for made in set(copies):
+        set_at = len(re.findall(rf"\b{made}\.{field} = ", plain))
+        gated = len(re.findall(GATED.format(given=snake(given), made=made, field=field), plain)) if given else 0
+        if set_at != gated:
+            return None
+    return CLONE_RE.search(plain).group(0)
+
+
 def emulated(key: str, member: str, operation: str, request: Mapping[str, Mapping], source: str) -> dict:
     """What AWS's emulator gives the resource `operation` creates of `key`, whose DB instance member is `member`, where
     its request leaves the key's member out: the request member it stands in for (`given`, None for a request carrying
-    none), the code taking it from what the request restores or replicates (`taken`), and the literal it holds instead
-    (`default`, with its code). Neither where the emulator gives neither."""
+    none), the code taking it from what the request restores or replicates (`taken`), or copies (`cloned`), with the
+    member of that copy's record it is (`recorded`), and the literal it holds instead (`default`, with its code).
+    Neither where the emulator gives neither."""
     given = request_member(key, member, request)
     field = snake(given or member)
     found = expressions(source, field)
     taken = next((said for said in found if takes_source(said, field)), None)
+    copied = cloned(source, snake(member), given) if taken is None else None
     defaults = [(literal.group("value"), said) for said in found
                 if (literal := re.fullmatch(REQUEST_DEFAULT.format(field=field), said))]
     if len({value for value, _ in defaults}) > 1:
         raise ValueError(f"AWS's emulator gives {operation}'s {field} two literals: its code changed")
     return {"given": given,
             **({"taken": f"{field}: {taken}"} if taken is not None else {}),
+            **({"taken": copied, "recorded": member} if copied is not None else {}),
             **({"default": defaults[0][0], "defaultCode": f"{field}: {defaults[0][1]}"} if defaults else {})}
+
+
+def omitted_values(page: str) -> list[dict]:
+    """What the cluster group page says each key holds on a request leaving its setting out (`OMITTED_RE`,
+    `LEFT_OUT_RE`), with the sentence saying so and the operations of the policy following it that condition the key,
+    the member a sentence names, and the value the policy gives the key where the sentence names none."""
+    found = []
+    before = 0
+    for block in POLICY_BLOCK_RE.finditer(page):
+        raw = html.unescape(re.sub(r"<[^>]+>", "", block.group(1))).strip()
+        if not (raw.startswith("{") and '"Statement"' in raw):
+            continue
+        said = text(page[before:block.start()])
+        before = block.end()
+        statements = json.loads(raw)["Statement"]
+        for sentence in [*OMITTED_RE.finditer(said), *LEFT_OUT_RE.finditer(said)]:
+            named = sentence.groupdict().get("key")
+            keys = sorted({key for statement in statements for key, value in condition_keys(statement).items()
+                           if (key == named if named else str(value).lower() == sentence.group("value"))})
+            if len(keys) != 1:
+                raise ValueError(f"{CLUSTER_GROUP_PAGE} says \"{sentence.group(0).strip()}\" before a policy "
+                                 f"conditioning {keys or 'no key'} on it: its wording changed")
+            operations = sorted({action.split(":", 1)[1] for statement in statements
+                                 if keys[0] in condition_keys(statement) for action in actions_of(statement)})
+            found.append({"key": keys[0], "value": sentence.group("value"), "sentence": sentence.group(0).strip(),
+                          "member": sentence.groupdict().get("member"), "operations": operations})
+    if not found:
+        raise ValueError(f"{CLUSTER_GROUP_PAGE} no longer says what a key holds on a request leaving its setting out: "
+                         f"its wording changed")
+    return found
 
 
 def tag_keys(rows: list[tuple[str, str]]) -> list[dict]:
@@ -430,7 +509,8 @@ def build(pages: Mapping[str, str], model: Mapping) -> dict:
                 read = readings.get(name, {})
                 if "taken" in read and all(source["operation"] != name for source in sources):
                     sources.append({"operation": name, "code": read["taken"], "given": given,
-                                    "from": source_members(request_of(name)), "recorded": given, **held_none})
+                                    "from": source_members(request_of(name)), "recorded": read.get("recorded", given),
+                                    **held_none})
                 if "default" in read:
                     if entry.get("default", read["default"]) != read["default"]:
                         raise ValueError(f"AWS's emulator gives {name}'s {given} the default {read['default']}, and "
@@ -448,6 +528,26 @@ def build(pages: Mapping[str, str], model: Mapping) -> dict:
             taken_alone.append({"key": key, "row": row, "sources": alone})
         stored.append({"key": key, "member": member, **({"unset": none.group("value")} if none else {}),
                        "requestFirst": True})
+    for omitted in omitted_values(pages[CLUSTER_GROUP_PAGE]):
+        key = omitted["key"]
+        row = described.get(key)
+        if row is None:
+            raise ValueError(f"{KEYS_PAGE} has no row for {key}, which {CLUSTER_GROUP_PAGE} gives a value")
+        listed = sorted(action["Name"] for action in reference["Actions"]
+                        if key in (action.get("ActionConditionKeys") or []))
+        named: dict[str, list[str]] = {}
+        for name in listed:
+            request = model["operations"][name]["input"]["shape"]
+            given = request_member(key, omitted["member"] or key.split(":", 1)[1], shapes[request]["members"])
+            if given is not None:
+                named.setdefault(given, []).append(name)
+        unread = sorted(set(omitted["operations"]) - {name for operations in named.values() for name in operations})
+        if unread or len(named) != 1:
+            raise ValueError(f"{CLUSTER_GROUP_PAGE} gives {key} a value on {omitted['operations']}, whose requests "
+                             f"carry {sorted(named) or 'no member'} of it: its wording changed")
+        (given, operations), = named.items()
+        keys.append({"key": key, "path": given, "operations": operations, "row": row, "default": omitted["value"],
+                     "defaultSentence": omitted["sentence"], "defaultOperations": omitted["operations"]})
     return {
         "_source": {
             "pages": list(PAGES) + [EMULATOR],
@@ -456,10 +556,12 @@ def build(pages: Mapping[str, str], model: Mapping) -> dict:
             "note": "Each key the Service Reference lists on a DB instance, with its row, the request member botocore "
                     "names for it on each operation listing it, and the member of the DB instance holding it; the keys "
                     "whose rows give them a resource's tags; the key whose row gives it a request's; and the user "
-                    "guide's policy conditioning every resource of a create; and what a restore or a read replica "
-                    "leaving a member out takes from what it restores or replicates, with the members naming that, as "
-                    "botocore documents it or, where it does not, as AWS's emulator builds the resource; each key an "
-                    "operation whose request has no member of it takes from what it restores (sourceKeys).",
+                    "guide's policy conditioning every resource of a create; what the cluster group page says a key "
+                    "holds on a request leaving its setting out; and what a restore, a read replica or a copy "
+                    "leaving a member out takes from what it restores, replicates or copies, with the members naming "
+                    "that, as botocore documents it or, where it does not, as AWS's emulator builds the resource; each "
+                    "key an operation whose request has no member of it takes from what it restores or copies "
+                    "(sourceKeys).",
         },
         "keys": keys,
         "sourceKeys": taken_alone,

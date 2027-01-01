@@ -33,10 +33,12 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -88,7 +90,7 @@ class SageMakerArchiveRetryTest {
         S3Object input = new S3Object("bucket", "input/nested/data.csv", payload, "text/plain");
         when(s3.getObject("bucket", "model.bin"))
                 .thenReturn(new S3Object("bucket", "model.bin", payload, "application/octet-stream"));
-        when(s3.listObjects("bucket", "input/", null, 1000)).thenReturn(List.of(input));
+        when(s3.listObjects("bucket", "input/", null, Integer.MAX_VALUE)).thenReturn(List.of(input));
         when(s3.getObject("bucket", "input/nested/data.csv")).thenReturn(input);
         when(lifecycle.create(any(ContainerSpec.class))).thenReturn("container");
         when(lifecycle.getDockerClient()).thenReturn(docker);
@@ -127,8 +129,9 @@ class SageMakerArchiveRetryTest {
                 "opt/ml/input/config/inputdataconfig.json",
                 "{\"train\":{\"ContentType\":\"application/octet-stream\",\"TrainingInputMode\":\"File\"}}"
                         .getBytes(StandardCharsets.UTF_8),
-                "opt/ml/input/data/train/nested/data.csv", payload));
-        verify(s3).listObjects("bucket", "input/", null, 1000);
+                "opt/ml/input/data/train/nested/data.csv", payload),
+                "opt/ml/model/", "opt/ml/output/");
+        verify(s3).listObjects("bucket", "input/", null, Integer.MAX_VALUE);
         verify(s3).getObject("bucket", "input/nested/data.csv");
     }
 
@@ -216,8 +219,13 @@ class SageMakerArchiveRetryTest {
             reported.countDown();
             return true;
         }).when(service).finalizeEndpointStart(endpoint);
+        CountDownLatch recordedBeforeUpload = new CountDownLatch(1);
         doAnswer(invocation -> {
-            reported.countDown();
+            if ("Failed".equals(job.trainingJobStatus)) {
+                reported.countDown();
+            } else if ("container".equals(job.containerId) && uploads.commands.isEmpty()) {
+                recordedBeforeUpload.countDown();
+            }
             return true;
         }).when(service).updateTrainingJob(job);
 
@@ -231,6 +239,9 @@ class SageMakerArchiveRetryTest {
         assertEquals("Failed", training ? job.trainingJobStatus : endpoint.endpointStatus);
         assertTrue((training ? job.failureReason : endpoint.failureReason).contains(reason));
         assertEquals(attempts, uploads.commands.size());
+        if (training) {
+            assertEquals(0, recordedBeforeUpload.getCount());
+        }
         verify(lifecycle).create(any(ContainerSpec.class));
         verify(lifecycle).stopAndRemove("container", null);
         verify(lifecycle, never()).startCreated(any(), any());
@@ -260,15 +271,22 @@ class SageMakerArchiveRetryTest {
         assertEquals(1, uploads.completed.size());
     }
 
-    private void assertArchive(Map<String, byte[]> expected) throws Exception {
+    private void assertArchive(Map<String, byte[]> expected, String... expectedDirectories) throws Exception {
         Map<String, byte[]> actual = new LinkedHashMap<>();
+        Set<String> directories = new HashSet<>();
         try (TarArchiveInputStream tar = new TarArchiveInputStream(new ByteArrayInputStream(uploads.completed.getFirst()))) {
             TarArchiveEntry entry;
             while ((entry = tar.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    assertEquals(0755, entry.getMode());
+                    directories.add(entry.getName());
+                    continue;
+                }
                 assertEquals(0644, entry.getMode());
                 actual.put(entry.getName(), tar.readAllBytes());
             }
         }
+        assertEquals(Set.of(expectedDirectories), directories);
         assertEquals(expected.keySet(), actual.keySet());
         for (String name : expected.keySet()) {
             assertArrayEquals(expected.get(name), actual.get(name), name);

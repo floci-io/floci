@@ -32,6 +32,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -662,7 +663,8 @@ class TaskPermissionsTest {
             "ecs:updateService", "elasticmapreduce:listClusters", "elasticmapreduce:createCluster.waitForTaskToken",
             "elasticmapreduce:cancelStep.sync", "elasticmapreduce:addStep.sync:2", "aws-sdk:elasticmapreduce:addStep",
             "emr-serverless:listApplications", "emr-serverless:startJobRun.sync:2",
-            "emr-serverless:startJobRun.waitForTaskToken", "aws-sdk:emrserverless:startJobRun"})
+            "emr-serverless:startJobRun.waitForTaskToken", "aws-sdk:emrserverless:startJobRun",
+            "sagemaker:createModel.sync", "sagemaker:createTransformJob"})
     void aJobApiNotServedStaysUnchecked(String tail) throws Exception {
         assertEquals(Optional.empty(), TaskPermissions.of(integration(tail),
                 json("{\"ClusterId\":\"j-1\",\"ApplicationId\":\"a\"}"), machine("aws")));
@@ -670,8 +672,8 @@ class TaskPermissionsTest {
 
     /** {@code executeTaskState} strips the suffix: the integration alone no longer shows these have no such form. */
     @ParameterizedTest
-    @ValueSource(strings = {"elasticmapreduce:addStep", "emr-serverless:startJobRun"})
-    void anEmrApiWithATokenStaysUnchecked(String tail) throws Exception {
+    @ValueSource(strings = {"elasticmapreduce:addStep", "emr-serverless:startJobRun", "sagemaker:createTrainingJob"})
+    void aJobApiWithATokenStaysUnchecked(String tail) throws Exception {
         assertEquals(Optional.empty(), TaskPermissions.of(integration(tail),
                 json("{\"ClusterId\":\"j-1\",\"ApplicationId\":\"a\"}"), machine("aws"), null, null, true));
     }
@@ -775,6 +777,45 @@ class TaskPermissionsTest {
     void anEmrServerlessRequestMissingAnIdNeedsNoPermission(String api, String request) throws Exception {
         assertEquals(TaskPermissions.accessDenied("EmrServerless.", List.of()),
                 TaskPermissions.of(integration("emr-serverless:" + api), json(request), machine("aws")).orElseThrow());
+    }
+
+    /** As the same requests made directly: the role the job runs as and the tags it is made with need their own. */
+    @ParameterizedTest
+    @ValueSource(strings = {"createTrainingJob", "createTrainingJob.sync"})
+    void aTrainingJobNeedsItsActionTheRoleItPassesAndTheTagsItAdds(String api) throws Exception {
+        String job = "arn:aws:sagemaker:eu-west-1:111122223333:training-job/churn";
+        String role = "arn:aws:iam::111122223333:role/train";
+
+        TaskPermissions permissions = TaskPermissions.of(integration("sagemaker:" + api), json("""
+                {"TrainingJobName": "churn", "RoleArn": "%s", "Tags": [{"Key": "team", "Value": "ml"}]}
+                """.formatted(role)), machine("aws")).orElseThrow();
+
+        assertEquals("SageMaker.AmazonSageMakerException", permissions.deniedError());
+        assertEquals(Set.of("sagemaker:CreateTrainingJob " + job, "sagemaker:AddTags " + job, "iam:PassRole " + role),
+                permissions.permissions().stream().map(needed -> needed.action() + " " + needed.resourceArn())
+                        .collect(Collectors.toSet()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"createModel, CreateModel, ModelName, model", "createEndpoint, CreateEndpoint, EndpointName, endpoint",
+            "updateEndpoint, UpdateEndpoint, EndpointName, endpoint",
+            "createEndpointConfig, CreateEndpointConfig, EndpointConfigName, endpoint-config"})
+    void aSageMakerApiNeedsItsActionOnWhatItNames(String api, String action, String member, String type)
+            throws Exception {
+        Permission needed = new Permission("sagemaker:" + action,
+                "arn:aws:sagemaker:eu-west-1:111122223333:" + type + "/churn");
+
+        assertTrue(TaskPermissions.of(integration("sagemaker:" + api), json("{\"" + member + "\":\"churn\"}"),
+                machine("aws")).orElseThrow().permissions().contains(needed));
+    }
+
+    @Test
+    void anInvocationNeedsInvokeEndpointOnItsEndpoint() throws Exception {
+        assertEquals(new TaskPermissions("SageMakerRuntime.SageMakerRuntimeException", List.of(
+                        new Permission("sagemaker:InvokeEndpoint",
+                                "arn:aws:sagemaker:eu-west-1:111122223333:endpoint/churn"))),
+                TaskPermissions.of(integration("aws-sdk:sagemakerruntime:invokeEndpoint"),
+                        json("{\"EndpointName\":\"churn\",\"Body\":\"1\"}"), machine("aws")).orElseThrow());
     }
 
     @Test

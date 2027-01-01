@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsSdkActions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PassedRoleLookups;
@@ -299,6 +300,12 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
         if (!callback && integration.isOptimizedService("emr-serverless")
                 && EmrServerlessTaskInvoker.serves(integration)) {
             return Optional.of(emrServerless(integration.api(), input, machine, lookups));
+        }
+        if (!callback && SageMakerTaskInvoker.serves(integration)) {
+            return Optional.of(sageMaker(SageMakerTaskInvoker.BASE_ERROR, integration, input, machine, lookups));
+        }
+        if (SageMakerTaskInvoker.servesRuntime(integration)) {
+            return Optional.of(sageMaker(SageMakerTaskInvoker.RUNTIME_BASE_ERROR, integration, input, machine, lookups));
         }
         if (integration.is("sqs", "sendMessage")) {
             return Optional.of(sqsSendMessage("SQS.", input, machine));
@@ -764,6 +771,20 @@ record TaskPermissions(String deniedError, List<Permission> permissions, boolean
             permissions.addAll(requestChecks(operation, request, machine, null, lookups));
         }
         return accessDenied(EMR_SERVERLESS_PREFIX, permissions);
+    }
+
+    /**
+     * The checks the same SageMaker request made directly gets ({@link #requestChecks}): its action on what it names,
+     * {@code iam:PassRole} on the role a model, an endpoint configuration or a training job runs as, and
+     * {@code sagemaker:AddTags} for the tags it sends. SageMaker models no access denied exception, so a refusal is
+     * its SDK's base one.
+     */
+    private static TaskPermissions sageMaker(String deniedError, StatesIntegration integration, JsonNode input,
+                                             StateMachine machine, RequestLookups lookups) {
+        return new TaskPermissions(deniedError, input.isObject()
+                ? requestChecks(AwsSdkActions.operation(integration.service(), integration.api()), input, machine, null,
+                        lookups)
+                : List.of());
     }
 
     /**

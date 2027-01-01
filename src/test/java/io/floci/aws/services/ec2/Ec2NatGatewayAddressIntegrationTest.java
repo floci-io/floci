@@ -164,22 +164,10 @@ class Ec2NatGatewayAddressIntegrationTest {
             .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"));
     }
 
-    /**
-     * Every gateway Floci creates is zonal. A regional request names its VPC and no subnet, and
-     * is refused rather than failing on the missing subnet; one that names a subnet as well is
-     * refused rather than created as zonal. AWS's enum is exact-case, so a value that is neither
-     * mode is invalid rather than zonal.
-     */
+    /** AWS's enum is exact-case, so a value that is neither mode is invalid rather than zonal. */
     @Test
-    void aRegionalOrUnknownAvailabilityModeIsRefused() {
-        createNat(Map.of("AvailabilityMode", "regional", "VpcId", "vpc-0123456789abcdef0")).then()
-            .statusCode(400)
-            .body("Response.Errors.Error.Code", equalTo("UnsupportedOperation"));
-
+    void anUnknownAvailabilityModeIsRefused() {
         String subnetId = subnetId();
-        createNat(Map.of("AvailabilityMode", "regional", "SubnetId", subnetId, "AllocationId", allocate())).then()
-            .statusCode(400)
-            .body("Response.Errors.Error.Code", equalTo("UnsupportedOperation"));
         createNat(Map.of("AvailabilityMode", "Regional", "SubnetId", subnetId, "ConnectivityType", "private")).then()
             .statusCode(400)
             .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"));

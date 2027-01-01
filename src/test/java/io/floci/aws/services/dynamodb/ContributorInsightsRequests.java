@@ -47,17 +47,6 @@ final class ContributorInsightsRequests {
                 "{'TableName':'%s','IndexName':'byG','ContributorInsightsAction':'ENABLE'}".formatted(table));
     }
 
-    /** Gives a request to a handler that runs without a server. */
-    static JsonNode handle(NativeDynamoDbJsonHandler handler, String action, String body) {
-        try {
-            return JacksonConfig.jsonMapper().valueToTree(handler.handle(action, json(body), "us-east-1").getEntity());
-        } catch (RuntimeException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
     /** The rule of a kind, such as PKC, in an answer of DescribeContributorInsights. */
     static String ruleName(JsonNode description, String kind) {
         return description.path("ContributorInsightsRuleList").valueStream().map(JsonNode::asString)

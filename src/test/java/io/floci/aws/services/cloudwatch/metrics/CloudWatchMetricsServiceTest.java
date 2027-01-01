@@ -205,7 +205,7 @@ class CloudWatchMetricsServiceTest {
         int maximum = data ? 4000 : 1023;
         String path = data ? "stateReasonData" : "stateReason";
         for (String unit : List.of("x", " ", "\uD83D\uDE00")) {
-            String boundary = unit.repeat(maximum);
+            String boundary = data ? "\"" + unit.repeat(maximum - 2) + "\"" : unit.repeat(maximum);
             service.setAlarmState("reason-length", "OK", data ? "accepted" : boundary,
                     data ? boundary : "{}", REGION);
             long timestamp = alarm.getStateUpdatedTimestamp();
@@ -740,13 +740,13 @@ class CloudWatchMetricsServiceTest {
     @Test
     void settingTheCurrentStateRecordsNothingButUpdatesTheReason() {
         putAlarm("steady");
-        service.setAlarmState("steady", "OK", "first", "not json", REGION);
+        service.setAlarmState("steady", "OK", "first", "{}", REGION);
         service.setAlarmState("steady", "OK", "again", null, REGION);
 
         List<AlarmHistoryItem> items = history("steady", null, "StateUpdate", null, null, null, null);
         assertEquals(1, items.size());
         assertEquals("{\"version\":\"1.0\",\"oldState\":{\"stateValue\":\"INSUFFICIENT_DATA\",\"stateReason\":\"Unchecked\"},"
-                + "\"newState\":{\"stateValue\":\"OK\",\"stateReason\":\"first\",\"stateReasonData\":\"not json\"}}",
+                + "\"newState\":{\"stateValue\":\"OK\",\"stateReason\":\"first\",\"stateReasonData\":{}}}",
                 items.getFirst().historyData());
         assertEquals("again", service.describeAlarms(List.of("steady"), null, REGION).getFirst().getStateReason());
     }

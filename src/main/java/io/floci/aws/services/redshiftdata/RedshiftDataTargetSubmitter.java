@@ -83,15 +83,15 @@ public class RedshiftDataTargetSubmitter {
             LOG.warnv("Redshift Data target has an unsupported resource ARN: {0}", targetArn);
             return;
         }
-        putIfPresent(request, "Database", resolver.apply(statement.database()));
-        putIfPresent(request, "DbUser", resolver.apply(statement.dbUser()));
-        putIfPresent(request, "SecretArn", resolver.apply(statement.secretArn()));
+        JsonNodes.putIfPresent(request, "Database", resolver.apply(statement.database()));
+        JsonNodes.putIfPresent(request, "DbUser", resolver.apply(statement.dbUser()));
+        JsonNodes.putIfPresent(request, "SecretArn", resolver.apply(statement.secretArn()));
 
         boolean batch = statement.sqls() != null;
         // The SQL does not change what the role needs, so the role is checked before a bad path in it is reported.
         authorize(targetArn, request, batch, account, region, roleCheck);
-        putIfPresent(request, "Sql", resolver.apply(statement.sql()));
-        putIfPresent(request, "StatementName", resolver.apply(statement.statementName()));
+        JsonNodes.putIfPresent(request, "Sql", resolver.apply(statement.sql()));
+        JsonNodes.putIfPresent(request, "StatementName", resolver.apply(statement.statementName()));
         if (batch) {
             ArrayNode sqls = request.putArray("Sqls");
             for (String sql : statement.sqls()) {
@@ -187,11 +187,5 @@ public class RedshiftDataTargetSubmitter {
                 .map(check -> new Permission(check.action(), check.resource())).toList();
         // A request naming nothing the credentials are for is checked on any resource rather than let through.
         return named.isEmpty() ? List.of(new Permission(action, "*")) : named;
-    }
-
-    private static void putIfPresent(ObjectNode request, String field, String value) {
-        if (value != null) {
-            request.put(field, value);
-        }
     }
 }

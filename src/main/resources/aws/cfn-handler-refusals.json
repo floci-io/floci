@@ -116,6 +116,10 @@
       "name": "ApplicationInsights",
       "shape": "Attempts"
     },
+    "appstream": {
+      "name": "AppStream",
+      "shape": "Attempts"
+    },
     "appsync": {
       "name": "AppSync",
       "shape": "Attempts"
@@ -315,6 +319,10 @@
     "mediaconvert": {
       "name": "MediaConvert",
       "shape": "Operation"
+    },
+    "memorydb": {
+      "name": "MemoryDb",
+      "shape": "Attempts"
     },
     "monitoring": {
       "name": "AmazonCloudWatch",
@@ -1229,6 +1237,11 @@
       "shape": "Attempts"
     },
     {
+      "signingName": "monitoring",
+      "operation": "PutDashboard",
+      "shape": "Envelope"
+    },
+    {
       "signingName": "bedrock-agentcore",
       "operation": "PutResourcePolicy",
       "shape": "Operation"
@@ -1658,6 +1671,11 @@
     {
       "signingName": "monitoring",
       "operation": "PutMetricAlarm",
+      "name": "CloudWatch"
+    },
+    {
+      "signingName": "monitoring",
+      "operation": "PutDashboard",
       "name": "CloudWatch"
     }
   ],

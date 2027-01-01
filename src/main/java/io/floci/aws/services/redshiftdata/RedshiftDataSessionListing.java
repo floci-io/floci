@@ -43,9 +43,7 @@ final class RedshiftDataSessionListing {
         if (id != null && (cluster != null || workgroup != null || database != null || status != null)) {
             throw validation("SessionId cannot be combined with Status, ClusterIdentifier, WorkgroupName or Database.");
         }
-        if (cluster != null && workgroup != null) {
-            throw validation("ClusterIdentifier and WorkgroupName cannot both be specified.");
-        }
+        RedshiftDataResourceResolver.refuseClusterWithWorkgroup(cluster != null, workgroup != null);
         if (cluster != null && (cluster.length() > 63 || !CLUSTER.matcher(cluster).matches())) {
             throw validation("ClusterIdentifier is not valid.");
         }

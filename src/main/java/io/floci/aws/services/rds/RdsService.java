@@ -99,6 +99,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -191,6 +192,27 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             managedOptionGroup("postgres", "16"),
             managedOptionGroup("postgres", "17"),
             managedOptionGroup("postgres", "18"));
+
+    /**
+     * An engine plus version, the shape of a DB parameter group family AWS provides a default group
+     * for: the engines the service publishes. Engines named with a hyphen take the version after
+     * one ({@code oracle-ee-19}); the three Db2 editions are also families without a version.
+     */
+    private static final Pattern DEFAULT_PARAMETER_GROUP_FAMILY = Pattern.compile(
+            "(?:(?:aurora-mysql|mysql|mariadb|docdb)\\d+\\.\\d+)"
+                    + "|(?:(?:aurora-postgresql|postgres)(?:9\\.\\d+|\\d+))"
+                    + "|(?:neptune\\d+(?:\\.\\d+)?)"
+                    + "|(?:(?:custom-)?oracle-(?:ee|se2)(?:-cdb)?-\\d+)"
+                    + "|(?:(?:custom-sqlserver-(?:dev|ee|se|web)|sqlserver-(?:dev-ee|dev-se|ee|ex|se|web)"
+                    + "|db2-(?:ae|ce|se))-\\d+\\.\\d+)"
+                    + "|db2-(?:ae|ce|se)");
+
+    /**
+     * The families listed as {@code default.<family>} DB parameter groups: every family the engine
+     * catalogue uses, the managed cluster families (DocumentDB's are cluster-only), and MySQL 5.7,
+     * which instances still name though the catalogue does not run it.
+     */
+    private static final List<String> LISTED_DEFAULT_PARAMETER_GROUP_FAMILIES = defaultParameterGroupFamilies();
 
     private final StorageBackend<String, DbInstance> instances;
     private final StorageBackend<String, DbCluster> clusters;
@@ -4111,6 +4133,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 DbClusterSnapshot::getDbClusterSnapshotArn);
     }
 
+    /**
+     * The blue/green deployment {@code deploymentArn} names, read by exact ARN without creating or migrating a record.
+     */
+    public Optional<BlueGreenDeployment> storedBlueGreenDeployment(String deploymentArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(deploymentArn);
+        return readTagResource(blueGreenDeployments, deploymentArn, arn.resourceId(),
+                BlueGreenDeployment::getBlueGreenDeploymentArn, blueGreenDeploymentKey(arn.region(), arn.resourceId()));
+    }
+
     /** The DB snapshot {@code snapshotArn} names, read by exact ARN without creating or migrating a record. */
     public Optional<DbSnapshot> storedSnapshot(String snapshotArn) {
         return readTagResource(snapshots, snapshotArn, AwsArnUtils.parse(snapshotArn).resourceId(),
@@ -4223,6 +4254,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     ? readScopedResource(proxyTargetGroups, account, effectiveRegion, names.getFirst())
                             .filter(group -> names.size() == 1 || names.get(1).equals(group.getTargetGroupName()))
                             .map(DbProxyTargetGroup::getTargetGroupArn) : Optional.empty();
+            // The automated backup of the DB instance or the DB cluster whose resource ID the request gives, compared
+            // whatever its case, as their deletes and describes compare it.
+            case "auto-backup" -> names.size() == 1
+                    ? instanceBackupArnByResourceId(names.getFirst(), effectiveRegion) : Optional.empty();
+            case "cluster-auto-backup" -> names.size() == 1
+                    ? clusterBackupArnByResourceId(names.getFirst(), effectiveRegion) : Optional.empty();
             default -> Optional.empty();
         };
         return found.filter(value -> AwsArnUtils.isArnFor(value, "rds"))
@@ -4231,6 +4268,25 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     return account.equals(arn.accountId()) && effectiveRegion.equals(arn.region())
                             && regionResolver.partitionForRegion(effectiveRegion).equals(arn.partition());
                 });
+    }
+
+    /** The ARN of the one automated backup the Region lists of the DB instance of {@code resourceId}. */
+    private synchronized Optional<String> instanceBackupArnByResourceId(String resourceId, String region) {
+        return onlyArn(instanceBackupsIn(region).stream()
+                .filter(backup -> holdsResourceId(backup.getInstance(), resourceId))
+                .map(DbInstanceAutomatedBackup::getDbInstanceAutomatedBackupsArn).toList());
+    }
+
+    /** The ARN of the one retained automated backup the Region holds of the DB cluster of {@code resourceId}. */
+    private synchronized Optional<String> clusterBackupArnByResourceId(String resourceId, String region) {
+        return onlyArn(clusterBackupsIn(region).stream()
+                .filter(backup -> resourceId.equalsIgnoreCase(backup.getCluster().getDbClusterResourceId()))
+                .map(DbClusterAutomatedBackup::getDbClusterAutomatedBackupsArn).toList());
+    }
+
+    /** The one ARN of {@code arns}; none for none, or for more than one. */
+    private static Optional<String> onlyArn(List<String> arns) {
+        return arns.size() == 1 ? Optional.ofNullable(arns.getFirst()) : Optional.empty();
     }
 
     private <T> Optional<T> readScopedResource(StorageBackend<String, T> store, String account,
@@ -4578,7 +4634,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             case "pg" -> {
                 DbParameterGroup group = readTagResource(parameterGroups, targetArn, resourceId,
                         DbParameterGroup::getDbParameterGroupArn)
-                        .orElseGet(() -> storedOnly ? null : getDbParameterGroup(resourceId, effectiveRegion));
+                        .orElseGet(() -> storedOnly ? null : getStoredDbParameterGroup(resourceId, effectiveRegion));
                 if (group == null) {
                     yield null;
                 }
@@ -5261,8 +5317,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         boolean changesParameterGroup = dbParameterGroupName != null && !dbParameterGroupName.isBlank();
         if (changesParameterGroup) {
+            // a request that moves the engine to a new version names a group of that version's family
             validateInstanceParameterGroup(dbParameterGroupName, engineName(instance),
-                    instance.getEngineVersion(), effectiveRegion);
+                    isBlank(resolvedScaling.engineVersion()) ? instance.getEngineVersion()
+                            : resolvedScaling.engineVersion(), effectiveRegion);
         }
         // A new subnet group can move the instance to another VPC, so the groups are checked against that VPC.
         DbSubnetGroup newSubnetGroup = isBlank(dbSubnetGroupName)
@@ -5286,6 +5344,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         instance.setStatus(DbInstanceStatus.AVAILABLE);
         if (changesParameterGroup) {
             instance.setParameterGroupName(dbParameterGroupName);
+        } else if (!isBlank(resolvedScaling.engineVersion())
+                && isDefaultParameterGroupName(instance.getParameterGroupName())) {
+            // an instance on a default group follows it to the default of the version the request names
+            instance.setParameterGroupName(null);
         }
         if (optionGroupName != null && !optionGroupName.isBlank()) {
             validateInstanceOptionGroup(optionGroupName,
@@ -9915,6 +9977,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public DbParameterGroup createDbParameterGroup(
             String name, String family, String description, String region) {
         String effectiveRegion = effectiveRegion(region);
+        requireParameterGroupIdentifier(name);
         if (findParameterGroupForRegion(name, effectiveRegion) != null
                 || scopedKeyExists(parameterGroups, currentAccountId(),
                 dbResourceKey(effectiveRegion, name))) {
@@ -9935,10 +9998,24 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public DbParameterGroup getDbParameterGroup(String name, String region) {
         DbParameterGroup group = findParameterGroupForRegion(name, effectiveRegion(region));
         if (group == null) {
-            throw new AwsException("DBParameterGroupNotFound",
-                    "DBParameterGroupName doesn't refer to an existing DB parameter group.", 404);
+            group = managedParameterGroup(name, effectiveRegion(region));
+        }
+        if (group == null) {
+            throw parameterGroupNotFound(name);
         }
         return group;
+    }
+
+    private static AwsException parameterGroupNotFound(String name) {
+        return new AwsException("DBParameterGroupNotFound", "DBParameterGroup not found: " + name, 404);
+    }
+
+    /** A parameter group the account holds; a default group is not one, so it cannot carry tags. */
+    private DbParameterGroup getStoredDbParameterGroup(String name, String region) {
+        if (isDefaultParameterGroupName(name)) {
+            throw parameterGroupNotFound(name);
+        }
+        return getDbParameterGroup(name, region);
     }
 
     public Collection<DbParameterGroup> listDbParameterGroups(String filterName) {
@@ -9952,6 +10029,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         String effectiveRegion = effectiveRegion(region);
         Map<String, DbParameterGroup> unique = new LinkedHashMap<>();
+        for (String family : LISTED_DEFAULT_PARAMETER_GROUP_FAMILIES) {
+            DbParameterGroup managed = managedParameterGroup("default." + family, effectiveRegion);
+            unique.put(managed.getDbParameterGroupName(), managed);
+        }
         List<DbParameterGroup> storedGroups;
         if (parameterGroups instanceof AccountAwareStorageBackend<DbParameterGroup> aware) {
             storedGroups = new ArrayList<>(aware.scanForAccount(currentAccountId(), k -> true));
@@ -9971,7 +10052,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 }
             }
         }
-        return unique.values();
+        return unique.values().stream()
+                .sorted(Comparator.comparing(DbParameterGroup::getDbParameterGroupName)).toList();
     }
 
     public void deleteDbParameterGroup(String name) {
@@ -9980,9 +10062,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     public void deleteDbParameterGroup(String name, String region) {
         String effectiveRegion = effectiveRegion(region);
+        refuseDefaultParameterGroupDelete(name);
         if (findParameterGroupForRegion(name, effectiveRegion) == null) {
-            throw new AwsException("DBParameterGroupNotFound",
-                    "DBParameterGroupName doesn't refer to an existing DB parameter group.", 404);
+            throw parameterGroupNotFound(name);
         }
         deleteParameterGroupForRegion(name, effectiveRegion);
     }
@@ -9996,6 +10078,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public DbParameterGroup modifyDbParameterGroup(
             String name, Map<String, String> parameters, Map<String, String> applyMethods, String region) {
         String effectiveRegion = effectiveRegion(region);
+        refuseDefaultParameterGroupChange(name);
         DbParameterGroup group = getDbParameterGroup(name, effectiveRegion);
         if (parameters != null) {
             group.getParameters().putAll(parameters);
@@ -10004,6 +10087,55 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         putParameterGroupForRegion(name, effectiveRegion, group);
         return group;
+    }
+
+    private static List<String> defaultParameterGroupFamilies() {
+        Set<String> families = new TreeSet<>();
+        RdsEngineCatalog.VERSIONS.forEach(v -> families.add(v.family()));
+        MANAGED_CLUSTER_PARAMETER_GROUPS.stream().map(ManagedClusterParameterGroup::family)
+                .filter(f -> !f.startsWith("docdb")).forEach(families::add);
+        families.add("mysql5.7");
+        // the catalogue's bare sqlserver15 is not a family AWS publishes; its editions' families are
+        if (families.remove("sqlserver15")) {
+            List.of("ee", "ex", "se", "web").forEach(edition -> families.add("sqlserver-" + edition + "-15.0"));
+        }
+        families.removeIf(f -> !DEFAULT_PARAMETER_GROUP_FAMILY.matcher(f).matches());
+        return List.copyOf(families);
+    }
+
+    /** Every {@code default.*} name is AWS's, whether or not its family is one Floci lists. */
+    private static boolean isDefaultParameterGroupName(String name) {
+        return name != null && name.toLowerCase(Locale.ROOT).startsWith("default.");
+    }
+
+    /** The default group {@code name} resolves to, or null when it does not name an engine version family. */
+    private DbParameterGroup managedParameterGroup(String name, String region) {
+        if (!isDefaultParameterGroupName(name)) {
+            return null;
+        }
+        String family = name.substring("default.".length()).toLowerCase(Locale.ROOT);
+        if (!DEFAULT_PARAMETER_GROUP_FAMILY.matcher(family).matches()) {
+            return null;
+        }
+        String groupName = "default." + family;
+        DbParameterGroup group = new DbParameterGroup(groupName, family, "Default parameter group for " + family);
+        group.setRegion(region);
+        group.setDbParameterGroupArn(regionResolver.buildArn("rds", region, "pg:" + groupName));
+        return group;
+    }
+
+    /** AWS refuses a delete of a default group with its own sentence; checked before any lookup. */
+    private static void refuseDefaultParameterGroupDelete(String name) {
+        if (isDefaultParameterGroupName(name)) {
+            throw new AwsException("InvalidDBParameterGroupState",
+                    "Default DBParameterGroup cannot be deleted: " + name, 400);
+        }
+    }
+
+    private static void refuseDefaultParameterGroupChange(String name) {
+        if (isDefaultParameterGroupName(name)) {
+            throw new AwsException("InvalidParameterValue", "Cannot modify a default parameter group.", 400);
+        }
     }
 
     /**
@@ -10034,6 +10166,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public DbParameterGroup resetDbParameterGroup(
             String name, boolean resetAllParameters, List<String> parameterNames, String region) {
         String effectiveRegion = effectiveRegion(region);
+        requireResetScope(resetAllParameters, parameterNames);
+        if (parameterNames != null && parameterNames.size() > 20) {
+            throw new AwsException("InvalidParameterValue", "Parameters carries " + parameterNames.size()
+                    + " entries: a maximum of 20 parameters can be reset in a single request", 400);
+        }
+        refuseDefaultParameterGroupChange(name);
         DbParameterGroup group = getDbParameterGroup(name, effectiveRegion);
         resetParameters(group.getParameters(), resetAllParameters, parameterNames);
         resetParameters(group.getApplyMethods(), resetAllParameters, parameterNames);
@@ -10047,7 +10185,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * default group cannot be copied.
      */
     private static void requireParameterGroupIdentifier(String name) {
-        if (name == null || !name.matches("[A-Za-z](?:[A-Za-z0-9]|-(?!-))*") || name.endsWith("-")) {
+        if (name == null || name.length() > 255
+                || !name.matches("[A-Za-z](?:[A-Za-z0-9]|-(?!-))*") || name.endsWith("-")) {
             throw new AwsException("InvalidParameterValue",
                     "The parameter DBParameterGroupName is not a valid identifier. Identifiers must begin with a "
                             + "letter; must contain only ASCII letters, digits, and hyphens; and must not end with "
@@ -10066,14 +10205,18 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return identifier;
     }
 
-    private static void resetParameters(Map<String, String> overrides, boolean resetAllParameters,
-                                        List<String> parameterNames) {
+    /** The scope checks a reset makes before it looks at the group, so a default group gets them too. */
+    private static void requireResetScope(boolean resetAllParameters, List<String> parameterNames) {
         boolean namesGiven = parameterNames != null && !parameterNames.isEmpty();
         if (resetAllParameters && namesGiven) {
             throw new AwsException("InvalidParameterCombination",
                     "You can't specify Parameters when ResetAllParameters is enabled.", 400);
         }
-        if (namesGiven) {
+    }
+
+    private static void resetParameters(Map<String, String> overrides, boolean resetAllParameters,
+                                        List<String> parameterNames) {
+        if (parameterNames != null && !parameterNames.isEmpty()) {
             parameterNames.forEach(overrides::remove);
         } else {
             overrides.clear();
@@ -10363,6 +10506,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "The default DB cluster parameter group cannot be modified.", 400);
         }
         DbClusterParameterGroup group = getDbClusterParameterGroup(name, effectiveRegion);
+        requireResetScope(resetAllParameters, parameterNames);
         resetParameters(group.getParameters(), resetAllParameters, parameterNames);
         resetParameters(group.getApplyMethods(), resetAllParameters, parameterNames);
         putClusterParameterGroupForRegion(name, effectiveRegion, group);
@@ -10802,6 +10946,39 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (!normalizedFamily.startsWith(expectedPrefix)) {
             throw new AwsException("InvalidParameterCombination", invalidParameterCombinationMessage(), 400);
         }
+        // SQL Server is skipped: create computes sqlserver15 where AWS uses sqlserver-se-15.0.
+        if (isDefaultParameterGroupName(groupName) && !expectedPrefix.equals("sqlserver")) {
+            String expected = expectedDefaultFamily(engineParam, engineVersion, normalizedFamily, expectedPrefix);
+            if (expected != null) {
+                throw new AwsException("InvalidParameterCombination", "The parameter group " + groupName
+                        + " with DBParameterGroupFamily " + normalizedFamily + " can't be used for this instance. "
+                        + "Use a parameter group with DBParameterGroupFamily " + expected + ".", 400);
+            }
+        }
+    }
+
+    /**
+     * The instance's own family when a default group's family is not it, else null. Never answers
+     * for a version this cannot read, bar a major-only one whose major the group's family does not
+     * share, or one the group's own version prefixes (postgres 9.6.x), so the check refuses nothing
+     * that was accepted before it.
+     */
+    private String expectedDefaultFamily(String engineParam, String engineVersion, String groupFamily,
+                                         String enginePrefix) {
+        String expected;
+        try {
+            expected = expectedClusterParameterGroupFamily(engineParam, engineVersion);
+        } catch (AwsException unreadableVersion) {
+            // shortcut: a major-only MySQL-family version maps to <major>.0, though 8 has 8.0 and 8.4; upgrade when a refusal needs the catalogue's minor
+            String major = engineVersion == null ? "" : engineVersion.trim();
+            boolean otherMajor = major.matches("\\d+")
+                    && !groupFamily.substring(enginePrefix.length()).split("\\.")[0].equals(major);
+            return otherMajor ? enginePrefix + major + ".0" : null;
+        }
+        String groupVersion = groupFamily.substring(enginePrefix.length());
+        String version = engineVersion == null ? "" : engineVersion.trim();
+        boolean prefixes = version.equals(groupVersion) || version.startsWith(groupVersion + ".");
+        return groupFamily.equals(expected) || prefixes ? null : expected;
     }
 
     private String expectedFamilyPrefix(String engineParam) {

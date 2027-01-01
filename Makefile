@@ -77,8 +77,8 @@
 # src/main/resources/aws/emr-containers-request-shapes.json, the EMR on EKS request constraints for
 # every operation, is generated from botocore's emr-containers model by
 # tools/aws/regen_emr_containers_shapes.py.
-# src/main/resources/aws/bedrock-request-shapes.json, the Bedrock CreateGuardrail and UpdateGuardrail request
-# constraints, is generated from botocore's Bedrock model by tools/aws/regen_bedrock_shapes.py.
+# src/main/resources/aws/bedrock-request-shapes.json, the Bedrock CreateGuardrail, UpdateGuardrail and batch
+# inference request constraints, is generated from botocore's Bedrock model by tools/aws/regen_bedrock_shapes.py.
 # src/main/resources/aws/bedrock-runtime-request-shapes.json, the Bedrock Runtime ApplyGuardrail and InvokeModel
 # request constraints, is generated from botocore's Bedrock Runtime model by tools/aws/regen_bedrock_runtime_shapes.py.
 # src/main/resources/aws/account-request-shapes.json, the Account Management request constraints of the
@@ -1605,6 +1605,9 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_bedrock_guardrail_permissions.py tools/aws/sources/bedrock-guardrail-condition-keys.json \
 	tools/aws/sources/instance-scheduler-permissions.json tools/aws/fetch_instance_scheduler_permissions.py \
 	tools/aws/test_fetch_instance_scheduler_permissions.py \
+	tools/aws/sources/guide-permissions.json tools/aws/fetch_guide_permissions.py \
+	tools/aws/test_fetch_guide_permissions.py tools/aws/sources/cli-examples.json tools/aws/fetch_cli_examples.py \
+	tools/aws/test_fetch_cli_examples.py src/main/resources/aws/iam-request-resources.json \
 	tools/aws/sources/apigateway-authorization.json tools/aws/fetch_apigateway_authorization.py \
 	tools/aws/test_fetch_apigateway_authorization.py tools/aws/sources/apigateway-roles.json \
 	tools/aws/fetch_apigateway_roles.py \
@@ -1799,6 +1802,9 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/fetch_dynamodb_permissions.py tools/aws/test_fetch_dynamodb_permissions.py \
 	tools/aws/sources/iam-identifiers.json tools/aws/fetch_iam_identifiers.py tools/aws/test_fetch_iam_identifiers.py \
 	tools/aws/sources/ec2-id-examples.json tools/aws/fetch_ec2_id_examples.py tools/aws/test_fetch_ec2_id_examples.py \
+	tools/aws/sources/cli-examples.json tools/aws/fetch_cli_examples.py tools/aws/test_fetch_cli_examples.py \
+	tools/aws/sources/guide-permissions.json tools/aws/fetch_guide_permissions.py \
+	tools/aws/test_fetch_guide_permissions.py \
 	tools/aws/sources/ec2-request-samples.json tools/aws/fetch_ec2_request_samples.py \
 	tools/aws/test_fetch_ec2_request_samples.py \
 	tools/aws/sources/ec2-condition-keys.json tools/aws/fetch_ec2_conditions.py \
@@ -1811,6 +1817,8 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_rds_conditions.py \
 	tools/aws/sources/ssm-condition-keys.json tools/aws/fetch_ssm_conditions.py \
 	tools/aws/test_fetch_ssm_conditions.py \
+	tools/aws/sources/sso-condition-keys.json tools/aws/fetch_sso_conditions.py \
+	tools/aws/test_fetch_sso_conditions.py \
 	tools/aws/sources/sqs-redrive-permissions.json tools/aws/fetch_sqs_redrive_permissions.py \
 	tools/aws/test_fetch_sqs_redrive_permissions.py \
 	tools/aws/sources/resource-explorer-permissions.json tools/aws/fetch_resource_explorer_permissions.py \

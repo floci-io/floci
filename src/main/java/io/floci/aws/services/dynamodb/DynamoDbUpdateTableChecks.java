@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static io.floci.aws.services.dynamodb.DynamoDbService.invalidParameter;
 
@@ -26,6 +27,9 @@ final class DynamoDbUpdateTableChecks {
 
     private static final List<String> NO_CHANGE_NEXT_TO_CONSISTENCY =
             List.of("GlobalTableSettingsReplicationMode", "DisassociationProtectionEnabled");
+
+    private static final String LIMIT_ON_PROVISIONED_TABLE =
+            " for OnDemandThroughput cannot be specified when the table BillingMode is PROVISIONED";
 
     private static final List<OnlyOperation> ONLY_OPERATIONS = List.of(
             new OnlyOperation("SSESpecification", "Server-Side Encryption"),
@@ -76,7 +80,7 @@ final class DynamoDbUpdateTableChecks {
     static void requireThroughputToFitBilling(JsonNode request) {
         requireToFitBilling(JsonNodes.asText(request.path("BillingMode"), null), request,
                 "ProvisionedThroughput must be specified when BillingMode is PROVISIONED",
-                " for OnDemandThroughput cannot be specified when the table BillingMode is PROVISIONED",
+                LIMIT_ON_PROVISIONED_TABLE,
                 "ProvisionedThroughput cannot be specified when BillingMode is PAY_PER_REQUEST");
     }
 
@@ -156,10 +160,34 @@ final class DynamoDbUpdateTableChecks {
         String name = JsonNodes.asText(index.path("IndexName"));
         requireToFitBilling(JsonNodes.asText(request.path("BillingMode"), null), index,
                 "ProvisionedThroughput is not specified for index: " + name,
-                " for OnDemandThroughput for index : " + name
-                        + " cannot be specified when table BillingMode is PROVISIONED",
+                indexLimitOnProvisionedTable(name),
                 "ProvisionedThroughput " + refusal + " be specified for index: " + name
                         + " when BillingMode is PAY_PER_REQUEST");
+    }
+
+    private static String indexLimitOnProvisionedTable(String indexName) {
+        return " for OnDemandThroughput for index : " + indexName
+                + " cannot be specified when table BillingMode is PROVISIONED";
+    }
+
+    static AwsException readLimitOnProvisionedTable() {
+        return invalidParameter("MaxReadRequestUnits" + LIMIT_ON_PROVISIONED_TABLE);
+    }
+
+    static AwsException readLimitOnProvisionedTable(String indexName) {
+        return invalidParameter("MaxReadRequestUnits" + indexLimitOnProvisionedTable(indexName));
+    }
+
+    static AwsException indexThroughputOnDemand(String indexName) {
+        return invalidParameter("The only Updates for index: " + indexName + " when TableThroughputMode is "
+                + "PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput");
+    }
+
+    // The guide words the rule so, but AWS does not document the message:
+    // https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html#globaltables-kms
+    static AwsException replicaKeyOfAnotherType() {
+        return invalidReplicaUpdate("All replicas in a global table must be configured with the same type of KMS key "
+                + "(AWS owned key, AWS managed key, or Customer managed key).");
     }
 
     static void requireSeparateGlobalTableChange(JsonNode request, boolean hasWitness) {
@@ -214,29 +242,32 @@ final class DynamoDbUpdateTableChecks {
         boolean consistency = request.hasNonNull("MultiRegionConsistency");
         boolean create = actions.contains("Create");
         boolean disassociate = actions.contains("Disassociate");
-        if (actions.isEmpty() || updateWithoutSetting || disassociate && consistency) {
-            throw invalidReplicaUpdate("There are no actions specified in the Replica Update Action of the request.");
+        if (actions.isEmpty() || updateWithoutSetting) {
+            throw noReplicaAction();
         }
         if (actions.size() > 1) {
             throw invalidReplicaUpdate(
                     "Update table operation with more than one type of replica actions not allowed.");
         }
+        if (new HashSet<>(regions).size() < regions.size()) {
+            throw invalidReplicaUpdate("Cannot add, delete, or update duplicate regions through ReplicaUpdates.");
+        }
+        List<String> witnesses = Stream.ofNullable(witnessRegion(request, "Create")).toList();
+        boolean deletesWitness = witnessRegion(request, "Delete") != null;
+        if (deletesWitness && !witnesses.isEmpty()) {
+            throw invalidReplicaUpdate(
+                    "Update table operation with more than one type of witness actions not allowed.");
+        }
+        if (disassociate && consistency) {
+            throw noReplicaAction();
+        }
         if (consistency && !create) {
             throw invalidReplicaUpdate(
                     "Only Replica Create actions are supported when MultiRegionConsistency parameter is provided.");
         }
-        List<String> witnesses = new ArrayList<>();
-        for (JsonNode update : request.path("GlobalTableWitnessUpdates")) {
-            if (consistency && update.hasNonNull("Delete")) {
-                throw invalidReplicaUpdate(
-                        "Only Witness Create actions are supported when MultiRegionConsistency parameter is provided.");
-            }
-            if (update.hasNonNull("Create")) {
-                witnesses.add(JsonNodes.asText(update.get("Create").path("RegionName")));
-            }
-        }
-        if (new HashSet<>(regions).size() < regions.size()) {
-            throw invalidReplicaUpdate("Cannot add, delete, or update duplicate regions through ReplicaUpdates.");
+        if (consistency && deletesWitness) {
+            throw invalidReplicaUpdate(
+                    "Only Witness Create actions are supported when MultiRegionConsistency parameter is provided.");
         }
         boolean strong = isStrong(request);
         if (strong) {
@@ -259,6 +290,10 @@ final class DynamoDbUpdateTableChecks {
         if (disassociate) {
             requireLocalDisassociation(request, region);
         }
+    }
+
+    private static AwsException noReplicaAction() {
+        return invalidReplicaUpdate("There are no actions specified in the Replica Update Action of the request.");
     }
 
     private static boolean changesReplica(JsonNode update) {
