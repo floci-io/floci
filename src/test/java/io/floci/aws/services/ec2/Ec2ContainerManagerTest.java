@@ -720,7 +720,8 @@ class Ec2ContainerManagerTest {
         manager.start(instance, () -> events.add("postStart"));
 
         awaitUntil(() -> events.stream().anyMatch(event -> event.startsWith("exec")), Duration.ofSeconds(5));
-        assertEquals(List.of("postStart", "exec while running"), events.subList(0, 2), events.toString());
+        List<String> seen = List.copyOf(events);
+        assertEquals(List.of("postStart", "exec while running"), seen.subList(0, 2), seen.toString());
     }
 
     @Test
