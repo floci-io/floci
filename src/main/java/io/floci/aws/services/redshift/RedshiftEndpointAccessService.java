@@ -28,7 +28,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 import static io.floci.aws.services.redshift.RedshiftParameters.given;
 
@@ -52,7 +51,6 @@ public class RedshiftEndpointAccessService implements Resettable {
     static final String STATUS_REVOKING = "Revoking";
 
     private static final Logger LOG = Logger.getLogger(RedshiftEndpointAccessService.class);
-    private static final Pattern ACCOUNT_ID = Pattern.compile("^[0-9]{12}$");
 
     private final AccountAwareStorageBackend<EndpointAccess> endpoints;
     private final ClusterOwnedRecords<EndpointAccess> owned;
@@ -103,7 +101,7 @@ public class RedshiftEndpointAccessService implements Resettable {
         if (!given(clusterIdentifier)) {
             throw new AwsException("InvalidParameterValue", "ClusterIdentifier is required.", 400);
         }
-        requireAccountId(account, "Account");
+        RedshiftService.requireAccountId(account, "Account");
         String caller = regionResolver.getAccountId();
         if (account.equals(caller)) {
             throw new AwsException("UnsupportedOperation",
@@ -152,7 +150,7 @@ public class RedshiftEndpointAccessService implements Resettable {
         if (!given(clusterIdentifier)) {
             throw new AwsException("InvalidParameterValue", "ClusterIdentifier is required.", 400);
         }
-        requireAccountId(account, "Account");
+        RedshiftService.requireAccountId(account, "Account");
         String caller = regionResolver.getAccountId();
         String region = regionResolver.getRegion();
         Cluster cluster = redshift.describeClusters(clusterIdentifier).getFirst();
@@ -214,7 +212,7 @@ public class RedshiftEndpointAccessService implements Resettable {
             String clusterIdentifier, String account, boolean grantee, Integer maxRecords, String marker) {
         int limit = RedshiftPaging.maxRecords(maxRecords);
         if (given(account)) {
-            requireAccountId(account, "Account");
+            RedshiftService.requireAccountId(account, "Account");
         }
         String caller = regionResolver.getAccountId();
         String region = regionResolver.getRegion();
@@ -257,10 +255,9 @@ public class RedshiftEndpointAccessService implements Resettable {
                 .thenComparing(EndpointAuthorization::getGrantor)
                 .thenComparing(EndpointAuthorization::getGrantee));
         return Pagination.paginate(matching,
-                auth -> auth.getClusterIdentifier() + ":" + auth.getGrantor() + ":" + auth.getGrantee(),
+                auth -> auth.getClusterIdentifier() + "\u0000" + auth.getGrantor() + "\u0000" + auth.getGrantee(),
                 limit, marker, "redshift-endpoint-authorizations",
-                token -> new AwsException("InvalidParameterValue", "Invalid Marker.", 400),
-                RedshiftEndpointAccessService::compareColonSeparated);
+                token -> new AwsException("InvalidParameterValue", "Invalid Marker.", 400));
     }
 
     /**
@@ -293,7 +290,7 @@ public class RedshiftEndpointAccessService implements Resettable {
             // Throws ClusterSubnetGroupNotFoundFault for a group the request's Region does not have.
             subnetGroup = redshift.describeClusterSubnetGroups(subnetGroupName).getFirst();
         } else {
-            requireAccountId(owner, "ResourceOwner");
+            RedshiftService.requireAccountId(owner, "ResourceOwner");
             String authKey = authStorageKey(region, clusterIdentifier, caller);
             Optional<EndpointAuthorization> authOpt = authorizations.getForAccount(owner, authKey);
             if (authOpt.isEmpty()) {
@@ -366,10 +363,9 @@ public class RedshiftEndpointAccessService implements Resettable {
                 .flatMap(Optional::stream)
                 .toList();
         return Pagination.paginate(matching,
-                endpoint -> endpoint.getEndpointName() + ":" + endpoint.getVpcEndpointId(),
+                endpoint -> endpoint.getEndpointName() + "\u0000" + endpoint.getVpcEndpointId(),
                 limit, marker, "redshift-endpoint-access",
-                token -> new AwsException("InvalidParameterValue", "Invalid Marker.", 400),
-                RedshiftEndpointAccessService::compareColonSeparated);
+                token -> new AwsException("InvalidParameterValue", "Invalid Marker.", 400));
     }
 
     /**
@@ -422,13 +418,6 @@ public class RedshiftEndpointAccessService implements Resettable {
         return new AwsException("AccessToClusterDenied", "Account " + caller
                 + " is not authorized to access cluster " + clusterIdentifier + " of account "
                 + owner + ".", 400);
-    }
-
-    private static void requireAccountId(String accountId, String parameterName) {
-        if (accountId == null || !ACCOUNT_ID.matcher(accountId).matches()) {
-            throw new AwsException("InvalidParameterValue",
-                    parameterName + " must be a 12-digit AWS account ID.", 400);
-        }
     }
 
     private static List<String> normalizeVpcIds(List<String> vpcIds) {
@@ -498,28 +487,6 @@ public class RedshiftEndpointAccessService implements Resettable {
             return false;
         }
         return region.equals(endpoint.getRegion());
-    }
-
-    private static int compareColonSeparated(String a, String b) {
-        int i = 0;
-        int j = 0;
-        while (i < a.length() && j < b.length()) {
-            int segEndA = a.indexOf(':', i);
-            int segEndB = b.indexOf(':', j);
-            if (segEndA < 0) {
-                segEndA = a.length();
-            }
-            if (segEndB < 0) {
-                segEndB = b.length();
-            }
-            int cmp = CharSequence.compare(a.subSequence(i, segEndA), b.subSequence(j, segEndB));
-            if (cmp != 0) {
-                return cmp;
-            }
-            i = segEndA < a.length() ? segEndA + 1 : a.length();
-            j = segEndB < b.length() ? segEndB + 1 : b.length();
-        }
-        return Integer.compare(a.length() - i, b.length() - j);
     }
 
     private static EndpointAuthorization revokedResponse(EndpointAuthorization existing, Cluster cluster,

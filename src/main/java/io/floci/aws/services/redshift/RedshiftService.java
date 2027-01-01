@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -2749,7 +2750,7 @@ public class RedshiftService implements ManagedSecretRotator {
      */
     public Snapshot authorizeSnapshotAccess(String snapshotIdentifier, String snapshotClusterIdentifier,
                                             String accountId) {
-        requireAccountId(accountId);
+        requireAccountId(accountId, "AccountWithRestoreAccess");
         return withResourceLock("snapshot", snapshotIdentifier, () -> {
             Snapshot snapshot = shareableSnapshot(snapshotIdentifier, snapshotClusterIdentifier);
             if (!snapshot.getAccountsWithRestoreAccess().add(accountId)) {
@@ -2764,7 +2765,7 @@ public class RedshiftService implements ManagedSecretRotator {
     /** Takes the restore access of {@code accountId} away, as RevokeSnapshotAccess does. */
     public Snapshot revokeSnapshotAccess(String snapshotIdentifier, String snapshotClusterIdentifier,
                                          String accountId) {
-        requireAccountId(accountId);
+        requireAccountId(accountId, "AccountWithRestoreAccess");
         return withResourceLock("snapshot", snapshotIdentifier, () -> {
             Snapshot snapshot = shareableSnapshot(snapshotIdentifier, snapshotClusterIdentifier);
             if (!snapshot.getAccountsWithRestoreAccess().remove(accountId)) {
@@ -2776,10 +2777,10 @@ public class RedshiftService implements ManagedSecretRotator {
         });
     }
 
-    private static void requireAccountId(String accountId) {
-        if (accountId == null || !accountId.matches("[0-9]{12}")) {
+    static void requireAccountId(String accountId, String parameterName) {
+        if (!AccountResolver.isAccountId(accountId)) {
             throw new AwsException("InvalidParameterValue",
-                    "AccountWithRestoreAccess must be a 12 digit account id", 400);
+                    parameterName + " must be a 12-digit AWS account ID.", 400);
         }
     }
 

@@ -27,6 +27,7 @@ import software.amazon.awssdk.services.redshift.model.UnsupportedOperationExcept
 import software.amazon.awssdk.services.redshift.model.VpcSecurityGroupMembership;
 
 import java.util.UUID;
+import java.util.function.BiConsumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -172,15 +173,8 @@ class RedshiftEndpointAccessTest {
     @Test
     @DisplayName("VPC-scoped grant, incremental VPC update, partial revoke and Force revoke")
     void crossAccountVpcScopedAuthorizationAndForceRevoke() {
-        String granteeSubnetGroup = "endpoint-grantee-sg-" + SUFFIX;
-        String endpointName = "cross-" + SUFFIX;
-        Subnet granteeSubnet;
-        try (Ec2Client ec2 = TestFixtures.ec2Client(OTHER)) {
-            granteeSubnet = ec2.describeSubnets().subnets().get(0);
-        }
-        other.createClusterSubnetGroup(r -> r.clusterSubnetGroupName(granteeSubnetGroup)
-                .description("grantee subnet group").subnetIds(granteeSubnet.subnetId()));
-        try {
+        withGranteeSubnetGroup("endpoint-grantee-sg-" + SUFFIX, (granteeSubnetGroup, granteeSubnet) -> {
+            String endpointName = "cross-" + SUFFIX;
             // Authorize a different VPC first: grantee's subnet group VPC is still denied.
             AuthorizeEndpointAccessResponse initial = owner.authorizeEndpointAccess(r -> r
                     .clusterIdentifier(CLUSTER).account(OTHER).vpcIds("vpc-00000000"));
@@ -257,28 +251,14 @@ class RedshiftEndpointAccessTest {
                     .isInstanceOf(EndpointNotFoundException.class);
             assertThatThrownBy(() -> owner.revokeEndpointAccess(r -> r.clusterIdentifier(CLUSTER).account(OTHER)))
                     .isInstanceOf(EndpointAuthorizationNotFoundException.class);
-        } finally {
-            try {
-                owner.revokeEndpointAccess(r -> r.clusterIdentifier(CLUSTER).account(OTHER).force(true));
-            } catch (EndpointAuthorizationNotFoundException expected) {
-                // Already revoked by the test.
-            }
-            other.deleteClusterSubnetGroup(r -> r.clusterSubnetGroupName(granteeSubnetGroup));
-        }
+        });
     }
 
     @Test
     @DisplayName("all-VPCs grant lets grantee create and delete an endpoint, then grantor revokes without Force")
     void crossAccountAllVpcsGrantAndCleanRevokeWithoutForce() {
-        String granteeSubnetGroup = "endpoint-allvpc-sg-" + SUFFIX;
-        String endpointName = "allvpc-" + SUFFIX;
-        Subnet granteeSubnet;
-        try (Ec2Client ec2 = TestFixtures.ec2Client(OTHER)) {
-            granteeSubnet = ec2.describeSubnets().subnets().get(0);
-        }
-        other.createClusterSubnetGroup(r -> r.clusterSubnetGroupName(granteeSubnetGroup)
-                .description("grantee all-vpc subnet group").subnetIds(granteeSubnet.subnetId()));
-        try {
+        withGranteeSubnetGroup("endpoint-allvpc-sg-" + SUFFIX, (granteeSubnetGroup, granteeSubnet) -> {
+            String endpointName = "allvpc-" + SUFFIX;
             AuthorizeEndpointAccessResponse granted = owner.authorizeEndpointAccess(r -> r
                     .clusterIdentifier(CLUSTER).account(OTHER));
             assertThat(granted.allowedAllVPCs()).isTrue();
@@ -300,13 +280,26 @@ class RedshiftEndpointAccessTest {
                     .clusterIdentifier(CLUSTER).account(OTHER));
             assertThat(revoked.status()).isEqualTo(AuthorizationStatus.REVOKING);
             assertThat(revoked.endpointCount()).isZero();
+        });
+    }
+
+    private void withGranteeSubnetGroup(String subnetGroupName, BiConsumer<String, Subnet> action) {
+        Subnet granteeSubnet;
+        try (Ec2Client ec2 = TestFixtures.ec2Client(OTHER)) {
+            granteeSubnet = ec2.describeSubnets().subnets().get(0);
+        }
+        other.createClusterSubnetGroup(r -> r.clusterSubnetGroupName(subnetGroupName)
+                .description("grantee subnet group").subnetIds(granteeSubnet.subnetId()));
+        try {
+            action.accept(subnetGroupName, granteeSubnet);
         } finally {
             try {
                 owner.revokeEndpointAccess(r -> r.clusterIdentifier(CLUSTER).account(OTHER).force(true));
             } catch (EndpointAuthorizationNotFoundException expected) {
                 // Already revoked by the test.
+            } finally {
+                other.deleteClusterSubnetGroup(r -> r.clusterSubnetGroupName(subnetGroupName));
             }
-            other.deleteClusterSubnetGroup(r -> r.clusterSubnetGroupName(granteeSubnetGroup));
         }
     }
 
