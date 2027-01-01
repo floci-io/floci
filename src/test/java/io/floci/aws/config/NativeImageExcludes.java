@@ -10,6 +10,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The {@code -H:ExcludeResources} entries of {@code quarkus.native.additional-build-args} in {@code application.yml}. */
 final class NativeImageExcludes {
@@ -35,10 +36,15 @@ final class NativeImageExcludes {
         }
         List<Entry> entries = new ArrayList<>();
         for (int i = 0; i < lines.size(); i++) {
-            Matcher option = EXCLUDE_RESOURCES.matcher(lines.get(i).strip());
-            if (option.matches()) {
-                entries.add(new Entry(i + 1, option.group(1)));
+            String line = lines.get(i).strip();
+            if (line.startsWith("#") || !line.contains("-H:ExcludeResources")) {
+                continue;
             }
+            Matcher option = EXCLUDE_RESOURCES.matcher(line);
+            assertTrue(option.matches(), APPLICATION_YML + ":" + (i + 1) + " must be written as "
+                    + "- -H:ExcludeResources=<pattern>, unquoted and with nothing after it, for these tests to read it: "
+                    + line);
+            entries.add(new Entry(i + 1, option.group(1)));
         }
         assertFalse(entries.isEmpty(), "Found no -H:ExcludeResources entries in " + APPLICATION_YML);
         return entries;
